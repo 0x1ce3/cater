@@ -1,0 +1,6 @@
+.zig-cache/
+zig-out/
+*.img
+*.fd
+.DS_Store
+Thumbs.db

@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  format-and-unit-tests:
+    name: Format & Host Unit Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Zig 0.17.1
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Check Zig formatting
+        run: zig build fmt-check
+
+      - name: Run host unit tests
+        run: zig build test
+
+  qemu-riscv64-selftest:
+    name: QEMU RISC-V 64 SMP Self-Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Zig 0.17.1
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Install QEMU RISC-V and EDK2 firmware
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-misc qemu-efi-riscv64
+
+      - name: Check Zig formatting
+        run: zig build fmt-check
+
+      - name: Build kernel image and run 4-hart QEMU self-test
+        run: zig build test-qemu
