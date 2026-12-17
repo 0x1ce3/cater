@@ -28,6 +28,7 @@ comptime {
 }
 
 extern fn riscvTrapVector() callconv(.c) void;
+extern fn riscvReturnToUser(src_frame: *const TrapFrame, trap_stack_top: usize) callconv(.c) noreturn;
 
 var active_hooks: trap_types.TrapHooks = .{};
 
@@ -39,9 +40,59 @@ pub fn init() void {
     csr.writeStvec(vec_addr); // Low two bits 00 = Direct mode
 }
 
-/// Registers Layer 1 upward dispatch callbacks for interrupts and exceptions.
+/// Registers Layer 1/4 upward dispatch callbacks for interrupts, syscalls, and exceptions.
 pub fn setHooks(hooks: trap_types.TrapHooks) void {
     active_hooks = hooks;
+}
+
+/// Constructs an initial U-mode `TrapFrame` (`SPP=0`, `SUM=0`, `SPIE=1`, `SIE=0`).
+pub fn initUserFrame(entry_pc: u64, user_sp: u64, arg0: u64) TrapFrame {
+    var frame: TrapFrame = std.mem.zeroes(TrapFrame);
+    frame.regs[2] = user_sp; // sp
+    frame.regs[10] = arg0; // a0
+    // SPP=0 (return to U-mode), SPIE=1 (enable interrupts upon sret), SUM=0 (S-mode cannot touch U pages).
+    frame.sstatus = csr.Sstatus.spie;
+    frame.sepc = entry_pc;
+    return frame;
+}
+
+/// Duplicates a parent `TrapFrame` for `fork`/`clone` with child syscall return `a0 = 0`.
+pub fn cloneForkFrame(parent: *const TrapFrame) TrapFrame {
+    var child = parent.*;
+    child.regs[10] = 0; // Child receives 0 from fork/clone
+    return child;
+}
+
+/// Returns the syscall number (`a7` / `x17`) from a saved U-mode `TrapFrame`.
+pub fn syscallNumber(frame: *const TrapFrame) u64 {
+    return frame.regs[17];
+}
+
+/// Returns the 6 Linux RISC-V syscall arguments (`a0..a5` / `x10..x15`).
+pub fn syscallArgs(frame: *const TrapFrame) [6]u64 {
+    return .{
+        frame.regs[10],
+        frame.regs[11],
+        frame.regs[12],
+        frame.regs[13],
+        frame.regs[14],
+        frame.regs[15],
+    };
+}
+
+/// Stores the signed syscall return value into `a0` (`x10`).
+pub fn setSyscallResult(frame: *TrapFrame, result: i64) void {
+    frame.regs[10] = @bitCast(result);
+}
+
+/// Advances the saved program counter past the 4-byte `ecall` instruction (`sepc += 4`).
+pub fn advanceSyscallPc(frame: *TrapFrame) void {
+    frame.sepc += 4;
+}
+
+/// Transitions the calling thread into hardware U-mode from `src_frame` using `trap_stack_top`.
+pub fn returnToUser(src_frame: *const TrapFrame, trap_stack_top: usize) noreturn {
+    riscvReturnToUser(src_frame, trap_stack_top);
 }
 
 /// C-ABI dispatcher invoked by `trap_entry.S` on every S-mode trap.
@@ -83,6 +134,14 @@ export fn riscvTrapDispatch(frame: *TrapFrame) callconv(.c) *TrapFrame {
         else => .other_exception,
     };
 
+    if (from_user and kind == .syscall) {
+        if (active_hooks.on_syscall) |cb| {
+            cb(@ptrCast(frame));
+            if (active_hooks.on_irq_exit) |exit_cb| exit_cb();
+            return frame;
+        }
+    }
+
     const info = trap_types.TrapInfo{
         .kind = kind,
         .raw_cause = frame.scause,
@@ -92,7 +151,10 @@ export fn riscvTrapDispatch(frame: *TrapFrame) callconv(.c) *TrapFrame {
     };
 
     if (active_hooks.on_exception) |cb| {
-        if (cb(info)) return frame;
+        if (cb(info, @ptrCast(frame))) {
+            if (active_hooks.on_irq_exit) |exit_cb| exit_cb();
+            return frame;
+        }
     }
 
     // Fatal unhandled synchronous exception: dump registers before panicking.

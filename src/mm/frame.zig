@@ -372,6 +372,12 @@ pub fn decRef(phys: PhysAddr) bool {
     return false;
 }
 
+/// Returns the current atomic reference count for `phys` (0 if out of zone or free).
+pub fn refCount(phys: PhysAddr) u32 {
+    const f = global_buddy.getFrame(phys) orelse return 0;
+    return f.ref_count.load(.acquire);
+}
+
 /// Returns current global PMM accounting statistics.
 pub fn globalStats() FrameStats {
     const irq = lockGlobal();

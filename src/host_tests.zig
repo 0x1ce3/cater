@@ -4,6 +4,7 @@
 //! the module boundary.
 
 comptime {
+    _ = @import("abi/mod.zig");
     _ = @import("lib/align.zig");
     _ = @import("lib/bitmap.zig");
     _ = @import("lib/ring_buffer.zig");

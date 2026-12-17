@@ -18,6 +18,8 @@ pub const ObjectType = enum(u16) {
     channel = 4,
     port = 5,
     device = 6,
+    process = 7,
+    file = 8,
 };
 
 /// Polymorphic lifecycle VTable attached to every `ObjectHeader`.

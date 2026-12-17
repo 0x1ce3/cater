@@ -1,0 +1,29 @@
+//! Shared Cater Kernel <-> Userspace ABI contract (`cater_abi`).
+//!
+//! Exports both coexisting syscall personalities:
+//!   - `posix`:  Upstream Linux `riscv64` (`asm-generic/unistd.h`) ABI
+//!   - `native`: Cater's collision-free `0xCA7E_0000+` Capability/VMO/Channel ABI
+//!
+//! Contains only pure constants and `extern struct` wire definitions with zero
+//! dependencies on kernel internals so standalone userspace binaries can import
+//! this module safely.
+
+const std = @import("std");
+
+/// Linux RISC-V 64 POSIX ABI constants and wire structures.
+pub const posix = @import("posix.zig");
+
+/// Cater Native Object/Capability ABI constants and wire structures.
+pub const native = @import("native.zig");
+
+test "ABI namespaces are disjoint and wire layouts match expected sizes" {
+    const testing = std.testing;
+
+    try testing.expect(posix.Sys.wait4 < native.syscall_base);
+    try testing.expectEqual(@as(u64, 0xCA7E_0000), native.Sys.sys_info);
+    try testing.expectEqual(@as(i64, -14), posix.negErrno(.EFAULT));
+    try testing.expectEqual(@as(usize, 128), @sizeOf(posix.Stat));
+    try testing.expectEqual(@as(usize, 48), @sizeOf(native.SysInfo));
+    try testing.expectEqual(@as(usize, 32), @sizeOf(native.ChannelSendMsg));
+    try testing.expectEqual(@as(usize, 48), @sizeOf(native.ChannelRecvMsg));
+}

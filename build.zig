@@ -124,6 +124,10 @@ fn buildKernelAndImage(
     opts.addOption(bool, "ktest", ktest);
     opts.addOption(Arch, "arch", arch);
 
+    const abi_mod = b.createModule(.{
+        .root_source_file = b.path("src/abi/mod.zig"),
+    });
+
     const kernel_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = kernel_target,
@@ -136,6 +140,7 @@ fn buildKernelAndImage(
         .stack_protector = false,
         .stack_check = false,
     });
+    kernel_mod.addImport("cater_abi", abi_mod);
     kernel_mod.addOptions("build_options", opts);
 
     // Compile RISC-V entry trampoline, trap vector, context switch, and SMP AP entry assembly.

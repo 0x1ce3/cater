@@ -27,12 +27,13 @@ pub const TrapInfo = struct {
     from_user: bool,
 };
 
-/// Upward callback hooks installed by Layer 1 (`ke`) during kernel initialization.
+/// Upward callback hooks installed by Layer 1 (`ke`) and Layer 4 (`personalities`) during init.
 pub const TrapHooks = struct {
     on_timer_irq: ?*const fn () void = null,
     on_software_ipi: ?*const fn () void = null,
     on_external_irq: ?*const fn () void = null,
-    on_exception: ?*const fn (info: TrapInfo) bool = null,
-    /// Invoked right before returning from an interrupt trap to allow safe preemption.
+    on_syscall: ?*const fn (frame_opaque: *anyopaque) void = null,
+    on_exception: ?*const fn (info: TrapInfo, frame_opaque: *anyopaque) bool = null,
+    /// Invoked right before returning from an interrupt or syscall trap to allow safe preemption.
     on_irq_exit: ?*const fn () void = null,
 };

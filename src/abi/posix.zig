@@ -1,0 +1,200 @@
+//! Linux RISC-V 64 POSIX syscall ABI constants and wire structures.
+//!
+//! Layer 0 shared contract imported by both the kernel (`src/personalities/posix.zig`)
+//! and standalone userspace programs (`user/lib/posix.zig`) via the `cater_abi`
+//! module. Follows upstream Linux `asm-generic/unistd.h` numbering for `riscv64`.
+
+const std = @import("std");
+
+/// Upstream Linux `riscv64` (`asm-generic/unistd.h`) syscall numbers.
+pub const Sys = struct {
+    pub const getcwd: u64 = 17;
+    pub const dup: u64 = 23;
+    pub const dup3: u64 = 24;
+    pub const mkdirat: u64 = 34;
+    pub const unlinkat: u64 = 35;
+    pub const chdir: u64 = 49;
+    pub const openat: u64 = 56;
+    pub const close: u64 = 57;
+    pub const pipe2: u64 = 59;
+    pub const getdents64: u64 = 61;
+    pub const lseek: u64 = 62;
+    pub const read: u64 = 63;
+    pub const write: u64 = 64;
+    pub const writev: u64 = 66;
+    pub const fstatat: u64 = 79;
+    pub const fstat: u64 = 80;
+    pub const exit: u64 = 93;
+    pub const exit_group: u64 = 94;
+    pub const set_tid_address: u64 = 96;
+    pub const nanosleep: u64 = 101;
+    pub const clock_gettime: u64 = 113;
+    pub const sched_yield: u64 = 124;
+    pub const uname: u64 = 160;
+    pub const getpid: u64 = 172;
+    pub const getppid: u64 = 173;
+    pub const gettid: u64 = 178;
+    pub const brk: u64 = 214;
+    pub const munmap: u64 = 215;
+    pub const clone: u64 = 220;
+    pub const execve: u64 = 221;
+    pub const mmap: u64 = 222;
+    pub const wait4: u64 = 260;
+};
+
+/// Canonical POSIX error codes (returned negated in `a0` by syscall handlers).
+pub const Errno = enum(u16) {
+    EPERM = 1,
+    ENOENT = 2,
+    ESRCH = 3,
+    EINTR = 4,
+    EIO = 5,
+    ENOEXEC = 8,
+    EBADF = 9,
+    ECHILD = 10,
+    EAGAIN = 11,
+    ENOMEM = 12,
+    EACCES = 13,
+    EFAULT = 14,
+    EEXIST = 17,
+    ENOTDIR = 20,
+    EISDIR = 21,
+    EINVAL = 22,
+    EMFILE = 24,
+    ENOSPC = 28,
+    ESPIPE = 29,
+    EROFS = 30,
+    EPIPE = 32,
+    ERANGE = 34,
+    ENAMETOOLONG = 36,
+    ENOSYS = 38,
+    ENOTEMPTY = 39,
+};
+
+/// Encodes an `Errno` as a negative Linux syscall return value.
+pub inline fn negErrno(e: Errno) i64 {
+    return -@as(i64, @backingInt(e));
+}
+
+/// Sentinel directory fd passed to `*at` syscalls to resolve paths relative to cwd.
+pub const AT_FDCWD: i32 = -100;
+/// `unlinkat` flag requesting removal of a directory.
+pub const AT_REMOVEDIR: u32 = 0x200;
+
+/// File open mode and creation flags (`openat`).
+pub const O_ACCMODE: u32 = 0o3;
+pub const O_RDONLY: u32 = 0;
+pub const O_WRONLY: u32 = 1;
+pub const O_RDWR: u32 = 2;
+pub const O_CREAT: u32 = 0o100;
+pub const O_TRUNC: u32 = 0o1000;
+pub const O_APPEND: u32 = 0o2000;
+pub const O_NONBLOCK: u32 = 0o4000;
+pub const O_DIRECTORY: u32 = 0o200000;
+pub const O_CLOEXEC: u32 = 0o2000000;
+
+/// File seek origin constants (`lseek`).
+pub const SEEK_SET: u32 = 0;
+pub const SEEK_CUR: u32 = 1;
+pub const SEEK_END: u32 = 2;
+
+/// Memory protection flags (`mmap`).
+pub const PROT_NONE: u32 = 0x0;
+pub const PROT_READ: u32 = 0x1;
+pub const PROT_WRITE: u32 = 0x2;
+pub const PROT_EXEC: u32 = 0x4;
+
+/// Memory mapping flags (`mmap`).
+pub const MAP_SHARED: u32 = 0x01;
+pub const MAP_PRIVATE: u32 = 0x02;
+pub const MAP_FIXED: u32 = 0x10;
+pub const MAP_ANONYMOUS: u32 = 0x20;
+
+/// `wait4` non-blocking flag.
+pub const WNOHANG: u32 = 1;
+
+/// Directory entry type codes (`getdents64`).
+pub const DT_UNKNOWN: u8 = 0;
+pub const DT_FIFO: u8 = 1;
+pub const DT_CHR: u8 = 2;
+pub const DT_DIR: u8 = 4;
+pub const DT_REG: u8 = 8;
+
+/// File type mode bits (`Stat.st_mode`).
+pub const S_IFMT: u32 = 0o170000;
+pub const S_IFIFO: u32 = 0o010000;
+pub const S_IFCHR: u32 = 0o020000;
+pub const S_IFDIR: u32 = 0o040000;
+pub const S_IFREG: u32 = 0o100000;
+
+/// Signal numbers reported in `wait4` status when terminating faulting user processes.
+pub const SIGILL: i32 = 4;
+pub const SIGTRAP: i32 = 5;
+pub const SIGBUS: i32 = 7;
+pub const SIGSEGV: i32 = 11;
+pub const SIGPIPE: i32 = 13;
+
+/// Clock IDs for `clock_gettime`.
+pub const CLOCK_REALTIME: u32 = 0;
+pub const CLOCK_MONOTONIC: u32 = 1;
+
+/// POSIX `timespec` structure (`clock_gettime`, `nanosleep`).
+pub const Timespec = extern struct {
+    tv_sec: i64 = 0,
+    tv_nsec: i64 = 0,
+};
+
+/// POSIX scatter/gather I/O vector (`writev`).
+pub const IoVec = extern struct {
+    iov_base: u64 = 0,
+    iov_len: u64 = 0,
+};
+
+/// Linux `utsname` structure populated by `uname` (`6 * 65 = 390` bytes).
+pub const UtsName = extern struct {
+    sysname: [65]u8 = @splat(0),
+    nodename: [65]u8 = @splat(0),
+    release: [65]u8 = @splat(0),
+    version: [65]u8 = @splat(0),
+    machine: [65]u8 = @splat(0),
+    domainname: [65]u8 = @splat(0),
+};
+
+/// Linux generic 64-bit `stat` wire structure (`fstat`, `fstatat`, 128 bytes).
+pub const Stat = extern struct {
+    st_dev: u64 = 0,
+    st_ino: u64 = 0,
+    st_mode: u32 = 0,
+    st_nlink: u32 = 1,
+    st_uid: u32 = 0,
+    st_gid: u32 = 0,
+    st_rdev: u64 = 0,
+    __pad1: u64 = 0,
+    st_size: i64 = 0,
+    st_blksize: i32 = 4096,
+    __pad2: i32 = 0,
+    st_blocks: i64 = 0,
+    st_atime: i64 = 0,
+    st_atime_nsec: i64 = 0,
+    st_mtime: i64 = 0,
+    st_mtime_nsec: i64 = 0,
+    st_ctime: i64 = 0,
+    st_ctime_nsec: i64 = 0,
+    __unused: [2]u32 = .{ 0, 0 },
+};
+
+/// Fixed 19-byte header of Linux `linux_dirent64` followed by a NUL-terminated name.
+pub const Dirent64Header = extern struct {
+    d_ino: u64 align(1) = 0,
+    d_off: i64 align(1) = 0,
+    d_reclen: u16 align(1) = 0,
+    d_type: u8 align(1) = 0,
+};
+
+comptime {
+    std.debug.assert(@sizeOf(Timespec) == 16);
+    std.debug.assert(@sizeOf(IoVec) == 16);
+    std.debug.assert(@sizeOf(UtsName) == 390);
+    std.debug.assert(@sizeOf(Stat) == 128);
+    std.debug.assert(@sizeOf(Dirent64Header) == 19);
+}
