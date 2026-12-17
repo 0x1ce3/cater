@@ -1,0 +1,89 @@
+# AGENTS.md — Cater Kernel Engineering Handbook
+
+This document defines the architectural invariants, coding rules, build/test gates, and Git workflow that all human contributors and AI coding agents **must** obey when working in the **Cater** repository.
+
+## 1. Architectural Vision & Invariants
+
+Cater is a **64-bit, multi-architecture Hybrid Operating System Kernel** written in **Zig 0.17.1**, initially targeting **RISC-V 64 (`riscv64`, S-mode)** on QEMU (`virt`) while preserving clean abstraction boundaries for `x86_64`, `aarch64`, and `loongarch64`.
+
+### Non-Negotiable Design Rules
+
+1. **Strict Layered Dependencies (Top-Down Only)**:
+   - **Layer 0 (`src/boot/`, `src/hal/`)**: Boot protocol translation (`Limine` -> neutral `BootInfo`) and compile-time verified CPU/ISA HAL (`hal/arch/<arch>`).
+   - **Layer 1 (`src/ke/`)**: Microkernel core (per-CPU context, synchronization, lock hierarchy, scheduler, monotonic time, structured logger, panic unwinder).
+   - **Layer 2 (`src/mm/`, `src/ob/`, `src/ipc/`)**: 3-tier memory subsystem (Buddy PMM + `PageFrame` DB, Slab heap, VMAR/VMO), unified reference-counted `ObjectHeader`, capability `Rights` & generation-tagged `HandleTable`, and bidirectional `Channel` IPC.
+   - **Layer 3 (`src/drivers/`, `src/subsystems/`)**: Runtime-discovered platform/peripheral drivers (via `libfdt` DTB or future ACPI) behind VTable interfaces, plus modular in-kernel executive subsystems.
+   - **Layer 4 (`src/personalities/`)**: Pluggable syscall ABI personalities (`native` Object/Handle ABI and planned `posix` Linux-compatible personality).
+   - Lower layers **never** import higher layers directly; upward notifications use callbacks, VTables, or trap dispatch hooks.
+
+2. **Zero Architecture Leakage into Core Kernel**:
+   - `builtin.cpu.arch` is **strictly forbidden** inside `src/ke/`, `src/mm/`, `src/ob/`, `src/ipc/`, `src/subsystems/`, and `src/personalities/`.
+   - All CPU-specific operations (CSRs, page table formats, context switching, trap vectors, Per-CPU register binding, IPIs) reside under `src/hal/arch/<arch>/` and are statically verified at compile time by `src/hal/hal.zig`.
+   - Never hardcode board MMIO addresses (such as QEMU `virt` UART `0x1000_0000` or PLIC `0x0C00_0000`) inside `src/hal/arch/`; discover platform peripherals dynamically via `src/drivers/bus/fdt.zig`.
+
+3. **64-Bit Higher-Half + HHDM**:
+   - Kernel executes in the higher half (`0xFFFF_FFFF_8000_0000` on `riscv64` with `.code_model = .medany`).
+   - All usable physical RAM is linearly mapped via the Higher-Half Direct Map (HHDM). Always use strongly typed `mm.PhysAddr` and `mm.VirtAddr` rather than raw `usize` / `u64` integers.
+
+4. **Day-1 SMP Concurrency & Lock Ordering**:
+   - Never introduce unprotected mutable global state.
+   - Respect the strict 7-rank lock order defined in `docs/concurrency-and-smp.md` and `src/ke/sync/lock_order.zig`:
+     1. Sleepable `Mutex` (thread context only, `spinlock_depth == 0`, IRQs enabled)
+     2. VMAR / AddressSpace lock
+     3. Object & `HandleTable` lock (`IrqSpinLock`)
+     4. IPC `Channel` lock (`IrqSpinLock`)
+     5. Slab / Buddy PMM lock (`IrqSpinLock`)
+     6. Scheduler `RunQueue` lock (`IrqSpinLock`, ordered by ascending `cpu_id` when locking two CPUs)
+     7. Diagnostic / Console sink lock (`IrqSpinLock`, leaf lock; bypassed lock-free during panic)
+   - Never sleep, block, or acquire a `Mutex` while holding any `SpinLock`/`IrqSpinLock`.
+
+5. **Pragmatic Reuse of Proven Dependencies**:
+   - External wheels are pinned by exact commit hash in `build.zig.zon` (`limine`, `flanterm`, `dtc/libfdt`).
+   - C dependencies must be completely wrapped inside safe, idiomatic Zig modules (`src/drivers/bus/fdt.zig`, `src/drivers/video/fb_console.zig`). Raw C pointers must never leak into kernel core packages.
+
+## 2. Zig 0.17.1 Conventions & Code Style
+
+- **Formatter**: `zig fmt` is canonical and non-negotiable. Run `zig build fmt` before committing and verify `zig build fmt-check`.
+- **Line Endings**: LF (`\n`) everywhere (enforced by `.editorconfig` and `.gitattributes`).
+- **Naming**:
+  - Types & namespaces returning types: `PascalCase` (`PageFrame`, `VmObject`, `HandleTable`).
+  - Functions & methods: `camelCase` (`allocPages`, `switchContext`, `takeForTransfer`).
+  - Variables, fields, constants, files, directories: `snake_case` (`ref_count`, `boot_info.zig`).
+- **Zig 0.17.1 Specifics**:
+  - Prefer `std.lang` over deprecated `std.builtin`.
+  - Use lowercase calling conventions: `callconv(.c)`, `callconv(.naked)`.
+  - Use `std.debug.FullPanic(fn ([]const u8, ?usize) noreturn)` for root panic wiring.
+  - Use intrusive `std.DoublyLinkedList` (`Node` + `@fieldParentPtr`) and `std.Treap` for zero-allocation kernel lists and interval trees.
+  - Use unmanaged `std.ArrayList(T)` (`.empty`) and `std.bit_set.Static` / `std.bit_set.Dynamic`.
+  - Disable floating-point and vector extensions (`-f`, `-d`, `-v`) in the kernel target so trap handlers never corrupt user FP state; reserve `x4` (`tp`) exclusively for Per-CPU context on `riscv64`.
+- **Documentation & Comments (100% English)**:
+  - Every `.zig` file must begin with a `//!` module doc comment stating responsibility, layer, and concurrency/safety invariants.
+  - Every `pub` symbol must have a concise `///` doc comment.
+  - Inline comments explain *why* (hardware semantics, memory ordering, lock assumptions), never restate trivial code.
+  - All documentation under `docs/`, `AGENTS.md`, `README.md`, code comments, log strings, and Git commits must be in English (`README.zh-CN.md` is the sole Simplified Chinese document).
+
+## 3. Build, Test, and Verification Commands
+
+| Command | Purpose |
+| :--- | :--- |
+| `zig build` | Compile the kernel ELF (`zig-out/bin/cater.elf`) and GPT+FAT32 UEFI disk image (`zig-out/img/cater-riscv64.img`). |
+| `zig build fmt` | Format all Zig files in place. |
+| `zig build fmt-check` | Verify zero formatting diffs (CI & pre-commit gate). |
+| `zig build test` | Run native host unit tests (`tools/mkimage.zig`, `src/lib/*`, Buddy PMM, Slab, `HandleTable`). |
+| `zig build test-qemu` | Run the headless 4-hart SMP kernel integration self-test in QEMU and verify clean `sifive_test` exit code `0`. |
+| `zig build run` | Launch interactive QEMU (`-machine virt,acpi=off -smp 4`) with `ramfb` Flanterm display and stdio serial. |
+| `zig build setup-hooks` | Point Git `core.hooksPath` to `scripts/git-hooks` so `pre-commit` checks formatting automatically. |
+
+## 4. Git Development Workflow
+
+- Develop every feature or documentation milestone on a dedicated branch created from `main` (e.g., `docs/...`, `feat/...`, `fix/...`, `refactor/...`).
+- Keep commits atomic and follow **Conventional Commits** in English:
+  - `feat(mm): implement intrusive buddy physical frame allocator`
+  - `fix(hal/riscv64): preserve sscratch when trapping from S-mode`
+  - `docs: document 7-rank SMP lock hierarchy`
+- Never commit unformatted code or broken builds. Before merging into `main`, verify:
+  1. `zig build fmt-check`
+  2. `zig build test`
+  3. `zig build test-qemu` (whenever kernel sources are modified)
+- Merge completed milestone branches into `main` with `--no-ff` (`git merge --no-ff <branch>`) so the repository history preserves clear milestone boundaries.
+- Do **not** run `git push` automatically unless explicitly requested by the maintainer.
