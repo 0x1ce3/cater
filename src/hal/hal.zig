@@ -1,0 +1,126 @@
+//! Compile-time Dual-Layer Hardware Abstraction Layer (HAL) dispatcher.
+//!
+//! Imports the build-selected architecture module (`@import("arch_impl")`) and
+//! statically verifies every required CPU/ISA namespace and signature at
+//! compile time. Core kernel modules (`ke`, `mm`, `ob`, `ipc`) interact with
+//! hardware exclusively through `hal` and never inspect `builtin.cpu.arch`.
+
+const std = @import("std");
+const build_options = @import("build_options");
+const arch_impl = switch (build_options.arch) {
+    .riscv64 => @import("arch/riscv64/mod.zig"),
+};
+
+pub const cpu_types = @import("cpu.zig");
+pub const mmu_types = @import("mmu.zig");
+pub const trap_types = @import("trap.zig");
+
+comptime {
+    verifyArchContract(arch_impl);
+}
+
+/// CPU control, interrupt masking, and memory barrier primitives.
+pub const Cpu = arch_impl.Cpu;
+
+/// Per-CPU register binding (`tp` on riscv64, `GS_BASE` on x86_64, `TPIDR_EL1` on aarch64).
+pub const PerCpu = arch_impl.PerCpu;
+
+/// Trap vector installation and architecture-neutral hook registration.
+pub const Trap = arch_impl.Trap;
+
+/// Hardware page table management and TLB invalidation.
+pub const Mmu = arch_impl.Mmu;
+
+/// Callee-saved thread execution context switching.
+pub const Context = arch_impl.Context;
+
+/// Symmetric multiprocessing bootstrap and Inter-Processor Interrupts.
+pub const Smp = arch_impl.Smp;
+
+/// Hardware monotonic timer counter and per-CPU tick programming.
+pub const Time = arch_impl.Time;
+
+/// Early emergency character console before platform MMIO UART discovery.
+pub const Console = arch_impl.Console;
+
+/// Platform poweroff / shutdown fallback provided by architecture firmware.
+pub const Power = arch_impl.Power;
+
+/// Statically validates that an architecture module satisfies the complete Cater HAL contract.
+fn verifyArchContract(comptime Impl: type) void {
+    const required_namespaces = [_][]const u8{
+        "Cpu",
+        "PerCpu",
+        "Trap",
+        "Mmu",
+        "Context",
+        "Smp",
+        "Time",
+        "Console",
+        "Power",
+    };
+    inline for (required_namespaces) |ns| {
+        if (!@hasDecl(Impl, ns)) {
+            @compileError("HAL architecture implementation missing required namespace: " ++ ns);
+        }
+    }
+
+    // Verify Cpu primitives.
+    comptime {
+        expectFn(Impl.Cpu.halt, &.{}, void);
+        expectFn(Impl.Cpu.pause, &.{}, void);
+        expectFn(Impl.Cpu.irqEnabled, &.{}, bool);
+        expectFn(Impl.Cpu.enableIrq, &.{}, void);
+        expectFn(Impl.Cpu.disableIrq, &.{}, void);
+        expectFn(Impl.Cpu.saveAndDisableIrq, &.{}, usize);
+        expectFn(Impl.Cpu.restoreIrq, &.{usize}, void);
+        expectFn(Impl.Cpu.memoryBarrier, &.{}, void);
+    }
+
+    // Verify PerCpu primitives.
+    comptime {
+        expectFn(Impl.PerCpu.getPointer, &.{}, usize);
+        expectFn(Impl.PerCpu.setPointer, &.{usize}, void);
+    }
+
+    // Verify Trap primitives.
+    comptime {
+        expectFn(Impl.Trap.init, &.{}, void);
+        expectFn(Impl.Trap.setHooks, &.{trap_types.TrapHooks}, void);
+    }
+
+    // Verify Time primitives.
+    comptime {
+        expectFn(Impl.Time.readCounter, &.{}, u64);
+        expectFn(Impl.Time.setNextEvent, &.{u64}, void);
+    }
+
+    // Verify Console & Power primitives.
+    comptime {
+        expectFn(Impl.Console.writeByte, &.{u8}, void);
+        expectFn(Impl.Power.shutdown, &.{bool}, noreturn);
+    }
+
+    // Verify SMP primitives.
+    comptime {
+        expectFn(Impl.Smp.sendIpi, &.{u64}, void);
+        expectFn(Impl.Smp.startSecondaryCpu, &.{ cpu_types.CpuDescriptor, *const cpu_types.SecondaryBootContext }, bool);
+    }
+}
+
+fn expectFn(comptime func: anytype, comptime expected_params: []const type, comptime expected_ret: type) void {
+    const info = @typeInfo(@TypeOf(func));
+    if (info != .@"fn") @compileError("Expected HAL contract member to be a function");
+    const fn_info = info.@"fn";
+    if (fn_info.return_type != expected_ret) {
+        @compileError("HAL function return type mismatch");
+    }
+    if (fn_info.param_types.len != expected_params.len) {
+        @compileError("HAL function parameter count mismatch");
+    }
+    inline for (expected_params, 0..) |param_type, idx| {
+        if (fn_info.param_types[idx] != param_type) {
+            @compileError("HAL function parameter type mismatch");
+        }
+    }
+}

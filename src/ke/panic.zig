@@ -138,6 +138,13 @@ fn resolveSymbol(address: usize) ?ResolvedSymbol {
             const sym_off = sh.sh_offset + s_idx * sh.sh_entsize;
             const sym: *const elf.Elf64_Sym = @ptrCast(@alignCast(bytes.ptr + sym_off));
             if (sym.st_value == 0 or sym.st_name == 0 or sym.st_name >= strtab.len) continue;
+            const sym_type = sym.st_info & 0xF;
+            if (sym_type != elf.STT_FUNC and sym_type != elf.STT_NOTYPE) continue;
+
+            const name_z: [*:0]const u8 = @ptrCast(strtab.ptr + sym.st_name);
+            const name = std.mem.span(name_z);
+            // Skip compiler-emitted local labels (e.g. `.Lpcrel_hi*`, `.L0`).
+            if (name.len == 0 or name[0] == '.') continue;
 
             const sym_addr: usize = @intCast(sym.st_value);
             const sym_size: usize = @intCast(sym.st_size);
@@ -147,8 +154,7 @@ fn resolveSymbol(address: usize) ?ResolvedSymbol {
                 (address >= sym_addr and sym_addr > best_base);
 
             if (in_range and sym_addr >= best_base) {
-                const name_z: [*:0]const u8 = @ptrCast(strtab.ptr + sym.st_name);
-                best_name = std.mem.span(name_z);
+                best_name = name;
                 best_base = sym_addr;
             }
         }
