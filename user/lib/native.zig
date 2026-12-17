@@ -1,0 +1,104 @@
+//! Standalone U-mode Cater Native Capability syscall wrappers (`0xCA7E_0000+`).
+//!
+//! Imports ONLY `cater_abi` and `posix.zig`'s raw `ecall` helpers. Provides
+//! ergonomic userspace access to `SysInfo`, `VmObject`, `Channel` IPC with
+//! capability transfer, `FileObject -> VmObject` export, and zero-copy `spawn`.
+
+const abi = @import("cater_abi");
+const posix_wrap = @import("posix.zig");
+
+pub const native = abi.native;
+
+/// Queries live kernel telemetry (`SysInfo`).
+pub fn sysInfo(info: *native.SysInfo) i64 {
+    return posix_wrap.syscall1(native.Sys.sys_info, @intFromPtr(info));
+}
+
+/// Allocates a zero-filled anonymous `VmObject` of `size_bytes`, returning a capability handle.
+pub fn vmoCreate(size_bytes: usize) i64 {
+    return posix_wrap.syscall1(native.Sys.vmo_create, size_bytes);
+}
+
+/// Maps VMO `handle` into the calling process's address space with `prot`, returning the mapped VA.
+pub fn vmoMap(handle: u32, length: usize, prot: u32) i64 {
+    return posix_wrap.syscall3(native.Sys.vmo_map, handle, length, prot);
+}
+
+/// Reads bytes from VMO `handle` at `offset` into `dst`.
+pub fn vmoRead(handle: u32, offset: u64, dst: []u8) i64 {
+    return posix_wrap.syscall4(native.Sys.vmo_read, handle, offset, @intFromPtr(dst.ptr), dst.len);
+}
+
+/// Writes `src` bytes into VMO `handle` at `offset`.
+pub fn vmoWrite(handle: u32, offset: u64, src: []const u8) i64 {
+    return posix_wrap.syscall4(native.Sys.vmo_write, handle, offset, @intFromPtr(src.ptr), src.len);
+}
+
+/// Creates a connected pair of bidirectional `Channel` endpoint handles into `out_pair`.
+pub fn channelCreate(out_pair: *[2]u32) i64 {
+    return posix_wrap.syscall1(native.Sys.channel_create, @intFromPtr(out_pair));
+}
+
+/// Sends inline `bytes` and transfers `handles` across `chan_handle`.
+pub fn channelSend(chan_handle: u32, bytes: []const u8, handles: []const u32) i64 {
+    const msg = native.ChannelSendMsg{
+        .bytes_ptr = if (bytes.len > 0) @intFromPtr(bytes.ptr) else 0,
+        .bytes_len = bytes.len,
+        .handles_ptr = if (handles.len > 0) @intFromPtr(handles.ptr) else 0,
+        .handles_len = handles.len,
+    };
+    return posix_wrap.syscall2(native.Sys.channel_send, chan_handle, @intFromPtr(&msg));
+}
+
+/// Receives a message from `chan_handle`, returning `{ bytes_read, handles_read }` or a negative errno.
+pub fn channelRecv(
+    chan_handle: u32,
+    byte_buf: []u8,
+    handle_buf: []u32,
+    flags: u64,
+    out_bytes: *usize,
+    out_handles: *usize,
+) i64 {
+    var msg = native.ChannelRecvMsg{
+        .bytes_ptr = if (byte_buf.len > 0) @intFromPtr(byte_buf.ptr) else 0,
+        .bytes_cap = byte_buf.len,
+        .handles_ptr = if (handle_buf.len > 0) @intFromPtr(handle_buf.ptr) else 0,
+        .handles_cap = handle_buf.len,
+    };
+    const rc = posix_wrap.syscall3(native.Sys.channel_recv, chan_handle, @intFromPtr(&msg), flags);
+    if (rc >= 0) {
+        out_bytes.* = @intCast(msg.actual_bytes);
+        out_handles.* = @intCast(msg.actual_handles);
+    }
+    return rc;
+}
+
+/// Closes capability `handle` in the calling process's `HandleTable`.
+pub fn handleClose(handle: u32) i64 {
+    return posix_wrap.syscall1(native.Sys.handle_close, handle);
+}
+
+/// Duplicates `handle` with monotonically attenuated `rights_mask`.
+pub fn handleDup(handle: u32, rights_mask: u32) i64 {
+    return posix_wrap.syscall2(native.Sys.handle_dup, handle, rights_mask);
+}
+
+/// Exports open POSIX file descriptor `fd` as a read-only mappable `VmObject` capability handle.
+pub fn fileAsVmo(fd: i32) i64 {
+    return posix_wrap.syscall1(native.Sys.file_as_vmo, @bitCast(@as(i64, fd)));
+}
+
+/// Native zero-copy spawn creating a new child process directly from ELF binary `path`.
+pub fn processSpawn(
+    path: [*:0]const u8,
+    argv: [*:null]const ?[*:0]const u8,
+    envp: [*:null]const ?[*:0]const u8,
+) i64 {
+    return posix_wrap.syscall3(native.Sys.process_spawn, @intFromPtr(path), @intFromPtr(argv), @intFromPtr(envp));
+}
+
+/// Requests controlled QEMU/platform poweroff with exit status `exit_code`.
+pub fn debugPoweroff(exit_code: u32) noreturn {
+    _ = posix_wrap.syscall1(native.Sys.debug_poweroff, exit_code);
+    posix_wrap.exitGroup(@truncate(exit_code));
+}

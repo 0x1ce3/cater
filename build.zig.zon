@@ -28,6 +28,7 @@
         "linker",
         "src",
         "tools",
+        "user",
         "LICENSE",
         "README.md",
     },

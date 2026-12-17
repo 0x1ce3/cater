@@ -1,0 +1,233 @@
+//! Standalone U-mode Linux RISC-V 64 POSIX syscall wrappers.
+//!
+//! Imports ONLY `std` and `cater_abi` (zero kernel internals). Issues raw
+//! RISC-V `ecall` instructions following the Linux `asm-generic/unistd.h` ABI.
+
+const abi = @import("cater_abi");
+pub const posix = abi.posix;
+
+/// Invokes a 0-argument syscall (`a7 = nr`).
+pub inline fn syscall0(nr: u64) i64 {
+    return asm volatile ("ecall"
+        : [ret] "={x10}" (-> i64),
+        : [nr] "{x17}" (nr),
+        : .{ .memory = true });
+}
+
+/// Invokes a 1-argument syscall (`a7 = nr, a0`).
+pub inline fn syscall1(nr: u64, a0: u64) i64 {
+    return asm volatile ("ecall"
+        : [ret] "={x10}" (-> i64),
+        : [a0] "{x10}" (a0),
+          [nr] "{x17}" (nr),
+        : .{ .memory = true });
+}
+
+/// Invokes a 2-argument syscall (`a7 = nr, a0..a1`).
+pub inline fn syscall2(nr: u64, a0: u64, a1: u64) i64 {
+    return asm volatile ("ecall"
+        : [ret] "={x10}" (-> i64),
+        : [a0] "{x10}" (a0),
+          [a1] "{x11}" (a1),
+          [nr] "{x17}" (nr),
+        : .{ .memory = true });
+}
+
+/// Invokes a 3-argument syscall (`a7 = nr, a0..a2`).
+pub inline fn syscall3(nr: u64, a0: u64, a1: u64, a2: u64) i64 {
+    return asm volatile ("ecall"
+        : [ret] "={x10}" (-> i64),
+        : [a0] "{x10}" (a0),
+          [a1] "{x11}" (a1),
+          [a2] "{x12}" (a2),
+          [nr] "{x17}" (nr),
+        : .{ .memory = true });
+}
+
+/// Invokes a 4-argument syscall (`a7 = nr, a0..a3`).
+pub inline fn syscall4(nr: u64, a0: u64, a1: u64, a2: u64, a3: u64) i64 {
+    return asm volatile ("ecall"
+        : [ret] "={x10}" (-> i64),
+        : [a0] "{x10}" (a0),
+          [a1] "{x11}" (a1),
+          [a2] "{x12}" (a2),
+          [a3] "{x13}" (a3),
+          [nr] "{x17}" (nr),
+        : .{ .memory = true });
+}
+
+/// Invokes a 6-argument syscall (`a7 = nr, a0..a5`).
+pub inline fn syscall6(nr: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) i64 {
+    return asm volatile ("ecall"
+        : [ret] "={x10}" (-> i64),
+        : [a0] "{x10}" (a0),
+          [a1] "{x11}" (a1),
+          [a2] "{x12}" (a2),
+          [a3] "{x13}" (a3),
+          [a4] "{x14}" (a4),
+          [a5] "{x15}" (a5),
+          [nr] "{x17}" (nr),
+        : .{ .memory = true });
+}
+
+/// Reads up to `buf.len` bytes from file descriptor `fd`.
+pub fn read(fd: i32, buf: []u8) i64 {
+    return syscall3(posix.Sys.read, @bitCast(@as(i64, fd)), @intFromPtr(buf.ptr), buf.len);
+}
+
+/// Raw-address variant of `read` (used to test `-EFAULT` on invalid/RO user pointers).
+pub fn readRaw(fd: i32, buf_addr: u64, len: usize) i64 {
+    return syscall3(posix.Sys.read, @bitCast(@as(i64, fd)), buf_addr, len);
+}
+
+/// Writes `data` to file descriptor `fd`.
+pub fn write(fd: i32, data: []const u8) i64 {
+    return syscall3(posix.Sys.write, @bitCast(@as(i64, fd)), @intFromPtr(data.ptr), data.len);
+}
+
+/// Raw-address variant of `write` (used to test `-EFAULT` on kernel/invalid pointers).
+pub fn writeRaw(fd: i32, buf_addr: u64, len: usize) i64 {
+    return syscall3(posix.Sys.write, @bitCast(@as(i64, fd)), buf_addr, len);
+}
+
+/// Opens `path` relative to `AT_FDCWD` with POSIX `flags` and `mode`.
+pub fn open(path: [*:0]const u8, flags: u32, mode: u32) i64 {
+    return syscall4(posix.Sys.openat, @bitCast(@as(i64, posix.AT_FDCWD)), @intFromPtr(path), flags, mode);
+}
+
+/// Closes file descriptor `fd`.
+pub fn close(fd: i32) i64 {
+    return syscall1(posix.Sys.close, @bitCast(@as(i64, fd)));
+}
+
+/// Repositions file offset on seekable descriptor `fd`.
+pub fn lseek(fd: i32, offset: i64, whence: u32) i64 {
+    return syscall3(posix.Sys.lseek, @bitCast(@as(i64, fd)), @bitCast(offset), whence);
+}
+
+/// Duplicates `old_fd` onto the lowest free descriptor.
+pub fn dup(old_fd: i32) i64 {
+    return syscall1(posix.Sys.dup, @bitCast(@as(i64, old_fd)));
+}
+
+/// Duplicates `old_fd` onto exact descriptor `new_fd`.
+pub fn dup3(old_fd: i32, new_fd: i32, flags: u32) i64 {
+    return syscall3(posix.Sys.dup3, @bitCast(@as(i64, old_fd)), @bitCast(@as(i64, new_fd)), flags);
+}
+
+/// Creates a POSIX anonymous pipe storing `[read_fd, write_fd]` into `fds`.
+pub fn pipe2(fds: *[2]i32, flags: u32) i64 {
+    return syscall2(posix.Sys.pipe2, @intFromPtr(fds), flags);
+}
+
+/// Reads Linux `dirent64` directory entries from open directory `fd` into `buf`.
+pub fn getdents64(fd: i32, buf: []u8) i64 {
+    return syscall3(posix.Sys.getdents64, @bitCast(@as(i64, fd)), @intFromPtr(buf.ptr), buf.len);
+}
+
+/// Queries metadata for open descriptor `fd`.
+pub fn fstat(fd: i32, st: *posix.Stat) i64 {
+    return syscall2(posix.Sys.fstat, @bitCast(@as(i64, fd)), @intFromPtr(st));
+}
+
+/// Queries metadata for `path` relative to `AT_FDCWD`.
+pub fn stat(path: [*:0]const u8, st: *posix.Stat) i64 {
+    return syscall4(posix.Sys.fstatat, @bitCast(@as(i64, posix.AT_FDCWD)), @intFromPtr(path), @intFromPtr(st), 0);
+}
+
+/// Creates directory `path` relative to `AT_FDCWD`.
+pub fn mkdir(path: [*:0]const u8, mode: u32) i64 {
+    return syscall3(posix.Sys.mkdirat, @bitCast(@as(i64, posix.AT_FDCWD)), @intFromPtr(path), mode);
+}
+
+/// Unlinks file (or empty directory when `flags == AT_REMOVEDIR`) at `path`.
+pub fn unlink(path: [*:0]const u8, flags: u32) i64 {
+    return syscall3(posix.Sys.unlinkat, @bitCast(@as(i64, posix.AT_FDCWD)), @intFromPtr(path), flags);
+}
+
+/// Copies the process's current working directory into `buf`.
+pub fn getcwd(buf: []u8) i64 {
+    return syscall2(posix.Sys.getcwd, @intFromPtr(buf.ptr), buf.len);
+}
+
+/// Changes the process's current working directory to `path`.
+pub fn chdir(path: [*:0]const u8) i64 {
+    return syscall1(posix.Sys.chdir, @intFromPtr(path));
+}
+
+/// Returns the calling process ID.
+pub fn getpid() i64 {
+    return syscall0(posix.Sys.getpid);
+}
+
+/// Returns the calling process's parent PID.
+pub fn getppid() i64 {
+    return syscall0(posix.Sys.getppid);
+}
+
+/// Populates kernel identification strings in `uts`.
+pub fn uname(uts: *posix.UtsName) i64 {
+    return syscall1(posix.Sys.uname, @intFromPtr(uts));
+}
+
+/// Reads the monotonic kernel clock into `ts`.
+pub fn clockGettime(clk_id: u32, ts: *posix.Timespec) i64 {
+    return syscall2(posix.Sys.clock_gettime, clk_id, @intFromPtr(ts));
+}
+
+/// Sleeps for the duration specified by `req`.
+pub fn nanosleep(req: *const posix.Timespec) i64 {
+    return syscall2(posix.Sys.nanosleep, @intFromPtr(req), 0);
+}
+
+/// Voluntarily yields the CPU.
+pub fn schedYield() i64 {
+    return syscall0(posix.Sys.sched_yield);
+}
+
+/// Queries or adjusts the process heap break (`0` queries current break).
+pub fn brk(addr: u64) u64 {
+    return @bitCast(syscall1(posix.Sys.brk, addr));
+}
+
+/// Maps anonymous or file-backed memory into the process's address space.
+pub fn mmap(addr_hint: u64, length: usize, prot: u32, flags: u32, fd: i32, offset: u64) i64 {
+    return syscall6(
+        posix.Sys.mmap,
+        addr_hint,
+        length,
+        prot,
+        flags,
+        @bitCast(@as(i64, fd)),
+        offset,
+    );
+}
+
+/// Unmaps a virtual memory range previously mapped by `mmap`.
+pub fn munmap(addr: u64, length: usize) i64 {
+    return syscall2(posix.Sys.munmap, addr, length);
+}
+
+/// Forks the calling process using Copy-on-Write (`SYS_clone`), returning `0` in child and child PID in parent.
+pub inline fn fork() i64 {
+    return syscall2(posix.Sys.clone, 17, 0);
+}
+
+/// Replaces the current process image with the ELF64 binary at `path`.
+pub fn execve(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) i64 {
+    return syscall3(posix.Sys.execve, @intFromPtr(path), @intFromPtr(argv), @intFromPtr(envp));
+}
+
+/// Waits for a child process (`pid = -1` for any child), writing its encoded status into `wstatus`.
+pub fn wait4(pid: i32, wstatus: ?*i32, options: u32) i64 {
+    const status_addr: u64 = if (wstatus) |p| @intFromPtr(p) else 0;
+    return syscall4(posix.Sys.wait4, @bitCast(@as(i64, pid)), status_addr, options, 0);
+}
+
+/// Terminates the calling process with exit code `code`.
+pub fn exitGroup(code: u8) noreturn {
+    _ = syscall1(posix.Sys.exit_group, code);
+    while (true) {
+        asm volatile ("unimp");
+    }
+}

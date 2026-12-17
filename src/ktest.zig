@@ -43,6 +43,15 @@ pub fn runAll(_: usize) void {
     testDualSyscallPersonalities();
 
     log.info(.ktest, "=== All 8 Kernel Integration Suites Passed ===", .{});
+    if (vfs.exists("/bin/utest")) {
+        log.info(.ktest, "Handing off to PID 1 /bin/utest in hardware U-mode...", .{});
+        _ = proc_mod.spawnFromVfs(null, "/bin/utest", &.{"/bin/utest"}, &.{"PATH=/bin"}) catch |e| {
+            log.fatal(.ktest, "Failed to spawn /bin/utest: {s}", .{@errorName(e)});
+            @panic("ktest: failed to spawn /bin/utest");
+        };
+        return;
+    }
+
     log.writeRaw("[KTEST] ALL TESTS PASSED\r\n");
     sifive_test.primary.passExit();
 }

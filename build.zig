@@ -50,13 +50,17 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
-    // Build deterministic USTAR initrd archive (`/boot/initrd.tar`).
-    const initrd_tar = buildInitrd(b, mktar_exe);
+    // Build deterministic USTAR initrd archive (`/boot/initrd.tar`) containing cross-compiled U-mode apps.
+    const user_target = resolveUserTarget(b, arch);
+    const abi_mod = b.createModule(.{
+        .root_source_file = b.path("src/abi/mod.zig"),
+    });
+    const initrd_tar = buildInitrd(b, mktar_exe, user_target, abi_mod, optimize);
     const install_initrd = b.addInstallFile(initrd_tar, "img/initrd.tar");
     b.getInstallStep().dependOn(&install_initrd.step);
 
     // Build normal kernel image (`zig build` / `zig build run`) and ktest image (`zig build test-qemu`).
-    const normal_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, arch, optimize, ktest);
+    const normal_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, ktest);
     const install_img = b.addInstallFile(normal_img.disk_img, "img/cater-riscv64.img");
     b.getInstallStep().dependOn(&install_img.step);
     b.installArtifact(normal_img.kernel_exe);
@@ -72,7 +76,7 @@ pub fn build(b: *std.Build) void {
     run_step.dependOn(&run_qemu.step);
 
     // Headless QEMU self-test step (`-Dktest=true` forced).
-    const ktest_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, arch, optimize, true);
+    const ktest_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, true);
     const test_qemu_step = b.step("test-qemu", "Run headless 4-hart SMP self-test in QEMU");
     const run_qemu_test = b.addRunArtifact(qemu_runner_exe);
     run_qemu_test.addArg("--image");
@@ -105,6 +109,7 @@ pub fn build(b: *std.Build) void {
         b.path("build.zig"),
         b.path("src"),
         b.path("tools"),
+        b.path("user"),
     };
 
     const fmt_step = b.step("fmt", "Format all Zig source files in place");
@@ -123,7 +128,27 @@ const BuiltKernel = struct {
     disk_img: std.Build.LazyPath,
 };
 
-fn buildInitrd(b: *std.Build, mktar_exe: *std.Build.Step.Compile) std.Build.LazyPath {
+fn buildInitrd(
+    b: *std.Build,
+    mktar_exe: *std.Build.Step.Compile,
+    user_target: std.Build.ResolvedTarget,
+    abi_mod: *std.Build.Module,
+    optimize: std.lang.Optimize,
+) std.Build.LazyPath {
+    const user_sdk_mod = b.createModule(.{
+        .root_source_file = b.path("user/lib/cater.zig"),
+        .target = user_target,
+        .optimize = optimize,
+        .code_model = .medany,
+        .omit_frame_pointer = false,
+        .red_zone = false,
+        .pic = false,
+        .link_libc = false,
+        .stack_protector = false,
+        .stack_check = false,
+    });
+    user_sdk_mod.addImport("cater_abi", abi_mod);
+
     const run_mktar = b.addRunArtifact(mktar_exe);
     run_mktar.addArgs(&.{
         "--dir",    "bin",
@@ -131,8 +156,61 @@ fn buildInitrd(b: *std.Build, mktar_exe: *std.Build.Step.Compile) std.Build.Lazy
         "--dir",    "tmp",
         "--dir",    "dev",
         "--inline", "etc/motd=Welcome to Cater Hybrid OS v0.2.0 (RISC-V 64 SMP)\n",
-        "--out",
     });
+
+    const user_apps = [_][]const u8{
+        "init",
+        "sh",
+        "ls",
+        "cat",
+        "echo",
+        "utest",
+    };
+
+    for (user_apps) |app_name| {
+        const app_mod = b.createModule(.{
+            .root_source_file = b.path(b.fmt("user/apps/{s}.zig", .{app_name})),
+            .target = user_target,
+            .optimize = optimize,
+            .code_model = .medany,
+            .omit_frame_pointer = false,
+            .red_zone = false,
+            .pic = false,
+            .link_libc = false,
+            .stack_protector = false,
+            .stack_check = false,
+        });
+        app_mod.addImport("cater", user_sdk_mod);
+
+        const entry_mod = b.createModule(.{
+            .root_source_file = b.path("user/lib/entry.zig"),
+            .target = user_target,
+            .optimize = optimize,
+            .code_model = .medany,
+            .omit_frame_pointer = false,
+            .red_zone = false,
+            .pic = false,
+            .link_libc = false,
+            .stack_protector = false,
+            .stack_check = false,
+        });
+        entry_mod.addImport("cater", user_sdk_mod);
+        entry_mod.addImport("app", app_mod);
+        entry_mod.addAssemblyFile(b.path("user/lib/crt0.S"));
+
+        const app_exe = b.addExecutable(.{
+            .name = app_name,
+            .root_module = entry_mod,
+        });
+        app_exe.setLinkerScript(b.path("user/linker.ld"));
+        app_exe.bundle_compiler_rt = true;
+        app_exe.entry = .{ .symbol_name = "_start" };
+
+        run_mktar.addArg("--file");
+        run_mktar.addPrefixedArtifactArg(b.fmt("bin/{s}=", .{app_name}), app_exe);
+    }
+
+    run_mktar.addArg("--out");
     return run_mktar.addOutputFileArg("initrd.tar");
 }
 
@@ -140,6 +218,7 @@ fn buildKernelAndImage(
     b: *std.Build,
     mkimage_exe: *std.Build.Step.Compile,
     initrd_tar: std.Build.LazyPath,
+    abi_mod: *std.Build.Module,
     arch: Arch,
     optimize: std.lang.Optimize,
     ktest: bool,
@@ -152,10 +231,6 @@ fn buildKernelAndImage(
     const opts = b.addOptions();
     opts.addOption(bool, "ktest", ktest);
     opts.addOption(Arch, "arch", arch);
-
-    const abi_mod = b.createModule(.{
-        .root_source_file = b.path("src/abi/mod.zig"),
-    });
 
     const kernel_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -245,6 +320,32 @@ fn buildKernelAndImage(
     return .{
         .kernel_exe = kernel_exe,
         .disk_img = disk_img,
+    };
+}
+
+fn resolveUserTarget(b: *std.Build, arch: Arch) std.Build.ResolvedTarget {
+    return switch (arch) {
+        .riscv64 => blk: {
+            var disabled = std.Target.Cpu.Feature.Set.empty;
+            disabled.addFeature(@backingInt(std.Target.riscv.Feature.f));
+            disabled.addFeature(@backingInt(std.Target.riscv.Feature.d));
+            disabled.addFeature(@backingInt(std.Target.riscv.Feature.v));
+            disabled.addFeature(@backingInt(std.Target.riscv.Feature.relax));
+
+            var enabled = std.Target.Cpu.Feature.Set.empty;
+            enabled.addFeature(@backingInt(std.Target.riscv.Feature.m));
+            enabled.addFeature(@backingInt(std.Target.riscv.Feature.a));
+            enabled.addFeature(@backingInt(std.Target.riscv.Feature.c));
+
+            break :blk b.resolveTargetQuery(.{
+                .cpu_arch = .riscv64,
+                .os_tag = .freestanding,
+                .abi = .none,
+                .cpu_model = .{ .explicit = &std.Target.riscv.cpu.generic_rv64 },
+                .cpu_features_sub = disabled,
+                .cpu_features_add = enabled,
+            });
+        },
     };
 }
 
