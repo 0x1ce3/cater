@@ -1,0 +1,110 @@
+# Cater Userspace Isolation, CoW Memory & Dual Syscall Personalities
+
+This specification documents Cater's Phase 2 hardware ring isolation (`riscv64` U-mode `SPP=0`), permanent `sstatus.SUM == 0` `usercopy` security model, Copy-on-Write (CoW) `AddressSpace`, ELF64 W^X executable loader, and dual coexisting syscall personalities (`posix_linux` and `cater_native`).
+
+---
+
+## 1. U-Mode Virtual Memory Layout
+
+Every `Process` owns an isolated hardware page-table root (`hal.Mmu.createUserRoot`) that shares the kernel's upper-half top-level entries (`[256..512]`) while keeping lower-half entries (`[0..256]`) private per process. All user mappings sit strictly inside `[0x0000_0000_0001_0000, 0x0000_0040_0000_0000)` (256 GiB, canonical user space on both Sv39 and Sv48):
+
+| Region | Virtual Range | Permissions | Purpose |
+| :--- | :--- | :--- | :--- |
+| Null Guard | `0x0000_0000_0000_0000` – `0x0000_0000_0000_FFFF` | Unmapped | Deterministic `SIGSEGV` on `NULL` pointer dereference |
+| ELF `.text` | `0x0000_0000_0040_0000+` | `U, R, X` | Read+execute user code (`user/linker.ld` `PHDRS` `:text`) |
+| ELF `.rodata` | Page-aligned above `.text` | `U, R` | Immutable constants (`:rodata`) |
+| ELF `.data`/`.bss` | Page-aligned above `.rodata` | `U, R, W` | Writable globals (CoW across `fork`) |
+| `brk` Heap | Above highest `PT_LOAD` (`alignUp(..., 4K)`) | `U, R, W` | Dynamic heap controlled via `SYS_brk` (214) |
+| `mmap` / VMO Window | `0x0000_0010_0000_0000`+ | Per-VMA (W^X) | `mmap`, file-backed VMO mappings, and `vmo_map` |
+| Stack Guard | Below `user_stack_top - 64 KiB` | Unmapped | Guard gap catching user stack overflow |
+| User Stack | `0x0000_003F_FFEF_0000` – `0x0000_003F_FFF0_0000` | `U, R, W` | 64 KiB initial stack carrying Linux RISC-V psABI frame |
+| Kernel Higher Half | `>= 0xFFFF_8000_0000_0000` | `S-mode (U=0)` | HHDM, `kernelVmar`, kernel ELF (hardware-inaccessible from U-mode) |
+
+---
+
+## 2. Trap Vector `tp` Isolation & Interrupt Masking (`trap_entry.S`)
+
+Because user programs freely control register `x4` (`tp`, used for user TLS in RISC-V psABI), Cater never trusts `tp` upon trapping from U-mode (`sstatus.SPP == 0`):
+
+1. **Kernel-Stack-Top `tp` Save Slot**: Every thread reserves 16 bytes at the top of its 16 KiB kernel stack (`trap_stack_top = raw_stack_top - 16`, 16-byte aligned).
+2. **Return to U-Mode (`.Lrestore_from_sp` / `riscvReturnToUser`)**:
+   - Masks local interrupts (`csrci sstatus, 2`) and clears `SIE` in the written `sstatus` image (letting `sret` atomically restore `SIE <- SPIE`).
+   - When `SPP == 0`, writes the **current hart's** live kernel `PerCpu` pointer into `288(sp)` (`trap_stack_top`), parks `sp + 288` into `sscratch`, restores user `x4` from `32(sp)` and user `sp` from `16(sp)`, and executes `sret`.
+3. **Trap From U-Mode (`riscvTrapVector`)**:
+   - Swaps `sp <-> sscratch` (`sp = trap_stack_top`), pushes the 288-byte `TrapFrame` (`288(sp) == trap_stack_top`), saves user `x4` to `32(sp)`, clears `sscratch = 0` for nested S-mode traps, and immediately reloads `ld tp, 288(sp)` before entering `riscvTrapDispatch`.
+   - CPU-migration safe: whichever hart resumes the thread writes its own `PerCpu` pointer to `288(sp)` before `sret`.
+4. **U-Mode Fault Containment**: Any unhandled synchronous exception originating with `from_user == true` (page fault, illegal instruction, breakpoint, bus error) logs the faulting PID, `scause`, `sepc`, and `stval`, and terminates **only** the offending process with POSIX signal status (`SIGSEGV=11`, `SIGILL=4`, `SIGTRAP=5`, `SIGBUS=7`) — never panicking the kernel.
+
+---
+
+## 3. Permanent `sstatus.SUM == 0` `usercopy` & CoW Protocol
+
+Cater keeps hardware `sstatus.SUM == 0` permanently in S-mode so accidental kernel dereferences of user pointers fault immediately in hardware.
+
+- **Safe `usercopy` (`src/mm/usercopy.zig`)**:
+  - `copyFromUser`, `copyToUser`, `copyStringFromUser`, `readUserValue`, and `writeUserValue` reject addresses outside `[user_va_min, user_va_max)` or overflowing `u64` with `error.BadUserPointer` (`-EFAULT`).
+  - Page-by-page translation calls `AddressSpace.pinUserPageForCopy(page_va, is_write)`: under Rank-2 `AddressSpace.lock`, resolves writable CoW or demand-zero faults, verifies `PTE.U == 1` and `PTE.W == 1` (for writes — rejecting writes to `.rodata`/`.text` with `-EFAULT`!), pins the physical frame (`frame.incRef`), unlocks, copies through HHDM (`phys.toManyPtr(u8)`), and releases the pin (`frame.decRef`).
+- **SMP-Safe Copy-on-Write (`src/mm/address_space.zig`)**:
+  - `cloneCow()` demotes private writable leaf PTEs to read-only with RISC-V RSW bit 8 (`PteBits.cow`) in both parent and child, increments `PageFrame.ref_count`, and flushes TLBs outside `AddressSpace.lock`.
+  - On a write page fault (`handlePageFault`), if `frame.refCount(phys) == 1` (`.acquire` load synchronizing with any peer's `.acq_rel` `decRef`), the sole owner promotes the PTE to writable in place via `remap4k`. If `ref_count > 1`, Cater copies the 4 KiB page FIRST, atomically remaps the PTE to the new frame SECOND, and calls `frame.decRef(old_phys)` THIRD.
+
+---
+
+## 4. ELF64 W^X Loader & Linux RISC-V psABI Stack
+
+`src/subsystems/proc/elf_loader.zig` validates 64-bit little-endian `EM_RISCV` (`ET_EXEC` / `ET_DYN`) binaries, strictly rejects any `PT_LOAD` segment with both `PF_W` and `PF_X` (`error.WxViolation` -> `-ENOEXEC`), maps segments with exact permissions, executes `hal.Cpu.syncInstructionCache()` (`fence.i`), sets `brk_base`, and populates the 16-byte-aligned initial user stack:
+
+```text
+High Address (user_stack_top)
+  +------------------------------+
+  | envp strings & argv strings  |
+  +------------------------------+
+  | 16-byte alignment padding    |
+  +------------------------------+
+  | auxv[] (AT_PHDR..AT_NULL)    |
+  | envp[0..m], NULL             |
+  | argv[0..n], NULL             |
+  | argc                         |  <-- Initial U-mode `sp` (16-byte aligned)
+  +------------------------------+
+```
+
+---
+
+## 5. Dual Coexisting Syscall Personalities (`src/abi/`, `src/personalities/`)
+
+`personalities.handleUserSyscall` advances `sepc += 4` prior to dispatch (ensuring `fork` children resume after `ecall` and `execve` can cleanly replace `sepc`), enables interrupts in thread context, and routes by `a7`:
+
+### Linux RISC-V 64 POSIX Personality (`a7 < 0xCA7E_0000`, `src/personalities/posix.zig`)
+
+| Syscall | ID (`a7`) | Description |
+| :--- | :---: | :--- |
+| `getcwd` / `chdir` | `17` / `49` | Query or change normalized canonical working directory |
+| `dup` / `dup3` | `23` / `24` | Duplicate POSIX file descriptors with optional `O_CLOEXEC` |
+| `mkdirat` / `unlinkat` | `34` / `35` | Create or unlink files and empty directories on writable mounts |
+| `openat` / `close` | `56` / `57` | Open VFS `FileObject` into `FdTable` / close descriptor |
+| `pipe2` | `59` | Create connected POSIX anonymous pipe pair |
+| `getdents64` | `61` | Read Linux `linux_dirent64` directory entries |
+| `lseek` / `read` / `write` / `writev` | `62` / `63` / `64` / `66` | Stream & positioned file, pipe, and console I/O |
+| `fstatat` / `fstat` | `79` / `80` | Populate 128-byte Linux generic `Stat` |
+| `exit` / `exit_group` | `93` / `94` | Terminate process, reparent orphans to PID 1, wake parent |
+| `set_tid_address` | `96` | Return current thread ID |
+| `nanosleep` / `clock_gettime` | `101` / `113` | Sleep or query monotonic uptime |
+| `sched_yield` | `124` | Voluntarily yield CPU |
+| `uname` | `160` | Report `Cater 0.2.0 riscv64` system identification |
+| `getpid` / `getppid` / `gettid` | `172` / `173` / `178` | Process and thread identifiers |
+| `brk` / `munmap` / `mmap` | `214` / `215` / `222` | Dynamic heap, anonymous & file-backed W^X mappings |
+| `clone` / `execve` / `wait4` | `220` / `221` / `260` | CoW `fork`, atomic ELF image replacement, and SMP-safe zombie reaping |
+
+### Cater Native Capability Personality (`a7 >= 0xCA7E_0000`, `src/personalities/native.zig`)
+
+| Syscall | ID (`a7`) | Description |
+| :--- | :---: | :--- |
+| `sys_info` | `0xCA7E_0000` | Copy `SysInfo` telemetry (version, CPUs, RAM frames, uptime, processes) |
+| `vmo_create` / `vmo_map` | `0xCA7E_0001` / `0xCA7E_0002` | Allocate anonymous `VmObject` handle / map into user space with rights check |
+| `vmo_read` / `vmo_write` | `0xCA7E_0003` / `0xCA7E_0004` | Read/write VMO contents via `usercopy` respecting capability rights |
+| `channel_create` | `0xCA7E_0010` | Create paired bidirectional `Channel` capability handles |
+| `channel_send` / `channel_recv` | `0xCA7E_0011` / `0xCA7E_0012` | Send/receive inline bytes + transferred capability handles across processes |
+| `handle_close` / `handle_dup` | `0xCA7E_0020` / `0xCA7E_0021` | Close handle or duplicate with monotonically attenuated `Rights` |
+| `file_as_vmo` | `0xCA7E_0030` | Export open POSIX fd (`FileObject`) as a read-only mappable `VmObject` handle |
+| `process_spawn` | `0xCA7E_0040` | Zero-copy native process spawn from VFS without intermediate `fork` |
+| `debug_poweroff` | `0xCA7E_00FF` | Controlled QEMU/platform shutdown via SiFive Test Finisher |

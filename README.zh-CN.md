@@ -6,7 +6,12 @@
 
 ## 核心架构特性
 
-- **混合内核范式**：底层基于微内核核心原语（每核抢占式线程调度、同步原语、统一引用计数内核对象、带权限掩码的能力句柄表与双向 Channel IPC），上层支持模块化内核态执行体子系统及可插拔系统调用人格层（原生 Object/Capability ABI + 规划中的 POSIX/Linux 兼容层）。
+- **混合内核与双轨系统调用人格**：底层基于微内核核心原语（每核抢占式线程调度、统一引用计数内核对象、能力句柄表与双向 `Channel` IPC），上层集成模块化 Layer 3 执行体子系统（混合 VFS 与 `Process` 进程管理）及两套无冲突共存的 Layer 4 系统调用人格：
+  - **`posix_linux`（`< 0xCA7E_0000`）**：严格遵循 Linux `riscv64`（`asm-generic/unistd.h`）编号的 POSIX 系统调用（`openat`、`read`、`write`、`pipe2`、`dup3`、`getdents64`、`brk`、`mmap`、写时复制 `clone`/`fork`、`execve`、`wait4`）。
+  - **`cater_native`（`>= 0xCA7E_0000`）**：Cater 原生能力/对象系统调用（`sys_info`、`vmo_create`/`map`、支持跨进程句柄传递的 `channel_create`/`send`/`recv`、`file_as_vmo`、零拷贝 `process_spawn`）。
+- **硬件 U-Mode 隔离与永久 `SUM=0` `usercopy`**：在硬件 RISC-V U-mode（`SPP=0`）下运行 W^X ELF64 可执行程序，提供独立进程写时复制（CoW）`AddressSpace`、内核栈顶 `288(sp)` 安全 `tp` 切换、用户态异常隔离（用户态崩溃仅终止故障进程，绝不触发内核 Panic）以及 100% 架构无关的永久 `SUM=0` HHDM `usercopy`。
+- **混合 VFS 与中断驱动控制台**：根文件系统 `/` 挂载零拷贝 USTAR Initrd（基于 freestanding `std.tar.Iterator` 的 `tarfs`），`/tmp` 挂载可写 `ramfs`，`/dev` 挂载 `devfs`（包含 PLIC 中断驱动 NS16550A RX 与 Flanterm 双输出镜像的 `/dev/console`、`/dev/null`、`/dev/zero`），并通过内嵌 `ObjectHeader` 的 `FileObject` 无缝融合对象能力体系。
+- **独立用户态工具链与交互 Shell**：通过 `build.zig` 与纯 Zig USTAR 打包工具 `tools/mktar.zig` 交叉编译并打包 `/bin/{init,sh,ls,cat,echo,utest}`（仅共享 `src/abi/` 的 `cater_abi` 模块，严禁导入内核内部代码），交互 Shell 原生支持管道（`cmd1 | cmd2`）与 `sysinfo` 原生系统调用查询。
 - **双层多架构硬件抽象层（HAL）**：
   - **CPU/ISA 静态契约层（`src/hal/arch/<arch>`）**：通过 Zig `comptime` 编译期契约校验与零虚表开销静态分发，封装 CSR、MMU 页表、Trap 入口、上下文切换与 Per-CPU 寄存器；核心内核代码严禁出现 `builtin.cpu.arch` 分支判断。
   - **板级与外设动态驱动层（`src/drivers/`）**：通过设备树（`libfdt` DTB，同时在 `BootInfo` 中预留 ACPI 接口）在运行时动态发现硬件拓扑，并通过 VTable 驱动接口统一接入（NS16550A 串口、PLIC 中断控制器、Flanterm 帧缓冲终端、SiFive Test 关机/测试退出设备）。
@@ -34,13 +39,13 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF 并生成 64 MiB GPT+FAT32 UEFI 启动磁盘镜像
+# 3. 编译内核 ELF、6 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 在无头 QEMU（4 核 SMP）中运行内核集成自检测试套件
+# 4. 在无头 QEMU（4 核 SMP）中运行 8 组内核集成测试 + PID 1 U-mode /bin/utest（7 组用户态测试）
 zig build test-qemu
 
-# 5. 启动交互式 QEMU（同时展示 Flanterm 图形终端与串口日志输出）
+# 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
 zig build run
 ```
 
@@ -56,6 +61,8 @@ zig build run
 - [docs/memory-management.md](docs/memory-management.md) — HHDM、Buddy PMM、Slab 内核堆与 VMAR/VMO 设计
 - [docs/concurrency-and-smp.md](docs/concurrency-and-smp.md) — Per-CPU 状态、7 级锁层级与 SMP 调度器设计
 - [docs/object-and-ipc.md](docs/object-and-ipc.md) — 统一引用计数对象、能力句柄表与 Channel IPC 设计
+- [docs/userspace-and-syscalls.md](docs/userspace-and-syscalls.md) — U-Mode 隔离、CoW/`SUM=0` `usercopy`、ELF64 加载与双人格系统调用表
+- [docs/vfs-and-drivers.md](docs/vfs-and-drivers.md) — 混合 VFS（`FileObject`、`tarfs`/`ramfs`/`devfs`/`pipe`）、Initrd 与 PLIC 串口中断
 - [docs/coding-style-and-git.md](docs/coding-style-and-git.md) — Zig 代码规范、注释原则与 Git 分支工作流
 
 ## 许可证

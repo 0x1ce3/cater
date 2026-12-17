@@ -6,7 +6,12 @@
 
 ## Architectural Highlights
 
-- **Hybrid Kernel Design**: Combines a microkernel core (preemptive SMP thread scheduling, synchronization, reference-counted kernel objects, capability-bearing handles, and bidirectional IPC channels) with modular in-kernel executive subsystems and pluggable ABI personalities (native Object/Capability ABI + planned POSIX/Linux compatibility layer).
+- **Hybrid Kernel & Dual Syscall Personalities**: Combines a microkernel core (preemptive SMP thread scheduling, reference-counted kernel objects, capability handles, and bidirectional `Channel` IPC) with modular Layer 3 executive subsystems (Hybrid VFS + `Process` manager) and two coexisting Layer 4 syscall personalities:
+  - **`posix_linux`** (`< 0xCA7E_0000`): Upstream Linux `riscv64` (`asm-generic/unistd.h`) POSIX syscalls (`openat`, `read`, `write`, `pipe2`, `dup3`, `getdents64`, `brk`, `mmap`, CoW `clone`/`fork`, `execve`, `wait4`).
+  - **`cater_native`** (`>= 0xCA7E_0000`): Capability/VMO/Channel IPC syscalls (`sys_info`, `vmo_create`/`map`, `channel_create`/`send`/`recv` with cross-process handle transfer, `file_as_vmo`, zero-copy `process_spawn`).
+- **Ring-Isolated U-Mode & Permanent `SUM=0` `usercopy`**: Runs standalone W^X ELF64 executables in hardware RISC-V U-mode (`SPP=0`) with per-process CoW `AddressSpace`s, kernel-stack-top `tp` reload on trap entry, U-mode fault containment (faulting user processes never panic the kernel), and architecture-independent `SUM=0` HHDM `usercopy`.
+- **Hybrid VFS & Interrupt-Driven Console**: Mounts a zero-copy USTAR Initrd (`tarfs` via freestanding `std.tar.Iterator`) at `/`, writable `ramfs` at `/tmp`, and `devfs` at `/dev` (`/dev/console` powered by PLIC IRQ-driven NS16550A RX + Flanterm mirroring, `/dev/null`, `/dev/zero`), unified through capability-bearing `FileObject`s (`ObjectHeader`).
+- **Standalone Userspace**: Cross-compiles `/bin/{init,sh,ls,cat,echo,utest}` into a deterministic `initrd.tar` (`tools/mktar.zig`) using only the isolated `cater_abi` contract — zero kernel imports.
 - **Multi-Arch Dual-Layer HAL**:
   - **CPU/ISA Layer (`src/hal/arch/<arch>`)**: Statically bound and verified at compile time via Zig `comptime` contracts (zero virtual-dispatch overhead on MMU, traps, CSRs, context switch, and Per-CPU registers). Core kernel packages never branch on `builtin.cpu.arch`.
   - **Platform/Driver Layer (`src/drivers/`)**: Runtime hardware discovery via Flattened Device Tree (`libfdt`, ACPI-ready) and VTable driver interfaces (NS16550A UART, PLIC, Flanterm framebuffer terminal, SiFive Test/Poweroff).
@@ -34,13 +39,13 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF + 64 MiB GPT/FAT32 UEFI boot image
+# 3. Build kernel ELF, 6 U-mode ELF apps, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run headless 4-hart SMP kernel integration self-test in QEMU
+# 4. Run headless 4-hart SMP kernel (8 suites) + U-mode /bin/utest (7 suites) in QEMU
 zig build test-qemu
 
-# 5. Launch interactive QEMU (Flanterm graphical display + serial stdio)
+# 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
 zig build run
 ```
 
@@ -56,6 +61,8 @@ All engineering specifications are maintained in English:
 - [docs/memory-management.md](docs/memory-management.md) — HHDM, Buddy PMM, Slab heap & VMAR/VMO design
 - [docs/concurrency-and-smp.md](docs/concurrency-and-smp.md) — Per-CPU state, 7-rank lock hierarchy & SMP scheduler
 - [docs/object-and-ipc.md](docs/object-and-ipc.md) — Reference-counted objects, capability handles & Channel IPC
+- [docs/userspace-and-syscalls.md](docs/userspace-and-syscalls.md) — U-mode isolation, CoW/`SUM=0` `usercopy`, ELF64 loader & dual syscall tables
+- [docs/vfs-and-drivers.md](docs/vfs-and-drivers.md) — Hybrid VFS (`FileObject`, `tarfs`/`ramfs`/`devfs`/`pipe`), initrd & PLIC UART RX
 - [docs/coding-style-and-git.md](docs/coding-style-and-git.md) — Zig style conventions, comments & Git branching workflow
 
 ## License
