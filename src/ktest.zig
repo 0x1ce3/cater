@@ -40,8 +40,9 @@ pub fn runAll(_: usize) void {
     testUserAddressSpaceCowAndUsercopy();
     testHybridVfsAndPipes();
     testUmodeIsolationAndFaultContainment();
+    testDualSyscallPersonalities();
 
-    log.info(.ktest, "=== All 7 Kernel Integration Suites Passed ===", .{});
+    log.info(.ktest, "=== All 8 Kernel Integration Suites Passed ===", .{});
     log.writeRaw("[KTEST] ALL TESTS PASSED\r\n");
     sifive_test.primary.passExit();
 }
@@ -501,7 +502,51 @@ fn testUmodeIsolationAndFaultContainment() void {
     }
 
     proc_mod.resetPidCounterIfEmpty();
-    log.info(.ktest, "[PASS 7/7] Hardware U-mode (SPP=0) tp reload, kernel isolation & zero-leak fault reaping (sig={d})", .{
+    log.info(.ktest, "[PASS 7/8] Hardware U-mode (SPP=0) tp reload, kernel isolation & zero-leak fault reaping (sig={d})", .{
         wstatus,
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Suite 8: Dual Syscall Personalities (POSIX ecall + Cater Native ecall)
+// ---------------------------------------------------------------------------
+
+fn testDualSyscallPersonalities() void {
+    // Raw RV64I U-mode machine code exercising BOTH personalities in one process:
+    //   1. `addi a7, zero, 172` (SYS_getpid)     -> ecall -> a0 = pid (1)
+    //   2. `mv   s1, a0`                         -> save pid
+    //   3. `lui  a7, 0xCA7E0` (SYS_sys_info)     -> a0 = 0 (invalid NULL ptr) -> ecall -> a0 = -14 (-EFAULT)
+    //   4. `addi a0, a0, 14`                     -> 0 if -EFAULT matched
+    //   5. `add  a0, a0, s1`                     -> 1 if both getpid()==1 and sys_info(0)==-EFAULT!
+    //   6. `addi a0, a0, 41`                     -> 42
+    //   7. `addi a7, zero, 94` (SYS_exit_group)  -> ecall
+    const dual_syscall_code = [_]u32{
+        0x0AC0_0893, // addi a7, zero, 172 (SYS_getpid)
+        0x0000_0073, // ecall
+        0x0005_0493, // addi s1, a0, 0
+        0xCA7E_08B7, // lui  a7, 0xCA7E0 (sign-ext -> low 32 bits; clear upper 32 next!)
+        0x0208_9893, // slli a7, a7, 32
+        0x0208_D893, // srli a7, a7, 32 (a7 = 0x0000_0000_CA7E_0000 = SYS_sys_info)
+        0x0000_0513, // addi a0, zero, 0 (NULL ptr -> must return -14 = -EFAULT)
+        0x0000_0073, // ecall
+        0x00E5_0513, // addi a0, a0, 14 (0 if a0 == -14)
+        0x0095_0533, // add  a0, a0, s1 (1 if pid == 1)
+        0x0295_0513, // addi a0, a0, 41 (42 if both checks succeeded!)
+        0x05E0_0893, // addi a7, zero, 94 (SYS_exit_group)
+        0x0000_0073, // ecall
+    };
+
+    const child = proc_mod.spawnRawUmodeTest("umode-dual-abi", std.mem.sliceAsBytes(&dual_syscall_code)) catch
+        @panic("ktest[8]: spawnRawUmodeTest failed");
+    const wstatus = proc_mod.waitAndReapKernelChild(child);
+    const exit_code = (wstatus >> 8) & 0xFF;
+    if (exit_code != 42) {
+        log.err(.ktest, "ktest[8]: expected exit_code=42, got wstatus=0x{x} (code={d})", .{ wstatus, exit_code });
+        @panic("ktest[8]: dual personality U-mode syscall check failed");
+    }
+
+    proc_mod.resetPidCounterIfEmpty();
+    log.info(.ktest, "[PASS 8/8] Dual syscall personalities (POSIX getpid/exit_group + Native sys_info -EFAULT, code={d})", .{
+        exit_code,
     });
 }
