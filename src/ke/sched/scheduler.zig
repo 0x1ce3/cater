@@ -28,6 +28,8 @@ const RunQueue = struct {
     sleep_list: std.DoublyLinkedList = .{},
     /// Ticket held across `switchContext` and released by the incoming thread.
     active_ticket: u32 = 0,
+    /// Outgoing thread whose `on_cpu` flag is cleared after `switchContext` leaves its stack.
+    switched_out_thread: ?*Thread = null,
 };
 
 var run_queues: [percpu.max_cpus]RunQueue align(64) = @splat(.{});
@@ -65,6 +67,38 @@ pub fn spawn(
     const t = try Thread.createKernel(mm_slab.allocator(), name, entry_fn, arg, cpu_id);
     enqueueReady(t);
     return t;
+}
+
+/// Spawns a U-mode thread attached to `process_ptr` and `pt_root` and enqueues it for scheduling.
+pub fn spawnUserThread(
+    name: []const u8,
+    process_ptr: *anyopaque,
+    pt_root: hal.Mmu.PageTableRoot,
+    initial_frame: hal.Trap.TrapFrame,
+    target_cpu: ?u32,
+) !*Thread {
+    const total = percpu.totalCount();
+    const cpu_id: u32 = if (target_cpu) |c|
+        @min(c, total - 1)
+    else
+        rr_cpu_cursor.fetchAdd(1, .monotonic) % total;
+
+    const t = try Thread.createUser(
+        mm_slab.allocator(),
+        name,
+        process_ptr,
+        pt_root,
+        initial_frame,
+        userThreadBootstrap,
+        cpu_id,
+    );
+    enqueueReady(t);
+    return t;
+}
+
+fn userThreadBootstrap(_: usize) void {
+    const cur = currentThread();
+    hal.Trap.returnToUser(&cur.initial_user_frame, cur.kernel_stack_top);
 }
 
 /// Voluntarily yields the CPU to the next ready thread on the calling CPU.
@@ -354,6 +388,10 @@ fn unlockRunQueueIrqDisabled(rq: *RunQueue, ticket: u32) void {
 fn finishSwitchLockOnly() void {
     const cpu = percpu.current();
     const rq = &run_queues[cpu.cpu_id];
+    if (rq.switched_out_thread) |out_t| {
+        rq.switched_out_thread = null;
+        out_t.on_cpu.store(false, .release);
+    }
     unlockRunQueueIrqDisabled(rq, rq.active_ticket);
 }
 
@@ -371,8 +409,17 @@ fn switchToNextLocked(cpu: *percpu.PerCpu, rq: *RunQueue, prev: *Thread, ticket:
 
     next.state = .running;
     next.slice_remaining = thread_mod.default_time_slice;
+    next.on_cpu.store(true, .release);
     cpu.current_thread = @ptrCast(next);
     rq.active_ticket = ticket;
+    rq.switched_out_thread = prev;
+
+    // Switch hardware address space before jumping onto `next`'s stack so any exiting
+    // process's page table is guaranteed inactive once `prev.on_cpu` drops to false.
+    const target_root = next.user_pt_root orelse mm_kernel.rootPageTable();
+    if (hal.Mmu.currentSatp() != target_root.satpValue()) {
+        target_root.activate();
+    }
 
     hal.Context.switchContext(&prev.saved_sp, next.saved_sp);
 

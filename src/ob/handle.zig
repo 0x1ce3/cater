@@ -91,6 +91,7 @@ pub const HandleTable = struct {
             }
         }
         self.slots.deinit(self.allocator);
+        self.slots = .empty;
     }
 
     /// Inserts `obj` with `rights`, incrementing `obj`'s reference count (+1).
@@ -248,6 +249,21 @@ pub const HandleTable = struct {
     /// Returns the number of currently active handles in this table.
     pub fn count(self: *const HandleTable) usize {
         return self.live_count;
+    }
+
+    /// Clones all live handle slots (preserving exact handle IDs, generations, and rights) from `src` for `fork`.
+    pub fn cloneFrom(self: *HandleTable, src: *HandleTable) HandleError!void {
+        const saved = src.acquireLock();
+        defer src.releaseLock(saved);
+
+        try self.slots.ensureTotalCapacity(self.allocator, src.slots.items.len);
+        for (src.slots.items) |slot| {
+            if (slot.obj) |obj| {
+                obj.retain();
+                self.live_count += 1;
+            }
+            self.slots.appendAssumeCapacity(slot);
+        }
     }
 
     fn acquireLock(self: *HandleTable) usize {
