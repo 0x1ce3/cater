@@ -4,7 +4,7 @@
 //! normalized `BootInfo` structure, wires Zig's root `panic` handler, and
 //! coordinates layered initialization across diagnostics, HAL, FDT drivers,
 //! traps/timers, 3-tier memory management, 4-hart SMP, preemptive scheduling,
-//! and hybrid objects.
+//! hybrid objects/IPC, executive subsystems, and ABI personalities.
 
 const std = @import("std");
 const build_options = @import("build_options");
@@ -15,15 +15,16 @@ const panic_mod = @import("ke/panic.zig");
 const time = @import("ke/time.zig");
 const percpu = @import("ke/percpu.zig");
 const scheduler = @import("ke/sched/scheduler.zig");
-const mutex_mod = @import("ke/sync/mutex.zig");
 const fdt = @import("drivers/bus/fdt.zig");
 const ns16550a = @import("drivers/serial/ns16550a.zig");
 const plic = @import("drivers/irq/plic.zig");
 const sifive_test = @import("drivers/system/sifive_test.zig");
 const mm_frame = @import("mm/frame.zig");
 const mm_slab = @import("mm/slab.zig");
-const mm_vmo = @import("mm/vmo.zig");
 const mm_kernel = @import("mm/kernel_space.zig");
+const subsystems = @import("subsystems/mod.zig");
+const personalities = @import("personalities/mod.zig");
+const ktest = @import("ktest.zig");
 
 // Ensure the Limine boot adapter and its request sections are linked into the kernel binary.
 comptime {
@@ -48,7 +49,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     // 2. Initialize graphical Flanterm console if firmware supplied a framebuffer.
     const fb_ok = if (info.framebuffer) |fb| log.initFramebuffer(fb) else false;
 
-    log.info(.boot, "Cater Hybrid Kernel booting (bootloader={s} {s})", .{
+    log.info(.boot, "Cater Hybrid Kernel v0.1.0 booting (bootloader={s} {s})", .{
         info.bootloader_name,
         info.bootloader_version,
     });
@@ -133,14 +134,17 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     };
     log.info(.smp, "SMP cluster ready: {d}/{d} CPUs online", .{ online, percpu.totalCount() });
 
+    // 9. Initialize Layer 3 Executive Subsystems and Layer 4 ABI Personalities.
+    subsystems.initAll();
+    personalities.init();
+
     if (build_options.ktest) {
-        // Spawn ktest runner as a real schedulable kernel thread so Mutex/WaitQueue/sleep run in thread context.
-        _ = scheduler.spawn("ktest-main", milestone5KtestEntry, 0, 0) catch @panic("failed to spawn ktest thread");
+        _ = scheduler.spawn("ktest-main", ktest.runAll, 0, 0) catch @panic("failed to spawn ktest thread");
     } else {
-        log.info(.boot, "Cater Hybrid Kernel ready on {d} CPUs; entering idle loop", .{online});
+        log.info(.boot, "Cater Hybrid Kernel ready on {d} CPUs; entering scheduler idle loop", .{online});
     }
 
-    // BSP transitions into its idle loop, preempted whenever runnable threads are scheduled.
+    // BSP transitions into its per-CPU idle loop.
     while (true) {
         if (percpu.current().need_resched.swap(false, .acq_rel)) {
             scheduler.yield();
@@ -204,88 +208,6 @@ fn activatePlatformMmioDevices() !void {
         sifive_test.primary.activateMmio(va);
         log.info(.fdt, "Activated MMIO SiFive Test Finisher at virt=0x{x:0>16}", .{va.value});
     }
-}
-
-var smp_mutex: mutex_mod.Mutex = .{};
-var smp_shared_counter: u64 = 0;
-var smp_workers_done: std.atomic.Value(u32) = .init(0);
-var smp_cpus_seen_mask: std.atomic.Value(u64) = .init(0);
-
-fn smpWorkerEntry(worker_idx: usize) void {
-    const my_cpu = percpu.currentCpuId();
-    _ = smp_cpus_seen_mask.fetchOr(@as(u64, 1) << @intCast(my_cpu), .acq_rel);
-
-    // Concurrent PMM + Slab allocation stress per worker across all CPUs.
-    const gpa = mm_slab.allocator();
-    for (0..32) |iter| {
-        const buf = gpa.alloc(u8, 64 + (iter % 5) * 64) catch @panic("SMP slab OOM");
-        @memset(buf, @truncate(worker_idx + iter));
-        if (buf[0] != @as(u8, @truncate(worker_idx + iter))) @panic("SMP slab corruption");
-        gpa.free(buf);
-
-        const pa = mm_frame.allocPages(0) orelse @panic("SMP buddy OOM");
-        mm_frame.freePages(pa, 0);
-    }
-
-    // Contended sleepable Mutex increments with explicit yields.
-    for (0..50) |_| {
-        smp_mutex.lock();
-        const cur = smp_shared_counter;
-        scheduler.yield();
-        smp_shared_counter = cur + 1;
-        smp_mutex.unlock();
-    }
-
-    _ = smp_workers_done.fetchAdd(1, .acq_rel);
-}
-
-fn milestone5KtestEntry(_: usize) void {
-    const total = percpu.totalCount();
-    if (percpu.onlineCount() != total) @panic("ktest: not all SMP CPUs came online");
-
-    // 1. Verify cross-CPU SBI IPI delivery to every secondary CPU.
-    for (1..total) |i| {
-        const cid: u32 = @intCast(i);
-        const before = percpu.byId(cid).ipi_count.load(.acquire);
-        hal.Smp.sendIpi(percpu.byId(cid).arch_id);
-        const deadline = time.uptimeUs() + 500_000;
-        while (percpu.byId(cid).ipi_count.load(.acquire) == before) {
-            if (time.uptimeUs() > deadline) @panic("ktest: SBI IPI delivery timeout");
-            hal.Cpu.pause();
-        }
-    }
-    log.info(.ktest, "Verified cross-hart SBI IPI delivery across all {d} CPUs", .{total});
-
-    // 2. Spawn 8 worker threads distributed across all 4 CPUs exercising Slab, Buddy, Mutex, and Yield.
-    const worker_count: u32 = 8;
-    for (0..worker_count) |i| {
-        const target: u32 = @intCast(i % total);
-        _ = scheduler.spawn("smp-worker", smpWorkerEntry, i, target) catch @panic("ktest spawn failed");
-    }
-
-    while (smp_workers_done.load(.acquire) < worker_count) {
-        scheduler.sleepMs(10);
-    }
-
-    const expected_counter: u64 = @as(u64, worker_count) * 50;
-    if (smp_shared_counter != expected_counter) {
-        log.fatal(.ktest, "Mutex counter mismatch: expected {d}, got {d}", .{ expected_counter, smp_shared_counter });
-        @panic("ktest: Mutex race detected");
-    }
-
-    const mask = smp_cpus_seen_mask.load(.acquire);
-    const expected_mask = (@as(u64, 1) << @intCast(total)) - 1;
-    if (mask != expected_mask) {
-        log.fatal(.ktest, "Workers did not run on all CPUs: mask=0x{x}, expected=0x{x}", .{ mask, expected_mask });
-        @panic("ktest: SMP scheduling affinity mismatch");
-    }
-
-    log.info(.ktest, "Milestone 5 4-hart SMP, IPI, Mutex & Preemptive Scheduler test passed (counter={d}, cpu_mask=0x{x})", .{
-        smp_shared_counter,
-        mask,
-    });
-    log.writeRaw("[KTEST] ALL TESTS PASSED\r\n");
-    sifive_test.primary.passExit();
 }
 
 fn handleExternalIrq() void {

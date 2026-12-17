@@ -10,6 +10,7 @@ const mem = std.mem;
 const addr = @import("addr.zig");
 const frame = @import("frame.zig");
 const align_util = @import("../lib/align.zig");
+const ob = @import("../ob/object.zig");
 
 pub const PhysAddr = addr.PhysAddr;
 pub const page_size = addr.page_size;
@@ -22,13 +23,18 @@ pub const VmoBacking = union(enum) {
     physical: PhysAddr,
 };
 
-/// Reference-counted virtual memory object.
+/// Reference-counted virtual memory object (`ob.ObjectType.vm_object`).
 pub const VmObject = struct {
+    /// Unified intrusive kernel object header for `HandleTable` and `Channel` transfer.
+    header: ob.ObjectHeader,
     allocator: mem.Allocator,
     size_bytes: usize,
     page_count: usize,
     backing: VmoBacking,
-    ref_count: std.atomic.Value(u32) = .init(1),
+
+    const object_vtable = ob.ObjectVTable{
+        .destroy = destroyFromHeader,
+    };
 
     /// Creates an anonymous zero-filled `VmObject` backed by `bytesToPages(size_bytes)` physical frames.
     pub fn createAnonymous(allocator: mem.Allocator, size_bytes: usize) error{ OutOfMemory, InvalidSize }!*VmObject {
@@ -55,6 +61,7 @@ pub const VmObject = struct {
         }
 
         vmo.* = .{
+            .header = ob.ObjectHeader.init(.vm_object, &object_vtable),
             .allocator = allocator,
             .size_bytes = pages * page_size,
             .page_count = pages,
@@ -76,6 +83,7 @@ pub const VmObject = struct {
 
         const vmo = try allocator.create(VmObject);
         vmo.* = .{
+            .header = ob.ObjectHeader.init(.vm_object, &object_vtable),
             .allocator = allocator,
             .size_bytes = pages * page_size,
             .page_count = pages,
@@ -84,19 +92,19 @@ pub const VmObject = struct {
         return vmo;
     }
 
+    /// Safely downcasts a generic `*ob.ObjectHeader` to `*VmObject`.
+    pub fn fromHeader(hdr: *ob.ObjectHeader) ?*VmObject {
+        return hdr.downcast(VmObject, .vm_object);
+    }
+
     /// Increments the atomic reference count on this VMO.
     pub fn retain(self: *VmObject) void {
-        const prev = self.ref_count.fetchAdd(1, .monotonic);
-        std.debug.assert(prev >= 1);
+        self.header.retain();
     }
 
     /// Decrements the reference count and destroys the VMO (and its frames) when it reaches zero.
     pub fn release(self: *VmObject) void {
-        const prev = self.ref_count.fetchSub(1, .acq_rel);
-        std.debug.assert(prev >= 1);
-        if (prev == 1) {
-            self.destroy();
-        }
+        self.header.release();
     }
 
     /// Returns the physical address of the `page_index`-th 4 KiB page inside this VMO.
@@ -138,6 +146,11 @@ pub const VmObject = struct {
             @memcpy(dst[pos .. pos + chunk], src[0..chunk]);
             pos += chunk;
         }
+    }
+
+    fn destroyFromHeader(hdr: *ob.ObjectHeader) void {
+        const self: *VmObject = @fieldParentPtr("header", hdr);
+        self.destroy();
     }
 
     fn destroy(self: *VmObject) void {

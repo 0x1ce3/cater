@@ -10,4 +10,5 @@ comptime {
     _ = @import("mm/addr.zig");
     _ = @import("mm/frame.zig");
     _ = @import("mm/slab.zig");
+    _ = @import("ob/handle.zig");
 }
