@@ -121,6 +121,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
         .on_timer_irq = time.onTimerIrq,
         .on_software_ipi = scheduler.onSoftwareIpi,
         .on_external_irq = handleExternalIrq,
+        .on_syscall = personalities.handleUserSyscall,
         .on_exception = subsystems.proc.process.handleTrapException,
         .on_irq_exit = scheduler.onIrqExit,
     });

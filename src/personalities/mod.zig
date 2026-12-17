@@ -1,11 +1,18 @@
-//! Layer 4 Syscall ABI Personality dispatch boundary.
+//! Layer 4 Dual Syscall ABI Personality dispatch boundary.
 //!
 //! Decouples userspace syscall numbering and ABI marshaling from Layer 2/3
-//! kernel primitives, enabling multiple coexisting ABI personalities:
-//!   - `.cater_native`: First-class Object/Capability Handle & Channel ABI
-//!   - `.posix_linux`:  Planned Linux RISC-V/POSIX compatibility personality
+//! kernel primitives, routing U-mode `ecall` traps cleanly to two coexisting
+//! personalities:
+//!   - `posix`  (`<  0xCA7E_0000`): Upstream Linux `riscv64` POSIX ABI
+//!   - `native` (`>= 0xCA7E_0000`): Cater Native Object/Capability/IPC ABI
 
+const hal = @import("../hal/hal.zig");
 const log = @import("../ke/log.zig");
+const native_abi = @import("../abi/native.zig");
+const proc_mod = @import("../subsystems/proc/process.zig");
+
+pub const posix = @import("posix.zig");
+pub const native = @import("native.zig");
 
 /// Supported syscall ABI personality identifiers.
 pub const AbiKind = enum(u8) {
@@ -13,54 +20,34 @@ pub const AbiKind = enum(u8) {
     posix_linux = 1,
 };
 
-/// Architecture-neutral syscall argument tuple unpacked from `TrapFrame`.
-pub const SyscallArgs = struct {
-    number: u64,
-    args: [6]u64,
-};
-
-/// Architecture-neutral syscall return status/value.
-pub const SyscallResult = struct {
-    status: i64,
-    value: u64 = 0,
-};
-
-/// Dispatch table descriptor registered by an ABI personality implementation.
-pub const PersonalityDescriptor = struct {
-    kind: AbiKind,
-    name: []const u8,
-    dispatch: *const fn (args: SyscallArgs) SyscallResult,
-};
-
-const personalities = [_]PersonalityDescriptor{
-    .{
-        .kind = .cater_native,
-        .name = "cater-native-abi",
-        .dispatch = dispatchNativeStub,
-    },
-    .{
-        .kind = .posix_linux,
-        .name = "posix-linux-abi (planned)",
-        .dispatch = dispatchPosixStub,
-    },
-};
-
-/// Initializes and logs available Layer 4 ABI personalities.
+/// Initializes and logs active Layer 4 ABI personalities.
 pub fn init() void {
-    for (personalities) |p| {
-        log.info(.boot, "ABI personality registered: {s} (id={d})", .{ p.name, @backingInt(p.kind) });
+    log.info(.boot, "ABI personality active: cater-native-abi (0x{x:0>8}+)", .{native_abi.syscall_base});
+    log.info(.boot, "ABI personality active: posix-linux-abi (riscv64 asm-generic)", .{});
+}
+
+/// Upward HAL trap hook invoked on every hardware U-mode `ecall`.
+///
+/// Advances `sepc` past the 4-byte `ecall` instruction BEFORE dispatching so
+/// `fork` children resume at the next instruction and `execve` can replace `sepc`
+/// cleanly, then enables interrupts while running in normal kernel thread context.
+pub fn handleUserSyscall(frame_opaque: *anyopaque) void {
+    const frame: *hal.Trap.TrapFrame = @ptrCast(@alignCast(frame_opaque));
+    hal.Trap.advanceSyscallPc(frame);
+
+    const proc = proc_mod.current() orelse @panic("U-mode ecall without active Process");
+    const nr = hal.Trap.syscallNumber(frame);
+    const args = hal.Trap.syscallArgs(frame);
+
+    hal.Cpu.enableIrq();
+    defer hal.Cpu.disableIrq();
+
+    if (nr >= native_abi.syscall_base) {
+        const res = native.dispatch(proc, nr, args);
+        hal.Trap.setSyscallResult(frame, res);
+    } else {
+        if (posix.dispatch(proc, frame, nr, args)) |res| {
+            hal.Trap.setSyscallResult(frame, res);
+        }
     }
-}
-
-/// Dispatches a syscall under `kind` (invoked by U-mode trap handlers in Phase 2+).
-pub fn dispatch(kind: AbiKind, args: SyscallArgs) SyscallResult {
-    return personalities[@backingInt(kind)].dispatch(args);
-}
-
-fn dispatchNativeStub(_: SyscallArgs) SyscallResult {
-    return .{ .status = -38 }; // -ENOSYS until Phase 2 U-mode transition
-}
-
-fn dispatchPosixStub(_: SyscallArgs) SyscallResult {
-    return .{ .status = -38 }; // -ENOSYS until Phase 2 POSIX layer
 }

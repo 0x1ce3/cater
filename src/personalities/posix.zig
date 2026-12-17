@@ -1,0 +1,533 @@
+//! Layer 4 Linux RISC-V 64 POSIX Syscall Personality (`posix_linux`).
+//!
+//! Implements upstream Linux `asm-generic/unistd.h` syscalls on top of Cater's
+//! Layer 2/3 primitives (`mm.usercopy`, `mm.AddressSpace`, `subsystems.vfs`,
+//! `subsystems.proc`). Never dereferences raw user pointers: all user memory
+//! transfers pass through permanent `SUM=0` `mm.usercopy`.
+
+const std = @import("std");
+const mem = std.mem;
+const hal = @import("../hal/hal.zig");
+const mm_slab = @import("../mm/slab.zig");
+const mm_frame = @import("../mm/frame.zig");
+const mm_as = @import("../mm/address_space.zig");
+const mm_usercopy = @import("../mm/usercopy.zig");
+const time = @import("../ke/time.zig");
+const scheduler = @import("../ke/sched/scheduler.zig");
+const vfs = @import("../subsystems/vfs/mod.zig");
+const proc_mod = @import("../subsystems/proc/process.zig");
+const fd_table_mod = @import("../subsystems/proc/fd_table.zig");
+const posix = @import("../abi/posix.zig");
+
+const Process = proc_mod.Process;
+const Errno = posix.Errno;
+const negErrno = posix.negErrno;
+
+/// Dispatches a Linux RISC-V 64 POSIX syscall.
+///
+/// Returns `null` when `execve` has already replaced the entire `TrapFrame`,
+/// or a signed syscall return value to place in `a0`.
+pub fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i64 {
+    return switch (nr) {
+        posix.Sys.getcwd => sysGetcwd(proc, args[0], args[1]),
+        posix.Sys.dup => sysDup(proc, args[0]),
+        posix.Sys.dup3 => sysDup3(proc, args[0], args[1], args[2]),
+        posix.Sys.mkdirat => sysMkdirat(proc, args[0], args[1], args[2]),
+        posix.Sys.unlinkat => sysUnlinkat(proc, args[0], args[1], args[2]),
+        posix.Sys.chdir => sysChdir(proc, args[0]),
+        posix.Sys.openat => sysOpenat(proc, args[0], args[1], args[2], args[3]),
+        posix.Sys.close => sysClose(proc, args[0]),
+        posix.Sys.pipe2 => sysPipe2(proc, args[0], args[1]),
+        posix.Sys.getdents64 => sysGetdents64(proc, args[0], args[1], args[2]),
+        posix.Sys.lseek => sysLseek(proc, args[0], args[1], args[2]),
+        posix.Sys.read => sysRead(proc, args[0], args[1], args[2]),
+        posix.Sys.write => sysWrite(proc, args[0], args[1], args[2]),
+        posix.Sys.writev => sysWritev(proc, args[0], args[1], args[2]),
+        posix.Sys.fstatat => sysFstatat(proc, args[0], args[1], args[2], args[3]),
+        posix.Sys.fstat => sysFstat(proc, args[0], args[1]),
+        posix.Sys.exit, posix.Sys.exit_group => {
+            const code: i32 = @truncate(@as(i64, @bitCast(args[0])));
+            proc_mod.exitCurrent(code);
+        },
+        posix.Sys.set_tid_address => @intCast(scheduler.currentThread().tid),
+        posix.Sys.nanosleep => sysNanosleep(proc, args[0]),
+        posix.Sys.clock_gettime => sysClockGettime(proc, args[0], args[1]),
+        posix.Sys.sched_yield => blk: {
+            scheduler.yield();
+            break :blk 0;
+        },
+        posix.Sys.uname => sysUname(proc, args[0]),
+        posix.Sys.getpid => @intCast(proc.pid),
+        posix.Sys.getppid => @intCast(proc.ppid),
+        posix.Sys.gettid => @intCast(scheduler.currentThread().tid),
+        posix.Sys.brk => @intCast(proc.address_space.sysBrk(args[0])),
+        posix.Sys.munmap => sysMunmap(proc, args[0], args[1]),
+        posix.Sys.clone => sysClone(proc, frame),
+        posix.Sys.execve => sysExecve(proc, frame, args[0], args[1], args[2]),
+        posix.Sys.mmap => sysMmap(proc, args[0], args[1], args[2], args[3], args[4], args[5]),
+        posix.Sys.wait4 => sysWait4(proc, args[0], args[1], args[2]),
+        else => negErrno(.ENOSYS),
+    };
+}
+
+fn mapError(err: anyerror) i64 {
+    return switch (err) {
+        error.BadUserPointer => negErrno(.EFAULT),
+        error.NameTooLong => negErrno(.ENAMETOOLONG),
+        error.NotFound => negErrno(.ENOENT),
+        error.AlreadyExists => negErrno(.EEXIST),
+        error.NotADirectory => negErrno(.ENOTDIR),
+        error.IsADirectory => negErrno(.EISDIR),
+        error.NotEmpty => negErrno(.ENOTEMPTY),
+        error.ReadOnlyFs => negErrno(.EROFS),
+        error.InvalidPath, error.InvalidRange, error.InvalidAlignment, error.InvalidAddress => negErrno(.EINVAL),
+        error.InvalidSeek => negErrno(.ESPIPE),
+        error.BrokenPipe => negErrno(.EPIPE),
+        error.PermissionDenied, error.AccessDenied => negErrno(.EACCES),
+        error.BadFd => negErrno(.EBADF),
+        error.TooManyOpenFiles => negErrno(.EMFILE),
+        error.OutOfMemory, error.OutOfVirtualSpace, error.ProcessTableFull => negErrno(.ENOMEM),
+        error.NoChild => negErrno(.ECHILD),
+        error.InvalidElf, error.UnsupportedArch, error.WxViolation, error.SegmentOutOfBounds => negErrno(.ENOEXEC),
+        else => negErrno(.EINVAL),
+    };
+}
+
+fn sysGetcwd(proc: *Process, buf_va: u64, size: u64) i64 {
+    var cwd_buf: [256]u8 = undefined;
+    const cwd = proc.getCwd(&cwd_buf);
+    const need = cwd.len + 1;
+    if (size < need) return negErrno(.ERANGE);
+
+    var out: [257]u8 = undefined;
+    @memcpy(out[0..cwd.len], cwd);
+    out[cwd.len] = 0;
+    mm_usercopy.copyToUser(proc.address_space, buf_va, out[0..need]) catch |e| return mapError(e);
+    return @intCast(need);
+}
+
+fn sysDup(proc: *Process, old_fd_raw: u64) i64 {
+    const old_fd = castFd(old_fd_raw) orelse return negErrno(.EBADF);
+    const new_fd = proc.fd_table.dup(old_fd, 0, false) catch |e| return mapError(e);
+    return @intCast(new_fd);
+}
+
+fn sysDup3(proc: *Process, old_fd_raw: u64, new_fd_raw: u64, flags: u64) i64 {
+    const old_fd = castFd(old_fd_raw) orelse return negErrno(.EBADF);
+    const new_fd = castFd(new_fd_raw) orelse return negErrno(.EBADF);
+    if (old_fd == new_fd) return negErrno(.EINVAL);
+    const cloexec = (flags & posix.O_CLOEXEC) != 0;
+    const res = proc.fd_table.dup3(old_fd, new_fd, cloexec) catch |e| return mapError(e);
+    return @intCast(res);
+}
+
+fn sysMkdirat(proc: *Process, dirfd_raw: u64, path_va: u64, mode: u64) i64 {
+    if (!isSupportedDirFd(dirfd_raw)) return negErrno(.EBADF);
+    var path_buf: [256]u8 = undefined;
+    const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
+    var cwd_buf: [256]u8 = undefined;
+    const cwd = proc.getCwd(&cwd_buf);
+    vfs.mkdir(cwd, path, @truncate(mode)) catch |e| return mapError(e);
+    return 0;
+}
+
+fn sysUnlinkat(proc: *Process, dirfd_raw: u64, path_va: u64, flags: u64) i64 {
+    if (!isSupportedDirFd(dirfd_raw)) return negErrno(.EBADF);
+    var path_buf: [256]u8 = undefined;
+    const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
+    var cwd_buf: [256]u8 = undefined;
+    const cwd = proc.getCwd(&cwd_buf);
+    const is_dir = (flags & posix.AT_REMOVEDIR) != 0;
+    vfs.unlink(cwd, path, is_dir) catch |e| return mapError(e);
+    return 0;
+}
+
+fn sysChdir(proc: *Process, path_va: u64) i64 {
+    var path_buf: [256]u8 = undefined;
+    const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
+    var cwd_buf: [256]u8 = undefined;
+    const cwd = proc.getCwd(&cwd_buf);
+    var canon_buf: [256]u8 = undefined;
+    const canon = vfs.normalizePath(cwd, path, &canon_buf) catch |e| return mapError(e);
+    const st = vfs.statPath("/", canon) catch |e| return mapError(e);
+    if (st.kind != .directory) return negErrno(.ENOTDIR);
+    proc.setCwd(canon);
+    return 0;
+}
+
+fn sysOpenat(proc: *Process, dirfd_raw: u64, path_va: u64, flags_raw: u64, mode_raw: u64) i64 {
+    if (!isSupportedDirFd(dirfd_raw)) return negErrno(.EBADF);
+    var path_buf: [256]u8 = undefined;
+    const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
+    var cwd_buf: [256]u8 = undefined;
+    const cwd = proc.getCwd(&cwd_buf);
+    const flags: u32 = @truncate(flags_raw);
+    const mode: u32 = @truncate(mode_raw);
+
+    const file = vfs.open(cwd, path, flags, mode) catch |e| return mapError(e);
+    defer file.release();
+
+    const fd = proc.fd_table.allocFd(file, 0, (flags & posix.O_CLOEXEC) != 0) catch |e| return mapError(e);
+    return @intCast(fd);
+}
+
+fn sysClose(proc: *Process, fd_raw: u64) i64 {
+    const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
+    proc.fd_table.close(fd) catch |e| return mapError(e);
+    return 0;
+}
+
+fn sysPipe2(proc: *Process, pipefd_va: u64, flags_raw: u64) i64 {
+    const flags: u32 = @truncate(flags_raw);
+    const cloexec = (flags & posix.O_CLOEXEC) != 0;
+
+    const pair = vfs.createPipe(flags) catch |e| return mapError(e);
+    defer pair.read_file.release();
+    defer pair.write_file.release();
+
+    const r_fd = proc.fd_table.allocFd(pair.read_file, 0, cloexec) catch |e| return mapError(e);
+    const w_fd = proc.fd_table.allocFd(pair.write_file, 0, cloexec) catch |e| {
+        proc.fd_table.close(r_fd) catch {};
+        return mapError(e);
+    };
+
+    const fds = [2]i32{ @intCast(r_fd), @intCast(w_fd) };
+    mm_usercopy.copyToUser(proc.address_space, pipefd_va, mem.asBytes(&fds)) catch |e| {
+        proc.fd_table.close(w_fd) catch {};
+        proc.fd_table.close(r_fd) catch {};
+        return mapError(e);
+    };
+    return 0;
+}
+
+fn sysGetdents64(proc: *Process, fd_raw: u64, dirp_va: u64, count: u64) i64 {
+    const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
+    const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
+    defer file.release();
+
+    if (file.vnode.kind != .directory) return negErrno(.ENOTDIR);
+    const max_bytes: usize = @intCast(@min(count, 4096));
+    if (max_bytes < @sizeOf(posix.Dirent64Header) + 2) return negErrno(.EINVAL);
+
+    var kbuf: [4096]u8 = undefined;
+    var pos: usize = 0;
+
+    while (true) {
+        const prev_cursor = file.dir_cursor.load(.acquire);
+        const maybe_ent = file.nextDirEntry() catch |e| return mapError(e);
+        const ent = maybe_ent orelse break;
+
+        const name_slice = ent.name();
+        const raw_len = @sizeOf(posix.Dirent64Header) + name_slice.len + 1;
+        const rec_len = (raw_len + 7) & ~@as(usize, 7);
+        if (pos + rec_len > max_bytes) {
+            // Rewind cursor so the caller receives this entry on its next `getdents64` call.
+            file.dir_cursor.store(prev_cursor, .release);
+            break;
+        }
+
+        const hdr = posix.Dirent64Header{
+            .d_ino = ent.ino,
+            .d_off = @intCast(prev_cursor + 1),
+            .d_reclen = @intCast(rec_len),
+            .d_type = switch (ent.kind) {
+                .file => posix.DT_REG,
+                .directory => posix.DT_DIR,
+                .char_dev => posix.DT_CHR,
+                .fifo => posix.DT_FIFO,
+            },
+        };
+        @memset(kbuf[pos .. pos + rec_len], 0);
+        @memcpy(kbuf[pos .. pos + @sizeOf(posix.Dirent64Header)], mem.asBytes(&hdr));
+        @memcpy(kbuf[pos + @sizeOf(posix.Dirent64Header) ..][0..name_slice.len], name_slice);
+        pos += rec_len;
+    }
+
+    if (pos > 0) {
+        mm_usercopy.copyToUser(proc.address_space, dirp_va, kbuf[0..pos]) catch |e| return mapError(e);
+    }
+    return @intCast(pos);
+}
+
+fn sysLseek(proc: *Process, fd_raw: u64, offset_raw: u64, whence_raw: u64) i64 {
+    const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
+    const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
+    defer file.release();
+
+    const new_off = file.seek(@bitCast(offset_raw), @truncate(whence_raw)) catch |e| return mapError(e);
+    return @intCast(new_off);
+}
+
+fn sysRead(proc: *Process, fd_raw: u64, buf_va: u64, count: u64) i64 {
+    const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
+    const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
+    defer file.release();
+
+    if (count == 0) return 0;
+    // Validate that the target user buffer is writable BEFORE potentially blocking on console/pipe I/O.
+    const check_end = std.math.add(u64, buf_va, count) catch return negErrno(.EFAULT);
+    if (buf_va < mm_as.user_va_min or check_end > mm_as.user_va_max) return negErrno(.EFAULT);
+    const first_pa = proc.address_space.pinUserPageForCopy(buf_va, true) orelse return negErrno(.EFAULT);
+    _ = mm_frame.decRef(first_pa);
+
+    const chunk_len: usize = @intCast(@min(count, 4096));
+    var bounce: [4096]u8 = undefined;
+    const n = file.read(bounce[0..chunk_len]) catch |e| return mapError(e);
+    if (n > 0) {
+        mm_usercopy.copyToUser(proc.address_space, buf_va, bounce[0..n]) catch |e| return mapError(e);
+    }
+    return @intCast(n);
+}
+
+fn sysWrite(proc: *Process, fd_raw: u64, buf_va: u64, count: u64) i64 {
+    const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
+    const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
+    defer file.release();
+
+    if (count == 0) return 0;
+
+    var bounce: [4096]u8 = undefined;
+    var total: usize = 0;
+    const limit: usize = @intCast(@min(count, 16 * 1024 * 1024));
+
+    while (total < limit) {
+        const chunk = @min(bounce.len, limit - total);
+        mm_usercopy.copyFromUser(proc.address_space, bounce[0..chunk], buf_va + total) catch |e| {
+            return if (total > 0) @intCast(total) else mapError(e);
+        };
+        const n = file.write(bounce[0..chunk]) catch |e| {
+            return if (total > 0) @intCast(total) else mapError(e);
+        };
+        total += n;
+        if (n < chunk) break;
+    }
+    return @intCast(total);
+}
+
+fn sysWritev(proc: *Process, fd_raw: u64, iov_va: u64, iov_cnt_raw: u64) i64 {
+    const iov_cnt: usize = @intCast(@min(iov_cnt_raw, 64));
+    var total: i64 = 0;
+    for (0..iov_cnt) |i| {
+        const elem_va = iov_va + @as(u64, i) * @sizeOf(posix.IoVec);
+        const vec = mm_usercopy.readUserValue(posix.IoVec, proc.address_space, elem_va) catch |e| {
+            return if (total > 0) total else mapError(e);
+        };
+        if (vec.iov_len == 0) continue;
+        const n = sysWrite(proc, fd_raw, vec.iov_base, vec.iov_len);
+        if (n < 0) return if (total > 0) total else n;
+        total += n;
+    }
+    return total;
+}
+
+fn sysFstat(proc: *Process, fd_raw: u64, stat_va: u64) i64 {
+    const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
+    const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
+    defer file.release();
+
+    const st = buildPosixStat(file.stat());
+    mm_usercopy.writeUserValue(posix.Stat, proc.address_space, stat_va, &st) catch |e| return mapError(e);
+    return 0;
+}
+
+fn sysFstatat(proc: *Process, dirfd_raw: u64, path_va: u64, stat_va: u64, _: u64) i64 {
+    if (!isSupportedDirFd(dirfd_raw)) return negErrno(.EBADF);
+    var path_buf: [256]u8 = undefined;
+    const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
+    var cwd_buf: [256]u8 = undefined;
+    const cwd = proc.getCwd(&cwd_buf);
+    const node_st = vfs.statPath(cwd, path) catch |e| return mapError(e);
+    const st = buildPosixStat(node_st);
+    mm_usercopy.writeUserValue(posix.Stat, proc.address_space, stat_va, &st) catch |e| return mapError(e);
+    return 0;
+}
+
+fn sysNanosleep(proc: *Process, req_va: u64) i64 {
+    const ts = mm_usercopy.readUserValue(posix.Timespec, proc.address_space, req_va) catch |e| return mapError(e);
+    if (ts.tv_sec < 0 or ts.tv_nsec < 0 or ts.tv_nsec >= 1_000_000_000) return negErrno(.EINVAL);
+    const ms: u64 = @as(u64, @intCast(ts.tv_sec)) * 1000 + @as(u64, @intCast(ts.tv_nsec)) / 1_000_000;
+    if (ms > 0) {
+        scheduler.sleepMs(ms);
+    } else {
+        scheduler.yield();
+    }
+    return 0;
+}
+
+fn sysClockGettime(proc: *Process, clk_id: u64, tp_va: u64) i64 {
+    if (clk_id != posix.CLOCK_REALTIME and clk_id != posix.CLOCK_MONOTONIC) return negErrno(.EINVAL);
+    const us = time.uptimeUs();
+    const ts = posix.Timespec{
+        .tv_sec = @intCast(us / 1_000_000),
+        .tv_nsec = @intCast((us % 1_000_000) * 1000),
+    };
+    mm_usercopy.writeUserValue(posix.Timespec, proc.address_space, tp_va, &ts) catch |e| return mapError(e);
+    return 0;
+}
+
+fn sysUname(proc: *Process, uts_va: u64) i64 {
+    var uts: posix.UtsName = .{};
+    copyZ(&uts.sysname, "Cater");
+    copyZ(&uts.nodename, "cater-qemu");
+    copyZ(&uts.release, "0.2.0");
+    copyZ(&uts.version, "Cater Hybrid Kernel (Zig 0.17.1)");
+    copyZ(&uts.machine, "riscv64");
+    copyZ(&uts.domainname, "(none)");
+    mm_usercopy.writeUserValue(posix.UtsName, proc.address_space, uts_va, &uts) catch |e| return mapError(e);
+    return 0;
+}
+
+fn sysMunmap(proc: *Process, addr_va: u64, length: u64) i64 {
+    if (length == 0) return negErrno(.EINVAL);
+    proc.address_space.unmapRange(addr_va, @intCast(length)) catch |e| return mapError(e);
+    return 0;
+}
+
+fn sysMmap(
+    proc: *Process,
+    addr_hint: u64,
+    length_raw: u64,
+    prot_raw: u64,
+    flags_raw: u64,
+    fd_raw: u64,
+    offset_raw: u64,
+) i64 {
+    if (length_raw == 0) return negErrno(.EINVAL);
+    const length: usize = @intCast(length_raw);
+    const prot: u32 = @truncate(prot_raw);
+    const flags: u32 = @truncate(flags_raw);
+
+    const is_r = (prot & posix.PROT_READ) != 0;
+    const is_w = (prot & posix.PROT_WRITE) != 0;
+    const is_x = (prot & posix.PROT_EXEC) != 0;
+    if (is_w and is_x) return negErrno(.EACCES); // Strict W^X enforcement
+
+    if ((flags & posix.MAP_ANONYMOUS) != 0) {
+        const fixed = (flags & posix.MAP_FIXED) != 0;
+        const va = proc.address_space.mapAnonymous(addr_hint, length, is_r, is_w, is_x, fixed) catch |e|
+            return mapError(e);
+        return @intCast(va);
+    }
+
+    if (offset_raw != 0) return negErrno(.EINVAL);
+    const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
+    const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
+    defer file.release();
+
+    const vmo = file.asVmo() catch |e| return mapError(e);
+    defer vmo.release();
+
+    const shared = (flags & posix.MAP_SHARED) != 0;
+    const va = proc.address_space.mapVmo(vmo, length, is_r, is_w, is_x, shared) catch |e| return mapError(e);
+    return @intCast(va);
+}
+
+fn sysClone(proc: *Process, frame: *const hal.Trap.TrapFrame) i64 {
+    const child_pid = proc_mod.forkCow(proc, frame) catch |e| return mapError(e);
+    return @intCast(child_pid);
+}
+
+fn sysExecve(
+    proc: *Process,
+    frame: *hal.Trap.TrapFrame,
+    path_va: u64,
+    argv_va: u64,
+    envp_va: u64,
+) ?i64 {
+    const gpa = mm_slab.allocator();
+    var path_buf: [256]u8 = undefined;
+    const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
+
+    var argv_list: std.ArrayList([]u8) = .empty;
+    defer {
+        for (argv_list.items) |s| gpa.free(s);
+        argv_list.deinit(gpa);
+    }
+    var envp_list: std.ArrayList([]u8) = .empty;
+    defer {
+        for (envp_list.items) |s| gpa.free(s);
+        envp_list.deinit(gpa);
+    }
+
+    copyUserStringArray(gpa, proc.address_space, argv_va, &argv_list) catch |e| return mapError(e);
+    copyUserStringArray(gpa, proc.address_space, envp_va, &envp_list) catch |e| return mapError(e);
+
+    var argv_slices: [32][]const u8 = undefined;
+    for (argv_list.items, 0..) |s, i| argv_slices[i] = s;
+    var envp_slices: [32][]const u8 = undefined;
+    for (envp_list.items, 0..) |s, i| envp_slices[i] = s;
+
+    proc_mod.execveFromVfs(
+        proc,
+        path,
+        argv_slices[0..argv_list.items.len],
+        envp_slices[0..envp_list.items.len],
+        frame,
+    ) catch |e| return mapError(e);
+
+    // Return `null` so the dispatcher does not clobber `a0` in the brand-new TrapFrame.
+    return null;
+}
+
+fn sysWait4(proc: *Process, pid_raw: u64, wstatus_va: u64, options_raw: u64) i64 {
+    const target_pid: i32 = @truncate(@as(i64, @bitCast(pid_raw)));
+    const no_hang = (options_raw & posix.WNOHANG) != 0;
+    const res = proc_mod.wait4(proc, target_pid, no_hang) catch |e| return mapError(e);
+
+    if (res.pid != 0 and wstatus_va != 0) {
+        mm_usercopy.writeUserValue(i32, proc.address_space, wstatus_va, &res.wstatus) catch |e| return mapError(e);
+    }
+    return @intCast(res.pid);
+}
+
+/// Copies a NULL-terminated array of user C-strings (up to 32 items) into kernel heap slices.
+pub fn copyUserStringArray(
+    allocator: mem.Allocator,
+    as: *mm_as.AddressSpace,
+    vec_va: u64,
+    out: *std.ArrayList([]u8),
+) !void {
+    if (vec_va == 0) return;
+    var tmp: [256]u8 = undefined;
+    for (0..32) |i| {
+        const ptr_va = vec_va + @as(u64, i) * @sizeOf(u64);
+        const str_va = try mm_usercopy.readUserValue(u64, as, ptr_va);
+        if (str_va == 0) break;
+        const s = try mm_usercopy.copyStringFromUser(as, str_va, &tmp);
+        const duped = try allocator.dupe(u8, s);
+        errdefer allocator.free(duped);
+        try out.append(allocator, duped);
+    }
+}
+
+fn buildPosixStat(st: vfs.NodeStat) posix.Stat {
+    const type_bits: u32 = switch (st.kind) {
+        .file => posix.S_IFREG,
+        .directory => posix.S_IFDIR,
+        .char_dev => posix.S_IFCHR,
+        .fifo => posix.S_IFIFO,
+    };
+    return .{
+        .st_ino = st.ino,
+        .st_mode = type_bits | (st.mode & 0o7777),
+        .st_size = @intCast(st.size),
+        .st_blocks = @intCast((st.size + 511) / 512),
+    };
+}
+
+fn castFd(raw: u64) ?u32 {
+    const signed: i64 = @bitCast(raw);
+    if (signed < 0 or signed >= fd_table_mod.max_fds) return null;
+    return @intCast(signed);
+}
+
+fn isSupportedDirFd(raw: u64) bool {
+    const signed: i32 = @truncate(@as(i64, @bitCast(raw)));
+    return signed == posix.AT_FDCWD;
+}
+
+fn copyZ(dst: []u8, src: []const u8) void {
+    @memset(dst, 0);
+    const n = @min(src.len, dst.len - 1);
+    @memcpy(dst[0..n], src[0..n]);
+}
