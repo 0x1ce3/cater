@@ -49,7 +49,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     // 2. Initialize graphical Flanterm console if firmware supplied a framebuffer.
     const fb_ok = if (info.framebuffer) |fb| log.initFramebuffer(fb) else false;
 
-    log.info(.boot, "Cater Hybrid Kernel v0.1.0 booting (bootloader={s} {s})", .{
+    log.info(.boot, "Cater Hybrid Kernel v0.2.0 booting (bootloader={s} {s})", .{
         info.bootloader_name,
         info.bootloader_version,
     });
@@ -143,7 +143,21 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     if (build_options.ktest) {
         _ = scheduler.spawn("ktest-main", ktest.runAll, 0, 0) catch @panic("failed to spawn ktest thread");
     } else {
-        log.info(.boot, "Cater Hybrid Kernel ready on {d} CPUs; entering scheduler idle loop", .{online});
+        const init_path = parseInitPath(info.cmdline);
+        const init_proc = subsystems.proc.process.spawnFromVfs(
+            null,
+            init_path,
+            &.{init_path},
+            &.{ "PATH=/bin", "TERM=ansi" },
+        ) catch |e| {
+            log.fatal(.boot, "Failed to spawn PID 1 '{s}': {s}", .{ init_path, @errorName(e) });
+            @panic("PID 1 spawn failed");
+        };
+        log.info(.boot, "Cater Hybrid OS ready on {d} CPUs; spawned PID {d} ({s}) in U-mode", .{
+            online,
+            init_proc.pid,
+            init_path,
+        });
     }
 
     // BSP transitions into its per-CPU idle loop.
@@ -153,6 +167,17 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
         }
         hal.Cpu.halt();
     }
+}
+
+fn parseInitPath(cmdline: []const u8) []const u8 {
+    var it = std.mem.tokenizeScalar(u8, cmdline, ' ');
+    while (it.next()) |tok| {
+        if (std.mem.startsWith(u8, tok, "init=")) {
+            const val = tok["init=".len..];
+            if (val.len > 0) return val;
+        }
+    }
+    return "/bin/init";
 }
 
 fn discoverPlatformDevices(dt: fdt.DeviceTree) void {
