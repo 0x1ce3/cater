@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+
+echo "[pre-commit] Checking Zig formatting..."
+zig fmt --check src tools build.zig

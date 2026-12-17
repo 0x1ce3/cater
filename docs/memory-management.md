@@ -1,0 +1,43 @@
+# Memory Management Architecture
+
+Cater implements a **3-tier memory management subsystem** built atop the 64-bit Higher-Half Direct Map (HHDM) invariant.
+
+## 1. Strongly Typed Addresses (`src/mm/addr.zig`)
+
+Raw integer addresses are a major source of kernel bugs (accidentally dereferencing physical addresses or double-applying HHDM offsets). Cater wraps addresses in zero-cost distinct structs:
+- `PhysAddr { value: u64 }`: Physical memory address. Converted to a kernel virtual pointer exclusively through `PhysAddr.toVirt(hhdm_offset)` or `PhysAddr.toPtr(T, hhdm_offset)`.
+- `VirtAddr { value: u64 }`: Canonical virtual address.
+
+## 2. Virtual Address Space Layout
+
+Cater negotiates **Sv48** via Limine with graceful fallback to **Sv39**:
+
+| Region | Sv39 Range | Sv48 Range | Attributes |
+| :--- | :--- | :--- | :--- |
+| User VMAR Space | `0x0000_0000_0000_1000` – `0x0000_003F_FFFF_FFFF` | `0x0000_0000_0000_1000` – `0x0000_7FFF_FFFF_FFFF` | `U`, per-mapping R/W/X |
+| HHDM Direct Map | Limine HHDM base (`0xFFFF_FFC0_0000_0000`+) | Limine HHDM base (`0xFFFF_8000_0000_0000`+) | `R+W`, `NX`, `Global` |
+| Dynamic Kernel VMAR | `0xFFFF_FFE0_0000_0000` – `0xFFFF_FFFF_7FFF_FFFF` | `0xFFFF_C000_0000_0000` – `0xFFFF_FFFF_7FFF_FFFF` | Per-mapping (`NX` default) |
+| Kernel Image | `0xFFFF_FFFF_8000_0000` – `0xFFFF_FFFF_FFFF_FFFF` | `0xFFFF_FFFF_8000_0000` – `0xFFFF_FFFF_FFFF_FFFF` | Strict W^X (`.text` R+X, `.rodata` R, `.data/.bss` R+W) |
+
+## 3. Tier 1 — Physical Memory Manager (`src/mm/frame.zig`)
+
+- **PageFrame Metadata Database**: During boot, Cater computes `max_phys_addr` from `BootInfo.memory_map` and carves a contiguous `[]PageFrame` array (32 bytes per 4 KiB frame = 0.78% overhead) from the largest usable region via HHDM.
+- **Intrusive Buddy Allocator**: Free power-of-two blocks of orders `0..10` (`4 KiB` up to `4 MiB`) are chained directly through `PageFrame.list_node` (`std.DoublyLinkedList.Node`), requiring zero external metadata heap allocations.
+- **Splitting & Coalescing**: Allocating order `k` splits the smallest available block `j >= k`. Freeing a block iteratively checks its XOR buddy `pfn ^ (1 << order)` and coalesces whenever the buddy is free, non-reserved, and at matching `order`.
+- **Atomic Reference Counting**: Each `PageFrame` stores `ref_count: std.atomic.Value(u32)`. Order-0 frames owned by `VmObject`s use `incRef`/`decRef` so future Copy-on-Write (CoW) and shared memory mappings automatically reclaim frames when the final reference drops to zero.
+
+## 4. Tier 2 — Slab / Size-Class Kernel Heap (`src/mm/slab.zig`)
+
+- Provides 8 fixed power-of-two size classes (`16, 32, 64, 128, 256, 512, 1024, 2048` bytes), each managing 4 KiB slab pages backed by the Buddy PMM with intrusive free-object singly-linked lists and `PageFrame.flags.slab` tagging.
+- Allocations `>= 4096` bytes or with alignments exceeding slab granularity delegate directly to Buddy PMM page blocks and track order in `PageFrame`.
+- Exposes a thread-safe `std.mem.Allocator` (`mm.slab.allocator()`) supporting Zig `0.17.1`'s full VTable (`alloc`, `resize`, `remap`, `free`).
+
+## 5. Tier 3 — VMO, VMAR & HAL Page Tables (`src/mm/vmo.zig`, `src/mm/vmar.zig`)
+
+Inspired by Zircon and Windows NT, virtual memory semantics are cleanly split from hardware PTE encoding:
+
+- **`VmObject` (VMO)**: A reference-counted kernel object (`ob.ObjectHeader`, `ObjectType.vm_object`) representing a backing store of memory pages:
+  - `.anonymous`: Demand or eagerly allocated physical frames managed via `PageFrame` refcounts.
+  - `.physical`: Contiguous physical/MMIO address range (used for device MMIO mappings and DMA).
+- **`VmAddressRegion` (VMAR)**: A reference-counted address-range manager backed by Zig's intrusive `std.Treap` (`key = base VirtAddr`). Tracks all mapped regions, enforces non-overlapping intervals, allocates free virtual gaps (including unmapped guard pages for kernel stacks), and commits/unmaps PTEs through `hal.Mmu`.
+- **Kernel Page Table Switch**: Before waking secondary CPUs, Cater constructs its own kernel root page table with strict **W^X** enforcement across kernel ELF sections (`.text` R+X, `.rodata` R, `.data`/`.bss` R+W), maps HHDM using 2 MiB / 1 GiB huge pages where aligned, maps discovered MMIO peripherals, and activates `satp` cleanly.

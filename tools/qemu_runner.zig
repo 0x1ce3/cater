@@ -1,0 +1,261 @@
+//! Cross-platform QEMU RISC-V 64 launcher and headless self-test runner.
+//!
+//! Automatically discovers EDK2 RISC-V 64 UEFI firmware across Windows and
+//! Linux installations, prepares a writable NVRAM vars copy, launches QEMU
+//! with `-machine virt,acpi=off` (ensuring EDK2 supplies the Flattened Device
+//! Tree to Limine), and in `--test` mode verifies clean `ktest` completion
+//! within a bounded timeout.
+
+const std = @import("std");
+const Io = std.Io;
+const mem = std.mem;
+
+const pflash_size: usize = 32 * 1024 * 1024;
+
+const default_code_candidates = [_][]const u8{
+    "C:\\Program Files\\qemu\\share\\edk2-riscv64-code.fd",
+    "/usr/share/qemu-efi-riscv64/RISCV_VIRT_CODE.fd",
+    "/usr/share/qemu/edk2-riscv64-code.fd",
+    "/usr/share/edk2/riscv/RISCV_VIRT_CODE.fd",
+    "/opt/homebrew/share/qemu/edk2-riscv64-code.fd",
+};
+
+const default_vars_candidates = [_][]const u8{
+    "C:\\Program Files\\qemu\\share\\edk2-riscv64-vars.fd",
+    "/usr/share/qemu-efi-riscv64/RISCV_VIRT_VARS.fd",
+    "/usr/share/qemu/edk2-riscv64-vars.fd",
+    "/usr/share/edk2/riscv/RISCV_VIRT_VARS.fd",
+    "/opt/homebrew/share/qemu/edk2-riscv64-vars.fd",
+};
+
+/// Host CLI entry point.
+pub fn main(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    const io = init.io;
+    const args = try init.minimal.args.toSlice(arena);
+
+    var image_path: ?[]const u8 = null;
+    var vars_out_path: []const u8 = "zig-out/firmware/edk2-riscv64-vars.fd";
+    var fw_code_override: ?[]const u8 = null;
+    var fw_vars_override: ?[]const u8 = null;
+    var smp_str: []const u8 = "4";
+    var memory_str: []const u8 = "256M";
+    var test_mode: bool = false;
+    var headless: bool = false;
+    var expect_marker: []const u8 = "[KTEST] ALL TESTS PASSED";
+    var timeout_sec: u64 = 60;
+
+    var idx: usize = 1;
+    while (idx < args.len) : (idx += 1) {
+        const arg = args[idx];
+        if (mem.eql(u8, arg, "--image") and idx + 1 < args.len) {
+            idx += 1;
+            image_path = args[idx];
+        } else if (mem.eql(u8, arg, "--vars-out") and idx + 1 < args.len) {
+            idx += 1;
+            vars_out_path = args[idx];
+        } else if (mem.eql(u8, arg, "--fw-code") and idx + 1 < args.len) {
+            idx += 1;
+            fw_code_override = args[idx];
+        } else if (mem.eql(u8, arg, "--fw-vars") and idx + 1 < args.len) {
+            idx += 1;
+            fw_vars_override = args[idx];
+        } else if (mem.eql(u8, arg, "--smp") and idx + 1 < args.len) {
+            idx += 1;
+            smp_str = args[idx];
+        } else if (mem.eql(u8, arg, "--memory") and idx + 1 < args.len) {
+            idx += 1;
+            memory_str = args[idx];
+        } else if (mem.eql(u8, arg, "--expect") and idx + 1 < args.len) {
+            idx += 1;
+            expect_marker = args[idx];
+        } else if (mem.eql(u8, arg, "--timeout") and idx + 1 < args.len) {
+            idx += 1;
+            timeout_sec = try std.fmt.parseInt(u64, args[idx], 10);
+        } else if (mem.eql(u8, arg, "--test")) {
+            test_mode = true;
+            headless = true;
+        } else if (mem.eql(u8, arg, "--headless")) {
+            headless = true;
+        } else {
+            std.debug.print("qemu_runner: unknown argument: {s}\n", .{arg});
+            return error.InvalidArguments;
+        }
+    }
+
+    const img = image_path orelse {
+        std.debug.print("qemu_runner: missing required --image <path>\n", .{});
+        return error.MissingImage;
+    };
+
+    const fw_code = findFirmware(io, fw_code_override, &default_code_candidates) orelse {
+        std.debug.print("qemu_runner: could not locate edk2-riscv64-code.fd; pass -Dfw-code=<path>\n", .{});
+        return error.FirmwareNotFound;
+    };
+    const fw_vars_src = findFirmware(io, fw_vars_override, &default_vars_candidates);
+
+    try prepareWritableVars(io, arena, fw_vars_src, vars_out_path);
+
+    const pflash0 = try std.fmt.allocPrint(arena, "if=pflash,format=raw,unit=0,readonly=on,file={s}", .{fw_code});
+    const pflash1 = try std.fmt.allocPrint(arena, "if=pflash,format=raw,unit=1,file={s}", .{vars_out_path});
+    const drive_hd0 = try std.fmt.allocPrint(arena, "if=none,format=raw,id=hd0,file={s}", .{img});
+
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.appendSlice(arena, &.{
+        "qemu-system-riscv64",
+        "-machine",
+        "virt,acpi=off",
+        "-cpu",
+        "rv64",
+        "-smp",
+        smp_str,
+        "-m",
+        memory_str,
+        "-no-reboot",
+        "-drive",
+        pflash0,
+        "-drive",
+        pflash1,
+        "-drive",
+        drive_hd0,
+        "-device",
+        "virtio-blk-device,drive=hd0",
+        "-device",
+        "ramfb",
+    });
+
+    if (headless) {
+        try argv.appendSlice(arena, &.{ "-display", "none", "-serial", "stdio" });
+    } else {
+        try argv.appendSlice(arena, &.{ "-serial", "stdio" });
+    }
+
+    if (!test_mode) {
+        var child = try std.process.spawn(io, .{
+            .argv = argv.items,
+            .stdin = .inherit,
+            .stdout = .inherit,
+            .stderr = .inherit,
+        });
+        const term = try child.wait(io);
+        if (!term.success()) {
+            std.debug.print("qemu_runner: QEMU exited with status: {f}\n", .{term});
+            return error.QemuFailed;
+        }
+        return;
+    }
+
+    var child = try std.process.spawn(io, .{
+        .argv = argv.items,
+        .stdin = .ignore,
+        .stdout = .pipe,
+        .stderr = .inherit,
+    });
+
+    // Spawn a watchdog thread that terminates QEMU if the kernel hangs.
+    const WatchdogCtx = struct {
+        child: *std.process.Child,
+        io: Io,
+        done: std.atomic.Value(bool) = .init(false),
+        timed_out: std.atomic.Value(bool) = .init(false),
+        timeout_sec: u64,
+
+        fn run(ctx: *@This()) void {
+            var elapsed_ms: u64 = 0;
+            const limit_ms = ctx.timeout_sec * 1000;
+            while (elapsed_ms < limit_ms) : (elapsed_ms += 100) {
+                if (ctx.done.load(.acquire)) return;
+                ctx.io.sleep(.fromMilliseconds(100), .awake) catch return;
+            }
+            if (!ctx.done.load(.acquire)) {
+                ctx.timed_out.store(true, .release);
+                ctx.child.kill(ctx.io);
+            }
+        }
+    };
+
+    var watchdog = WatchdogCtx{
+        .child = &child,
+        .io = io,
+        .timeout_sec = timeout_sec,
+    };
+    const wd_thread = try std.Thread.spawn(.{}, WatchdogCtx.run, .{&watchdog});
+    defer {
+        watchdog.done.store(true, .release);
+        wd_thread.join();
+    }
+
+    var captured: std.ArrayList(u8) = .empty;
+    var read_buf: [1024]u8 = undefined;
+    var stdout_file_buf: [1024]u8 = undefined;
+    var stdout_writer: Io.File.Writer = .init(.stdout(), io, &stdout_file_buf);
+
+    if (child.stdout) |pipe_file| {
+        var pipe_reader = pipe_file.reader(io, &read_buf);
+        var chunk: [512]u8 = undefined;
+        while (true) {
+            const n = pipe_reader.interface.readSliceShort(&chunk) catch break;
+            if (n == 0) break;
+            try captured.appendSlice(arena, chunk[0..n]);
+            stdout_writer.interface.writeAll(chunk[0..n]) catch {};
+            stdout_writer.flush() catch {};
+        }
+    }
+
+    const term = try child.wait(io);
+    watchdog.done.store(true, .release);
+
+    if (watchdog.timed_out.load(.acquire)) {
+        std.debug.print("\n[qemu_runner] FAIL: QEMU timed out after {d}s\n", .{timeout_sec});
+        return error.QemuTimeout;
+    }
+
+    const found_marker = mem.indexOf(u8, captured.items, expect_marker) != null;
+    if (!term.success() or !found_marker) {
+        std.debug.print(
+            "\n[qemu_runner] FAIL: term={f}, marker_found={} (expected \"{s}\")\n",
+            .{ term, found_marker, expect_marker },
+        );
+        return error.KernelSelfTestFailed;
+    }
+}
+
+fn findFirmware(io: Io, override: ?[]const u8, candidates: []const []const u8) ?[]const u8 {
+    if (override) |p| {
+        if (fileExists(io, p)) return p;
+        return null;
+    }
+    for (candidates) |cand| {
+        if (fileExists(io, cand)) return cand;
+    }
+    return null;
+}
+
+fn fileExists(io: Io, path: []const u8) bool {
+    const f = Io.Dir.cwd().openFile(io, path, .{}) catch return false;
+    f.close(io);
+    return true;
+}
+
+fn prepareWritableVars(io: Io, allocator: mem.Allocator, src: ?[]const u8, dst_path: []const u8) !void {
+    const cwd = Io.Dir.cwd();
+    if (std.fs.path.dirname(dst_path)) |parent| {
+        try cwd.createDirPath(io, parent);
+    }
+
+    const vars_buf = try allocator.alloc(u8, pflash_size);
+    @memset(vars_buf, 0);
+
+    if (src) |src_path| {
+        const src_bytes = try cwd.readFileAlloc(io, src_path, allocator, .limited(pflash_size + 4096));
+        const copy_len = @min(src_bytes.len, pflash_size);
+        @memcpy(vars_buf[0..copy_len], src_bytes[0..copy_len]);
+    }
+
+    const out_file = try cwd.createFile(io, dst_path, .{});
+    defer out_file.close(io);
+    var write_buf: [16 * 1024]u8 = undefined;
+    var fw = out_file.writer(io, &write_buf);
+    try fw.interface.writeAll(vars_buf);
+    try fw.flush();
+}
