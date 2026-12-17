@@ -1,0 +1,124 @@
+//! Kernel Thread Control Block (TCB) and guard-paged stack allocation.
+//!
+//! Each spawned kernel thread owns a 16 KiB anonymous `VmObject` stack mapped
+//! into `kernelVmar` behind a 4 KiB unmapped hardware guard page, guaranteeing
+//! deterministic Page Fault detection on kernel stack overflow.
+
+const std = @import("std");
+const mem = std.mem;
+const addr = @import("../../mm/addr.zig");
+const vmo_mod = @import("../../mm/vmo.zig");
+const mm_kernel = @import("../../mm/kernel_space.zig");
+const hal = @import("../../hal/hal.zig");
+
+/// Default usable stack size per kernel thread (16 KiB).
+pub const default_stack_size: usize = 16 * 1024;
+/// Unmapped hardware guard page placed immediately below every kernel thread stack.
+pub const stack_guard_size: usize = addr.page_size;
+/// Default preemptive time slice in timer ticks (5 ticks = 50 ms at 100 Hz).
+pub const default_time_slice: u32 = 5;
+
+/// Kernel thread entry function signature.
+pub const EntryFn = *const fn (arg: usize) void;
+
+/// Scheduling lifecycle state of a kernel thread.
+pub const ThreadState = enum(u8) {
+    ready,
+    running,
+    blocked,
+    sleeping,
+    exited,
+};
+
+var next_tid: std.atomic.Value(u64) = .init(1);
+
+/// Kernel Thread Control Block.
+pub const Thread = struct {
+    /// Globally unique Thread ID.
+    tid: u64,
+    /// Human-readable debug name (truncated to 24 bytes).
+    name_buf: [24]u8 = @splat(0),
+    name_len: u8 = 0,
+    /// Current lifecycle state (protected by owning CPU's `RunQueue.lock`).
+    state: ThreadState = .ready,
+    /// Assigned logical CPU index owning this thread's runqueue.
+    home_cpu: u32 = 0,
+    /// True for per-CPU idle threads (never enqueued in ready_list).
+    is_idle: bool = false,
+    /// Saved kernel stack pointer during context switches (`hal.Context.switchContext`).
+    saved_sp: usize = 0,
+    /// Remaining preemption ticks before yielding the CPU.
+    slice_remaining: u32 = default_time_slice,
+    /// Monotonic microsecond deadline when in `.sleeping` state.
+    wake_deadline_us: u64 = 0,
+    /// Backing stack `VmObject` (`null` for BSP bootstrap idle thread running on boot stack).
+    stack_vmo: ?*vmo_mod.VmObject = null,
+    /// Virtual base address of the mapped stack (above the unmapped guard page).
+    stack_base: addr.VirtAddr = addr.VirtAddr.fromInt(0),
+    /// Intrusive node linking this thread into its CPU's `RunQueue.ready_list` or `sleep_list`.
+    rq_node: std.DoublyLinkedList.Node = .{},
+    /// Intrusive node linking this thread into a `WaitQueue` while blocked.
+    wait_node: std.DoublyLinkedList.Node = .{},
+
+    /// Returns the thread's debug name slice.
+    pub fn name(self: *const Thread) []const u8 {
+        return self.name_buf[0..self.name_len];
+    }
+
+    /// Creates a per-CPU idle thread control block (runs on the CPU's current stack).
+    pub fn createIdle(allocator: mem.Allocator, cpu_id: u32) !*Thread {
+        const t = try allocator.create(Thread);
+        t.* = .{
+            .tid = next_tid.fetchAdd(1, .monotonic),
+            .state = .running,
+            .home_cpu = cpu_id,
+            .is_idle = true,
+        };
+        t.setName("idle");
+        return t;
+    }
+
+    /// Allocates a new kernel thread backed by a 16 KiB VMO stack with a 4 KiB unmapped guard page.
+    pub fn createKernel(
+        allocator: mem.Allocator,
+        thread_name: []const u8,
+        entry_fn: EntryFn,
+        arg: usize,
+        home_cpu: u32,
+    ) !*Thread {
+        const t = try allocator.create(Thread);
+        errdefer allocator.destroy(t);
+
+        const stack_vmo = try vmo_mod.VmObject.createAnonymous(allocator, default_stack_size);
+        errdefer stack_vmo.release();
+
+        const stack_base = try mm_kernel.kernelVmar().mapVmo(
+            stack_vmo,
+            hal.mmu_types.PageFlags.kernel_rw,
+            stack_guard_size,
+        );
+        errdefer mm_kernel.kernelVmar().unmap(stack_base, stack_guard_size) catch {};
+
+        const stack_top: usize = @intCast(stack_base.add(default_stack_size).value);
+        const initial_sp = hal.Context.initKernelStack(stack_top, entry_fn, arg);
+
+        t.* = .{
+            .tid = next_tid.fetchAdd(1, .monotonic),
+            .state = .ready,
+            .home_cpu = home_cpu,
+            .is_idle = false,
+            .saved_sp = initial_sp,
+            .slice_remaining = default_time_slice,
+            .stack_vmo = stack_vmo,
+            .stack_base = stack_base,
+        };
+        t.setName(thread_name);
+        return t;
+    }
+
+    fn setName(self: *Thread, label: []const u8) void {
+        const n = @min(label.len, self.name_buf.len);
+        @memcpy(self.name_buf[0..n], label[0..n]);
+        self.name_len = @intCast(n);
+    }
+};
