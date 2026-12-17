@@ -138,9 +138,11 @@ fn buildKernelAndImage(
     });
     kernel_mod.addOptions("build_options", opts);
 
-    // Compile RISC-V entry trampoline and trap vector assembly.
+    // Compile RISC-V entry trampoline, trap vector, context switch, and SMP AP entry assembly.
     kernel_mod.addAssemblyFile(b.path("src/boot/entry_riscv64.S"));
     kernel_mod.addAssemblyFile(b.path("src/hal/arch/riscv64/trap_entry.S"));
+    kernel_mod.addAssemblyFile(b.path("src/hal/arch/riscv64/context.S"));
+    kernel_mod.addAssemblyFile(b.path("src/hal/arch/riscv64/ap_entry.S"));
 
     const freestanding_c_flags = [_][]const u8{
         "-std=c99",

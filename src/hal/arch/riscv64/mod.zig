@@ -7,8 +7,8 @@ const csr = @import("csr.zig");
 const sbi = @import("sbi.zig");
 const trap = @import("trap.zig");
 const riscv_mmu = @import("mmu.zig");
+const riscv_smp = @import("smp.zig");
 const cpu_types = @import("../../cpu.zig");
-const limine = @import("../../../boot/limine.zig");
 
 /// RISC-V 64 CPU control, interrupt masking, and memory barrier primitives.
 pub const Cpu = struct {
@@ -83,32 +83,59 @@ pub const Trap = struct {
 /// RISC-V 64 Sv39/Sv48 hardware MMU namespace satisfying `hal.Mmu`.
 pub const Mmu = riscv_mmu;
 
-/// Placeholder Context namespace (populated with `context.S` switch in Milestone 5).
+extern fn riscvSwitchContext(prev_sp_out: *usize, next_sp: usize) callconv(.c) void;
+extern fn riscvThreadTrampoline() callconv(.c) noreturn;
+
+/// RISC-V 64 callee-saved execution context switching satisfying `hal.Context`.
 pub const Context = struct {
-    pub const CpuContext = extern struct {
+    /// Layout matching the 112-byte frame pushed by `context.S:riscvSwitchContext`.
+    pub const SavedFrame = extern struct {
         ra: u64 = 0,
-        sp: u64 = 0,
         s: [12]u64 = @splat(0),
+        _pad: u64 = 0,
     };
+
+    /// Initializes a synthetic callee-saved stack frame at `stack_top` for a new kernel thread.
+    ///
+    /// Returns the initial saved stack pointer ready to pass to `switchContext`.
+    pub fn initKernelStack(
+        stack_top: usize,
+        entry_fn: *const fn (usize) void,
+        arg: usize,
+    ) usize {
+        const aligned_top = stack_top & ~@as(usize, 0xF);
+        const frame_addr = aligned_top - @sizeOf(SavedFrame);
+        const frame: *SavedFrame = @ptrFromInt(frame_addr);
+        frame.* = .{
+            .ra = @intFromPtr(&riscvThreadTrampoline),
+            .s = .{
+                0, // s0 (fp) = 0 unwind root sentinel
+                @intFromPtr(entry_fn), // s1 = entry_fn
+                arg, // s2 = arg
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            },
+        };
+        return frame_addr;
+    }
+
+    /// Switches execution context from `*prev_sp_out` to `next_sp`.
+    pub inline fn switchContext(prev_sp_out: *usize, next_sp: usize) void {
+        riscvSwitchContext(prev_sp_out, next_sp);
+    }
 };
 
 /// Symmetric multiprocessing primitives backed by SBI `sPI` and Limine MP handoff.
 pub const Smp = struct {
-    /// Sends a Supervisor Software Interrupt (IPI) to the specified target hardware hart ID.
-    pub fn sendIpi(target_arch_id: u64) void {
-        _ = sbi.sendIpi(1, @intCast(target_arch_id));
-    }
-
-    /// Placeholder secondary CPU wake hook (completed in Milestone 5).
-    pub fn startSecondaryCpu(
-        desc: cpu_types.CpuDescriptor,
-        ctx: *const cpu_types.SecondaryBootContext,
-    ) bool {
-        _ = desc;
-        _ = ctx;
-        _ = limine;
-        return false;
-    }
+    pub const sendIpi = riscv_smp.sendIpi;
+    pub const startSecondaryCpu = riscv_smp.startSecondaryCpu;
 };
 
 /// Monotonic time counter (`rdtime`) and SBI timer scheduling.
