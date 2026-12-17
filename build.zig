@@ -118,6 +118,7 @@ fn buildKernelAndImage(
     const kernel_target = resolveKernelTarget(b, arch);
     const limine_dep = b.dependency("limine", .{});
     const flanterm_dep = b.dependency("flanterm", .{});
+    const dtc_dep = b.dependency("dtc", .{});
 
     const opts = b.addOptions();
     opts.addOption(bool, "ktest", ktest);
@@ -137,8 +138,19 @@ fn buildKernelAndImage(
     });
     kernel_mod.addOptions("build_options", opts);
 
-    // Compile RISC-V entry trampoline assembly.
+    // Compile RISC-V entry trampoline and trap vector assembly.
     kernel_mod.addAssemblyFile(b.path("src/boot/entry_riscv64.S"));
+    kernel_mod.addAssemblyFile(b.path("src/hal/arch/riscv64/trap_entry.S"));
+
+    const freestanding_c_flags = [_][]const u8{
+        "-std=c99",
+        "-ffreestanding",
+        "-fno-stack-protector",
+        "-fno-pic",
+        "-mcmodel=medany",
+        "-mno-relax",
+        "-O2",
+    };
 
     // Compile freestanding Flanterm ANSI framebuffer terminal library.
     kernel_mod.addIncludePath(flanterm_dep.path("src"));
@@ -148,15 +160,28 @@ fn buildKernelAndImage(
             "flanterm.c",
             "flanterm_backends/fb.c",
         },
-        .flags = &.{
-            "-std=c99",
-            "-ffreestanding",
-            "-fno-stack-protector",
-            "-fno-pic",
-            "-mcmodel=medany",
-            "-mno-relax",
-            "-O2",
+        .flags = &freestanding_c_flags,
+    });
+
+    // Compile official dtc/libfdt with our freestanding libfdt_env.h pre-included so its
+    // LIBFDT_ENV_H include guard supersedes dtc/libfdt/libfdt_env.h without modifying upstream files.
+    const libfdt_c_flags = freestanding_c_flags ++ [_][]const u8{
+        "-include",
+        "src/lib/fdt_env/libfdt_env.h",
+    };
+    kernel_mod.addIncludePath(b.path("src/lib/fdt_env"));
+    kernel_mod.addIncludePath(dtc_dep.path("libfdt"));
+    kernel_mod.addCSourceFiles(.{
+        .root = dtc_dep.path("libfdt"),
+        .files = &.{
+            "fdt.c",
+            "fdt_ro.c",
+            "fdt_rw.c",
+            "fdt_wip.c",
+            "fdt_addresses.c",
+            "fdt_strerror.c",
         },
+        .flags = &libfdt_c_flags,
     });
 
     const kernel_exe = b.addExecutable(.{
