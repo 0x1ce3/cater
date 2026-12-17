@@ -1,8 +1,9 @@
 //! Root Zig build script for the Cater hybrid operating system kernel.
 //!
 //! Coordinates multi-architecture kernel compilation, pinned third-party C/EFI
-//! dependencies (`limine`, `flanterm`, `dtc/libfdt`), pure-Zig UEFI disk image
-//! generation, host unit tests, formatting checks, and QEMU execution.
+//! dependencies (`limine`, `limine_protocol`, `flanterm`, `dtc/libfdt`),
+//! pure-Zig UEFI disk image generation, host unit tests, formatting checks,
+//! and QEMU execution.
 
 const std = @import("std");
 
@@ -13,53 +14,67 @@ pub const Arch = enum {
 
 pub fn build(b: *std.Build) void {
     const arch = b.option(Arch, "arch", "Target CPU architecture (default: riscv64)") orelse .riscv64;
-    _ = arch;
     const optimize = b.standardOptimizeOption(.{});
-    _ = optimize;
+    const smp_count = b.option(u32, "smp", "Number of QEMU virtual CPUs (default: 4)") orelse 4;
+    const ktest = b.option(bool, "ktest", "Enable in-kernel QEMU integration self-test suite") orelse false;
+    const fw_code = b.option([]const u8, "fw-code", "Override path to EDK2 UEFI code firmware");
+    const fw_vars = b.option([]const u8, "fw-vars", "Override path to EDK2 UEFI vars firmware");
 
     const host_target = b.graph.host;
 
     // Host build tools (pure Zig, zero external dependencies).
-    const mkimage_mod = b.createModule(.{
-        .root_source_file = b.path("tools/mkimage.zig"),
-        .target = host_target,
-        .optimize = .safe,
-    });
     const mkimage_exe = b.addExecutable(.{
         .name = "mkimage",
-        .root_module = mkimage_mod,
-    });
-    b.installArtifact(mkimage_exe);
-
-    const qemu_runner_mod = b.createModule(.{
-        .root_source_file = b.path("tools/qemu_runner.zig"),
-        .target = host_target,
-        .optimize = .safe,
-    });
-    const qemu_runner_exe = b.addExecutable(.{
-        .name = "qemu-runner",
-        .root_module = qemu_runner_mod,
-    });
-    b.installArtifact(qemu_runner_exe);
-
-    // Host-side unit tests covering pure libraries and build tools.
-    const test_step = b.step("test", "Run host-side unit tests");
-
-    const mkimage_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("tools/mkimage.zig"),
             .target = host_target,
-            .optimize = .Debug,
+            .optimize = .safe,
         }),
     });
-    test_step.dependOn(&b.addRunArtifact(mkimage_tests).step);
 
-    const lib_test_files = [_][]const u8{
-        "src/lib/align.zig",
-        "src/lib/bitmap.zig",
-        "src/lib/ring_buffer.zig",
+    const qemu_runner_exe = b.addExecutable(.{
+        .name = "qemu-runner",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/qemu_runner.zig"),
+            .target = host_target,
+            .optimize = .safe,
+        }),
+    });
+
+    // Build normal kernel image (`zig build` / `zig build run`) and ktest image (`zig build test-qemu`).
+    const normal_img = buildKernelAndImage(b, mkimage_exe, arch, optimize, ktest);
+    const install_img = b.addInstallFile(normal_img.disk_img, "img/cater-riscv64.img");
+    b.getInstallStep().dependOn(&install_img.step);
+    b.installArtifact(normal_img.kernel_exe);
+
+    // Interactive QEMU run step.
+    const run_step = b.step("run", "Boot Cater in interactive QEMU (Flanterm + serial)");
+    const run_qemu = b.addRunArtifact(qemu_runner_exe);
+    run_qemu.addArg("--image");
+    run_qemu.addFileArg(normal_img.disk_img);
+    run_qemu.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}) });
+    if (fw_code) |p| run_qemu.addArgs(&.{ "--fw-code", p });
+    if (fw_vars) |p| run_qemu.addArgs(&.{ "--fw-vars", p });
+    run_step.dependOn(&run_qemu.step);
+
+    // Headless QEMU self-test step (`-Dktest=true` forced).
+    const ktest_img = buildKernelAndImage(b, mkimage_exe, arch, optimize, true);
+    const test_qemu_step = b.step("test-qemu", "Run headless 4-hart SMP self-test in QEMU");
+    const run_qemu_test = b.addRunArtifact(qemu_runner_exe);
+    run_qemu_test.addArg("--image");
+    run_qemu_test.addFileArg(ktest_img.disk_img);
+    run_qemu_test.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}), "--test" });
+    if (fw_code) |p| run_qemu_test.addArgs(&.{ "--fw-code", p });
+    if (fw_vars) |p| run_qemu_test.addArgs(&.{ "--fw-vars", p });
+    test_qemu_step.dependOn(&run_qemu_test.step);
+
+    // Host-side unit tests covering pure libraries, memory algorithms, handles, and build tools.
+    const test_step = b.step("test", "Run host-side unit tests");
+    const host_test_files = [_][]const u8{
+        "tools/mkimage.zig",
+        "src/host_tests.zig",
     };
-    for (lib_test_files) |path| {
+    for (host_test_files) |path| {
         const t = b.addTest(.{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(path),
@@ -78,15 +93,124 @@ pub fn build(b: *std.Build) void {
     };
 
     const fmt_step = b.step("fmt", "Format all Zig source files in place");
-    const fmt_cmd = b.addFmt(.{ .paths = &fmt_paths });
-    fmt_step.dependOn(&fmt_cmd.step);
+    fmt_step.dependOn(&b.addFmt(.{ .paths = &fmt_paths }).step);
 
     const fmt_check_step = b.step("fmt-check", "Verify all Zig source files match zig fmt");
-    const fmt_check_cmd = b.addFmt(.{ .paths = &fmt_paths, .check = true });
-    fmt_check_step.dependOn(&fmt_check_cmd.step);
+    fmt_check_step.dependOn(&b.addFmt(.{ .paths = &fmt_paths, .check = true }).step);
 
     // Git pre-commit hook installation helper.
     const setup_hooks_step = b.step("setup-hooks", "Configure Git core.hooksPath to scripts/git-hooks");
-    const git_hook_cmd = b.addSystemCommand(&.{ "git", "config", "core.hooksPath", "scripts/git-hooks" });
-    setup_hooks_step.dependOn(&git_hook_cmd.step);
+    setup_hooks_step.dependOn(&b.addSystemCommand(&.{ "git", "config", "core.hooksPath", "scripts/git-hooks" }).step);
+}
+
+const BuiltKernel = struct {
+    kernel_exe: *std.Build.Step.Compile,
+    disk_img: std.Build.LazyPath,
+};
+
+fn buildKernelAndImage(
+    b: *std.Build,
+    mkimage_exe: *std.Build.Step.Compile,
+    arch: Arch,
+    optimize: std.lang.Optimize,
+    ktest: bool,
+) BuiltKernel {
+    const kernel_target = resolveKernelTarget(b, arch);
+    const limine_dep = b.dependency("limine", .{});
+    const flanterm_dep = b.dependency("flanterm", .{});
+
+    const opts = b.addOptions();
+    opts.addOption(bool, "ktest", ktest);
+    opts.addOption(Arch, "arch", arch);
+
+    const kernel_mod = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = kernel_target,
+        .optimize = optimize,
+        .code_model = .medany,
+        .omit_frame_pointer = false,
+        .red_zone = false,
+        .pic = false,
+        .link_libc = false,
+        .stack_protector = false,
+        .stack_check = false,
+    });
+    kernel_mod.addOptions("build_options", opts);
+
+    // Compile RISC-V entry trampoline assembly.
+    kernel_mod.addAssemblyFile(b.path("src/boot/entry_riscv64.S"));
+
+    // Compile freestanding Flanterm ANSI framebuffer terminal library.
+    kernel_mod.addIncludePath(flanterm_dep.path("src"));
+    kernel_mod.addCSourceFiles(.{
+        .root = flanterm_dep.path("src"),
+        .files = &.{
+            "flanterm.c",
+            "flanterm_backends/fb.c",
+        },
+        .flags = &.{
+            "-std=c99",
+            "-ffreestanding",
+            "-fno-stack-protector",
+            "-fno-pic",
+            "-mcmodel=medany",
+            "-mno-relax",
+            "-O2",
+        },
+    });
+
+    const kernel_exe = b.addExecutable(.{
+        .name = if (ktest) "cater-ktest.elf" else "cater.elf",
+        .root_module = kernel_mod,
+    });
+    kernel_exe.setLinkerScript(b.path("linker/riscv64.ld"));
+    kernel_exe.bundle_compiler_rt = true;
+    kernel_exe.entry = .{ .symbol_name = "_start" };
+    kernel_exe.link_gc_sections = false;
+
+    const run_mkimage = b.addRunArtifact(mkimage_exe);
+    run_mkimage.addArg("--efi");
+    run_mkimage.addFileArg(limine_dep.path("BOOTRISCV64.EFI"));
+    run_mkimage.addArgs(&.{ "--efi-name", "BOOTRISCV64.EFI" });
+    run_mkimage.addArg("--conf");
+    run_mkimage.addFileArg(b.path("config/limine.conf"));
+    run_mkimage.addArg("--kernel");
+    run_mkimage.addArtifactArg(kernel_exe);
+    run_mkimage.addArg("--out");
+    const disk_img = run_mkimage.addOutputFileArg(if (ktest) "cater-riscv64-ktest.img" else "cater-riscv64.img");
+
+    return .{
+        .kernel_exe = kernel_exe,
+        .disk_img = disk_img,
+    };
+}
+
+fn resolveKernelTarget(b: *std.Build, arch: Arch) std.Build.ResolvedTarget {
+    return switch (arch) {
+        .riscv64 => blk: {
+            var disabled = std.Target.Cpu.Feature.Set.empty;
+            disabled.addFeature(@backingInt(std.Target.riscv.Feature.f));
+            disabled.addFeature(@backingInt(std.Target.riscv.Feature.d));
+            disabled.addFeature(@backingInt(std.Target.riscv.Feature.v));
+            disabled.addFeature(@backingInt(std.Target.riscv.Feature.relax));
+
+            var enabled = std.Target.Cpu.Feature.Set.empty;
+            enabled.addFeature(@backingInt(std.Target.riscv.Feature.m));
+            enabled.addFeature(@backingInt(std.Target.riscv.Feature.a));
+            enabled.addFeature(@backingInt(std.Target.riscv.Feature.c));
+            enabled.addFeature(@backingInt(std.Target.riscv.Feature.zicsr));
+            enabled.addFeature(@backingInt(std.Target.riscv.Feature.zifencei));
+            // Reserve x4 (tp) exclusively for Per-CPU context pointers.
+            enabled.addFeature(@backingInt(std.Target.riscv.Feature.reserve_x4));
+
+            break :blk b.resolveTargetQuery(.{
+                .cpu_arch = .riscv64,
+                .os_tag = .freestanding,
+                .abi = .none,
+                .cpu_model = .{ .explicit = &std.Target.riscv.cpu.generic_rv64 },
+                .cpu_features_sub = disabled,
+                .cpu_features_add = enabled,
+            });
+        },
+    };
 }
