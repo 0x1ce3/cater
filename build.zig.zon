@@ -1,0 +1,34 @@
+.{
+    .name = .cater,
+    .version = "0.1.0",
+    .fingerprint = 0x6e5325988cc8a3b9,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .limine = .{
+            .url = "git+https://codeberg.org/Limine/Limine.git#deba356b4a70ee183ec3214864f0ba2ffe510b8c",
+            .hash = "N-V-__8AANwVTQBCzMpOT528ZKC2DvBQkl3rzZgOk5ia5Xyp",
+        },
+        .flanterm = .{
+            .url = "git+https://codeberg.org/Mintsuki/Flanterm.git#112434532822dde252c84b25a6798a9c00515d66",
+            .hash = "N-V-__8AANhpAgCqVERv9sa-fOs0kLrpWT1o9AkID9GEKiMu",
+        },
+        .dtc = .{
+            .url = "git+https://github.com/dgibson/dtc.git#8f48565e5cfedc74d3f7512f1e0188e9d85dc1de",
+            .hash = "N-V-__8AAOPvDQAqjeKzr9fdM0_hu4HFl1fdb-e3IuHw6jSU",
+        },
+        .limine_protocol = .{
+            .url = "git+https://codeberg.org/Limine/limine-protocol.git#863decc1b678e36bb94e05478cfc7e35a484f17e",
+            .hash = "N-V-__8AAIgAAAD0OQApF12iIvZhfLYIkpqIqIc4JacGRbiN",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "config",
+        "linker",
+        "src",
+        "tools",
+        "LICENSE",
+        "README.md",
+    },
+}
