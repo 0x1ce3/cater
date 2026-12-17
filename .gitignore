@@ -1,5 +1,6 @@
 .zig-cache/
 zig-out/
+zig-pkg/
 *.img
 *.fd
 .DS_Store

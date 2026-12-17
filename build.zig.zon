@@ -17,8 +17,8 @@
             .hash = "N-V-__8AAOPvDQAqjeKzr9fdM0_hu4HFl1fdb-e3IuHw6jSU",
         },
         .limine_protocol = .{
-            .url = "git+https://codeberg.org/Limine/limine-protocol.git#863decc1b678e36bb94e05478cfc7e35a484f17e",
-            .hash = "N-V-__8AAIgAAAD0OQApF12iIvZhfLYIkpqIqIc4JacGRbiN",
+            .url = "git+https://codeberg.org/Limine/limine-protocol.git#c5a7f597afa5da2b45f1edb1fd8f22c5ac6c57a7",
+            .hash = "N-V-__8AAOJcAQCGd1R5TVGEiRzz7dRvSXCFs10NGBWXRTdo",
         },
     },
     .paths = .{
