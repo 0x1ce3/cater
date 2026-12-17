@@ -80,6 +80,11 @@ pub fn init(info: *const boot_info.BootInfo, dtb_size: u64) !void {
         const len = if (dtb_size > 0) dtb_size else 64 * 1024;
         try mapHhdmRange(root, info.hhdm_offset, dtb_pa, len);
     }
+    for (info.modules) |mod| {
+        if (mod.size > 0) {
+            try mapHhdmRange(root, info.hhdm_offset, mod.phys_base, mod.size);
+        }
+    }
 
     // 3. Switch hardware page table root to Cater's W^X root page table.
     kernel_pt_root = root;

@@ -15,6 +15,7 @@ const common_magic_1: u64 = 0x0a82e883a194f07b;
 
 const max_memmap_entries: usize = 256;
 const max_cpus: usize = 64;
+const max_modules: usize = 8;
 
 /// RISC-V 64 Limine MP info record (matches `include/limine.h` revision 0).
 pub const LimineMpInfo = extern struct {
@@ -120,6 +121,20 @@ const LimineExecutableFileRequest = extern struct {
     response: ?*LimineExecutableFileResponse = null,
 };
 
+const LimineModuleResponse = extern struct {
+    revision: u64,
+    module_count: u64,
+    modules: [*]*LimineFile,
+};
+
+const LimineModuleRequest = extern struct {
+    id: [4]u64 = .{ common_magic_0, common_magic_1, 0x3e7e279702be32af, 0xca1c4f3bd1280cee },
+    revision: u64 = 0,
+    response: ?*LimineModuleResponse = null,
+    internal_module_count: u64 = 0,
+    internal_modules: ?*const anyopaque = null,
+};
+
 const LimineDtbResponse = extern struct {
     revision: u64,
     dtb_ptr: ?*const anyopaque,
@@ -220,6 +235,7 @@ export var paging_mode_req: LiminePagingModeRequest linksection(".limine_request
 export var memmap_req: LimineMemmapRequest linksection(".limine_requests") = .{};
 export var exec_addr_req: LimineExecutableAddressRequest linksection(".limine_requests") = .{};
 export var exec_file_req: LimineExecutableFileRequest linksection(".limine_requests") = .{};
+export var module_req: LimineModuleRequest linksection(".limine_requests") = .{};
 export var dtb_req: LimineDtbRequest linksection(".limine_requests") = .{};
 export var rsdp_req: LimineRsdpRequest linksection(".limine_requests") = .{};
 export var fb_req: LimineFramebufferRequest linksection(".limine_requests") = .{};
@@ -233,6 +249,7 @@ export var limine_requests_end_marker: [2]u64 linksection(".limine_requests_end"
 
 var memmap_storage: [max_memmap_entries]boot_info.MemoryRegion = undefined;
 var cpu_storage: [max_cpus]boot_info.BootCpuDescriptor = undefined;
+var module_storage: [max_modules]boot_info.BootModule = undefined;
 var boot_info_storage: boot_info.BootInfo = undefined;
 
 extern fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn;
@@ -302,13 +319,34 @@ export fn limineBootEntry() callconv(.c) noreturn {
         };
     }
 
-    // Extract optional raw kernel ELF bytes for in-kernel panic symbolization.
+    // Extract optional raw kernel ELF bytes and command line for symbolization & init selection.
     var elf_bytes: ?[]const u8 = null;
+    var cmdline: []const u8 = "";
     if ((@as(*const volatile LimineExecutableFileRequest, &exec_file_req)).response) |ef_resp| {
         if (ef_resp.executable_file) |file| {
             if (file.address) |ptr| {
                 elf_bytes = ptr[0..@intCast(file.size)];
             }
+            if (file.string) |s| {
+                cmdline = std.mem.span(s);
+            }
+        }
+    }
+
+    // Extract auxiliary boot modules (such as `/boot/initrd.tar`).
+    var module_count: usize = 0;
+    if ((@as(*const volatile LimineModuleRequest, &module_req)).response) |mod_resp| {
+        const total = @min(@as(usize, @intCast(mod_resp.module_count)), max_modules);
+        for (0..total) |i| {
+            const m = mod_resp.modules[i];
+            const ptr = m.address orelse continue;
+            module_storage[module_count] = .{
+                .phys_base = pointerToPhys(@intFromPtr(ptr), hhdm_offset),
+                .size = m.size,
+                .path = if (m.path) |p| std.mem.span(p) else "",
+                .cmdline = if (m.string) |s| std.mem.span(s) else "",
+            };
+            module_count += 1;
         }
     }
 
@@ -412,6 +450,7 @@ export fn limineBootEntry() callconv(.c) noreturn {
     boot_info_storage = .{
         .bootloader_name = bl_name,
         .bootloader_version = bl_version,
+        .cmdline = cmdline,
         .arch_bsp_id = bsp_hartid,
         .hhdm_offset = hhdm_offset,
         .paging_levels = paging_levels,
@@ -423,6 +462,7 @@ export fn limineBootEntry() callconv(.c) noreturn {
         .framebuffer = fb_info,
         .memory_map = memmap_storage[0..entry_count],
         .cpu_descriptors = cpu_storage[0..cpu_count],
+        .modules = module_storage[0..module_count],
     };
 
     kernelMain(&boot_info_storage);

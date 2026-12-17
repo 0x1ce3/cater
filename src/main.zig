@@ -135,7 +135,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     log.info(.smp, "SMP cluster ready: {d}/{d} CPUs online", .{ online, percpu.totalCount() });
 
     // 9. Initialize Layer 3 Executive Subsystems and Layer 4 ABI Personalities.
-    subsystems.initAll();
+    subsystems.initAll(info);
     personalities.init();
 
     if (build_options.ktest) {
@@ -200,7 +200,15 @@ fn activatePlatformMmioDevices() !void {
     if (plic.primary.discovered) {
         const va = try mm_kernel.mapMmio(plic.primary.phys_base, plic.primary.mmio_size);
         plic.primary.activateMmio(va);
-        plic.primary.initHartContext(@intCast(percpu.current().arch_id));
+        const bsp_hart: u32 = @intCast(percpu.current().arch_id);
+        plic.primary.initHartContext(bsp_hart);
+        if (ns16550a.primary.initialized) {
+            if (ns16550a.primary.irq_num) |uart_irq| {
+                ns16550a.primary.enableRxInterrupt();
+                plic.primary.enable(bsp_hart, uart_irq, 1);
+                log.info(.irq, "Enabled UART RX interrupt IRQ {d} on BSP hart {d}", .{ uart_irq, bsp_hart });
+            }
+        }
         log.info(.irq, "Activated MMIO PLIC at virt=0x{x:0>16}", .{va.value});
     }
     if (sifive_test.primary.discovered) {
@@ -215,6 +223,13 @@ fn handleExternalIrq() void {
     const hart_id: u32 = @intCast(percpu.current().arch_id);
     const ctrl = plic.primary.asController();
     while (ctrl.claim(hart_id)) |irq_id| {
+        if (ns16550a.primary.irq_num) |uart_irq| {
+            if (irq_id == uart_irq) {
+                ns16550a.primary.handleIrq();
+                ctrl.complete(hart_id, irq_id);
+                continue;
+            }
+        }
         log.debug(.irq, "Serviced external IRQ {d}", .{irq_id});
         ctrl.complete(hart_id, irq_id);
     }

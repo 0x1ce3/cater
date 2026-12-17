@@ -24,6 +24,8 @@ const ob = @import("ob/object.zig");
 const rights_mod = @import("ob/rights.zig");
 const handle_mod = @import("ob/handle.zig");
 const channel_mod = @import("ipc/channel.zig");
+const vfs = @import("subsystems/vfs/mod.zig");
+const posix_abi = @import("abi/posix.zig");
 const sifive_test = @import("drivers/system/sifive_test.zig");
 
 /// Entry point spawned on CPU 0 as a schedulable kernel thread when `-Dktest=true`.
@@ -35,8 +37,9 @@ pub fn runAll(_: usize) void {
     testPreemptiveThreadsAndMutex();
     testHybridObjectsAndChannelIpc();
     testUserAddressSpaceCowAndUsercopy();
+    testHybridVfsAndPipes();
 
-    log.info(.ktest, "=== All 5 Kernel Integration Suites Passed ===", .{});
+    log.info(.ktest, "=== All 6 Kernel Integration Suites Passed ===", .{});
     log.writeRaw("[KTEST] ALL TESTS PASSED\r\n");
     sifive_test.primary.passExit();
 }
@@ -362,7 +365,98 @@ fn testUserAddressSpaceCowAndUsercopy() void {
         @panic("ktest[5]: AddressSpace destroy leaked physical frames");
     }
 
-    log.info(.ktest, "[PASS 5/5] Per-process CoW AddressSpace, SUM=0 usercopy & zero-leak teardown (free={d})", .{
+    log.info(.ktest, "[PASS 5/6] Per-process CoW AddressSpace, SUM=0 usercopy & zero-leak teardown (free={d})", .{
         after_free,
     });
+}
+
+// ---------------------------------------------------------------------------
+// Suite 6: Hybrid VFS (tarfs Initrd, ramfs, devfs, FileObject VMO, Pipes)
+// ---------------------------------------------------------------------------
+
+const PipeWriterCtx = struct {
+    write_file: *vfs.FileObject,
+    payload: []const u8,
+    done: std.atomic.Value(bool) = .init(false),
+};
+
+fn pipeWriterWorker(ctx_addr: usize) void {
+    const ctx: *PipeWriterCtx = @ptrFromInt(ctx_addr);
+    defer ctx.done.store(true, .release);
+    _ = ctx.write_file.write(ctx.payload) catch @panic("ktest[6]: pipe write failed");
+    ctx.write_file.release();
+}
+
+fn testHybridVfsAndPipes() void {
+    const gpa = mm_slab.allocator();
+    if (!vfs.isReady()) @panic("ktest[6]: VFS not ready");
+
+    // 1. Verify Limine-loaded USTAR Initrd via tarfs (`/etc/motd` + FileObject.asVmo).
+    const motd = vfs.readFileAlloc(gpa, "/", "/etc/motd") catch @panic("ktest[6]: read /etc/motd failed");
+    defer gpa.free(motd);
+    if (std.mem.indexOf(u8, motd, "Cater Hybrid OS") == null) {
+        @panic("ktest[6]: /etc/motd payload mismatch");
+    }
+
+    const motd_file = vfs.open("/", "/etc/motd", posix_abi.O_RDONLY, 0) catch @panic("ktest[6]: open /etc/motd failed");
+    const motd_vmo = motd_file.asVmo() catch @panic("ktest[6]: FileObject.asVmo failed");
+    var vmo_check: [16]u8 = undefined;
+    motd_vmo.readBytes(0, &vmo_check) catch @panic("ktest[6]: motd VMO readBytes failed");
+    if (!std.mem.eql(u8, &vmo_check, motd[0..16])) @panic("ktest[6]: motd VMO content mismatch");
+    motd_vmo.release();
+    motd_file.release();
+
+    // 2. Verify writable ramfs at `/tmp`: create, write, seek, read, readdir, unlink.
+    const tmp_file = vfs.open("/", "/tmp/vfs_test.txt", posix_abi.O_RDWR | posix_abi.O_CREAT | posix_abi.O_TRUNC, 0o644) catch
+        @panic("ktest[6]: create /tmp/vfs_test.txt failed");
+    const tmp_msg = "ramfs-persistent-data-check";
+    const written = tmp_file.write(tmp_msg) catch @panic("ktest[6]: ramfs write failed");
+    if (written != tmp_msg.len) @panic("ktest[6]: short ramfs write");
+    _ = tmp_file.seek(0, posix_abi.SEEK_SET) catch @panic("ktest[6]: ramfs seek failed");
+    var tmp_read: [tmp_msg.len]u8 = undefined;
+    const nread = tmp_file.read(&tmp_read) catch @panic("ktest[6]: ramfs read failed");
+    if (nread != tmp_msg.len or !std.mem.eql(u8, &tmp_read, tmp_msg)) @panic("ktest[6]: ramfs readback mismatch");
+    tmp_file.release();
+
+    vfs.unlink("/", "/tmp/vfs_test.txt", false) catch @panic("ktest[6]: ramfs unlink failed");
+    if (vfs.exists("/tmp/vfs_test.txt")) @panic("ktest[6]: unlinked ramfs file still exists");
+
+    // 3. Verify devfs `/dev/zero` and `/dev/null`.
+    const zero_f = vfs.open("/", "/dev/zero", posix_abi.O_RDONLY, 0) catch @panic("ktest[6]: open /dev/zero failed");
+    var zbuf: [16]u8 = @splat(0xAA);
+    const zn = zero_f.read(&zbuf) catch @panic("ktest[6]: read /dev/zero failed");
+    if (zn != zbuf.len or zbuf[0] != 0 or zbuf[15] != 0) @panic("ktest[6]: /dev/zero mismatch");
+    zero_f.release();
+
+    const null_f = vfs.open("/", "/dev/null", posix_abi.O_RDWR, 0) catch @panic("ktest[6]: open /dev/null failed");
+    const nw = null_f.write("discard") catch @panic("ktest[6]: write /dev/null failed");
+    const nr = null_f.read(&zbuf) catch @panic("ktest[6]: read /dev/null failed");
+    if (nw != 7 or nr != 0) @panic("ktest[6]: /dev/null semantics mismatch");
+    null_f.release();
+
+    // 4. Verify blocking cross-CPU POSIX pipe streaming + EOF on writer close.
+    const pair = vfs.createPipe(0) catch @panic("ktest[6]: createPipe failed");
+    const pipe_msg = "cross-hart-pipe-stream-ok";
+    var pctx = PipeWriterCtx{
+        .write_file = pair.write_file,
+        .payload = pipe_msg,
+    };
+    const target_cpu: u32 = if (percpu.totalCount() > 1) 1 else 0;
+    _ = scheduler.spawn("pipe-writer", pipeWriterWorker, @intFromPtr(&pctx), target_cpu) catch
+        @panic("ktest[6]: spawn pipe-writer failed");
+
+    var pbuf: [64]u8 = undefined;
+    var got: usize = 0;
+    while (true) {
+        const n = pair.read_file.read(pbuf[got..]) catch @panic("ktest[6]: pipe read failed");
+        if (n == 0) break; // EOF after writer closes
+        got += n;
+    }
+    pair.read_file.release();
+    while (!pctx.done.load(.acquire)) scheduler.sleepMs(2);
+    if (got != pipe_msg.len or !std.mem.eql(u8, pbuf[0..got], pipe_msg)) {
+        @panic("ktest[6]: pipe stream content mismatch");
+    }
+
+    log.info(.ktest, "[PASS 6/6] Hybrid VFS (tarfs initrd, ramfs, devfs, FileObject VMO & cross-CPU pipe)", .{});
 }

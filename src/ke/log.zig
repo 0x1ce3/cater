@@ -110,6 +110,19 @@ pub fn writeRaw(bytes: []const u8) void {
     writeSinksLocked(bytes);
 }
 
+/// Writes userspace `/dev/console` output to both serial (expanding `\n` -> `\r\n`) and Flanterm.
+pub fn writeUserConsole(bytes: []const u8) void {
+    const acquired = acquireLogLock();
+    defer if (acquired) releaseLogLock();
+    for (bytes) |b| {
+        if (b == '\n') {
+            writeSinksLocked("\r\n");
+        } else {
+            writeSinksLocked(&.{b});
+        }
+    }
+}
+
 /// Formats raw text without a structured prefix directly to all active sinks.
 pub fn printRaw(comptime fmt: []const u8, args: anytype) void {
     var buf: [512]u8 = undefined;

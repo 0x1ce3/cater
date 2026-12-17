@@ -5,8 +5,10 @@
 //! hosts, device managers) register into Cater without coupling directly to
 //! Layer 1/2 internals.
 
+const boot_info = @import("../boot/boot_info.zig");
 const log = @import("../ke/log.zig");
 const channel = @import("../ipc/channel.zig");
+pub const vfs = @import("vfs/mod.zig");
 
 /// Maximum in-kernel executive subsystems registered simultaneously.
 pub const max_subsystems: usize = 16;
@@ -21,6 +23,7 @@ pub const ExecutiveSubsystem = struct {
 
 var registry: [max_subsystems]?ExecutiveSubsystem = @splat(null);
 var registered_count: usize = 0;
+var saved_boot_info: ?*const boot_info.BootInfo = null;
 
 /// Registers an in-kernel executive subsystem into the Layer 3 registry.
 pub fn register(sub: ExecutiveSubsystem) error{RegistryFull}!void {
@@ -29,12 +32,13 @@ pub fn register(sub: ExecutiveSubsystem) error{RegistryFull}!void {
     registered_count += 1;
 }
 
-/// Initializes all registered executive subsystems in registration order.
-pub fn initAll() void {
-    // Register the built-in placeholder VFS executive contract ready for Phase 2 implementation.
+/// Initializes all registered executive subsystems (including Hybrid VFS) using `info`.
+pub fn initAll(info: *const boot_info.BootInfo) void {
+    saved_boot_info = info;
     register(.{
-        .name = "vfs-contract",
-        .version = "0.1.0-stub",
+        .name = "vfs-executive",
+        .version = "0.2.0",
+        .init_fn = initVfsThunk,
     }) catch {};
 
     for (0..registered_count) |i| {
@@ -47,6 +51,11 @@ pub fn initAll() void {
         }
         log.info(.boot, "Executive subsystem ready: {s} ({s})", .{ sub.name, sub.version });
     }
+}
+
+fn initVfsThunk() anyerror!void {
+    const info = saved_boot_info orelse return error.NotFound;
+    try vfs.initFromBootInfo(info);
 }
 
 /// Returns the number of registered executive subsystems.
