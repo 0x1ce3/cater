@@ -25,6 +25,7 @@ const rights_mod = @import("ob/rights.zig");
 const handle_mod = @import("ob/handle.zig");
 const channel_mod = @import("ipc/channel.zig");
 const vfs = @import("subsystems/vfs/mod.zig");
+const proc_mod = @import("subsystems/proc/process.zig");
 const posix_abi = @import("abi/posix.zig");
 const sifive_test = @import("drivers/system/sifive_test.zig");
 
@@ -38,8 +39,9 @@ pub fn runAll(_: usize) void {
     testHybridObjectsAndChannelIpc();
     testUserAddressSpaceCowAndUsercopy();
     testHybridVfsAndPipes();
+    testUmodeIsolationAndFaultContainment();
 
-    log.info(.ktest, "=== All 6 Kernel Integration Suites Passed ===", .{});
+    log.info(.ktest, "=== All 7 Kernel Integration Suites Passed ===", .{});
     log.writeRaw("[KTEST] ALL TESTS PASSED\r\n");
     sifive_test.primary.passExit();
 }
@@ -458,5 +460,48 @@ fn testHybridVfsAndPipes() void {
         @panic("ktest[6]: pipe stream content mismatch");
     }
 
-    log.info(.ktest, "[PASS 6/6] Hybrid VFS (tarfs initrd, ramfs, devfs, FileObject VMO & cross-CPU pipe)", .{});
+    log.info(.ktest, "[PASS 6/7] Hybrid VFS (tarfs initrd, ramfs, devfs, FileObject VMO & cross-CPU pipe)", .{});
+}
+
+// ---------------------------------------------------------------------------
+// Suite 7: Real Hardware U-Mode Entry, `tp` Reload & Fault Containment
+// ---------------------------------------------------------------------------
+
+fn testUmodeIsolationAndFaultContainment() void {
+    // Raw RV64I machine code executed in hardware U-mode (SPP=0):
+    //   1. `addi tp, zero, 0x123` (0x12300213) — intentionally clobber user x4/tp
+    //   2. `lui  t0, 0x80000`     (0x800002b7) — t0 = 0xffffffff80000000 (kernel .text)
+    //   3. `ld   t1, 0(t0)`       (0x0002b303) — attempt illegal U-mode read of kernel page!
+    const rogue_umode_code = [_]u32{
+        0x1230_0213,
+        0x8000_02B7,
+        0x0002_B303,
+    };
+
+    // First run warms slab caches for Process/Thread/FileObject; second run asserts zero frame leaks.
+    const warmup = proc_mod.spawnRawUmodeTest("umode-warmup", std.mem.sliceAsBytes(&rogue_umode_code)) catch
+        @panic("ktest[7]: warmup spawnRawUmodeTest failed");
+    if (proc_mod.waitAndReapKernelChild(warmup) != posix_abi.SIGSEGV) {
+        @panic("ktest[7]: warmup expected SIGSEGV");
+    }
+
+    const before_free = mm_frame.globalStats().free_frames;
+    const child = proc_mod.spawnRawUmodeTest("umode-fault-test", std.mem.sliceAsBytes(&rogue_umode_code)) catch
+        @panic("ktest[7]: spawnRawUmodeTest failed");
+    const wstatus = proc_mod.waitAndReapKernelChild(child);
+    if (wstatus != posix_abi.SIGSEGV) {
+        log.err(.ktest, "ktest[7]: expected SIGSEGV (11), got wstatus={d}", .{wstatus});
+        @panic("ktest[7]: unexpected U-mode fault status");
+    }
+
+    const after_free = mm_frame.globalStats().free_frames;
+    if (after_free != before_free) {
+        log.err(.ktest, "ktest[7]: frame leak after reaping U-mode process ({d} -> {d})", .{ before_free, after_free });
+        @panic("ktest[7]: frame leak after U-mode process reap");
+    }
+
+    proc_mod.resetPidCounterIfEmpty();
+    log.info(.ktest, "[PASS 7/7] Hardware U-mode (SPP=0) tp reload, kernel isolation & zero-leak fault reaping (sig={d})", .{
+        wstatus,
+    });
 }

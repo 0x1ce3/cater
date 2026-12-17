@@ -1,0 +1,281 @@
+//! Architecture-independent ELF64 W^X executable loader and Linux psABI stack builder.
+//!
+//! Validates 64-bit little-endian RISC-V ELF executables (`ET_EXEC` and `ET_DYN`),
+//! rejects any segment violating W^X (`PF_W | PF_X`), maps all `PT_LOAD` segments
+//! into a target `mm.AddressSpace`, synchronizes instruction caches (`fence.i`),
+//! initializes `brk`, and builds a 16-byte-aligned Linux ELF psABI user stack
+//! containing `argc`, `argv[]`, `envp[]`, and `auxv[]`.
+
+const std = @import("std");
+const mem = std.mem;
+const mm_as = @import("../../mm/address_space.zig");
+const mm_addr = @import("../../mm/addr.zig");
+const hal = @import("../../hal/hal.zig");
+const align_util = @import("../../lib/align.zig");
+
+const page_size = mm_addr.page_size;
+
+const elf_magic = [4]u8{ 0x7F, 'E', 'L', 'F' };
+const elf_class_64: u8 = 2;
+const elf_data_lsb: u8 = 1;
+const et_exec: u16 = 2;
+const et_dyn: u16 = 3;
+const em_riscv: u16 = 243;
+const pt_load: u32 = 1;
+const pf_x: u32 = 1;
+const pf_w: u32 = 2;
+const pf_r: u32 = 4;
+
+const default_pie_base: u64 = 0x0000_0000_0040_0000;
+
+/// Standard Linux ELF auxiliary vector (`auxv`) tag constants.
+const AuxTag = struct {
+    const null_tag: u64 = 0;
+    const phdr: u64 = 3;
+    const phent: u64 = 4;
+    const phnum: u64 = 5;
+    const pagesz: u64 = 6;
+    const entry: u64 = 9;
+};
+
+/// 64-byte ELF64 file header wire layout.
+const Elf64Ehdr = extern struct {
+    e_ident: [16]u8,
+    e_type: u16,
+    e_machine: u16,
+    e_version: u32,
+    e_entry: u64,
+    e_phoff: u64,
+    e_shoff: u64,
+    e_flags: u32,
+    e_ehsize: u16,
+    e_phentsize: u16,
+    e_phnum: u16,
+    e_shentsize: u16,
+    e_shnum: u16,
+    e_shstrndx: u16,
+};
+
+/// 56-byte ELF64 program header wire layout.
+const Elf64Phdr = extern struct {
+    p_type: u32,
+    p_flags: u32,
+    p_offset: u64,
+    p_vaddr: u64,
+    p_paddr: u64,
+    p_filesz: u64,
+    p_memsz: u64,
+    p_align: u64,
+};
+
+comptime {
+    std.debug.assert(@sizeOf(Elf64Ehdr) == 64);
+    std.debug.assert(@sizeOf(Elf64Phdr) == 56);
+}
+
+/// Errors produced when validating or loading an ELF64 executable image.
+pub const ElfLoadError = error{
+    InvalidElf,
+    UnsupportedArch,
+    WxViolation,
+    SegmentOutOfBounds,
+    TooManyArguments,
+    StackOverflow,
+} || mm_as.AddressSpaceError;
+
+/// Entry coordinates returned after successfully loading an ELF64 image into an `AddressSpace`.
+pub const LoadResult = struct {
+    entry_pc: u64,
+    user_sp: u64,
+    brk_base: u64,
+};
+
+/// Loads `elf_bytes` into fresh `target_as` and constructs the initial Linux psABI user stack.
+pub fn loadIntoAddressSpace(
+    target_as: *mm_as.AddressSpace,
+    elf_bytes: []const u8,
+    argv: []const []const u8,
+    envp: []const []const u8,
+) ElfLoadError!LoadResult {
+    if (elf_bytes.len < @sizeOf(Elf64Ehdr)) return error.InvalidElf;
+    const ehdr = mem.bytesToValue(Elf64Ehdr, elf_bytes[0..@sizeOf(Elf64Ehdr)]);
+
+    if (!mem.eql(u8, ehdr.e_ident[0..4], &elf_magic)) return error.InvalidElf;
+    if (ehdr.e_ident[4] != elf_class_64 or ehdr.e_ident[5] != elf_data_lsb) return error.InvalidElf;
+    if (ehdr.e_type != et_exec and ehdr.e_type != et_dyn) return error.InvalidElf;
+    if (ehdr.e_machine != em_riscv) return error.UnsupportedArch;
+    if (ehdr.e_phnum == 0 or ehdr.e_phentsize < @sizeOf(Elf64Phdr)) return error.InvalidElf;
+
+    const ph_table_bytes = @as(u64, ehdr.e_phnum) * @as(u64, ehdr.e_phentsize);
+    const ph_table_end = std.math.add(u64, ehdr.e_phoff, ph_table_bytes) catch return error.InvalidElf;
+    if (ph_table_end > elf_bytes.len) return error.InvalidElf;
+
+    const load_bias: u64 = if (ehdr.e_type == et_dyn) default_pie_base else 0;
+    var max_vaddr: u64 = mm_as.user_va_min;
+    var phdr_vaddr: u64 = 0;
+    var loaded_any = false;
+    var has_exec_segment = false;
+
+    for (0..ehdr.e_phnum) |i| {
+        const off: usize = @intCast(ehdr.e_phoff + @as(u64, i) * @as(u64, ehdr.e_phentsize));
+        const phdr = mem.bytesToValue(Elf64Phdr, elf_bytes[off .. off + @sizeOf(Elf64Phdr)]);
+        if (phdr.p_type != pt_load or phdr.p_memsz == 0) continue;
+
+        if (phdr.p_filesz > phdr.p_memsz) return error.InvalidElf;
+        const file_end = std.math.add(u64, phdr.p_offset, phdr.p_filesz) catch return error.InvalidElf;
+        if (file_end > elf_bytes.len) return error.InvalidElf;
+
+        const is_r = (phdr.p_flags & pf_r) != 0;
+        const is_w = (phdr.p_flags & pf_w) != 0;
+        const is_x = (phdr.p_flags & pf_x) != 0;
+        if (is_w and is_x) return error.WxViolation;
+
+        const seg_vaddr = std.math.add(u64, phdr.p_vaddr, load_bias) catch return error.SegmentOutOfBounds;
+        const seg_end = std.math.add(u64, seg_vaddr, phdr.p_memsz) catch return error.SegmentOutOfBounds;
+        const page_start = align_util.alignDown(@intCast(seg_vaddr), page_size);
+        const page_end = align_util.alignUp(@intCast(seg_end), page_size);
+        if (page_start < mm_as.user_va_min or page_end >= mm_as.user_mmap_base) {
+            return error.SegmentOutOfBounds;
+        }
+
+        try target_as.mapSegmentZeroed(page_start, page_end - page_start, is_r, is_w, is_x);
+        if (phdr.p_filesz > 0) {
+            const f_start: usize = @intCast(phdr.p_offset);
+            const f_len: usize = @intCast(phdr.p_filesz);
+            try target_as.writeInitialImageBytes(seg_vaddr, elf_bytes[f_start .. f_start + f_len]);
+        }
+
+        if (ehdr.e_phoff >= phdr.p_offset and ehdr.e_phoff < phdr.p_offset + phdr.p_filesz) {
+            phdr_vaddr = seg_vaddr + (ehdr.e_phoff - phdr.p_offset);
+        }
+        if (page_end > max_vaddr) max_vaddr = page_end;
+        if (is_x) has_exec_segment = true;
+        loaded_any = true;
+    }
+
+    if (!loaded_any) return error.InvalidElf;
+    const entry_pc = std.math.add(u64, ehdr.e_entry, load_bias) catch return error.SegmentOutOfBounds;
+    if (entry_pc < mm_as.user_va_min or entry_pc >= mm_as.user_mmap_base) {
+        return error.SegmentOutOfBounds;
+    }
+
+    if (has_exec_segment) {
+        hal.Cpu.syncInstructionCache();
+    }
+
+    const brk_base = align_util.alignUp(@intCast(max_vaddr), page_size);
+    target_as.initBrk(brk_base);
+
+    // Map the 64 KiB user stack (leaving an unmapped guard region below `stack_base`).
+    const stack_base = mm_as.user_stack_top - mm_as.user_stack_size;
+    try target_as.mapSegmentZeroed(stack_base, mm_as.user_stack_size, true, true, false);
+
+    const user_sp = try populatePsAbiStack(
+        target_as,
+        stack_base,
+        mm_as.user_stack_top,
+        argv,
+        envp,
+        phdr_vaddr,
+        ehdr.e_phentsize,
+        ehdr.e_phnum,
+        entry_pc,
+    );
+
+    return .{
+        .entry_pc = entry_pc,
+        .user_sp = user_sp,
+        .brk_base = brk_base,
+    };
+}
+
+fn populatePsAbiStack(
+    target_as: *mm_as.AddressSpace,
+    stack_base: u64,
+    stack_top: u64,
+    argv: []const []const u8,
+    envp: []const []const u8,
+    phdr_vaddr: u64,
+    phent: u16,
+    phnum: u16,
+    entry_pc: u64,
+) ElfLoadError!u64 {
+    const max_args: usize = 32;
+    if (argv.len > max_args or envp.len > max_args) return error.TooManyArguments;
+
+    var sp = stack_top;
+    var env_ptrs: [max_args]u64 = @splat(0);
+    var argv_ptrs: [max_args]u64 = @splat(0);
+
+    // 1. Copy envp strings from top of stack downward.
+    var i: usize = envp.len;
+    while (i > 0) {
+        i -= 1;
+        const s = envp[i];
+        const need: u64 = s.len + 1;
+        if (sp - stack_base < need + 256) return error.StackOverflow;
+        sp -= need;
+        try target_as.writeInitialImageBytes(sp, s);
+        try target_as.writeInitialImageBytes(sp + s.len, &.{0});
+        env_ptrs[i] = sp;
+    }
+
+    // 2. Copy argv strings downward.
+    i = argv.len;
+    while (i > 0) {
+        i -= 1;
+        const s = argv[i];
+        const need: u64 = s.len + 1;
+        if (sp - stack_base < need + 256) return error.StackOverflow;
+        sp -= need;
+        try target_as.writeInitialImageBytes(sp, s);
+        try target_as.writeInitialImageBytes(sp + s.len, &.{0});
+        argv_ptrs[i] = sp;
+    }
+
+    // Align downward to 16 bytes before laying out pointer vectors + auxv.
+    sp &= ~@as(u64, 15);
+
+    const auxv = [_][2]u64{
+        .{ AuxTag.phdr, phdr_vaddr },
+        .{ AuxTag.phent, phent },
+        .{ AuxTag.phnum, phnum },
+        .{ AuxTag.pagesz, page_size },
+        .{ AuxTag.entry, entry_pc },
+        .{ AuxTag.null_tag, 0 },
+    };
+
+    const total_words: usize = 1 + argv.len + 1 + envp.len + 1 + auxv.len * 2;
+    if ((total_words & 1) != 0) {
+        sp -= 8; // Pad so final `sp` is strictly 16-byte aligned per RISC-V psABI
+    }
+
+    const vector_bytes: u64 = @as(u64, total_words) * 8;
+    if (sp - stack_base < vector_bytes) return error.StackOverflow;
+    const final_sp = sp - vector_bytes;
+    std.debug.assert((final_sp & 15) == 0);
+
+    var cursor = final_sp;
+    const argc_val: u64 = argv.len;
+    try writeU64(target_as, &cursor, argc_val);
+    for (0..argv.len) |idx| {
+        try writeU64(target_as, &cursor, argv_ptrs[idx]);
+    }
+    try writeU64(target_as, &cursor, 0);
+    for (0..envp.len) |idx| {
+        try writeU64(target_as, &cursor, env_ptrs[idx]);
+    }
+    try writeU64(target_as, &cursor, 0);
+    for (auxv) |pair| {
+        try writeU64(target_as, &cursor, pair[0]);
+        try writeU64(target_as, &cursor, pair[1]);
+    }
+
+    return final_sp;
+}
+
+fn writeU64(target_as: *mm_as.AddressSpace, cursor: *u64, val: u64) mm_as.AddressSpaceError!void {
+    const bytes = mem.asBytes(&val);
+    try target_as.writeInitialImageBytes(cursor.*, bytes);
+    cursor.* += 8;
+}

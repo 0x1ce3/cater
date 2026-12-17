@@ -50,6 +50,8 @@ pub const Thread = struct {
     is_idle: bool = false,
     /// Saved kernel stack pointer during context switches (`hal.Context.switchContext`).
     saved_sp: usize = 0,
+    /// Top of usable kernel stack below the 16-byte saved-kernel-`tp` header (`raw_top - 16`).
+    kernel_stack_top: usize = 0,
     /// Remaining preemption ticks before yielding the CPU.
     slice_remaining: u32 = default_time_slice,
     /// Monotonic microsecond deadline when in `.sleeping` state.
@@ -58,6 +60,14 @@ pub const Thread = struct {
     stack_vmo: ?*vmo_mod.VmObject = null,
     /// Virtual base address of the mapped stack (above the unmapped guard page).
     stack_base: addr.VirtAddr = addr.VirtAddr.fromInt(0),
+    /// Opaque pointer to owning Layer-3 `Process` (`null` for kernel-only threads).
+    process_ptr: ?*anyopaque = null,
+    /// Active hardware user page-table root for user threads (`null` for kernel/idle threads).
+    user_pt_root: ?hal.Mmu.PageTableRoot = null,
+    /// Initial U-mode `TrapFrame` consumed once by `userThreadBootstrap`.
+    initial_user_frame: hal.Trap.TrapFrame = std.mem.zeroes(hal.Trap.TrapFrame),
+    /// True while this thread's kernel stack is actively executing on a CPU (guards safe SMP reaping).
+    on_cpu: std.atomic.Value(bool) = .init(false),
     /// Intrusive node linking this thread into its CPU's `RunQueue.ready_list` or `sleep_list`.
     rq_node: std.DoublyLinkedList.Node = .{},
     /// Intrusive node linking this thread into a `WaitQueue` while blocked.
@@ -83,6 +93,7 @@ pub const Thread = struct {
             .state = .running,
             .home_cpu = cpu_id,
             .is_idle = true,
+            .on_cpu = .init(true),
         };
         t.setName("idle");
         return t;
@@ -109,8 +120,9 @@ pub const Thread = struct {
         );
         errdefer mm_kernel.kernelVmar().unmap(stack_base, stack_guard_size) catch {};
 
-        const stack_top: usize = @intCast(stack_base.add(default_stack_size).value);
-        const initial_sp = hal.Context.initKernelStack(stack_top, entry_fn, arg);
+        // Reserve 16 bytes at the top of every kernel stack for the U-mode trap `tp` save slot.
+        const trap_stack_top: usize = @as(usize, @intCast(stack_base.add(default_stack_size).value)) - 16;
+        const initial_sp = hal.Context.initKernelStack(trap_stack_top, entry_fn, arg);
 
         t.* = .{
             .header = ob.ObjectHeader.init(.thread, &object_vtable),
@@ -119,12 +131,43 @@ pub const Thread = struct {
             .home_cpu = home_cpu,
             .is_idle = false,
             .saved_sp = initial_sp,
+            .kernel_stack_top = trap_stack_top,
             .slice_remaining = default_time_slice,
             .stack_vmo = stack_vmo,
             .stack_base = stack_base,
         };
         t.setName(thread_name);
         return t;
+    }
+
+    /// Allocates a user-mode thread attached to `process_ptr` and `pt_root` entering U-mode via `initial_frame`.
+    pub fn createUser(
+        allocator: mem.Allocator,
+        thread_name: []const u8,
+        process_ptr: *anyopaque,
+        pt_root: hal.Mmu.PageTableRoot,
+        initial_frame: hal.Trap.TrapFrame,
+        bootstrap_fn: EntryFn,
+        home_cpu: u32,
+    ) !*Thread {
+        const t = try createKernel(allocator, thread_name, bootstrap_fn, 0, home_cpu);
+        t.process_ptr = process_ptr;
+        t.user_pt_root = pt_root;
+        t.initial_user_frame = initial_frame;
+        return t;
+    }
+
+    /// Waits until no CPU is executing on `self`'s kernel stack, then frees its stack and TCB.
+    pub fn destroyExited(self: *Thread, allocator: mem.Allocator) void {
+        while (self.on_cpu.load(.acquire)) {
+            hal.Cpu.pause();
+        }
+        if (self.stack_vmo) |vmo| {
+            mm_kernel.kernelVmar().unmap(self.stack_base, stack_guard_size) catch {};
+            vmo.release();
+            self.stack_vmo = null;
+        }
+        allocator.destroy(self);
     }
 
     fn setName(self: *Thread, label: []const u8) void {

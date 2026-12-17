@@ -9,6 +9,11 @@ const boot_info = @import("../boot/boot_info.zig");
 const log = @import("../ke/log.zig");
 const channel = @import("../ipc/channel.zig");
 pub const vfs = @import("vfs/mod.zig");
+pub const proc = struct {
+    pub const fd_table = @import("proc/fd_table.zig");
+    pub const elf_loader = @import("proc/elf_loader.zig");
+    pub const process = @import("proc/process.zig");
+};
 
 /// Maximum in-kernel executive subsystems registered simultaneously.
 pub const max_subsystems: usize = 16;
