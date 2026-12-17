@@ -121,7 +121,7 @@ pub fn main(init: std.process.Init) !void {
         "-device",
         "virtio-blk-device,drive=hd0",
         "-device",
-        "ramfb",
+        "bochs-display",
     });
 
     if (headless) {
