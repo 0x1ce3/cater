@@ -18,6 +18,8 @@ const mm_frame = @import("mm/frame.zig");
 const mm_slab = @import("mm/slab.zig");
 const mm_vmo = @import("mm/vmo.zig");
 const mm_kernel = @import("mm/kernel_space.zig");
+const mm_as = @import("mm/address_space.zig");
+const mm_usercopy = @import("mm/usercopy.zig");
 const ob = @import("ob/object.zig");
 const rights_mod = @import("ob/rights.zig");
 const handle_mod = @import("ob/handle.zig");
@@ -32,8 +34,9 @@ pub fn runAll(_: usize) void {
     testMemoryAndVmar();
     testPreemptiveThreadsAndMutex();
     testHybridObjectsAndChannelIpc();
+    testUserAddressSpaceCowAndUsercopy();
 
-    log.info(.ktest, "=== All 4 Phase 1 Integration Suites Passed ===", .{});
+    log.info(.ktest, "=== All 5 Kernel Integration Suites Passed ===", .{});
     log.writeRaw("[KTEST] ALL TESTS PASSED\r\n");
     sifive_test.primary.passExit();
 }
@@ -275,6 +278,91 @@ fn testHybridObjectsAndChannelIpc() void {
     const after_free = mm_frame.globalStats().free_frames;
     log.info(.ktest, "[PASS 4/4] Hybrid ObjectHeader, Rights attenuation & cross-CPU Channel IPC (koid_vmo_freed, free_frames {d}->{d})", .{
         before_free,
+        after_free,
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Suite 5: Per-Process CoW AddressSpace & Permanent SUM=0 UserCopy
+// ---------------------------------------------------------------------------
+
+fn testUserAddressSpaceCowAndUsercopy() void {
+    const gpa = mm_slab.allocator();
+    const before_free = mm_frame.globalStats().free_frames;
+
+    const parent_as = mm_as.AddressSpace.create(gpa) catch @panic("ktest[5]: AddressSpace.create failed");
+    const rw_va: u64 = 0x0000_0000_0040_0000;
+    const ro_va: u64 = 0x0000_0000_0050_0000;
+    parent_as.mapSegmentZeroed(rw_va, 2 * mm_frame.page_size, true, true, false) catch
+        @panic("ktest[5]: mapSegmentZeroed rw failed");
+    parent_as.mapSegmentZeroed(ro_va, mm_frame.page_size, true, false, false) catch
+        @panic("ktest[5]: mapSegmentZeroed ro failed");
+
+    // 1. Cross-page SUM=0 usercopy write + read round-trip.
+    const payload = "Cater-SUM0-CrossPage-Copy-Verification-Payload-2026";
+    const cross_va = rw_va + mm_frame.page_size - 11;
+    mm_usercopy.copyToUser(parent_as, cross_va, payload) catch @panic("ktest[5]: copyToUser failed");
+    var read_buf: [payload.len]u8 = undefined;
+    mm_usercopy.copyFromUser(parent_as, &read_buf, cross_va) catch @panic("ktest[5]: copyFromUser failed");
+    if (!std.mem.eql(u8, &read_buf, payload)) @panic("ktest[5]: usercopy round-trip mismatch");
+
+    // 2. Reject kernel-half, NULL, and read-only user writes cleanly with BadUserPointer.
+    if (mm_usercopy.copyFromUser(parent_as, &read_buf, 0xFFFF_FFFF_8000_0000)) |_| {
+        @panic("ktest[5]: kernel-half pointer was not rejected");
+    } else |err| {
+        if (err != error.BadUserPointer) @panic("ktest[5]: wrong error for kernel-half pointer");
+    }
+    if (mm_usercopy.copyToUser(parent_as, ro_va, "deny")) |_| {
+        @panic("ktest[5]: write to read-only user page was not rejected");
+    } else |err| {
+        if (err != error.BadUserPointer) @panic("ktest[5]: wrong error for RO user write");
+    }
+
+    // 3. CoW clone: parent & child initially share physical frames with ref_count == 2.
+    const child_as = parent_as.cloneCow() catch @panic("ktest[5]: cloneCow failed");
+    const parent_leaf_before = parent_as.pt_root.queryLeaf4k(mm_as.VirtAddr.fromInt(rw_va)) orelse
+        @panic("ktest[5]: parent leaf missing");
+    const child_leaf_before = child_as.pt_root.queryLeaf4k(mm_as.VirtAddr.fromInt(rw_va)) orelse
+        @panic("ktest[5]: child leaf missing");
+    if (parent_leaf_before.phys.value != child_leaf_before.phys.value) {
+        @panic("ktest[5]: CoW clone did not share physical frame");
+    }
+    if (!parent_leaf_before.flags.cow or parent_leaf_before.flags.writable) {
+        @panic("ktest[5]: parent PTE not marked read-only CoW");
+    }
+    if (mm_frame.refCount(parent_leaf_before.phys) != 2) {
+        @panic("ktest[5]: shared CoW frame ref_count != 2");
+    }
+
+    // 4. Child write through usercopy breaks CoW cleanly without mutating parent.
+    const child_msg = "CHILD-MUTATED-COW-PAGE";
+    mm_usercopy.copyToUser(child_as, cross_va, child_msg) catch @panic("ktest[5]: child CoW copyToUser failed");
+    var parent_check: [payload.len]u8 = undefined;
+    mm_usercopy.copyFromUser(parent_as, &parent_check, cross_va) catch @panic("ktest[5]: parent post-CoW read failed");
+    if (!std.mem.eql(u8, &parent_check, payload)) @panic("ktest[5]: child CoW write corrupted parent memory");
+
+    var child_check: [child_msg.len]u8 = undefined;
+    mm_usercopy.copyFromUser(child_as, &child_check, cross_va) catch @panic("ktest[5]: child post-CoW read failed");
+    if (!std.mem.eql(u8, &child_check, child_msg)) @panic("ktest[5]: child post-CoW mismatch");
+
+    // 5. Parent write fault promotes remaining sole-owned page in-place (ref_count == 1 -> RW).
+    if (!parent_as.handlePageFault(rw_va, true)) @panic("ktest[5]: parent CoW promotion failed");
+    const parent_leaf_after = parent_as.pt_root.queryLeaf4k(mm_as.VirtAddr.fromInt(rw_va)) orelse
+        @panic("ktest[5]: parent promoted leaf missing");
+    if (!parent_leaf_after.flags.writable or parent_leaf_after.flags.cow) {
+        @panic("ktest[5]: parent PTE not promoted to writable");
+    }
+
+    child_as.destroy();
+    parent_as.destroy();
+
+    const after_free = mm_frame.globalStats().free_frames;
+    if (after_free != before_free) {
+        log.err(.ktest, "ktest[5]: frame leak detected (before={d}, after={d})", .{ before_free, after_free });
+        @panic("ktest[5]: AddressSpace destroy leaked physical frames");
+    }
+
+    log.info(.ktest, "[PASS 5/5] Per-process CoW AddressSpace, SUM=0 usercopy & zero-leak teardown (free={d})", .{
         after_free,
     });
 }

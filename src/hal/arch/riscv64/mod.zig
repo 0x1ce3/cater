@@ -54,6 +54,11 @@ pub const Cpu = struct {
         asm volatile ("fence rw, rw" ::: .{ .memory = true });
     }
 
+    /// Synchronizes the instruction stream with recently written executable pages (`fence.i`).
+    pub fn syncInstructionCache() void {
+        asm volatile ("fence.i" ::: .{ .memory = true });
+    }
+
     /// Enables Supervisor timer, software (IPI), and external (PLIC) interrupt sources in `sie`.
     pub fn enableCoreInterruptSources() void {
         csr.setSie(csr.Sie.ssie | csr.Sie.stie | csr.Sie.seie);
@@ -73,11 +78,18 @@ pub const PerCpu = struct {
     }
 };
 
-/// Trap vector management and dispatch hook binding.
+/// Trap vector management, syscall frame accessors, and U-mode entry.
 pub const Trap = struct {
     pub const TrapFrame = trap.TrapFrame;
     pub const init = trap.init;
     pub const setHooks = trap.setHooks;
+    pub const initUserFrame = trap.initUserFrame;
+    pub const cloneForkFrame = trap.cloneForkFrame;
+    pub const syscallNumber = trap.syscallNumber;
+    pub const syscallArgs = trap.syscallArgs;
+    pub const setSyscallResult = trap.setSyscallResult;
+    pub const advanceSyscallPc = trap.advanceSyscallPc;
+    pub const returnToUser = trap.returnToUser;
 };
 
 /// RISC-V 64 Sv39/Sv48 hardware MMU namespace satisfying `hal.Mmu`.

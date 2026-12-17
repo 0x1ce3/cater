@@ -75,6 +75,7 @@ fn verifyArchContract(comptime Impl: type) void {
         expectFn(Impl.Cpu.saveAndDisableIrq, &.{}, usize);
         expectFn(Impl.Cpu.restoreIrq, &.{usize}, void);
         expectFn(Impl.Cpu.memoryBarrier, &.{}, void);
+        expectFn(Impl.Cpu.syncInstructionCache, &.{}, void);
     }
 
     // Verify PerCpu primitives.
@@ -85,8 +86,16 @@ fn verifyArchContract(comptime Impl: type) void {
 
     // Verify Trap primitives.
     comptime {
+        const TF = Impl.Trap.TrapFrame;
         expectFn(Impl.Trap.init, &.{}, void);
         expectFn(Impl.Trap.setHooks, &.{trap_types.TrapHooks}, void);
+        expectFn(Impl.Trap.initUserFrame, &.{ u64, u64, u64 }, TF);
+        expectFn(Impl.Trap.cloneForkFrame, &.{*const TF}, TF);
+        expectFn(Impl.Trap.syscallNumber, &.{*const TF}, u64);
+        expectFn(Impl.Trap.syscallArgs, &.{*const TF}, [6]u64);
+        expectFn(Impl.Trap.setSyscallResult, &.{ *TF, i64 }, void);
+        expectFn(Impl.Trap.advanceSyscallPc, &.{*TF}, void);
+        expectFn(Impl.Trap.returnToUser, &.{ *const TF, usize }, noreturn);
     }
 
     // Verify Time primitives.

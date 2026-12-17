@@ -2,12 +2,14 @@
  *
  * Contract:
  *   - While executing in S-mode, `sscratch == 0`.
- *   - While executing in U-mode (Phase 2+), `sscratch == kernel_stack_top`.
+ *   - While executing in U-mode, `sscratch == trap_stack_top` (`raw_stack_top - 16`),
+ *     where `0(trap_stack_top)` (`288(sp)` after pushing `TrapFrame`) holds the
+ *     current hart's kernel `PerCpu` pointer (`tp`).
  *
  * Saves all 31 GPRs plus `sstatus`, `sepc`, `stval`, and `scause` into a
- * 16-byte-aligned `TrapFrame` (36 * 8 = 288 bytes), invokes
- * `riscvTrapDispatch(*TrapFrame) -> *TrapFrame`, restores from the returned
- * frame pointer, and executes `sret`.
+ * 16-byte-aligned `TrapFrame` (36 * 8 = 288 bytes), reloads kernel `tp` when
+ * trapping from U-mode, invokes `riscvTrapDispatch(*TrapFrame) -> *TrapFrame`,
+ * restores from the returned frame pointer, and executes `sret`.
  */
 
 .section .text.trap, "ax", @progbits
@@ -74,8 +76,9 @@ riscvTrapVector:
     bnez t4, .Lfrom_smode_sp
     csrr t5, sscratch
     sd t5, 16(sp)
-    /* Clear sscratch while running inside S-mode trap handler. */
+    /* Clear sscratch while running inside S-mode and reload current hart's kernel PerCpu tp. */
     csrw sscratch, zero
+    ld tp, 288(sp)
     j .Lcall_dispatch
 
 .Lfrom_smode_sp:
@@ -88,15 +91,21 @@ riscvTrapVector:
     call riscvTrapDispatch
     mv sp, a0
 
-    /* Restore CSRs from TrapFrame. */
+.Lrestore_from_sp:
+    /* Mask local S-mode interrupts before touching sscratch/CSRs; sret restores SIE <- SPIE. */
+    csrci sstatus, 2
+
+    /* Restore CSRs from TrapFrame with SIE cleared so no IRQ fires before sret. */
     ld t0, 256(sp)
     ld t1, 264(sp)
-    csrw sstatus, t0
+    andi t2, t0, -3
+    csrw sstatus, t2
     csrw sepc, t1
 
-    /* If returning to U-mode (SPP == 0), park kernel stack top in sscratch. */
+    /* If returning to U-mode (SPP == 0), save live kernel tp at 288(sp) and park sp+288 in sscratch. */
     andi t4, t0, (1 << 8)
     bnez t4, .Lrestore_gprs
+    sd tp, 288(sp)
     addi t5, sp, 288
     csrw sscratch, t5
 
@@ -140,3 +149,28 @@ riscvTrapVector:
     ld x2,   16(sp)
     sret
 .size riscvTrapVector, . - riscvTrapVector
+
+/* void riscvReturnToUser(const TrapFrame *src_frame [a0], usize trap_stack_top [a1])
+ *
+ * Copies `src_frame` (288 bytes) from heap storage to `trap_stack_top - 288`,
+ * resets `sp` to that TrapFrame, and enters U-mode via `.Lrestore_from_sp`.
+ */
+.global riscvReturnToUser
+.type riscvReturnToUser, @function
+.balign 4
+riscvReturnToUser:
+    csrci sstatus, 2
+    addi t6, a1, -288
+    mv t5, t6
+    mv t4, a0
+    li t3, 36
+.Lcopy_user_frame:
+    ld t2, 0(t4)
+    sd t2, 0(t5)
+    addi t4, t4, 8
+    addi t5, t5, 8
+    addi t3, t3, -1
+    bnez t3, .Lcopy_user_frame
+    mv sp, t6
+    j .Lrestore_from_sp
+.size riscvReturnToUser, . - riscvReturnToUser

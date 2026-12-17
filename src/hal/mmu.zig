@@ -16,7 +16,8 @@ pub const PageFlags = packed struct(u16) {
     user: bool = false,
     global: bool = false,
     device: bool = false,
-    _reserved: u10 = 0,
+    cow: bool = false,
+    _reserved: u9 = 0,
 
     /// Standard kernel read+execute code mapping.
     pub const kernel_rx: PageFlags = .{ .readable = true, .executable = true, .global = true };
@@ -26,6 +27,19 @@ pub const PageFlags = packed struct(u16) {
     pub const kernel_rw: PageFlags = .{ .readable = true, .writable = true, .global = true };
     /// Standard kernel read+write non-executable device MMIO mapping.
     pub const kernel_mmio: PageFlags = .{ .readable = true, .writable = true, .global = true, .device = true };
+    /// Standard user-mode read+execute code mapping (non-global).
+    pub const user_rx: PageFlags = .{ .readable = true, .executable = true, .user = true };
+    /// Standard user-mode read-only data mapping (non-global).
+    pub const user_ro: PageFlags = .{ .readable = true, .user = true };
+    /// Standard user-mode read+write non-executable data mapping (non-global).
+    pub const user_rw: PageFlags = .{ .readable = true, .writable = true, .user = true };
+};
+
+/// Result returned when inspecting a mapped hardware leaf PTE.
+pub const LeafMapping = struct {
+    phys: PhysAddr,
+    flags: PageFlags,
+    size: PageSize,
 };
 
 /// Supported hardware translation page sizes.

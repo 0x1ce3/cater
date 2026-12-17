@@ -28,6 +28,8 @@ pub const PteBits = struct {
     pub const global: u64 = 1 << 5;
     pub const accessed: u64 = 1 << 6;
     pub const dirty: u64 = 1 << 7;
+    /// Software-defined Copy-on-Write marker stored in RISC-V RSW bit 8.
+    pub const cow: u64 = 1 << 8;
     pub const rwx_mask: u64 = read | write | exec;
 };
 
@@ -128,6 +130,13 @@ pub const PageTableRoot = struct {
 
     /// Walks the hardware page tables to translate `virt` to its mapped `PhysAddr`, or `null`.
     pub fn translate(self: PageTableRoot, virt: VirtAddr) ?PhysAddr {
+        const leaf = self.queryLeaf(virt) orelse return null;
+        const page_mask: u64 = @as(u64, @backingInt(leaf.size)) - 1;
+        return PhysAddr.fromInt((leaf.phys.value & ~page_mask) | (virt.value & page_mask));
+    }
+
+    /// Inspects the leaf mapping covering `virt`, returning its aligned physical base, flags, and size.
+    pub fn queryLeaf(self: PageTableRoot, virt: VirtAddr) ?mmu_types.LeafMapping {
         var table_phys = self.root_phys;
         var level: u8 = self.levels - 1;
 
@@ -138,14 +147,59 @@ pub const PageTableRoot = struct {
 
             const ppn = (pte >> 10) & 0x0FFF_FFFF_FFFF;
             if ((pte & PteBits.rwx_mask) != 0) {
-                const page_shift: u6 = @intCast(12 + @as(u16, level) * 9);
-                const page_mask = (@as(u64, 1) << page_shift) - 1;
-                return PhysAddr.fromInt((ppn << 12) | (virt.value & page_mask));
+                const sz: PageSize = switch (level) {
+                    0 => .size_4k,
+                    1 => .size_2m,
+                    2 => .size_1g,
+                    else => return null,
+                };
+                return .{
+                    .phys = PhysAddr.fromInt(ppn << 12),
+                    .flags = decodeLeafFlags(pte),
+                    .size = sz,
+                };
             }
             if (level == 0) return null;
             table_phys = PhysAddr.fromInt(ppn << 12);
             level -= 1;
         }
+    }
+
+    /// Inspects a 4 KiB leaf mapping at page-aligned `virt`, returning `null` if unmapped or non-4K.
+    pub fn queryLeaf4k(self: PageTableRoot, virt: VirtAddr) ?mmu_types.LeafMapping {
+        const leaf = self.queryLeaf(virt.alignDown(addr.page_size)) orelse return null;
+        if (leaf.size != .size_4k) return null;
+        return leaf;
+    }
+
+    /// Atomically replaces an existing 4 KiB leaf PTE's target frame and flags, flushing the local TLB.
+    pub fn remap4k(
+        self: PageTableRoot,
+        virt: VirtAddr,
+        new_phys: PhysAddr,
+        new_flags: PageFlags,
+    ) MapError!void {
+        if (!virt.isAligned(addr.page_size) or !new_phys.isAligned(addr.page_size)) {
+            return error.InvalidAlignment;
+        }
+
+        var table_phys = self.root_phys;
+        var level: u8 = self.levels - 1;
+
+        while (level > 0) : (level -= 1) {
+            const entries = table_phys.toManyPtr(u64);
+            const pte = entries[vpnIndex(virt.value, level)];
+            if ((pte & PteBits.valid) == 0) return error.NotMapped;
+            if ((pte & PteBits.rwx_mask) != 0) return error.UnsupportedPageSize;
+            table_phys = PhysAddr.fromInt(((pte >> 10) & 0x0FFF_FFFF_FFFF) << 12);
+        }
+
+        const leaf_entries = table_phys.toManyPtr(u64);
+        const leaf_idx = vpnIndex(virt.value, 0);
+        if ((leaf_entries[leaf_idx] & PteBits.valid) == 0) return error.NotMapped;
+
+        leaf_entries[leaf_idx] = encodeLeafPte(new_phys, new_flags);
+        csr.sfenceVmaAddr(@intCast(virt.value));
     }
 
     /// Activates this page table root on the calling hart via `satp` + `sfence.vma`.
@@ -161,6 +215,51 @@ pub fn createRoot(levels: u8, alloc_frame: mmu_types.FrameAllocFn) MapError!Page
         .root_phys = root_phys,
         .levels = levels,
     };
+}
+
+/// Allocates a per-process user root table sharing kernel upper-half entries `[256..512]`.
+pub fn createUserRoot(
+    kernel_root: PageTableRoot,
+    alloc_frame: mmu_types.FrameAllocFn,
+) MapError!PageTableRoot {
+    const root_phys = alloc_frame() orelse return error.OutOfMemory;
+    const dst = root_phys.toManyPtr(u64);
+    const src = kernel_root.root_phys.toManyPtr(u64);
+    @memcpy(dst[256..512], src[256..512]);
+    return .{
+        .root_phys = root_phys,
+        .levels = kernel_root.levels,
+    };
+}
+
+/// Recursively frees all lower-half (`0..256`) intermediate page table frames and `root` itself.
+///
+/// Caller must unmap and release all mapped user leaf data frames before invoking this function.
+pub fn destroyUserRoot(root: PageTableRoot, free_frame: mmu_types.FrameFreeFn) void {
+    const top_entries = root.root_phys.toManyPtr(u64);
+    for (0..256) |i| {
+        const pte = top_entries[i];
+        if ((pte & PteBits.valid) == 0) continue;
+        if ((pte & PteBits.rwx_mask) != 0) continue;
+        const child_phys = PhysAddr.fromInt(((pte >> 10) & 0x0FFF_FFFF_FFFF) << 12);
+        freeSubtree(child_phys, root.levels - 2, free_frame);
+        top_entries[i] = 0;
+    }
+    free_frame(root.root_phys);
+}
+
+fn freeSubtree(table_phys: PhysAddr, level: u8, free_frame: mmu_types.FrameFreeFn) void {
+    if (level > 0) {
+        const entries = table_phys.toManyPtr(u64);
+        for (0..512) |i| {
+            const pte = entries[i];
+            if ((pte & PteBits.valid) == 0) continue;
+            if ((pte & PteBits.rwx_mask) != 0) continue;
+            const child_phys = PhysAddr.fromInt(((pte >> 10) & 0x0FFF_FFFF_FFFF) << 12);
+            freeSubtree(child_phys, level - 1, free_frame);
+        }
+    }
+    free_frame(table_phys);
 }
 
 /// Returns the current hardware `satp` CSR value.
@@ -198,5 +297,17 @@ inline fn encodeLeafPte(phys: PhysAddr, flags: PageFlags) u64 {
     if (flags.executable) pte |= PteBits.exec;
     if (flags.user) pte |= PteBits.user;
     if (flags.global) pte |= PteBits.global;
+    if (flags.cow) pte |= PteBits.cow;
     return pte;
+}
+
+inline fn decodeLeafFlags(pte: u64) PageFlags {
+    return .{
+        .readable = (pte & PteBits.read) != 0,
+        .writable = (pte & PteBits.write) != 0,
+        .executable = (pte & PteBits.exec) != 0,
+        .user = (pte & PteBits.user) != 0,
+        .global = (pte & PteBits.global) != 0,
+        .cow = (pte & PteBits.cow) != 0,
+    };
 }

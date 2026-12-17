@@ -1,0 +1,82 @@
+//! Cater Native Object/Capability syscall ABI constants and wire structures.
+//!
+//! Layer 0 shared contract imported by both the kernel (`src/personalities/native.zig`)
+//! and standalone userspace programs (`user/lib/native.zig`) via `cater_abi`.
+//! Occupies the dedicated high syscall namespace (`0xCA7E_0000+`) so native
+//! capability operations coexist collision-free alongside Linux POSIX syscalls.
+
+const std = @import("std");
+
+/// Start of the collision-free Cater Native syscall namespace.
+pub const syscall_base: u64 = 0xCA7E_0000;
+
+/// Cater Native capability, VMO, Channel IPC, and process spawn syscall IDs.
+pub const Sys = struct {
+    pub const sys_info: u64 = syscall_base + 0x00;
+    pub const vmo_create: u64 = syscall_base + 0x01;
+    pub const vmo_map: u64 = syscall_base + 0x02;
+    pub const vmo_read: u64 = syscall_base + 0x03;
+    pub const vmo_write: u64 = syscall_base + 0x04;
+    pub const channel_create: u64 = syscall_base + 0x10;
+    pub const channel_send: u64 = syscall_base + 0x11;
+    pub const channel_recv: u64 = syscall_base + 0x12;
+    pub const handle_close: u64 = syscall_base + 0x20;
+    pub const handle_dup: u64 = syscall_base + 0x21;
+    pub const file_as_vmo: u64 = syscall_base + 0x30;
+    pub const process_spawn: u64 = syscall_base + 0x40;
+    pub const debug_poweroff: u64 = syscall_base + 0xFF;
+};
+
+/// Capability rights bitmask constants matching `src/ob/rights.zig`.
+pub const Rights = struct {
+    pub const none: u32 = 0;
+    pub const read: u32 = 1 << 0;
+    pub const write: u32 = 1 << 1;
+    pub const execute: u32 = 1 << 2;
+    pub const map: u32 = 1 << 3;
+    pub const duplicate: u32 = 1 << 4;
+    pub const transfer: u32 = 1 << 5;
+    pub const wait: u32 = 1 << 6;
+    pub const manage: u32 = 1 << 7;
+    pub const all: u32 = 0xFF;
+};
+
+/// Flags controlling `channel_recv` blocking behavior.
+pub const CHANNEL_RECV_NONBLOCK: u64 = 1 << 0;
+
+/// System telemetry snapshot populated by `Sys.sys_info`.
+pub const SysInfo = extern struct {
+    version_major: u32 = 0,
+    version_minor: u32 = 0,
+    cpu_count: u32 = 0,
+    online_cpus: u32 = 0,
+    uptime_us: u64 = 0,
+    total_frames: u64 = 0,
+    free_frames: u64 = 0,
+    active_processes: u32 = 0,
+    _pad: u32 = 0,
+};
+
+/// Descriptor passed to `Sys.channel_send`.
+pub const ChannelSendMsg = extern struct {
+    bytes_ptr: u64 = 0,
+    bytes_len: u64 = 0,
+    handles_ptr: u64 = 0,
+    handles_len: u64 = 0,
+};
+
+/// Descriptor passed to `Sys.channel_recv` (kernel updates `actual_*` on success).
+pub const ChannelRecvMsg = extern struct {
+    bytes_ptr: u64 = 0,
+    bytes_cap: u64 = 0,
+    handles_ptr: u64 = 0,
+    handles_cap: u64 = 0,
+    actual_bytes: u64 = 0,
+    actual_handles: u64 = 0,
+};
+
+comptime {
+    std.debug.assert(@sizeOf(SysInfo) == 48);
+    std.debug.assert(@sizeOf(ChannelSendMsg) == 32);
+    std.debug.assert(@sizeOf(ChannelRecvMsg) == 48);
+}
