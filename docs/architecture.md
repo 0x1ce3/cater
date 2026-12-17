@@ -7,7 +7,7 @@ Cater is engineered as a long-lived **64-bit, multi-architecture Hybrid Operatin
 Four foundational invariants govern every module in the tree:
 
 1. **Strict Layering**: Every source directory belongs to one of five architectural layers (`L0`–`L4`). Imports may only point downward (`L(n) -> L(k)` where `k <= n`), with upward interaction restricted to VTables, callbacks, or trap dispatch hooks.
-2. **Object & Capability Uniformity**: Kernel resources (`Thread`, `VmObject`, `VmAddressRegion`, `Channel`, and future `Process`, `Port`, `FileObject`) share an intrusive `ob.ObjectHeader` (reference counting, globally unique `koid`, runtime type tag, destroy VTable) and are accessed across privilege boundaries via generation-tagged capability handles (`ob.HandleTable`).
+2. **Object & Capability Uniformity**: Kernel resources (`Thread`, `Process`, `FileObject`, `VmObject`, `VmAddressRegion`, `Channel`, and future `Port`) share an intrusive `ob.ObjectHeader` (reference counting, globally unique `koid`, runtime type tag, destroy VTable) and are accessed across privilege boundaries via generation-tagged capability handles (`ob.HandleTable`).
 3. **64-Bit Higher-Half + HHDM**: All targets are 64-bit MMU platforms (`riscv64`, planned `x86_64`, `aarch64`, `loongarch64`). Physical RAM is linearly mapped into the Higher-Half Direct Map (HHDM), eliminating 32-bit `HIGHMEM` temporary mapping complexity.
 4. **Day-1 SMP**: Per-CPU contexts (`ke.PerCpu`), lock-rank discipline (`ke.sync.lock_order`), atomic refcounting, and cross-CPU IPIs are built into the foundation rather than retrofitted later.
 
@@ -15,30 +15,35 @@ Four foundational invariants govern every module in the tree:
 
 ```text
 +-------------------------------------------------------------------------+
-| Layer 4: ABI Personalities (src/personalities/)                         |
-|   - cater_native (Object / Handle / Channel syscalls)                   |
-|   - posix_linux  (Planned Linux/POSIX compatibility personality)        |
+| Userspace (user/apps/*, user/lib/* -> imports ONLY src/abi/ cater_abi)  |
+|   - PID 1 /bin/init, interactive /bin/sh, /bin/{ls,cat,echo,utest}      |
++-------------------------------------------------------------------------+
+| Layer 4: Dual ABI Personalities (src/personalities/)                    |
+|   - posix_linux  (<  0xCA7E_0000: Linux riscv64 asm-generic syscalls)   |
+|   - cater_native (>= 0xCA7E_0000: Capability / VMO / Channel / Spawn)   |
 +-------------------------------------------------------------------------+
 | Layer 3: Executive Subsystems & Runtime Drivers (src/subsystems,drivers)|
-|   - Device Discovery Bus (FDT via libfdt; ACPI planned via uACPI)       |
-|   - Core Drivers (NS16550A UART, PLIC, Flanterm FB, SiFive Test)        |
-|   - Executive Subsystem Host Contracts (Planned VFS, VirtIO Block/Net)  |
+|   - proc: Process lifecycle, FdTable, W^X ELF64 loader, CoW fork/exec   |
+|   - vfs:  FileObject (ObjectHeader), tarfs, ramfs, devfs, pipe, mount   |
+|   - drivers: FDT (libfdt), PLIC + IRQ-driven NS16550A, Flanterm, SiFive |
 +-------------------------------------------------------------------------+
 | Layer 2: Hybrid Object, Memory & IPC Core (src/ob, src/mm, src/ipc)     |
 |   - ob:  ObjectHeader, Rights bitmask, generation-tagged HandleTable    |
-|   - mm:  Typed Addr, PageFrame DB + Buddy PMM, Slab Heap, VMO & VMAR    |
+|   - mm:  Typed Addr, Buddy PMM, Slab, VMO/VMAR, CoW AddressSpace,       |
+|          permanent SUM=0 HHDM usercopy                                  |
 |   - ipc: Paired bidirectional Channel (payload bytes + Handle transfer) |
 +-------------------------------------------------------------------------+
 | Layer 1: Microkernel Core (src/ke/)                                     |
 |   - percpu: Per-CPU control block bound to arch register (tp on RV64)   |
-|   - sync:   Lock ranks, IrqSpinLock, TicketLock, WaitQueue, Mutex       |
-|   - sched:  Per-CPU preemptive thread scheduler + guard-paged stacks    |
+|   - sync:   Lock ranks, IrqSpinLock, WaitQueue, Mutex                   |
+|   - sched:  Per-CPU preemptive scheduler, satp switch, SMP safe reaping |
 |   - time:   Monotonic clock & periodic preemption ticks                 |
 |   - diag:   Dual-sink structured logger & FP/ELF symbol panic unwinder  |
 +-------------------------------------------------------------------------+
-| Layer 0: Boot & Dual-Layer HAL (src/boot/, src/hal/)                    |
-|   - boot: Limine protocol adapter -> bootloader-neutral BootInfo        |
-|   - hal:  Comptime-verified CPU/ISA trait boundary (arch/riscv64/...)   |
+| Layer 0: Shared ABI, Boot & Dual-Layer HAL (src/abi, src/boot, src/hal) |
+|   - abi:  Shared kernel <-> user POSIX & Cater Native wire definitions  |
+|   - boot: Limine v11 adapter -> BootInfo (memmap, MP, modules, cmdline) |
+|   - hal:  Comptime-verified CPU/ISA contract (arch/riscv64/...)         |
 +-------------------------------------------------------------------------+
 ```
 
@@ -54,7 +59,7 @@ Cater combines the strongest properties of both:
 
 ## 4. Phased Roadmap
 
-### Phase 1 — Hybrid Kernel Core Foundation (Current Scope)
+### Phase 1 — Hybrid Kernel Core Foundation (Completed — M1–M6)
 - **M1**: Repository hygiene, formatting & CI gates, pinned dependencies (`limine`, `flanterm`, `dtc`), pure-Zig GPT+FAT32 UEFI image generator, and complete engineering docs.
 - **M2**: Limine `riscv64` higher-half boot adapter -> `BootInfo`, dual-sink logging (Serial + Flanterm framebuffer), and `FullPanic` frame-pointer unwinder with `std.elf` `.symtab` symbol resolution.
 - **M3**: Comptime Dual-Layer HAL, `riscv64` CSRs & SBI v2.0, freestanding `libfdt` wrapper, runtime discovery of NS16550A/PLIC/SiFive-Test, S-mode trap vector, and 100 Hz SBI timer ticks.
@@ -62,11 +67,14 @@ Cater combines the strongest properties of both:
 - **M5**: 4-hart SMP wake-up via Limine MP, Per-CPU `tp` (`x4`) binding, SBI IPIs, 7-rank lock primitives (`IrqSpinLock`, `WaitQueue`, `Mutex`), guard-paged kernel threads, and per-CPU preemptive scheduler.
 - **M6**: `ObjectHeader`, `Rights`, generation-tagged `HandleTable`, bidirectional `Channel` IPC with handle transfer, executive/personality boundary stubs, and automated 4-hart SMP QEMU integration self-tests.
 
-### Phase 2 — Userspace, Executive VFS & POSIX Personality (Planned)
-- `Process` kernel object owning an isolated user `AddressSpace` (`VmAddressRegion`) and `HandleTable`.
-- ELF64 loader + Initrd (`tar`/`cpio`) + VFS executive subsystem.
-- U-mode (`sstatus.SPP = 0`) transition, `ecall` trap dispatch into `personalities/native` and `personalities/posix`.
-- VirtIO-MMIO / VirtIO-PCI block and console drivers.
+### Phase 2 — Userspace, Hybrid VFS & Dual Personalities (Completed — M7–M12)
+- **M7**: Shared `src/abi/` (`cater_abi`), kernel-stack-top `288(sp)` `tp` reload & `SIE` masking in `trap_entry.S`, per-process Sv48/Sv39 user page-table roots, CoW `mm/address_space.zig`, and permanent `SUM=0` HHDM `mm/usercopy.zig`.
+- **M8**: Pure-Zig USTAR Initrd builder (`tools/mktar.zig`), Limine `LimineModuleRequest`, PLIC IRQ 10 + NS16550A RX interrupt console ring, and Hybrid VFS (`FileObject` + `tarfs`/`ramfs`/`devfs`/`pipe`).
+- **M9**: `subsystems/proc/` (`FdTable`, W^X ELF64 loader + Linux psABI stack, `Process` lifecycle, CoW `forkCow`, `execveFromVfs`, `wait4`, SMP `on_cpu` safe reaping, and U-mode fault containment).
+- **M10**: Dual coexisting syscall personalities (`posix_linux` upstream `riscv64` syscalls + `cater_native` `0xCA7E_0000+` capability/VMO/Channel/spawn syscalls).
+- **M11**: Standalone `user/` SDK (`user/linker.ld`, `crt0.S`, `entry.zig`, `posix`/`native`/`io`), PID 1 `/bin/init`, interactive `/bin/sh` with pipelines & `sysinfo`, `/bin/{ls,cat,echo}`, and automated 7-suite U-mode `/bin/utest`.
+- **M12**: Phase 2 engineering specifications (`docs/userspace-and-syscalls.md`, `docs/vfs-and-drivers.md`) and full documentation sync.
 
-### Phase 3 — Multi-Architecture Expansion (Planned)
+### Phase 3 — Storage, Networking & Multi-Architecture Expansion (Planned)
+- VirtIO-MMIO / VirtIO-PCI block & network drivers, persistent filesystem (EXT2/FAT32), and userland `musl`/BusyBox bring-up.
 - Implement `src/hal/arch/x86_64/` (4/5-level paging, IDT/GDT/APIC, `GS_BASE` Per-CPU, `uACPI`) and `src/hal/arch/aarch64/` (VMSAv8-64, GICv3, `TPIDR_EL1` Per-CPU) reusing the exact same Limine `BootInfo` contract and unmodified `L1`–`L4` kernel core.
