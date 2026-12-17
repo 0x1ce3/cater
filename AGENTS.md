@@ -71,7 +71,7 @@ Cater is a **64-bit, multi-architecture Hybrid Operating System Kernel** written
 | `zig build fmt-check` | Verify zero formatting diffs (CI & pre-commit gate). |
 | `zig build test` | Run native host unit tests (`tools/mkimage.zig`, `src/lib/*`, Buddy PMM, Slab, `HandleTable`). |
 | `zig build test-qemu` | Run the headless 4-hart SMP kernel integration self-test in QEMU and verify clean `sifive_test` exit code `0`. |
-| `zig build run` | Launch interactive QEMU (`-machine virt,acpi=off -smp 4`) with `ramfb` Flanterm display and stdio serial. |
+| `zig build run` | Launch interactive QEMU (`-machine virt,acpi=off -smp 4`) with `bochs-display` Flanterm output and stdio serial. |
 | `zig build setup-hooks` | Point Git `core.hooksPath` to `scripts/git-hooks` so `pre-commit` checks formatting automatically. |
 
 ## 4. Git Development Workflow

@@ -12,6 +12,7 @@ const frame = @import("frame.zig");
 const vmo_mod = @import("vmo.zig");
 const hal = @import("../hal/hal.zig");
 const align_util = @import("../lib/align.zig");
+const ob = @import("../ob/object.zig");
 
 pub const VirtAddr = addr.VirtAddr;
 pub const PhysAddr = addr.PhysAddr;
@@ -52,12 +53,20 @@ pub const VmarError = error{
 
 /// Address-range manager binding `VmObject`s into a hardware `PageTableRoot`.
 pub const VmAddressRegion = struct {
+    /// Unified intrusive kernel object header (`ob.ObjectType.vm_address_region`).
+    header: ob.ObjectHeader,
     allocator: mem.Allocator,
     pt_root: hal.Mmu.PageTableRoot,
     base: VirtAddr,
     size: usize,
     mappings: MappingTreap = .{},
     lock: std.atomic.Value(bool) = .init(false),
+
+    const object_vtable = ob.ObjectVTable{
+        .destroy = destroyNoop,
+    };
+
+    fn destroyNoop(_: *ob.ObjectHeader) void {}
 
     /// Initializes a VMAR governing `[base, base + size)` within `pt_root`.
     pub fn init(
@@ -69,6 +78,7 @@ pub const VmAddressRegion = struct {
         std.debug.assert(base.isAligned(page_size));
         std.debug.assert(align_util.isAligned(size, page_size));
         return .{
+            .header = ob.ObjectHeader.init(.vm_address_region, &object_vtable),
             .allocator = allocator,
             .pt_root = pt_root,
             .base = base,
