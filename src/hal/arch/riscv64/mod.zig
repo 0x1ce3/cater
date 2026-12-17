@@ -6,6 +6,7 @@
 const csr = @import("csr.zig");
 const sbi = @import("sbi.zig");
 const trap = @import("trap.zig");
+const riscv_mmu = @import("mmu.zig");
 const cpu_types = @import("../../cpu.zig");
 const limine = @import("../../../boot/limine.zig");
 
@@ -37,12 +38,12 @@ pub const Cpu = struct {
     }
 
     /// Atomically disables S-mode interrupts and returns the prior `sstatus` value.
-    pub inline fn saveAndDisableIrq() usize {
+    pub fn saveAndDisableIrq() usize {
         return csr.clearSstatus(csr.Sstatus.sie);
     }
 
     /// Restores the `sstatus.SIE` bit from a value previously returned by `saveAndDisableIrq`.
-    pub inline fn restoreIrq(saved_state: usize) void {
+    pub fn restoreIrq(saved_state: usize) void {
         if ((saved_state & csr.Sstatus.sie) != 0) {
             csr.setSstatus(csr.Sstatus.sie);
         }
@@ -79,18 +80,8 @@ pub const Trap = struct {
     pub const setHooks = trap.setHooks;
 };
 
-/// Placeholder MMU namespace (populated with Sv39/Sv48 implementation in Milestone 4).
-pub const Mmu = struct {
-    /// Returns the current hardware page table register (`satp`).
-    pub inline fn currentSatp() u64 {
-        return csr.readSatp();
-    }
-
-    /// Flushes all entries in the local TLB.
-    pub inline fn flushLocalAll() void {
-        csr.sfenceVmaAll();
-    }
-};
+/// RISC-V 64 Sv39/Sv48 hardware MMU namespace satisfying `hal.Mmu`.
+pub const Mmu = riscv_mmu;
 
 /// Placeholder Context namespace (populated with `context.S` switch in Milestone 5).
 pub const Context = struct {
