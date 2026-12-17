@@ -64,6 +64,7 @@ pub const ImageInputs = struct {
     efi_bytes: []const u8,
     limine_conf_bytes: []const u8,
     kernel_elf_bytes: []const u8,
+    initrd_bytes: ?[]const u8 = null,
 };
 
 /// Host CLI entry point.
@@ -76,6 +77,7 @@ pub fn main(init: std.process.Init) !void {
     var efi_name: []const u8 = "BOOTRISCV64.EFI";
     var conf_path: ?[]const u8 = null;
     var kernel_path: ?[]const u8 = null;
+    var initrd_path: ?[]const u8 = null;
     var out_path: ?[]const u8 = null;
 
     var idx: usize = 1;
@@ -93,6 +95,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (mem.eql(u8, arg, "--kernel") and idx + 1 < args.len) {
             idx += 1;
             kernel_path = args[idx];
+        } else if (mem.eql(u8, arg, "--initrd") and idx + 1 < args.len) {
+            idx += 1;
+            initrd_path = args[idx];
         } else if (mem.eql(u8, arg, "--out") and idx + 1 < args.len) {
             idx += 1;
             out_path = args[idx];
@@ -104,7 +109,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (efi_path == null or conf_path == null or kernel_path == null or out_path == null) {
         std.debug.print(
-            "usage: mkimage --efi <BOOT.EFI> [--efi-name BOOTRISCV64.EFI] --conf <limine.conf> --kernel <cater.elf> --out <disk.img>\n",
+            "usage: mkimage --efi <BOOT.EFI> [--efi-name BOOTRISCV64.EFI] --conf <limine.conf> --kernel <cater.elf> [--initrd <initrd.tar>] --out <disk.img>\n",
             .{},
         );
         return error.MissingArguments;
@@ -115,12 +120,14 @@ pub fn main(init: std.process.Init) !void {
     const efi_bytes = try cwd.readFileAlloc(io, efi_path.?, arena, read_limit);
     const conf_bytes = try cwd.readFileAlloc(io, conf_path.?, arena, read_limit);
     const kernel_bytes = try cwd.readFileAlloc(io, kernel_path.?, arena, read_limit);
+    const initrd_bytes = if (initrd_path) |p| try cwd.readFileAlloc(io, p, arena, read_limit) else null;
 
     const image = try buildImage(arena, .{
         .efi_name = efi_name,
         .efi_bytes = efi_bytes,
         .limine_conf_bytes = conf_bytes,
         .kernel_elf_bytes = kernel_bytes,
+        .initrd_bytes = initrd_bytes,
     });
 
     const out_file = try cwd.createFile(io, out_path.?, .{});
@@ -162,6 +169,9 @@ pub fn buildImage(allocator: mem.Allocator, inputs: ImageInputs) ![]u8 {
     try fat.writeFile(efi_boot_dir, inputs.efi_name, &efi_short, inputs.efi_bytes);
     try fat.writeFile(root_cluster, "limine.conf", "LIMINE~1CON", inputs.limine_conf_bytes);
     try fat.writeFile(kernel_boot_dir, "cater.elf", "CATER   ELF", inputs.kernel_elf_bytes);
+    if (inputs.initrd_bytes) |initrd| {
+        try fat.writeFile(kernel_boot_dir, "initrd.tar", "INITRD  TAR", initrd);
+    }
 
     fat.finalizeHeaders();
     return image;
@@ -496,6 +506,7 @@ test "mkimage generates valid GPT CRC32, FAT32 cluster threshold, and VFAT LFN e
         .efi_bytes = efi_stub,
         .limine_conf_bytes = conf_stub,
         .kernel_elf_bytes = elf_stub,
+        .initrd_bytes = "USTAR-INITRD-STUB",
     });
     defer alloc.free(img);
 

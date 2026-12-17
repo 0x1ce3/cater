@@ -56,12 +56,28 @@ pub const BootCpuDescriptor = struct {
     mp_token: ?*anyopaque,
 };
 
+/// Bootloader-loaded auxiliary module (such as the USTAR Initrd image).
+pub const BootModule = struct {
+    phys_base: PhysAddr,
+    size: u64,
+    path: []const u8,
+    cmdline: []const u8,
+
+    /// Returns the module's payload bytes accessed through Cater's HHDM window.
+    pub fn bytes(self: BootModule) []const u8 {
+        if (self.size == 0) return &.{};
+        return self.phys_base.toManyPtr(u8)[0..@intCast(self.size)];
+    }
+};
+
 /// Unified bootloader handoff structure passed once to `kernelMain`.
 pub const BootInfo = struct {
     /// Bootloader human-readable identifier (e.g., "Limine").
     bootloader_name: []const u8,
     /// Bootloader version string.
     bootloader_version: []const u8,
+    /// Optional kernel command-line string supplied by bootloader configuration.
+    cmdline: []const u8 = "",
     /// Hardware ID of the bootstrap CPU.
     arch_bsp_id: u64,
     /// Virtual base address of the Higher-Half Direct Map (HHDM).
@@ -84,4 +100,6 @@ pub const BootInfo = struct {
     memory_map: []const MemoryRegion,
     /// Discovered SMP CPU descriptors (index 0 is guaranteed to be the BSP).
     cpu_descriptors: []const BootCpuDescriptor,
+    /// Auxiliary boot modules loaded into RAM (e.g. `/boot/initrd.tar`).
+    modules: []const BootModule = &.{},
 };

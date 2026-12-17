@@ -1,0 +1,172 @@
+//! Pure-Zig deterministic USTAR Initrd archive builder (`tools/mktar.zig`).
+//!
+//! Packs directories, host files (such as cross-compiled U-mode ELF binaries),
+//! and inline text assets into a reproducible POSIX USTAR `.tar` archive using
+//! Zig 0.17.1's `std.tar.Writer` (`mtime = 0`), requiring zero external tools.
+
+const std = @import("std");
+const Io = std.Io;
+const mem = std.mem;
+
+/// Single entry specification passed into `buildArchive`.
+pub const TarEntrySpec = union(enum) {
+    dir: []const u8,
+    file: struct {
+        tar_path: []const u8,
+        data: []const u8,
+        mode: u32,
+    },
+};
+
+/// Host CLI entry point.
+pub fn main(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    const io = init.io;
+    const args = try init.minimal.args.toSlice(arena);
+
+    var out_path: ?[]const u8 = null;
+    var entries: std.ArrayList(TarEntrySpec) = .empty;
+    const cwd = Io.Dir.cwd();
+    const read_limit: Io.Limit = .limited(32 * 1024 * 1024);
+
+    var idx: usize = 1;
+    while (idx < args.len) : (idx += 1) {
+        const arg = args[idx];
+        if (mem.eql(u8, arg, "--out") and idx + 1 < args.len) {
+            idx += 1;
+            out_path = args[idx];
+        } else if (mem.eql(u8, arg, "--dir") and idx + 1 < args.len) {
+            idx += 1;
+            try entries.append(arena, .{ .dir = stripLeadingSlash(args[idx]) });
+        } else if (mem.eql(u8, arg, "--file") and idx + 1 < args.len) {
+            idx += 1;
+            const spec = args[idx];
+            const eq = mem.indexOfScalar(u8, spec, '=') orelse {
+                std.debug.print("mktar: --file expects <tar_path>=<host_path>, got: {s}\n", .{spec});
+                return error.InvalidArguments;
+            };
+            const tar_path = stripLeadingSlash(spec[0..eq]);
+            const host_path = spec[eq + 1 ..];
+            const data = try cwd.readFileAlloc(io, host_path, arena, read_limit);
+            const mode: u32 = if (mem.startsWith(u8, tar_path, "bin/")) 0o755 else 0o644;
+            try entries.append(arena, .{ .file = .{
+                .tar_path = tar_path,
+                .data = data,
+                .mode = mode,
+            } });
+        } else if (mem.eql(u8, arg, "--inline") and idx + 1 < args.len) {
+            idx += 1;
+            const spec = args[idx];
+            const eq = mem.indexOfScalar(u8, spec, '=') orelse {
+                std.debug.print("mktar: --inline expects <tar_path>=<content>, got: {s}\n", .{spec});
+                return error.InvalidArguments;
+            };
+            const tar_path = stripLeadingSlash(spec[0..eq]);
+            const content = spec[eq + 1 ..];
+            try entries.append(arena, .{ .file = .{
+                .tar_path = tar_path,
+                .data = content,
+                .mode = 0o644,
+            } });
+        } else {
+            std.debug.print("mktar: unknown or incomplete argument: {s}\n", .{arg});
+            return error.InvalidArguments;
+        }
+    }
+
+    const out = out_path orelse {
+        std.debug.print(
+            "usage: mktar --out <initrd.tar> [--dir <path>] [--file <tar>=<host>] [--inline <tar>=<text>]\n",
+            .{},
+        );
+        return error.MissingArguments;
+    };
+
+    const archive = try buildArchive(arena, entries.items);
+
+    const out_file = try cwd.createFile(io, out, .{});
+    defer out_file.close(io);
+    var write_buf: [16 * 1024]u8 = undefined;
+    var fw = out_file.writer(io, &write_buf);
+    try fw.interface.writeAll(archive);
+    try fw.flush();
+}
+
+/// Serializes `entries` into a deterministic USTAR archive byte buffer.
+pub fn buildArchive(allocator: mem.Allocator, entries: []const TarEntrySpec) ![]u8 {
+    var aw: Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+
+    var tw = std.tar.Writer{
+        .underlying_writer = &aw.writer,
+    };
+
+    for (entries) |entry| {
+        switch (entry) {
+            .dir => |dir_path| {
+                if (dir_path.len == 0) continue;
+                try tw.writeDir(dir_path, .{ .mode = 0o755, .mtime = 0 });
+            },
+            .file => |f| {
+                try tw.writeFileBytes(f.tar_path, f.data, .{ .mode = f.mode, .mtime = 0 });
+            },
+        }
+    }
+
+    try tw.finishPedantically();
+    return try aw.toOwnedSlice();
+}
+
+fn stripLeadingSlash(path: []const u8) []const u8 {
+    var s = path;
+    while (s.len > 0 and s[0] == '/') {
+        s = s[1..];
+    }
+    return s;
+}
+
+test "mktar builds valid USTAR archive readable by freestanding std.tar.Iterator" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    const motd = "Welcome to Cater OS!\n";
+    const archive = try buildArchive(alloc, &.{
+        .{ .dir = "etc" },
+        .{ .dir = "bin" },
+        .{ .file = .{ .tar_path = "etc/motd", .data = motd, .mode = 0o644 } },
+        .{ .file = .{ .tar_path = "bin/hello", .data = "\x7fELF-demo", .mode = 0o755 } },
+    });
+    defer alloc.free(archive);
+
+    var fixed_reader: Io.Reader = .fixed(archive);
+    var name_buf: [256]u8 = undefined;
+    var link_buf: [256]u8 = undefined;
+    var it: std.tar.Iterator = .init(&fixed_reader, .{
+        .file_name_buffer = &name_buf,
+        .link_name_buffer = &link_buf,
+    });
+
+    var found_motd = false;
+    var found_hello = false;
+    var dir_count: usize = 0;
+
+    while (try it.next()) |entry| {
+        if (entry.kind == .directory) {
+            dir_count += 1;
+        } else if (entry.kind == .file) {
+            const offset = fixed_reader.seek;
+            const slice = archive[offset .. offset + @as(usize, @intCast(entry.size))];
+            if (mem.eql(u8, entry.name, "etc/motd")) {
+                try testing.expectEqualStrings(motd, slice);
+                found_motd = true;
+            } else if (mem.eql(u8, entry.name, "bin/hello")) {
+                try testing.expectEqualStrings("\x7fELF-demo", slice);
+                found_hello = true;
+            }
+        }
+    }
+
+    try testing.expectEqual(@as(usize, 2), dir_count);
+    try testing.expect(found_motd);
+    try testing.expect(found_hello);
+}

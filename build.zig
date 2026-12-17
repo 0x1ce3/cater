@@ -32,6 +32,15 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
+    const mktar_exe = b.addExecutable(.{
+        .name = "mktar",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/mktar.zig"),
+            .target = host_target,
+            .optimize = .safe,
+        }),
+    });
+
     const qemu_runner_exe = b.addExecutable(.{
         .name = "qemu-runner",
         .root_module = b.createModule(.{
@@ -41,8 +50,13 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
+    // Build deterministic USTAR initrd archive (`/boot/initrd.tar`).
+    const initrd_tar = buildInitrd(b, mktar_exe);
+    const install_initrd = b.addInstallFile(initrd_tar, "img/initrd.tar");
+    b.getInstallStep().dependOn(&install_initrd.step);
+
     // Build normal kernel image (`zig build` / `zig build run`) and ktest image (`zig build test-qemu`).
-    const normal_img = buildKernelAndImage(b, mkimage_exe, arch, optimize, ktest);
+    const normal_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, arch, optimize, ktest);
     const install_img = b.addInstallFile(normal_img.disk_img, "img/cater-riscv64.img");
     b.getInstallStep().dependOn(&install_img.step);
     b.installArtifact(normal_img.kernel_exe);
@@ -58,7 +72,7 @@ pub fn build(b: *std.Build) void {
     run_step.dependOn(&run_qemu.step);
 
     // Headless QEMU self-test step (`-Dktest=true` forced).
-    const ktest_img = buildKernelAndImage(b, mkimage_exe, arch, optimize, true);
+    const ktest_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, arch, optimize, true);
     const test_qemu_step = b.step("test-qemu", "Run headless 4-hart SMP self-test in QEMU");
     const run_qemu_test = b.addRunArtifact(qemu_runner_exe);
     run_qemu_test.addArg("--image");
@@ -72,6 +86,7 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run host-side unit tests");
     const host_test_files = [_][]const u8{
         "tools/mkimage.zig",
+        "tools/mktar.zig",
         "src/host_tests.zig",
     };
     for (host_test_files) |path| {
@@ -108,9 +123,23 @@ const BuiltKernel = struct {
     disk_img: std.Build.LazyPath,
 };
 
+fn buildInitrd(b: *std.Build, mktar_exe: *std.Build.Step.Compile) std.Build.LazyPath {
+    const run_mktar = b.addRunArtifact(mktar_exe);
+    run_mktar.addArgs(&.{
+        "--dir",    "bin",
+        "--dir",    "etc",
+        "--dir",    "tmp",
+        "--dir",    "dev",
+        "--inline", "etc/motd=Welcome to Cater Hybrid OS v0.2.0 (RISC-V 64 SMP)\n",
+        "--out",
+    });
+    return run_mktar.addOutputFileArg("initrd.tar");
+}
+
 fn buildKernelAndImage(
     b: *std.Build,
     mkimage_exe: *std.Build.Step.Compile,
+    initrd_tar: std.Build.LazyPath,
     arch: Arch,
     optimize: std.lang.Optimize,
     ktest: bool,
@@ -208,6 +237,8 @@ fn buildKernelAndImage(
     run_mkimage.addFileArg(b.path("config/limine.conf"));
     run_mkimage.addArg("--kernel");
     run_mkimage.addArtifactArg(kernel_exe);
+    run_mkimage.addArg("--initrd");
+    run_mkimage.addFileArg(initrd_tar);
     run_mkimage.addArg("--out");
     const disk_img = run_mkimage.addOutputFileArg(if (ktest) "cater-riscv64-ktest.img" else "cater-riscv64.img");
 

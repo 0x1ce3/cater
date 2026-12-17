@@ -1,0 +1,121 @@
+//! Polymorphic Virtual Filesystem Node (`Vnode`) interface.
+//!
+//! Layer 3 Executive VFS core defining the filesystem-agnostic operations
+//! VTable implemented by `tarfs`, `ramfs`, `devfs`, and anonymous `pipe`s.
+//! All `Vnode` lifetimes are tracked with atomic reference counting.
+
+const std = @import("std");
+const mem = std.mem;
+const mm_vmo = @import("../../mm/vmo.zig");
+
+/// Unified errors returned by VFS node and mount operations.
+pub const VfsError = error{
+    NotFound,
+    AlreadyExists,
+    NotADirectory,
+    IsADirectory,
+    NotEmpty,
+    ReadOnlyFs,
+    InvalidPath,
+    NameTooLong,
+    InvalidSeek,
+    BrokenPipe,
+    NotSupported,
+    OutOfMemory,
+    PermissionDenied,
+};
+
+/// Classification of a VFS node.
+pub const NodeKind = enum(u8) {
+    file = 1,
+    directory = 2,
+    char_dev = 3,
+    fifo = 4,
+};
+
+/// Single directory entry returned by `VnodeOps.readdir`.
+pub const DirEntry = struct {
+    ino: u64,
+    kind: NodeKind,
+    name_buf: [128]u8 = @splat(0),
+    name_len: u8 = 0,
+
+    /// Returns the entry's filename slice.
+    pub fn name(self: *const DirEntry) []const u8 {
+        return self.name_buf[0..self.name_len];
+    }
+
+    /// Initializes a `DirEntry` from `ino`, `kind`, and `entry_name`.
+    pub fn init(ino: u64, kind: NodeKind, entry_name: []const u8) DirEntry {
+        var entry = DirEntry{ .ino = ino, .kind = kind };
+        const n = @min(entry_name.len, entry.name_buf.len);
+        @memcpy(entry.name_buf[0..n], entry_name[0..n]);
+        entry.name_len = @intCast(n);
+        return entry;
+    }
+};
+
+/// Filesystem-neutral node metadata returned by `VnodeOps.stat`.
+pub const NodeStat = struct {
+    ino: u64,
+    kind: NodeKind,
+    mode: u32,
+    size: u64,
+};
+
+/// Polymorphic operations VTable implemented by each concrete filesystem.
+pub const VnodeOps = struct {
+    read: ?*const fn (node: *Vnode, offset: u64, buf: []u8) VfsError!usize = null,
+    write: ?*const fn (node: *Vnode, offset: u64, data: []const u8) VfsError!usize = null,
+    lookup: ?*const fn (dir: *Vnode, name: []const u8) VfsError!*Vnode = null,
+    readdir: ?*const fn (dir: *Vnode, index: usize) VfsError!?DirEntry = null,
+    create: ?*const fn (dir: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode = null,
+    mkdir: ?*const fn (dir: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode = null,
+    unlink: ?*const fn (dir: *Vnode, name: []const u8, is_dir: bool) VfsError!void = null,
+    truncate: ?*const fn (node: *Vnode, new_size: u64) VfsError!void = null,
+    stat: *const fn (node: *Vnode) NodeStat,
+    asVmo: ?*const fn (node: *Vnode, allocator: mem.Allocator) VfsError!*mm_vmo.VmObject = null,
+    destroy: *const fn (node: *Vnode) void,
+};
+
+var next_ino: std.atomic.Value(u64) = .init(1);
+
+/// Allocates a globally unique synthetic inode number.
+pub fn allocIno() u64 {
+    return next_ino.fetchAdd(1, .monotonic);
+}
+
+/// Reference-counted base header embedded inside every filesystem node implementation.
+pub const Vnode = struct {
+    ino: u64,
+    kind: NodeKind,
+    mode: u32,
+    ops: *const VnodeOps,
+    ref_count: std.atomic.Value(u32) = .init(1),
+
+    /// Initializes a `Vnode` with `ref_count = 1`.
+    pub fn init(kind: NodeKind, mode: u32, ops: *const VnodeOps) Vnode {
+        return .{
+            .ino = allocIno(),
+            .kind = kind,
+            .mode = mode,
+            .ops = ops,
+            .ref_count = .init(1),
+        };
+    }
+
+    /// Increments the atomic reference count on this node.
+    pub fn retain(self: *Vnode) void {
+        const prev = self.ref_count.fetchAdd(1, .monotonic);
+        std.debug.assert(prev >= 1);
+    }
+
+    /// Decrements the atomic reference count and destroys the node upon reaching zero.
+    pub fn release(self: *Vnode) void {
+        const prev = self.ref_count.fetchSub(1, .acq_rel);
+        std.debug.assert(prev >= 1);
+        if (prev == 1) {
+            self.ops.destroy(self);
+        }
+    }
+};
