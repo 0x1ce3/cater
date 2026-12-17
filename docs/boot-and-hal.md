@@ -33,7 +33,7 @@ No file outside `src/boot/limine.zig` may import Limine structures or magic numb
 Cater separates **CPU/ISA differences** from **Platform/Board peripheral differences**:
 
 ### Layer 0A: Compile-Time Static CPU Contract (`src/hal/`)
-A compiled kernel binary targets exactly one CPU architecture. Using runtime VTables for CSR reads, interrupt masking, or page table walks adds needless overhead and breaks inlining. Instead, `build.zig` injects an `"arch_impl"` Zig module pointing to `src/hal/arch/<arch>/mod.zig`, and `src/hal/hal.zig` verifies its complete signature surface at **compile time** (`verifyArchContract`):
+A compiled kernel binary targets exactly one CPU architecture. Using runtime VTables for CSR reads, interrupt masking, or page table walks adds needless overhead and breaks inlining. Instead, `src/hal/hal.zig` selects `src/hal/arch/<arch>/mod.zig` statically via `build_options.arch` and verifies its complete signature surface at **compile time** (`verifyArchContract`):
 
 | Namespace | Required Responsibilities |
 | :--- | :--- |

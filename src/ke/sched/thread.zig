@@ -10,6 +10,7 @@ const addr = @import("../../mm/addr.zig");
 const vmo_mod = @import("../../mm/vmo.zig");
 const mm_kernel = @import("../../mm/kernel_space.zig");
 const hal = @import("../../hal/hal.zig");
+const ob = @import("../../ob/object.zig");
 
 /// Default usable stack size per kernel thread (16 KiB).
 pub const default_stack_size: usize = 16 * 1024;
@@ -32,8 +33,10 @@ pub const ThreadState = enum(u8) {
 
 var next_tid: std.atomic.Value(u64) = .init(1);
 
-/// Kernel Thread Control Block.
+/// Kernel Thread Control Block (`ob.ObjectType.thread`).
 pub const Thread = struct {
+    /// Unified intrusive kernel object header.
+    header: ob.ObjectHeader,
     /// Globally unique Thread ID.
     tid: u64,
     /// Human-readable debug name (truncated to 24 bytes).
@@ -65,10 +68,17 @@ pub const Thread = struct {
         return self.name_buf[0..self.name_len];
     }
 
+    const object_vtable = ob.ObjectVTable{
+        .destroy = destroyNoop,
+    };
+
+    fn destroyNoop(_: *ob.ObjectHeader) void {}
+
     /// Creates a per-CPU idle thread control block (runs on the CPU's current stack).
     pub fn createIdle(allocator: mem.Allocator, cpu_id: u32) !*Thread {
         const t = try allocator.create(Thread);
         t.* = .{
+            .header = ob.ObjectHeader.init(.thread, &object_vtable),
             .tid = next_tid.fetchAdd(1, .monotonic),
             .state = .running,
             .home_cpu = cpu_id,
@@ -103,6 +113,7 @@ pub const Thread = struct {
         const initial_sp = hal.Context.initKernelStack(stack_top, entry_fn, arg);
 
         t.* = .{
+            .header = ob.ObjectHeader.init(.thread, &object_vtable),
             .tid = next_tid.fetchAdd(1, .monotonic),
             .state = .ready,
             .home_cpu = home_cpu,
