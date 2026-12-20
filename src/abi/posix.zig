@@ -11,6 +11,8 @@ pub const Sys = struct {
     pub const getcwd: u64 = 17;
     pub const dup: u64 = 23;
     pub const dup3: u64 = 24;
+    /// Descriptor and open file status operations.
+    pub const fcntl: u64 = 25;
     pub const mkdirat: u64 = 34;
     pub const unlinkat: u64 = 35;
     pub const chdir: u64 = 49;
@@ -22,6 +24,8 @@ pub const Sys = struct {
     pub const read: u64 = 63;
     pub const write: u64 = 64;
     pub const writev: u64 = 66;
+    /// Wait for a set of descriptors with a timespec timeout.
+    pub const ppoll: u64 = 73;
     pub const fstatat: u64 = 79;
     pub const fstat: u64 = 80;
     pub const exit: u64 = 93;
@@ -114,6 +118,7 @@ pub const Errno = enum(u16) {
     ETIMEDOUT = 110,
     ECONNREFUSED = 111,
     EALREADY = 114,
+    EINPROGRESS = 115,
 };
 
 /// Encodes an `Errno` as a negative Linux syscall return value.
@@ -146,7 +151,7 @@ pub const SOCK_STREAM: u32 = 1;
 pub const SOCK_DGRAM: u32 = 2;
 /// Set the per-descriptor close-on-exec flag at creation.
 pub const SOCK_CLOEXEC: u32 = O_CLOEXEC;
-/// Request nonblocking I/O, currently unsupported.
+/// Request nonblocking I/O on the new open description.
 pub const SOCK_NONBLOCK: u32 = O_NONBLOCK;
 /// TCP protocol number.
 pub const IPPROTO_TCP: u32 = 6;
@@ -171,6 +176,8 @@ pub const SHUT_RDWR: u32 = 2;
 pub const SOL_SOCKET: u32 = 1;
 /// Read the underlying socket type.
 pub const SO_TYPE: u32 = 3;
+/// Read and clear a pending asynchronous socket error.
+pub const SO_ERROR: u32 = 4;
 /// Reports whether a socket is listening.
 pub const SO_ACCEPTCONN: u32 = 30;
 /// Linux 64-bit receive timeout expressed as a timeval.
@@ -270,10 +277,57 @@ pub const SIGPIPE: i32 = 13;
 pub const CLOCK_REALTIME: u32 = 0;
 pub const CLOCK_MONOTONIC: u32 = 1;
 
+/// Duplicate a descriptor at or above a given number.
+pub const F_DUPFD: u32 = 0;
+/// Read per-descriptor flags.
+pub const F_GETFD: u32 = 1;
+/// Set per-descriptor flags.
+pub const F_SETFD: u32 = 2;
+/// Read open file status flags.
+pub const F_GETFL: u32 = 3;
+/// Update mutable open file status flags.
+pub const F_SETFL: u32 = 4;
+/// Duplicate a descriptor and set close-on-exec.
+pub const F_DUPFD_CLOEXEC: u32 = 1030;
+/// Close this descriptor at the next successful exec.
+pub const FD_CLOEXEC: u32 = 1;
+
+/// Data, EOF or an accepted connection is available.
+pub const POLLIN: u16 = 0x001;
+/// A write can make progress.
+pub const POLLOUT: u16 = 0x004;
+/// An asynchronous error is pending.
+pub const POLLERR: u16 = 0x008;
+/// The connection or pipe has closed.
+pub const POLLHUP: u16 = 0x010;
+/// A nonnegative descriptor was invalid.
+pub const POLLNVAL: u16 = 0x020;
+/// The stream's read direction has reached shutdown.
+pub const POLLRDHUP: u16 = 0x2000;
+
+/// Linux pollfd. Negative descriptors are ignored and only revents is output.
+pub const PollFd = extern struct {
+    fd: i32 = -1,
+    events: u16 = 0,
+    revents: u16 = 0,
+
+    /// Errors, hangups and invalid descriptors are independent of interest.
+    pub fn result(self: PollFd, ready: u16) u16 {
+        if (self.fd < 0) return 0;
+        return ready & (self.events | POLLERR | POLLHUP | POLLNVAL);
+    }
+};
+
 /// POSIX `timespec` structure (`clock_gettime`, `nanosleep`).
 pub const Timespec = extern struct {
     tv_sec: i64 = 0,
     tv_nsec: i64 = 0,
+
+    /// Round positive fractions up to one clock unit and saturate long waits.
+    pub fn waitMicros(self: Timespec) error{InvalidArgument}!u64 {
+        if (self.tv_sec < 0 or self.tv_nsec < 0 or self.tv_nsec >= 1_000_000_000) return error.InvalidArgument;
+        return @as(u64, @intCast(self.tv_sec)) *| 1_000_000 +| @as(u64, @intCast(self.tv_nsec + 999)) / 1000;
+    }
 };
 
 /// POSIX scatter/gather I/O vector (`writev`).
@@ -365,4 +419,25 @@ test "socket timeouts reject invalid and overflowing timeval inputs" {
     for ([_]Timeval{ .{ .tv_sec = -1 }, .{ .tv_usec = -1 }, .{ .tv_usec = 1000000 }, .{ .tv_sec = std.math.maxInt(i64) } }) |v| {
         try t.expectError(error.InvalidArgument, v.toMicros());
     }
+}
+
+test "Linux ppoll layout and event selection" {
+    const t = std.testing;
+    try t.expectEqual(25, Sys.fcntl);
+    try t.expectEqual(73, Sys.ppoll);
+    try t.expectEqual(8, @sizeOf(PollFd));
+    try t.expectEqual(6, @offsetOf(PollFd, "revents"));
+    const item = PollFd{ .fd = 0, .events = POLLIN };
+    try t.expectEqual(POLLIN | POLLHUP, item.result(POLLIN | POLLOUT | POLLRDHUP | POLLHUP));
+    try t.expectEqual(POLLERR | POLLNVAL, item.result(POLLERR | POLLNVAL));
+    try t.expectEqual(0, (PollFd{}).result(0xffff));
+}
+
+test "ppoll deadlines round up, saturate and reject invalid timespecs" {
+    const t = std.testing;
+    try t.expectEqual(0, try (Timespec{}).waitMicros());
+    try t.expectEqual(1_000_001, try (Timespec{ .tv_sec = 1, .tv_nsec = 1 }).waitMicros());
+    try t.expectEqual(std.math.maxInt(u64), try (Timespec{ .tv_sec = std.math.maxInt(i64) }).waitMicros());
+    try t.expectError(error.InvalidArgument, (Timespec{ .tv_nsec = 1_000_000_000 }).waitMicros());
+    try t.expectError(error.InvalidArgument, (Timespec{ .tv_sec = -1 }).waitMicros());
 }

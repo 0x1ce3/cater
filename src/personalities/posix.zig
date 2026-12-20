@@ -35,6 +35,8 @@ const negErrno = posix.negErrno;
 /// out of the common dispatch path. IRQs can nest on the 16 KiB thread stack.
 pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i64 {
     return switch (nr) {
+        posix.Sys.fcntl => sysFcntl(proc, args[0], args[1], args[2]),
+        posix.Sys.ppoll => sysPpoll(proc, args),
         posix.Sys.socket => sysSocket(proc, args[0], args[1], args[2]),
         posix.Sys.getsockname, posix.Sys.getpeername, posix.Sys.getsockopt, posix.Sys.setsockopt => sysSocketInfo(proc, nr, args),
         posix.Sys.bind, posix.Sys.listen, posix.Sys.accept, posix.Sys.accept4 => sysServer(proc, nr, args),
@@ -121,6 +123,70 @@ fn mapError(err: anyerror) i64 {
         error.InvalidElf, error.UnsupportedArch, error.WxViolation, error.SegmentOutOfBounds => negErrno(.ENOEXEC),
         else => negErrno(.EINVAL),
     };
+}
+
+fn sysFcntl(proc: *Process, raw: u64, cmd: u64, arg: u64) i64 {
+    const fd = castFd(raw) orelse return negErrno(.EBADF);
+    if (cmd == posix.F_GETFD or cmd == posix.F_SETFD) {
+        const value = proc.fd_table.closeExecFlag(fd, if (cmd == posix.F_SETFD) arg & posix.FD_CLOEXEC != 0 else null) catch |err| return mapError(err);
+        return if (cmd == posix.F_GETFD and value) posix.FD_CLOEXEC else 0;
+    }
+    if (cmd == posix.F_DUPFD or cmd == posix.F_DUPFD_CLOEXEC) {
+        if (arg >= fd_table_mod.max_fds) return negErrno(.EINVAL);
+        return proc.fd_table.dup(fd, @intCast(arg), cmd == posix.F_DUPFD_CLOEXEC) catch |err| return mapError(err);
+    }
+    const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
+    defer file.release();
+    const node = file.vnode;
+    const fixed = file.flags & (posix.O_ACCMODE | posix.O_APPEND | posix.O_DIRECTORY);
+    const mode = if (node.ops.nonblocking) |get| get(node) else null;
+    if (cmd == posix.F_GETFL) {
+        const enabled = if (mode) |bit| bit.load(.monotonic) else file.flags & posix.O_NONBLOCK != 0;
+        return if (enabled) fixed | posix.O_NONBLOCK else fixed;
+    }
+    if (cmd != posix.F_SETFL) return negErrno(.EINVAL);
+    if (arg & ~@as(u64, posix.O_ACCMODE | posix.O_NONBLOCK) != 0) return negErrno(.EINVAL);
+    const bit = mode orelse return negErrno(.EOPNOTSUPP);
+    bit.store(arg & posix.O_NONBLOCK != 0, .monotonic);
+    return 0;
+}
+
+fn pollOne(proc: *Process, entry: posix.PollFd) u16 {
+    if (entry.fd < 0) return 0;
+    const file = proc.fd_table.getRetained(@intCast(entry.fd)) catch return posix.POLLNVAL;
+    defer file.release();
+    const node = file.vnode;
+    const ready = if (node.ops.poll) |snapshot| snapshot(node) else posix.POLLIN | posix.POLLOUT;
+    return entry.result(ready);
+}
+
+// Bound stack use to one 512-byte array. Snapshot input once and never hold
+// a descriptor reference or a driver lock over usercopy or a scheduler sleep.
+noinline fn sysPpoll(proc: *Process, args: [6]u64) i64 {
+    if (args[1] > fd_table_mod.max_fds) return negErrno(.EINVAL);
+    if (args[3] != 0) return negErrno(.EOPNOTSUPP);
+    const space = proc.address_space;
+    const deadline = if (args[2] != 0) blk: {
+        const ts = mm_usercopy.readUserValue(posix.Timespec, space, args[2]) catch |err| return mapError(err);
+        break :blk time.uptimeUs() +| (ts.waitMicros() catch return negErrno(.EINVAL));
+    } else std.math.maxInt(u64);
+    var storage: [fd_table_mod.max_fds]posix.PollFd = undefined;
+    const entries = storage[0..args[1]];
+    if (entries.len != 0) mm_usercopy.copyFromUser(space, mem.sliceAsBytes(entries), args[0]) catch |err| return mapError(err);
+    var count: i64 = 0;
+    while (true) {
+        for (entries) |*entry| {
+            entry.revents = pollOne(proc, entry.*);
+            count += @intFromBool(entry.revents != 0);
+        }
+        if (count != 0 or time.uptimeUs() >= deadline) break;
+        scheduler.sleepMs(1);
+    }
+    for (entries, 0..) |*entry, i| {
+        const out = args[0] + i * @sizeOf(posix.PollFd) + @offsetOf(posix.PollFd, "revents");
+        mm_usercopy.writeUserValue(u16, space, out, &entry.revents) catch |err| return mapError(err);
+    }
+    return count;
 }
 
 fn sysSocket(proc: *Process, domain: u64, kind: u64, protocol: u64) i64 {
@@ -387,6 +453,7 @@ fn sysClose(proc: *Process, fd_raw: u64) i64 {
 }
 
 fn sysPipe2(proc: *Process, pipefd_va: u64, flags_raw: u64) i64 {
+    if (flags_raw & ~@as(u64, posix.O_CLOEXEC | posix.O_NONBLOCK) != 0) return negErrno(.EINVAL);
     const flags: u32 = @truncate(flags_raw);
     const cloexec = (flags & posix.O_CLOEXEC) != 0;
 

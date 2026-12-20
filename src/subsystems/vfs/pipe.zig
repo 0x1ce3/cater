@@ -39,6 +39,7 @@ const PipeEndNode = struct {
     vnode: Vnode,
     shared: *PipeShared,
     is_write_end: bool,
+    nonblocking: std.atomic.Value(bool),
 
     fn fromVnode(v: *Vnode) *PipeEndNode {
         return @fieldParentPtr("vnode", v);
@@ -47,6 +48,8 @@ const PipeEndNode = struct {
 
 const pipe_vnode_ops = VnodeOps{
     .read = pipeRead,
+    .poll = pipePoll,
+    .nonblocking = pipeNonblocking,
     .write = pipeWrite,
     .stat = pipeStat,
     .destroy = pipeDestroy,
@@ -66,16 +69,17 @@ pub fn createPair(allocator: mem.Allocator, extra_flags: u32) error{OutOfMemory}
     r_node.* = .{
         .vnode = Vnode.init(.fifo, 0o600, &pipe_vnode_ops),
         .shared = shared,
+        .nonblocking = .init(extra_flags & posix_abi.O_NONBLOCK != 0),
         .is_write_end = false,
     };
     w_node.* = .{
         .vnode = Vnode.init(.fifo, 0o600, &pipe_vnode_ops),
         .shared = shared,
+        .nonblocking = .init(extra_flags & posix_abi.O_NONBLOCK != 0),
         .is_write_end = true,
     };
 
-    const masked_extra = extra_flags & (posix_abi.O_NONBLOCK | posix_abi.O_CLOEXEC);
-    const read_file = FileObject.create(allocator, &r_node.vnode, posix_abi.O_RDONLY | masked_extra) catch |e| {
+    const read_file = FileObject.create(allocator, &r_node.vnode, posix_abi.O_RDONLY) catch |e| {
         allocator.destroy(w_node);
         allocator.destroy(r_node);
         allocator.destroy(shared);
@@ -84,7 +88,7 @@ pub fn createPair(allocator: mem.Allocator, extra_flags: u32) error{OutOfMemory}
     // Release creation +1 ref so `FileObject` owns the sole ref to `r_node`.
     r_node.vnode.release();
 
-    const write_file = FileObject.create(allocator, &w_node.vnode, posix_abi.O_WRONLY | masked_extra) catch |e| {
+    const write_file = FileObject.create(allocator, &w_node.vnode, posix_abi.O_WRONLY) catch |e| {
         read_file.release();
         allocator.destroy(w_node);
         return e;
@@ -95,6 +99,24 @@ pub fn createPair(allocator: mem.Allocator, extra_flags: u32) error{OutOfMemory}
         .read_file = read_file,
         .write_file = write_file,
     };
+}
+
+fn pipeNonblocking(v: *Vnode) *std.atomic.Value(bool) {
+    return &PipeEndNode.fromVnode(v).nonblocking;
+}
+
+fn pipePoll(v: *Vnode) u16 {
+    const end = PipeEndNode.fromVnode(v);
+    const shared = end.shared;
+    const guard = shared.lock.lock();
+    defer shared.lock.unlock(guard);
+    if (end.is_write_end) {
+        if (shared.readers_open == 0) return posix_abi.POLLERR;
+        return if (shared.ring.isFull()) 0 else posix_abi.POLLOUT;
+    }
+    var ready: u16 = if (shared.ring.isEmpty()) 0 else posix_abi.POLLIN;
+    if (shared.writers_open == 0) ready |= posix_abi.POLLHUP;
+    return ready;
 }
 
 fn pipeRead(v: *Vnode, _: u64, buf: []u8) VfsError!usize {
@@ -125,6 +147,10 @@ fn pipeRead(v: *Vnode, _: u64, buf: []u8) VfsError!usize {
             return 0; // EOF: all write ends closed
         }
 
+        if (end.nonblocking.load(.monotonic)) {
+            shared.lock.unlock(guard);
+            return error.WouldBlock;
+        }
         shared.read_waiters.sleepLocked(&shared.lock, guard);
     }
 }
@@ -143,6 +169,11 @@ fn pipeWrite(v: *Vnode, _: u64, data: []const u8) VfsError!usize {
             return if (written > 0) written else error.BrokenPipe;
         }
 
+        // Keep small nonblocking writes atomic. A retry must not duplicate a prefix.
+        if (end.nonblocking.load(.monotonic) and data.len - written > shared.ring.items.len - shared.ring.len()) {
+            shared.lock.unlock(guard);
+            return if (written != 0) written else error.WouldBlock;
+        }
         if (!shared.ring.isFull()) {
             while (written < data.len and !shared.ring.isFull()) {
                 shared.ring.push(data[written]) catch break;

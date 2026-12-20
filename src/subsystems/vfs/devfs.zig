@@ -35,6 +35,7 @@ const DevNode = struct {
 
 const dev_vnode_ops = VnodeOps{
     .read = devRead,
+    .poll = devPoll,
     .write = devWrite,
     .lookup = devLookup,
     .readdir = devReaddir,
@@ -71,6 +72,12 @@ pub fn rootVnode() *Vnode {
     }
     root_node.vnode.retain();
     return &root_node.vnode;
+}
+
+fn devPoll(v: *Vnode) u16 {
+    const posix = @import("../../abi/posix.zig");
+    if (DevNode.fromVnode(v).dev_kind == .console and !ns16550a.primary.readable()) return posix.POLLOUT;
+    return posix.POLLIN | posix.POLLOUT;
 }
 
 fn devRead(v: *Vnode, _: u64, buf: []u8) VfsError!usize {

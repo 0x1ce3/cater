@@ -130,6 +130,17 @@ pub const FdTable = struct {
         return file;
     }
 
+    /// Read or change close-on-exec atomically, without touching other aliases.
+    pub fn closeExecFlag(self: *FdTable, fd: u32, update: ?bool) FdError!bool {
+        if (fd >= max_fds) return error.BadFd;
+        const guard = self.lock.lock();
+        defer self.lock.unlock(guard);
+        const slot = &self.slots[fd];
+        if (slot.file == null) return error.BadFd;
+        if (update) |value| slot.cloexec = value;
+        return slot.cloexec;
+    }
+
     /// Closes `fd` and releases its `FileObject` reference outside the table lock.
     pub fn close(self: *FdTable, fd: u32) FdError!void {
         if (fd >= max_fds) return error.BadFd;

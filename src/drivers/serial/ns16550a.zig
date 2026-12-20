@@ -93,6 +93,13 @@ pub const Ns16550a = struct {
         self.rx_lock.unlock(guard);
     }
 
+    /// Tests both buffered and pre-interrupt RX data without consuming a byte.
+    pub fn readable(self: *Ns16550a) bool {
+        const guard = self.rx_lock.lock();
+        defer self.rx_lock.unlock(guard);
+        return !self.rx_ring.isEmpty() or (self.initialized and self.readReg(reg_lsr) & lsr_data_ready != 0);
+    }
+
     /// Non-blocking pop of a single received byte from the interrupt-fed ring buffer.
     pub fn tryReadByte(self: *Ns16550a) ?u8 {
         const guard = self.rx_lock.lock();
