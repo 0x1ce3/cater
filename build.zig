@@ -221,7 +221,13 @@ fn buildInitrd(
         "--inline", "etc/motd=Welcome to Cater Kernel\n",
     });
 
+    // DWARF for every executable would fill the boot partition even when
+    // the loadable segments fit easily. Leave one program intact on request.
+    const symbols = b.option([]const u8, "user-symbols", "Keep debug information for a named Cater app in the initrd");
+    var matched = false;
     for (artifacts.user_apps) |app_name| {
+        const keep_symbols = if (symbols) |name| std.mem.eql(u8, name, app_name) else false;
+        matched = matched or keep_symbols;
         const app_mod = b.createModule(.{
             .root_source_file = b.path(b.fmt("user/apps/{s}.zig", .{app_name})),
             .target = user_target,
@@ -238,6 +244,7 @@ fn buildInitrd(
 
         const entry_mod = b.createModule(.{
             .root_source_file = b.path("user/lib/entry.zig"),
+            .strip = !keep_symbols,
             .target = user_target,
             .optimize = optimize,
             .code_model = .medany,
@@ -262,6 +269,11 @@ fn buildInitrd(
 
         run_mktar.addArg("--file");
         run_mktar.addPrefixedArtifactArg(b.fmt("bin/{s}=", .{app_name}), app_exe);
+    }
+
+    if (symbols != null and !matched) {
+        const failure = b.addFail(b.fmt("unknown Cater app '{s}' for -Duser-symbols", .{symbols.?}));
+        run_mktar.step.dependOn(&failure.step);
     }
 
     // These programs are Linux ABI clients independent of Cater's SDK.

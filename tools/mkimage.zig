@@ -4,7 +4,7 @@
 //! single FAT32 EFI System Partition populated with:
 //!   - `/EFI/BOOT/BOOTRISCV64.EFI` (or specified arch EFI filename)
 //!   - `/limine.conf`
-//!   - `/boot/cater.elf`
+//!   - `/boot/cater.elf` and optional `/boot/initrd.tar`
 //!
 //! Building the image directly in Zig removes any host dependency on external
 //! utilities (`mtools`, `xorriso`, `parted`) and avoids Windows path-colon
@@ -67,6 +67,33 @@ pub const ImageInputs = struct {
     initrd_bytes: ?[]const u8 = null,
 };
 
+// The four directories each occupy one cluster. Charge each file
+// separately so trailing slack is not offered to the next payload.
+const cluster_bytes = @as(usize, fat_sectors_per_cluster) * sector_size;
+const PayloadSpace = struct {
+    available: usize = (fat_total_clusters - 4) * cluster_bytes,
+
+    fn charge(self: *PayloadSpace, len: usize) !void {
+        if (len > self.available) return error.OutOfDiskSpace;
+        self.available -= mem.alignForward(usize, len, cluster_bytes);
+    }
+
+    fn read(self: *PayloadSpace, io: Io, arena: mem.Allocator, path: []const u8) ![]const u8 {
+        // The read limit is exclusive. Allow an exact fit.
+        const bytes = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(self.available + 1)) catch |err| switch (err) {
+            error.StreamTooLong => return self.reportFull(path),
+            else => return err,
+        };
+        self.charge(bytes.len) catch return self.reportFull(path);
+        return bytes;
+    }
+
+    fn reportFull(self: PayloadSpace, path: []const u8) error{OutOfDiskSpace} {
+        std.debug.print("mkimage: {s} exceeds the {d} bytes left on the boot partition\n", .{ path, self.available });
+        return error.OutOfDiskSpace;
+    }
+};
+
 /// Host CLI entry point.
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
@@ -116,11 +143,11 @@ pub fn main(init: std.process.Init) !void {
     }
 
     const cwd = Io.Dir.cwd();
-    const read_limit: Io.Limit = .limited(48 * 1024 * 1024);
-    const efi_bytes = try cwd.readFileAlloc(io, efi_path.?, arena, read_limit);
-    const conf_bytes = try cwd.readFileAlloc(io, conf_path.?, arena, read_limit);
-    const kernel_bytes = try cwd.readFileAlloc(io, kernel_path.?, arena, read_limit);
-    const initrd_bytes = if (initrd_path) |p| try cwd.readFileAlloc(io, p, arena, read_limit) else null;
+    var space = PayloadSpace{};
+    const efi_bytes = try space.read(io, arena, efi_path.?);
+    const conf_bytes = try space.read(io, arena, conf_path.?);
+    const kernel_bytes = try space.read(io, arena, kernel_path.?);
+    const initrd_bytes = if (initrd_path) |p| try space.read(io, arena, p) else null;
 
     const image = try buildImage(arena, .{
         .efi_name = efi_name,
@@ -147,6 +174,7 @@ pub fn buildImage(allocator: mem.Allocator, inputs: ImageInputs) ![]u8 {
     }
 
     const image = try allocator.alloc(u8, image_size_bytes);
+    errdefer allocator.free(image);
     @memset(image, 0);
 
     writeProtectiveMbr(image);
@@ -374,7 +402,6 @@ const Fat32Builder = struct {
     ) !void {
         var first_cluster: u32 = 0;
         var prev_cluster: u32 = 0;
-        const cluster_bytes: usize = @as(usize, fat_sectors_per_cluster) * sector_size;
 
         var offset: usize = 0;
         while (offset < data.len) {
@@ -513,6 +540,20 @@ fn writeShortDirEntry(
     mem.writeInt(u16, entry[20..22], @intCast(first_cluster >> 16), .little);
     mem.writeInt(u16, entry[26..28], @intCast(first_cluster & 0xFFFF), .little);
     mem.writeInt(u32, entry[28..32], file_size, .little);
+}
+
+test "boot payloads count directory clusters, file slack and an exact fit" {
+    var space = PayloadSpace{};
+    try space.charge(1);
+    try space.charge(0);
+    try space.charge(cluster_bytes + 1);
+    const rest = (fat_total_clusters - 7) * cluster_bytes;
+    try std.testing.expect(rest > 48 * 1024 * 1024);
+    try std.testing.expectError(error.OutOfDiskSpace, space.charge(rest + 1));
+    try space.charge(rest);
+    try std.testing.expectEqual(0, space.available);
+    try space.charge(0);
+    try std.testing.expectError(error.OutOfDiskSpace, space.charge(1));
 }
 
 test "mkimage generates valid GPT CRC32, FAT32 cluster threshold, and VFAT LFN entries" {
