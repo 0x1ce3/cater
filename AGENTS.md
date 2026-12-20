@@ -88,7 +88,7 @@ Cater is a **64-bit, multi-architecture operating system kernel** written in **Z
 - End each milestone report with the proposed next milestone, its tasks and how to verify them. Distinguish planned work from completed functionality.
 - Plan each milestone around a complete area of functionality. Group closely related work into one deliverable covering the kernel, ABI, SDK, practical commands, diagnostics, error handling, documentation and end-to-end tests as applicable. Keep the individual changes as atomic commits on the same branch.
 - Run incremental checks locally. Merge the complete milestone into `main` once after verification. When a push is authorized, publish the accumulated changes together to avoid triggering CI for each small step. Keep the existing CI checks enabled.
-- Develop every feature or documentation milestone on a dedicated branch created from `main` (e.g., `docs/...`, `feat/...`, `fix/...`, `refactor/...`).
+- Create each topic branch from `main`. Use a prefix that describes the work, such as `feat/`, `fix/`, `docs/`, `refactor/` or `test/`. Omit tool and agent names from branch prefixes.
 - Keep commits atomic and follow **Conventional Commits** in English:
   - `feat(mm): implement intrusive buddy physical frame allocator`
   - `fix(hal/riscv64): preserve sscratch when trapping from S-mode`
