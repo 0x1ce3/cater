@@ -65,8 +65,7 @@ pub const Process = struct {
     fd_table: FdTable,
     handle_table: ob_handle.HandleTable,
     cwd_lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.object_handle),
-    cwd_buf: [256]u8 = @splat(0),
-    cwd_len: usize = 1,
+    cwd: ?*vfs.Vnode = null,
     main_thread: ?*scheduler.Thread = null,
     /// Wait queue woken whenever any direct child of this process enters `.zombie`.
     child_exit_wq: wait_queue.WaitQueue = .{},
@@ -95,22 +94,22 @@ pub const Process = struct {
         return self.name_buf[0..self.name_len];
     }
 
-    /// Copies the process's current working directory into `out_buf`.
-    pub fn getCwd(self: *Process, out_buf: []u8) []const u8 {
+    /// Pin the working directory for a walk. Null denotes the global root.
+    pub fn retainCwd(self: *Process) ?*vfs.Vnode {
         const guard = self.cwd_lock.lock();
         defer self.cwd_lock.unlock(guard);
-        const n = @min(self.cwd_len, out_buf.len);
-        @memcpy(out_buf[0..n], self.cwd_buf[0..n]);
-        return out_buf[0..n];
+        if (self.cwd) |dir| dir.retain();
+        return self.cwd;
     }
 
-    /// Updates the process's current working directory to canonical absolute path `canon_path`.
-    pub fn setCwd(self: *Process, canon_path: []const u8) void {
+    /// Borrow a directory and replace the process reference atomically.
+    pub fn setCwd(self: *Process, dir: ?*vfs.Vnode) void {
+        if (dir) |node| node.retain();
         const guard = self.cwd_lock.lock();
-        defer self.cwd_lock.unlock(guard);
-        const n = @min(canon_path.len, self.cwd_buf.len);
-        @memcpy(self.cwd_buf[0..n], canon_path[0..n]);
-        self.cwd_len = n;
+        const old = self.cwd;
+        self.cwd = dir;
+        self.cwd_lock.unlock(guard);
+        if (old) |node| node.release();
     }
 
     fn setName(self: *Process, label: []const u8) void {
@@ -126,6 +125,7 @@ pub const Process = struct {
     fn destroyFromHeader(hdr: *ob.ObjectHeader) void {
         const self: *Process = @fieldParentPtr("header", hdr);
         const alloc = self.allocator;
+        if (self.cwd) |dir| dir.release();
         self.fd_table.closeAll();
         self.handle_table.deinit();
         if (self.main_thread) |t| {
@@ -176,8 +176,8 @@ pub fn spawnFromVfs(
     envp: []const []const u8,
 ) ProcError!*Process {
     const gpa = mm_slab.allocator();
-    var parent_cwd_buf: [256]u8 = undefined;
-    const base_cwd = if (parent) |p| p.getCwd(&parent_cwd_buf) else "/";
+    const base_cwd = if (parent) |p| p.retainCwd() else null;
+    defer if (base_cwd) |dir| dir.release();
 
     const elf_bytes = try vfs.readFileAlloc(gpa, base_cwd, path);
     defer gpa.free(elf_bytes);
@@ -205,6 +205,8 @@ pub fn spawnFromVfs(
     };
     proc.setName(path);
     proc.setCwd(base_cwd);
+    errdefer proc.setCwd(null);
+    errdefer proc.fd_table.closeAll();
 
     // Inherit parent's stdio (0/1/2) if spawned by another process, or bind `/dev/console`.
     if (parent) |p| {
@@ -216,7 +218,7 @@ pub fn spawnFromVfs(
             } else |_| {}
         }
     } else {
-        const con = try vfs.open("/", "/dev/console", posix_abi.O_RDWR, 0);
+        const con = try vfs.open(null, "/dev/console", posix_abi.O_RDWR, 0);
         defer con.release();
         _ = proc.fd_table.installAt(0, con, false) catch {};
         _ = proc.fd_table.installAt(1, con, false) catch {};
@@ -267,10 +269,10 @@ pub fn spawnRawUmodeTest(name_label: []const u8, code_bytes: []const u8) ProcErr
         .handle_table = htab,
     };
     proc.setName(name_label);
-    proc.setCwd("/");
+    errdefer proc.fd_table.closeAll();
 
     if (vfs.isReady()) {
-        if (vfs.open("/", "/dev/console", posix_abi.O_RDWR, 0)) |con| {
+        if (vfs.open(null, "/dev/console", posix_abi.O_RDWR, 0)) |con| {
             defer con.release();
             _ = proc.fd_table.installAt(0, con, false) catch {};
             _ = proc.fd_table.installAt(1, con, false) catch {};
@@ -307,9 +309,6 @@ pub fn forkCow(parent: *Process, parent_frame: *const hal.Trap.TrapFrame) ProcEr
     errdefer child_htab.deinit();
     try child_htab.cloneFrom(&parent.handle_table);
 
-    var cwd_buf: [256]u8 = undefined;
-    const parent_cwd = parent.getCwd(&cwd_buf);
-
     child.* = .{
         .header = ob.ObjectHeader.init(.process, &Process.object_vtable),
         .allocator = gpa,
@@ -320,7 +319,8 @@ pub fn forkCow(parent: *Process, parent_frame: *const hal.Trap.TrapFrame) ProcEr
         .handle_table = child_htab,
     };
     child.setName(parent.name());
-    child.setCwd(parent_cwd);
+    child.cwd = parent.retainCwd();
+    errdefer child.setCwd(null);
     try child.file_mappings.clone(gpa, &parent.file_mappings);
     errdefer child.file_mappings.clear(gpa);
     child.fd_table.cloneFrom(&parent.fd_table);
@@ -353,8 +353,8 @@ pub fn execveFromVfs(
     frame: *hal.Trap.TrapFrame,
 ) ProcError!void {
     const gpa = mm_slab.allocator();
-    var cwd_buf: [256]u8 = undefined;
-    const cwd = proc.getCwd(&cwd_buf);
+    const cwd = proc.retainCwd();
+    defer if (cwd) |dir| dir.release();
 
     const elf_bytes = try vfs.readFileAlloc(gpa, cwd, path);
     defer gpa.free(elf_bytes);
@@ -405,6 +405,7 @@ fn terminateCurrent(wstatus: i32) noreturn {
     }
 
     // Release all user resources before transitioning to zombie.
+    proc.setCwd(null);
     proc.fd_table.closeAll();
     proc.handle_table.deinit();
 

@@ -26,6 +26,9 @@ const TarNode = struct {
     /// Zero-copy slice into the Limine Initrd archive for regular files.
     data: []const u8 = &.{},
     /// Child entries for directories.
+    // Borrowed from the immutable archive tree for its mounted lifetime.
+    parent: ?*TarNode = null,
+    name: []const u8 = "",
     children: std.ArrayList(TarChild) = .empty,
 
     fn fromVnode(v: *Vnode) *TarNode {
@@ -36,6 +39,7 @@ const TarNode = struct {
 const tar_vnode_ops = VnodeOps{
     .read = tarRead,
     .lookup = tarLookup,
+    .parent = tarParent,
     .readdir = tarReaddir,
     .stat = tarStat,
     .asVmo = tarAsVmo,
@@ -105,6 +109,8 @@ fn ensureDirPath(allocator: mem.Allocator, root: *TarNode, rel_path: []const u8)
             errdefer child.vnode.release();
             const owned_name = try allocator.dupe(u8, comp);
             errdefer allocator.free(owned_name);
+            child.parent = cur;
+            child.name = owned_name;
             try cur.children.append(allocator, .{ .name = owned_name, .node = child });
             cur = child;
         }
@@ -172,6 +178,14 @@ fn tarRead(v: *Vnode, offset: u64, buf: []u8) VfsError!usize {
     const n = @min(avail, buf.len);
     @memcpy(buf[0..n], node.data[off .. off + n]);
     return n;
+}
+
+fn tarParent(v: *Vnode, entry: ?*DirEntry) VfsError!*Vnode {
+    const self = TarNode.fromVnode(v);
+    const parent = self.parent orelse return error.NotFound;
+    if (entry) |out| out.* = DirEntry.init(v.ino, .directory, self.name);
+    parent.vnode.retain();
+    return &parent.vnode;
 }
 
 fn tarLookup(dir_v: *Vnode, name: []const u8) VfsError!*Vnode {

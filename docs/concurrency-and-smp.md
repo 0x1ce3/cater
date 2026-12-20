@@ -27,6 +27,14 @@ Deadlocks are prevented by enforcing a total order across lock classes. Code hol
 - **`WaitQueue`**: Intrusive `std.DoublyLinkedList` of blocked `Thread` control blocks.
 - **`Mutex`**: Sleepable mutual exclusion lock asserting `spinlock_depth == 0` and interrupts enabled; contended waiters sleep on an internal `WaitQueue` and are awakened deterministically on `unlock()`.
 
+### Directory lifetime and iteration
+
+The working directory slot uses a rank-3 lock. Readers take a vnode reference inside the lock and drop the lock before a path walk. Writers retain the replacement first and release the displaced reference after unlocking. A directory descriptor supplies its own reference. Fork inherits the working directory independently of descriptor and close-on-exec state.
+
+The FAT volume mutex and the RAM filesystem's rank-3 tree lock each protect their own parent links and child names. A nonempty directory cannot be removed. A walker retains the next directory under the filesystem lock before releasing its previous reference. Each successful move increments an atomic generation before unlocking. `getcwd` retries if the generation changes while it assembles the path.
+
+Each directory `FileObject` has a sleepable cursor mutex. `getdents64` holds it while gathering records and copying them to userspace, then advances the cursor on success. Directory seeks take the same mutex. Neither operation holds the descriptor table lock during filesystem access. Filesystem code never takes the cursor mutex.
+
 ### File mapping lifetime
 
 The [file range table](../src/subsystems/proc/file_mappings.zig) belongs to the process’s single active user thread. Fork copies its ranges before publishing the child. A range pins the shared backing and its owner vnode. The volume mutex protects lookup by stable FAT record, cache removal, file I/O and the two scratch pages used to compare pending stores with disk. Fork and middle unmaps retain the backing before publishing another range.

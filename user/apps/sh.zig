@@ -16,12 +16,14 @@ const Builtin = enum { exit, help, pwd, cd, mkdir, rmdir, rm, mv, sync, sysinfo,
 /// Interactive shell entry point.
 pub fn main(_: []const [:0]const u8) u8 {
     var line_buf: [parser.max_line]u8 = undefined;
-    var cwd_buf: [256]u8 = undefined;
+    var cwd_buf: [4096]u8 = undefined;
 
     while (true) {
         const cwd_len = cater.posix.getcwd(&cwd_buf);
-        const cwd_str: []const u8 = if (cwd_len > 1) cwd_buf[0..@intCast(cwd_len - 1)] else "/";
-        cater.io.print("cater:{s}$ ", .{cwd_str});
+        const cwd_str: []const u8 = if (cwd_len > 1) cwd_buf[0..@intCast(cwd_len - 1)] else "?";
+        cater.io.writeAll(1, "cater:");
+        cater.io.writeAll(1, cwd_str);
+        cater.io.writeAll(1, "$ ");
 
         const raw_line = cater.io.readLine(&line_buf) orelse return 0;
         const line = mem.trim(u8, raw_line, " \t\r\n");
@@ -72,11 +74,14 @@ pub fn main(_: []const [:0]const u8) u8 {
                 1,
                 "Built-ins: help, cd [dir], pwd, mkdir dir, rmdir dir, rm file\n" ++
                     "           mv [-n] old new, sync path, sysinfo, clear, poweroff, exit\n" ++
-                    "Commands:  ls, cat, mmap, echo, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
+                    "Commands:  ls, cat, cp, cmp, find, mmap, echo, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
                     "Usage:     cmd1 | cmd2, cmd > file, cmd >> file\n" ++
                     "Example:   echo hello > \"/data/my notes.txt\"\n",
             ),
-            .pwd => cater.io.print("{s}\n", .{cwd_str}),
+            .pwd => {
+                cater.io.writeAll(1, cwd_str);
+                cater.io.writeAll(1, "\n");
+            },
             .cd => {
                 if (argc > 2) {
                     cater.io.eprint("usage: cd [dir]\n", .{});

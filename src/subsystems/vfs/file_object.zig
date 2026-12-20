@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const mem = std.mem;
+const Mutex = @import("../../ke/sync/mutex.zig").Mutex;
 const ob = @import("../../ob/object.zig");
 const mm_vmo = @import("../../mm/vmo.zig");
 const vnode_mod = @import("vnode.zig");
@@ -30,8 +31,9 @@ pub const FileObject = struct {
     flags: u32,
     /// Atomic byte offset for seekable regular files.
     offset: std.atomic.Value(u64) = .init(0),
-    /// Atomic entry index cursor for `getdents64` directory iteration.
-    dir_cursor: std.atomic.Value(usize) = .init(0),
+    /// Duplicates share one cursor. Directory I/O and usercopy can both block.
+    dir_lock: Mutex = .{},
+    dir_cursor: usize = 0,
 
     const object_vtable = ob.ObjectVTable{
         .destroy = destroyFromHeader,
@@ -107,10 +109,23 @@ pub const FileObject = struct {
         return n;
     }
 
-    /// Repositions the stream cursor on seekable regular files (`SEEK_SET`, `SEEK_CUR`, `SEEK_END`).
+    /// Repositions a regular file or restores a directory entry offset.
     pub fn seek(self: *FileObject, delta: i64, whence: u32) VfsError!u64 {
         if (self.vnode.kind == .fifo or self.vnode.kind == .char_dev or self.vnode.kind == .socket) {
             return error.InvalidSeek;
+        }
+        if (self.vnode.kind == .directory) {
+            self.dir_lock.lock();
+            defer self.dir_lock.unlock();
+            const start: i64 = switch (whence) {
+                posix_abi.SEEK_SET => 0,
+                posix_abi.SEEK_CUR => @intCast(self.dir_cursor),
+                else => return error.InvalidSeek,
+            };
+            const index = std.math.add(i64, start, delta) catch return error.InvalidSeek;
+            if (index < 0) return error.InvalidSeek;
+            self.dir_cursor = @intCast(index);
+            return self.dir_cursor;
         }
         const base: i64 = switch (whence) {
             posix_abi.SEEK_SET => 0,
@@ -123,18 +138,6 @@ pub const FileObject = struct {
         const next_off: u64 = @intCast(target);
         self.offset.store(next_off, .release);
         return next_off;
-    }
-
-    /// Reads the next directory entry and advances `dir_cursor`, returning `null` at end of directory.
-    pub fn nextDirEntry(self: *FileObject) VfsError!?DirEntry {
-        if (self.vnode.kind != .directory) return error.NotADirectory;
-        const readdir_fn = self.vnode.ops.readdir orelse return error.NotSupported;
-        const idx = self.dir_cursor.load(.acquire);
-        const maybe = try readdir_fn(self.vnode, idx);
-        if (maybe != null) {
-            self.dir_cursor.store(idx + 1, .release);
-        }
-        return maybe;
     }
 
     /// Returns node metadata (`NodeStat`).

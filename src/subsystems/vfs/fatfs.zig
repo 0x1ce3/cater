@@ -59,6 +59,7 @@ const Node = struct {
 
     const dir_ops = vnode.VnodeOps{
         .lookup = lookup,
+        .parent = parent,
         .readdir = readdir,
         .create = create,
         .mkdir = mkdir,
@@ -113,6 +114,23 @@ const Node = struct {
             .lookup => try fs.volume.lookup(dir, name),
             .file, .directory => try fs.volume.create(dir, name, op == .directory),
         };
+        return fsNode(fs, child, record);
+    }
+
+    fn parent(node: *Vnode, entry: ?*vnode.DirEntry) Error!*Vnode {
+        const self = from(node);
+        const fs = self.fs;
+        fs.lock.lock();
+        defer fs.lock.unlock();
+        if (fs.volume.failed) return error.IoError;
+        const record = self.record orelse return error.NotFound;
+        if (entry) |out| out.* = vnode.DirEntry.init(node.ino, .directory, record.name);
+        if (record.parent.owner) |owner| return fsNode(fs, try fs.volume.allocator.create(Node), owner);
+        fs.root.vnode.retain();
+        return &fs.root.vnode;
+    }
+
+    fn fsNode(fs: *Mount, child: *Node, record: *fat.Record) *Vnode {
         child.* = .{
             .fs = fs,
             .record = record,
@@ -152,6 +170,7 @@ const Node = struct {
         a.fs.lock.lock();
         defer a.fs.lock.unlock();
         try a.fs.volume.rename(a.directory(), old, b.directory(), name, exclusive);
+        _ = vnode.move_generation.fetchAdd(1, .release);
     }
 
     fn sync(node: *Vnode, offset: u64, length: u64) Error!void {

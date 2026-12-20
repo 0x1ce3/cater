@@ -421,13 +421,13 @@ fn testVfsAndPipes() void {
     if (!vfs.isReady()) @panic("ktest[6]: VFS not ready");
 
     // 1. Verify Limine-loaded USTAR Initrd via tarfs (`/etc/motd` + FileObject.asVmo).
-    const motd = vfs.readFileAlloc(gpa, "/", "/etc/motd") catch @panic("ktest[6]: read /etc/motd failed");
+    const motd = vfs.readFileAlloc(gpa, null, "/etc/motd") catch @panic("ktest[6]: read /etc/motd failed");
     defer gpa.free(motd);
     if (std.mem.indexOf(u8, motd, "Cater Kernel") == null) {
         @panic("ktest[6]: /etc/motd payload mismatch");
     }
 
-    const motd_file = vfs.open("/", "/etc/motd", posix_abi.O_RDONLY, 0) catch @panic("ktest[6]: open /etc/motd failed");
+    const motd_file = vfs.open(null, "/etc/motd", posix_abi.O_RDONLY, 0) catch @panic("ktest[6]: open /etc/motd failed");
     const motd_vmo = motd_file.asVmo() catch @panic("ktest[6]: FileObject.asVmo failed");
     var vmo_check: [16]u8 = undefined;
     motd_vmo.readBytes(0, &vmo_check) catch @panic("ktest[6]: motd VMO readBytes failed");
@@ -436,7 +436,7 @@ fn testVfsAndPipes() void {
     motd_file.release();
 
     // 2. Verify writable ramfs at `/tmp`: create, write, seek, read, readdir, unlink.
-    const tmp_file = vfs.open("/", "/tmp/vfs_test.txt", posix_abi.O_RDWR | posix_abi.O_CREAT | posix_abi.O_TRUNC, 0o644) catch
+    const tmp_file = vfs.open(null, "/tmp/vfs_test.txt", posix_abi.O_RDWR | posix_abi.O_CREAT | posix_abi.O_TRUNC, 0o644) catch
         @panic("ktest[6]: create /tmp/vfs_test.txt failed");
     const tmp_msg = "ramfs-persistent-data-check";
     const written = tmp_file.write(tmp_msg) catch @panic("ktest[6]: ramfs write failed");
@@ -447,17 +447,17 @@ fn testVfsAndPipes() void {
     if (nread != tmp_msg.len or !std.mem.eql(u8, &tmp_read, tmp_msg)) @panic("ktest[6]: ramfs readback mismatch");
     tmp_file.release();
 
-    vfs.unlink("/", "/tmp/vfs_test.txt", false) catch @panic("ktest[6]: ramfs unlink failed");
+    vfs.unlink(null, "/tmp/vfs_test.txt", false) catch @panic("ktest[6]: ramfs unlink failed");
     if (vfs.exists("/tmp/vfs_test.txt")) @panic("ktest[6]: unlinked ramfs file still exists");
 
     // 3. Verify devfs `/dev/zero` and `/dev/null`.
-    const zero_f = vfs.open("/", "/dev/zero", posix_abi.O_RDONLY, 0) catch @panic("ktest[6]: open /dev/zero failed");
+    const zero_f = vfs.open(null, "/dev/zero", posix_abi.O_RDONLY, 0) catch @panic("ktest[6]: open /dev/zero failed");
     var zbuf: [16]u8 = @splat(0xAA);
     const zn = zero_f.read(&zbuf) catch @panic("ktest[6]: read /dev/zero failed");
     if (zn != zbuf.len or zbuf[0] != 0 or zbuf[15] != 0) @panic("ktest[6]: /dev/zero mismatch");
     zero_f.release();
 
-    const null_f = vfs.open("/", "/dev/null", posix_abi.O_RDWR, 0) catch @panic("ktest[6]: open /dev/null failed");
+    const null_f = vfs.open(null, "/dev/null", posix_abi.O_RDWR, 0) catch @panic("ktest[6]: open /dev/null failed");
     const nw = null_f.write("discard") catch @panic("ktest[6]: write /dev/null failed");
     const nr = null_f.read(&zbuf) catch @panic("ktest[6]: read /dev/null failed");
     if (nw != 7 or nr != 0) @panic("ktest[6]: /dev/null semantics mismatch");

@@ -10,7 +10,7 @@ Cater 是用 Zig 0.17.1 编写的 64 位操作系统内核，目前运行在 QEM
 
 - 内核默认在四个硬件线程上进行**抢占式调度**。用户程序可以使用 Linux RISC-V 系统调用子集，也可以通过 Cater 原生接口使用能力句柄、共享内存和通道 IPC。
 - **根文件系统** `/` 来自只读启动归档，`/tmp` 使用内存，`/dev` 提供控制台等设备，`/data` 挂载独立的 FAT32 数据盘。
-- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cat`、`mmap`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
+- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
 - **伙伴分配器和 Slab 分配器**分别管理物理页和内核堆。进程拥有独立的页表，支持写时复制、W^X 和保持 `SUM=0` 的用户内存拷贝。
 - **Limine** 提供启动信息。内核通过设备树发现串口、PLIC、PCIe 主桥和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、18 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、21 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 31 组用户态测试，验证文件持久化和网络收发
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 33 组用户态测试，验证文件持久化和网络收发
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -179,9 +179,28 @@ sync "Final note.txt"
 mmap "Final note.txt"
 ```
 
-最后一条命令会输出 `Cater`。输入 `poweroff` 关机，用 `zig build run` 重新启动后，运行 `cat "/data/Final note.txt"` 可以再次读到修改后的内容。重复试验时请换一个新文件名。`mv -n` 会拒绝覆盖已有目标，普通 `mv` 可以替换已关闭的文件。两个路径都需要位于 `/data`，目标路径要包含文件名。
+最后一条命令会输出 `Cater`。输入 `poweroff` 关机，用 `zig build run` 重新启动后，运行 `cat "/data/Final note.txt"` 可以再次读到修改后的内容。重复试验时请换一个新文件名。`mv -n` 会拒绝覆盖已有目标，普通 `mv` 可以替换已关闭的文件。两个路径需要在同一可写挂载点内，可以都在 `/data` 或都在 `/tmp`。目标路径要包含文件名。移动上级目录后，Shell 提示符和 `pwd` 会显示更新后的路径。
 
 `mmap 文件` 显示文件快照。`mmap 文件 字节偏移 文本` 在原有大小内改写文件并等待 `msync` 完成，偏移从零开始。`sync 路径` 刷新指定文件或目录。[恢复日志](docs/vfs-and-drivers.md#write-ordering-and-failures)保护单次元数据操作和每批最多 4096 字节的写入。较大的写入如果中途停止，可能只保留已提交的部分。要完整替换文件，可以先写临时文件，执行 `sync` 后再用 `mv` 替换目标。
+
+### 复制和比较目录树
+
+在虚拟机中运行以下命令，首次运行时请使用尚未创建的目标目录。最后一条命令会输出 `/data/backup/sub/note.txt`。重启后备份仍然存在。
+
+```sh
+mkdir /tmp/notes
+mkdir /tmp/notes/sub
+echo hello > /tmp/notes/sub/note.txt
+cp -r /tmp/notes /data/backup
+cmp /tmp/notes/sub/note.txt /data/backup/sub/note.txt
+find /data/backup -name note.txt
+```
+
+- `cp [-rn] 源路径 目标路径` 支持跨挂载点复制二进制文件。`-r` 递归复制目录，`-n` 拒绝覆盖同名文件。目标目录已存在时，副本会放在该目录里并沿用源名称。不能把目录复制到它自身或其子目录中。
+- `cmp 文件1 文件2` 在内容相同时保持静默。内容不同时，会报告第一个不同的字节位置（从 1 开始）或较短文件的长度。返回码 0 表示相同，1 表示有差异，2 表示出错。
+- `find [路径] [-name 文件名]` 默认从当前目录开始，按名称精确匹配，区分大小写。[遍历器](user/lib/directory.zig)最多支持 24 层目录（含起始目录），同时受可用文件描述符数量限制。
+
+`cp` 按文件逐个写入目标目录中的临时文件，同步并关闭后再改名。递归复制中途失败时，已复制的文件和已建目录会保留。进程意外退出或掉电也可能留下临时文件。复制范围为文件内容和目录结构。
 
 ## 架构与工程文档
 

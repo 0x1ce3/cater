@@ -4,9 +4,15 @@
 //! Cater Native Capability wrappers (`native`), and formatted console I/O (`io`)
 //! with strictly zero imports from kernel source packages.
 
+/// Shared kernel and userspace definitions.
 pub const abi = @import("cater_abi");
+/// POSIX system calls.
 pub const posix = @import("posix.zig");
+/// Native capability operations.
 pub const native = @import("native.zig");
 /// Dotted-decimal IPv4 parsing and formatting.
 pub const ipv4 = @import("ipv4.zig");
+/// Checked directory iteration and depth-first traversal.
+pub const directory = @import("directory.zig");
+/// Console and file I/O helpers.
 pub const io = @import("io.zig");

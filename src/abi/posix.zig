@@ -16,6 +16,8 @@ pub const Sys = struct {
     pub const mkdirat: u64 = 34;
     pub const unlinkat: u64 = 35;
     pub const chdir: u64 = 49;
+    /// Change working directory using a retained descriptor.
+    pub const fchdir: u64 = 50;
     pub const openat: u64 = 56;
     pub const close: u64 = 57;
     pub const pipe2: u64 = 59;
@@ -151,6 +153,10 @@ pub const AT_FDCWD: i32 = -100;
 pub const RENAME_NOREPLACE: u32 = 1;
 /// `unlinkat` flag requesting removal of a directory.
 pub const AT_REMOVEDIR: u32 = 0x200;
+/// Return metadata for the descriptor itself on an empty path.
+pub const AT_EMPTY_PATH: u32 = 0x1000;
+/// Do not follow a final symbolic link.
+pub const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
 
 /// File open mode and creation flags (`openat`).
 pub const O_ACCMODE: u32 = 0o3;
@@ -158,6 +164,8 @@ pub const O_RDONLY: u32 = 0;
 pub const O_WRONLY: u32 = 1;
 pub const O_RDWR: u32 = 2;
 pub const O_CREAT: u32 = 0o100;
+/// Combine with O_CREAT to create only if the name is unused.
+pub const O_EXCL: u32 = 0o200;
 pub const O_TRUNC: u32 = 0o1000;
 pub const O_APPEND: u32 = 0o2000;
 pub const O_NONBLOCK: u32 = 0o4000;
@@ -441,6 +449,61 @@ pub const Dirent64Header = extern struct {
     d_reclen: u16 align(1) = 0,
     d_type: u8 align(1) = 0,
 };
+
+/// Checked view of a Linux getdents64 record. The caller owns the backing bytes.
+pub const Dirent = struct {
+    ino: u64,
+    kind: u8,
+    name: [:0]const u8,
+
+    /// Advances only after validating the entire record, including its name.
+    pub fn next(bytes: *[]const u8) error{InvalidRecord}!?Dirent {
+        const size = @sizeOf(Dirent64Header);
+        if (bytes.len == 0) return null;
+        if (bytes.len < size) return error.InvalidRecord;
+        const hdr = std.mem.bytesToValue(Dirent64Header, bytes.*[0..size]);
+        const len = hdr.d_reclen;
+        if (len < size + 2 or len % 8 != 0 or len > bytes.len) return error.InvalidRecord;
+        const raw = bytes.*[size..len];
+        const end = std.mem.indexOfScalar(u8, raw, 0) orelse return error.InvalidRecord;
+        if (end == 0 or std.mem.indexOfScalar(u8, raw[0..end], '/') != null) return error.InvalidRecord;
+        bytes.* = bytes.*[len..];
+        return .{ .ino = hdr.d_ino, .kind = hdr.d_type, .name = raw[0..end :0] };
+    }
+};
+
+test "unaligned directory records consume one name and reject malformed lengths and names" {
+    const t = std.testing;
+    var data: [49]u8 = @splat(0);
+    const hdr = Dirent64Header{ .d_reclen = 24, .d_ino = 42, .d_type = DT_DIR };
+    @memcpy(data[1..20], std.mem.asBytes(&hdr));
+    @memcpy(data[20..23], "bin");
+    @memcpy(data[25..], data[1..25]);
+    var bytes: []const u8 = data[1..];
+    const entry = (try Dirent.next(&bytes)).?;
+    try t.expectEqual(42, entry.ino);
+    try t.expectEqual(DT_DIR, entry.kind);
+    try t.expectEqualStrings("bin", entry.name);
+    try t.expectEqualStrings("bin", (try Dirent.next(&bytes)).?.name);
+    try t.expect(try Dirent.next(&bytes) == null);
+    for (1..24) |n| {
+        bytes = data[1..][0..n];
+        try t.expectError(error.InvalidRecord, Dirent.next(&bytes));
+        try t.expectEqual(n, bytes.len);
+    }
+    bytes = data[1..25];
+    for ([_]u16{ 0, 16, 21, 32 }) |len| {
+        var bad = hdr;
+        bad.d_reclen = len;
+        @memcpy(data[1..20], std.mem.asBytes(&bad));
+        try t.expectError(error.InvalidRecord, Dirent.next(&bytes));
+    }
+    @memcpy(data[1..20], std.mem.asBytes(&hdr));
+    for ([_]*const [5]u8{ "abcde", "a/b\x00\x00", "\x00xxxx" }) |raw| {
+        @memcpy(data[20..25], raw);
+        try t.expectError(error.InvalidRecord, Dirent.next(&bytes));
+    }
+}
 
 comptime {
     std.debug.assert(@sizeOf(Timeval) == 16);

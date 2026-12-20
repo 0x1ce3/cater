@@ -59,6 +59,7 @@ pub const Directory = struct {
     first: u32,
     parent_cluster: u32,
     parent: ?*Directory = null,
+    owner: ?*Record = null,
     pages: std.ArrayList(*Page) = .empty,
     records: std.ArrayList(*Record) = .empty,
 
@@ -295,6 +296,7 @@ pub const Volume = struct {
                 if (record.size() != 0) return error.IoError;
                 record.subdir = try self.addDirectory(c, if (dir == self.root) 0 else dir.first);
                 record.subdir.?.parent = dir;
+                record.subdir.?.owner = record;
             } else {
                 const n = clusters(record.size());
                 for (0..n) |_| c = try self.claim(seen, c);
@@ -381,6 +383,7 @@ pub const Volume = struct {
             const child = try self.addDirectory(0, if (dir == self.root) 0 else dir.first);
             record.subdir = child;
             child.parent = dir;
+            child.owner = record;
             _ = try child.addPage(self.allocator, 0);
         }
         const extra = if (grow) try dir.addPage(self.allocator, 0) else null;
