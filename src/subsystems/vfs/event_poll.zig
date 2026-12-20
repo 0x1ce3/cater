@@ -18,6 +18,7 @@ const Watch = struct {
     slot: usize,
     file: *FileObject,
     fd: u32,
+    scope: u64,
     incoming: std.DoublyLinkedList.Node = .{},
     observer: io_wait.Observer = .{},
     token: u64,
@@ -95,6 +96,7 @@ pub const EventPoll = struct {
         if (op != abi.EPOLL_CTL_ADD and op != abi.EPOLL_CTL_MOD and op != abi.EPOLL_CTL_DEL) return error.InvalidArgument;
         if (op != abi.EPOLL_CTL_DEL and event.events & ~@as(u32, abi.EPOLLONESHOT | abi.EPOLLET | 0xffff) != 0)
             return error.InvalidArgument;
+        const scope = if (file.vnode.ops.poll_scope) |id| id() else 0;
         const allocated = if (op == abi.EPOLL_CTL_ADD) try self.allocator.create(Watch) else null;
         errdefer if (allocated) |w| self.allocator.destroy(w);
         {
@@ -129,7 +131,7 @@ pub const EventPoll = struct {
                     self.children += 1;
                     child.parents += 1;
                 }
-                w.* = .{ .owner = self, .slot = slot, .fd = fd, .file = file, .token = self.nextToken(), .event = event };
+                w.* = .{ .owner = self, .slot = slot, .fd = fd, .file = file, .scope = scope, .token = self.nextToken(), .event = event };
                 self.entries[slot] = w;
                 file.observers.append(&w.incoming);
             }
@@ -141,7 +143,11 @@ pub const EventPoll = struct {
         const guard = registry.lock();
         defer registry.unlock(guard);
         const w = self.entries[slot] orelse return null;
-        if (w.disabled or w.copying or !w.file.header.tryRetain()) return null;
+        if (w.disabled or w.copying) return null;
+        // A process-local source such as signalfd may be readable by a
+        // child without changing the queue observed by its parent's set.
+        if (w.file.vnode.ops.poll_scope) |id| if (w.scope != id()) return null;
+        if (!w.file.header.tryRetain()) return null;
         return .{ .file = w.file, .token = w.token };
     }
 

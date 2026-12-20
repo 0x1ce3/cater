@@ -716,6 +716,46 @@ pub const SigInfo = extern struct {
     _reserved: [96]u8 = @splat(0),
 };
 
+/// Linux signalfd_siginfo. Use explicit padding so every output byte is
+/// initialized, even for sources that carry only a signal number and PID.
+pub const SignalFdInfo = extern struct {
+    signo: u32,
+    err: i32 = 0,
+    code: i32 = 0,
+    pid: u32 = 0,
+    uid: u32 = 0,
+    fd: i32 = 0,
+    tid: u32 = 0,
+    band: u32 = 0,
+    overrun: u32 = 0,
+    trapno: u32 = 0,
+    status: i32 = 0,
+    int: i32 = 0,
+    ptr: u64 = 0,
+    utime: u64 = 0,
+    stime: u64 = 0,
+    addr: u64 = 0,
+    addr_lsb: u16 = 0,
+    _pad: u16 = 0,
+    syscall: i32 = 0,
+    call_addr: u64 = 0,
+    arch: u32 = 0,
+    _reserved: [28]u8 = @splat(0),
+};
+
+test "signal descriptors preserve Linux RISC-V 64 record alignment" {
+    const t = std.testing;
+    try t.expectEqual(74, Sys.signalfd4);
+    try t.expectEqual(240, Sys.rt_tgsigqueueinfo);
+    try t.expectEqual(128, @sizeOf(SignalFdInfo));
+    try t.expectEqual(12, @offsetOf(SignalFdInfo, "pid"));
+    try t.expectEqual(40, @offsetOf(SignalFdInfo, "status"));
+    try t.expectEqual(44, @offsetOf(SignalFdInfo, "int"));
+    try t.expectEqual(48, @offsetOf(SignalFdInfo, "ptr"));
+    try t.expectEqual(88, @offsetOf(SignalFdInfo, "call_addr"));
+    try t.expectEqual(100, @offsetOf(SignalFdInfo, "_reserved"));
+}
+
 /// Bit for a validated Linux signal number (1..64).
 pub fn signalBit(sig: u32) u64 {
     return @as(u64, 1) << @intCast(sig - 1);

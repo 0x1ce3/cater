@@ -75,6 +75,18 @@ pub fn fcntl(fd: i32, command: u32, arg: u32) i64 {
     return syscall3(posix.Sys.fcntl, @bitCast(@as(i64, fd)), command, arg);
 }
 
+/// Open a signal descriptor with fd -1, or replace an existing filter.
+pub fn signalfd(fd: i32, mask: *const u64, flags: u32) i64 {
+    return syscall4(posix.Sys.signalfd4, @bitCast(@as(i64, fd)), @intFromPtr(mask), @sizeOf(u64), flags);
+}
+
+/// Queue one signal value to a process or a specific member thread.
+pub fn queueSignal(pid: u32, tid: ?u32, sig: u32, value: u64) i64 {
+    const info = posix.SigInfo{ .signo = @bitCast(sig), .code = -1, .value = value };
+    if (tid) |id| return syscall4(posix.Sys.rt_tgsigqueueinfo, pid, id, sig, @intFromPtr(&info));
+    return syscall3(posix.Sys.rt_sigqueueinfo, pid, sig, @intFromPtr(&info));
+}
+
 /// Create a shared counter or semaphore.
 pub fn eventfd(initial: u32, flags: u32) i64 {
     return syscall2(posix.Sys.eventfd2, initial, flags);

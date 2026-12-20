@@ -81,6 +81,9 @@ pub const NodeStat = struct {
 pub const VnodeOps = struct {
     /// Snapshot readiness without consuming input. Regular files are always ready.
     poll: ?*const fn (*Vnode, ?*@import("../../ke/sync/io_wait.zig").Waiter) u16 = null,
+    /// Optional caller identity for persistent poll registrations. This
+    /// callback must be lock-free and stable for the duration of a syscall.
+    poll_scope: ?*const fn () u64 = null,
     /// Anonymous nodes have one open description shared by all descriptor aliases.
     nonblocking: ?*const fn (*Vnode) *std.atomic.Value(bool) = null,
     /// Shared devices get the nonblocking state of this open description.
