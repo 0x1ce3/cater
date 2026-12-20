@@ -628,17 +628,24 @@ pub const TcpStream = struct {
         if (self.writing) return if (dont_wait) error.WouldBlock else error.Busy;
         if (!self.flow.client.connected and bytes == null) return error.NotConnected;
         if (self.flow.client.sent_fin or self.flow.client.fin_pending) return if (bytes == null) 0 else error.PeerClosed;
+        // A synchronous send that keeps the interface mutex never exposes
+        // the writer reservation. In particular, repeated EAGAIN calls must
+        // not wake readers or pollers waiting on this same flow.
+        var signal_release = bytes == null or wait_ack;
         self.writing = true;
         defer {
             self.writing = false;
-            io_wait.notify(&self.flow);
+            if (signal_release) io_wait.notify(&self.flow);
         }
         var count: usize = 0;
         if (bytes) |data| {
             if (data.len == 0) return 0;
             if (dont_wait and self.flow.client.writable() == 0) return error.WouldBlock;
             const wait_window = time.uptimeUs() + stream_timeout_us;
-            while (self.flow.client.writable() == 0) try self.pause(wait_window);
+            while (self.flow.client.writable() == 0) {
+                signal_release = true;
+                try self.pause(wait_window);
+            }
             // Bound mutex hold time even for a peer advertising a tiny MSS.
             for (0..8) |_| {
                 const n = @min(data.len - count, self.flow.client.writable());

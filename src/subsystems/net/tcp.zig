@@ -1026,4 +1026,12 @@ test "readiness ignores duplicate ACKs and gaps until a stream can progress" {
     _ = c.receive(rx[0..21], 32, &tx);
     try t.expect(!std.mem.eql(u32, &ready, &c.progress()));
     try t.expectEqualStrings("xy", c.readable());
+    _ = header(&rx, c.port, c.local, c.rcv, c.una, ack, 0);
+    _ = c.receive(rx[0..20], 33, &tx);
+    try t.expectEqual(0, c.writable());
+    const stalled = c.progress();
+    put16(rx[14..], 4096);
+    _ = c.receive(rx[0..20], 34, &tx);
+    try t.expect(c.writable() > 0);
+    try t.expect(!std.mem.eql(u32, &stalled, &c.progress()));
 }
