@@ -416,7 +416,80 @@ fn pipeWriterWorker(ctx_addr: usize) void {
     ctx.write_file.release();
 }
 
+// Keep fault injection freestanding. The host testing allocator captures a
+// stack trace through OS facilities that are unavailable to the kernel.
+const FaultAllocator = struct {
+    remaining: usize,
+    live: usize = 0,
+    bytes: usize = 0,
+
+    fn allocator(self: *FaultAllocator) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{
+            .alloc = alloc,
+            .free = free,
+            .resize = std.mem.Allocator.noResize,
+            .remap = std.mem.Allocator.noRemap,
+        } };
+    }
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const self: *FaultAllocator = @ptrCast(@alignCast(ctx));
+        if (self.remaining == 0) return null;
+        const memory = mm_slab.allocator().rawAlloc(len, alignment, ra) orelse return null;
+        self.remaining -= 1;
+        self.live += 1;
+        self.bytes += len;
+        return memory;
+    }
+
+    fn free(ctx: *anyopaque, data: []u8, alignment: std.mem.Alignment, ra: usize) void {
+        const self: *FaultAllocator = @ptrCast(@alignCast(ctx));
+        self.live -= 1;
+        self.bytes -= data.len;
+        mm_slab.allocator().rawFree(data, alignment, ra);
+    }
+};
+
+noinline fn testDescriptorPublication() !void {
+    const FdTable = @import("subsystems/proc/fd_table.zig").FdTable;
+    const pipe = @import("subsystems/vfs/pipe.zig");
+    // An allocation error at either end must release each earlier allocation once.
+    for (0..6) |index| {
+        var failure = FaultAllocator{ .remaining = index };
+        if (pipe.createPair(failure.allocator(), 0)) |pair| {
+            pair.read_file.release();
+            pair.write_file.release();
+            if (index != 5) return error.UnexpectedAllocation;
+        } else |err| if (err != error.OutOfMemory or index == 5) return err;
+        if (failure.bytes != 0 or failure.live != 0)
+            return error.UnbalancedAllocations;
+    }
+    const pair = try vfs.createPipe(0);
+    defer pair.read_file.release();
+    defer pair.write_file.release();
+    var table = FdTable.init();
+    defer table.closeAll();
+    var numbers: [2]u32 = undefined;
+    if (table.reserveMany(&numbers) != 2 or numbers[0] != 0 or numbers[1] != 1) return error.WrongReservation;
+    if (table.getRetained(0) != error.BadFd or table.installAt(1, pair.write_file, false) != error.Busy)
+        return error.VisibleReservation;
+    var snapshot = FdTable.init();
+    defer snapshot.closeAll();
+    snapshot.cloneFrom(&table);
+    if (try snapshot.allocFd(pair.read_file, 0, false) != 0) return error.InheritedReservation;
+    table.finishMany(&numbers, null, false);
+    if (table.reserveMany(&numbers) != 2 or numbers[0] != 0 or numbers[1] != 1) return error.LeakedReservation;
+    table.finishMany(&numbers, &.{ pair.read_file, pair.write_file }, true);
+    var files: [2]*vfs.FileObject = undefined;
+    try table.retainMany(&numbers, &files);
+    defer for (files) |file| file.release();
+    if (files[0] != pair.read_file or files[1] != pair.write_file) return error.WrongPublication;
+    table.closeOnExec();
+    if (table.getRetained(0) != error.BadFd or table.getRetained(1) != error.BadFd) return error.InheritedPair;
+}
+
 fn testVfsAndPipes() void {
+    testDescriptorPublication() catch |err| @panic(@errorName(err));
     const gpa = mm_slab.allocator();
     if (!vfs.isReady()) @panic("ktest[6]: VFS not ready");
 

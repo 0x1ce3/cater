@@ -380,19 +380,7 @@ fn sysPipe2(proc: *Process, pipefd_va: u64, flags_raw: u64) i64 {
     defer pair.read_file.release();
     defer pair.write_file.release();
 
-    const r_fd = proc.fd_table.allocFd(pair.read_file, 0, cloexec) catch |e| return mapError(e);
-    const w_fd = proc.fd_table.allocFd(pair.write_file, 0, cloexec) catch |e| {
-        proc.fd_table.close(r_fd) catch {};
-        return mapError(e);
-    };
-
-    const fds = [2]i32{ @intCast(r_fd), @intCast(w_fd) };
-    mm_usercopy.copyToUser(proc.address_space, pipefd_va, mem.asBytes(&fds)) catch |e| {
-        proc.fd_table.close(w_fd) catch {};
-        proc.fd_table.close(r_fd) catch {};
-        return mapError(e);
-    };
-    return 0;
+    return common.publishPair(proc, pipefd_va, .{ pair.read_file, pair.write_file }, cloexec) catch |err| mapError(err);
 }
 
 noinline fn sysGetdents64(proc: *Process, fd_raw: u64, dirp_va: u64, count: u64) i64 {

@@ -58,26 +58,61 @@ pub const FdTable = struct {
         return error.TooManyOpenFiles;
     }
 
-    /// Reserves the lowest free slot for blocking accept. Unpublished slots
-    /// are invisible to lookups and fork, and cannot be overwritten by dup3.
-    pub fn reserveFd(self: *FdTable) FdError!u32 {
+    /// Reserve as many low-numbered slots as fit. Fork and lookup skip these
+    /// entries until a single commit publishes the whole group.
+    pub fn reserveMany(self: *FdTable, numbers: []u32) usize {
         const guard = self.lock.lock();
         defer self.lock.unlock(guard);
+        var count: usize = 0;
         for (&self.slots, 0..) |*slot, i| {
+            if (count == numbers.len) break;
             if (slot.file != null or slot.reserved) continue;
             slot.reserved = true;
-            return @intCast(i);
+            numbers[count] = @intCast(i);
+            count += 1;
         }
-        return error.TooManyOpenFiles;
+        return count;
     }
 
-    /// Publishes a complete file description or cancels a failed reservation.
-    pub fn finishReservation(self: *FdTable, fd: u32, file: ?*vfs.FileObject, cloexec: bool) void {
+    /// Complete a successful user copy or cancel all slots on failure.
+    /// Each caller retains ownership of its input file references.
+    pub fn finishMany(self: *FdTable, numbers: []const u32, files: ?[]const *vfs.FileObject, cloexec: bool) void {
+        if (numbers.len == 0) return;
         const guard = self.lock.lock();
         defer self.lock.unlock(guard);
-        std.debug.assert(self.slots[fd].reserved);
-        if (file) |f| f.retain();
-        self.slots[fd] = .{ .file = file, .cloexec = file != null and cloexec };
+        if (files) |list| std.debug.assert(list.len == numbers.len);
+        for (numbers, 0..) |number, i| {
+            const slot = &self.slots[number];
+            std.debug.assert(slot.reserved and slot.file == null);
+            if (files) |list| {
+                list[i].retain();
+                slot.* = .{ .file = list[i], .cloexec = cloexec };
+            } else slot.* = .{};
+        }
+    }
+
+    /// Reserve one slot without consuming an incoming connection on failure.
+    pub fn reserveFd(self: *FdTable) FdError!u32 {
+        var number: [1]u32 = undefined;
+        if (self.reserveMany(&number) != 1) return error.TooManyOpenFiles;
+        return number[0];
+    }
+
+    /// Publish a new file description or cancel a failed reservation.
+    pub fn finishReservation(self: *FdTable, fd: u32, file: ?*vfs.FileObject, cloexec: bool) void {
+        self.finishMany(&.{fd}, if (file) |f| &.{f} else null, cloexec);
+    }
+
+    /// Snapshot a rights list at one instant, retaining nothing on failure.
+    pub fn retainMany(self: *FdTable, numbers: []const u32, files: []*vfs.FileObject) FdError!void {
+        std.debug.assert(numbers.len == files.len);
+        const guard = self.lock.lock();
+        defer self.lock.unlock(guard);
+        for (numbers, files) |fd, *file| {
+            if (fd >= max_fds) return error.BadFd;
+            file.* = self.slots[fd].file orelse return error.BadFd;
+        }
+        for (files) |file| file.retain();
     }
 
     /// Installs `file` (+1 ref) into exact slot `target_fd`, closing any previously installed file.

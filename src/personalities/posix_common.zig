@@ -2,6 +2,10 @@
 //! keep files retained across usercopy and never hold the descriptor lock
 //! while accessing userspace.
 
+const std = @import("std");
+const mm_usercopy = @import("../mm/usercopy.zig");
+const Process = @import("../subsystems/proc/process.zig").Process;
+const FileObject = @import("../subsystems/vfs/file_object.zig").FileObject;
 const posix = @import("../abi/posix.zig");
 const fd_table_mod = @import("../subsystems/proc/fd_table.zig");
 const negErrno = posix.negErrno;
@@ -11,6 +15,17 @@ pub fn castFd(raw: u64) ?u32 {
     const signed: i64 = @bitCast(raw);
     if (signed < 0 or signed >= fd_table_mod.max_fds) return null;
     return @intCast(signed);
+}
+
+/// Install a pipe or socket pair only after both numbers reach the caller.
+pub fn publishPair(proc: *Process, address: u64, files: [2]*FileObject, cloexec: bool) !i64 {
+    var fds: [2]u32 = undefined;
+    const count = proc.fd_table.reserveMany(&fds);
+    errdefer proc.fd_table.finishMany(fds[0..count], null, false);
+    if (count != 2) return error.TooManyOpenFiles;
+    try mm_usercopy.copyToUser(proc.address_space, address, std.mem.asBytes(&fds));
+    proc.fd_table.finishMany(&fds, &files, cloexec);
+    return 0;
 }
 
 /// Translate kernel failures to the negative errno used by Linux syscalls.
