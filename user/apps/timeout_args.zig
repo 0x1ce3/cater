@@ -10,6 +10,7 @@ pub const Options = struct {
     grace: u64 = std.time.ns_per_s,
     signal: u32 = 15,
     preserve: bool = false,
+    group: bool = false,
     verbose: bool = false,
     command: usize,
 };
@@ -65,6 +66,8 @@ pub fn parse(args: []const [:0]const u8) !Options {
             break;
         } else if (mem.eql(u8, arg, "-v") or mem.eql(u8, arg, "--verbose")) {
             result.verbose = true;
+        } else if (mem.eql(u8, arg, "-g") or mem.eql(u8, arg, "--group")) {
+            result.group = true;
         } else if (mem.eql(u8, arg, "--preserve-status")) {
             result.preserve = true;
         } else if (mem.eql(u8, arg, "-k") or mem.eql(u8, arg, "--kill-after")) {
@@ -104,6 +107,8 @@ test "timeout preserves the child's arguments and accepts signal names" {
     try t.expect(options.verbose and options.preserve);
     try t.expectEqual(50_000_000, options.grace);
     try t.expectEqual(15, (try parse(&.{ "timeout", "0", "app" })).signal);
+    try t.expect(!(try parse(&.{ "timeout", "1", "app", "--group" })).group);
+    try t.expect((try parse(&.{ "timeout", "--group", "1", "app" })).group);
     try t.expectEqual(9, try signal("KILL"));
     try t.expectEqual(64, try signal("64"));
 }

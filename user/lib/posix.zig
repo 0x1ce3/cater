@@ -574,6 +574,33 @@ pub fn sigprocmask(how: u32, set: ?*const u64, old: ?*u64) i64 {
     return syscall4(posix.Sys.rt_sigprocmask, how, @intFromPtr(set), @intFromPtr(old), @sizeOf(u64));
 }
 
+/// Query a process group. Zero selects the current process.
+pub fn getpgid(pid: u32) i64 {
+    return syscall1(posix.Sys.getpgid, pid);
+}
+
+/// Query the caller's session or the session of a specific process.
+pub fn getsid(pid: u32) i64 {
+    return syscall1(posix.Sys.getsid, pid);
+}
+
+/// Create a new session with the caller as its leader.
+pub fn setsid() i64 {
+    return syscall0(posix.Sys.setsid);
+}
+
+/// Move a process into a job. Group zero uses the target's own PID.
+pub fn setpgid(pid: u32, pgid: u32) i64 {
+    return syscall2(posix.Sys.setpgid, pid, pgid);
+}
+
+/// Signal a process group. Zero selects the caller's group. Linux reserves
+/// -1 for broadcast, so an explicit group one is not representable.
+pub fn killpg(pgid: u32, sig: u32) i64 {
+    if (pgid == 1 or pgid > 0x7fff_ffff) return posix.negErrno(.EINVAL);
+    return syscall2(posix.Sys.kill, @bitCast(-@as(i64, pgid)), sig);
+}
+
 /// Send a signal to a PID, or use signal zero to check its existence.
 pub fn kill(pid: u32, sig: u32) i64 {
     return syscall2(posix.Sys.kill, pid, sig);
@@ -612,6 +639,11 @@ pub inline fn fork() i64 {
 /// Replaces the current process image with the ELF64 binary at `path`.
 pub fn execve(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) i64 {
     return syscall3(posix.Sys.execve, @intFromPtr(path), @intFromPtr(argv), @intFromPtr(envp));
+}
+
+/// Wait for selected child transitions. WNOWAIT preserves a matching record.
+pub fn waitid(kind: u32, id: u32, info: *posix.SigInfo, options: u32) i64 {
+    return syscall6(posix.Sys.waitid, kind, id, @intFromPtr(info), options, 0, 0);
 }
 
 /// Waits for a child process (`pid = -1` for any child), writing its encoded status into `wstatus`.

@@ -26,6 +26,8 @@ pub const Sys = struct {
     pub const handle_dup: u64 = syscall_base + 0x21;
     pub const file_as_vmo: u64 = syscall_base + 0x30;
     pub const process_spawn: u64 = syscall_base + 0x40;
+    /// Copy the process table's public identities and states.
+    pub const processes: u64 = syscall_base + 0x41;
     /// Writes a NetInfo snapshot to user memory.
     pub const net_info: u64 = syscall_base + 0x50;
     /// Sends one ICMP echo and returns the round-trip time in microseconds.
@@ -71,6 +73,45 @@ pub const Rights = struct {
 
 /// Flags controlling `channel_recv` blocking behavior.
 pub const CHANNEL_RECV_NONBLOCK: u64 = 1 << 0;
+
+/// Maximum number of process records in a single snapshot.
+pub const process_capacity = 64;
+
+/// Lifecycle states observable by the userspace process monitor.
+pub const ProcessState = enum(u8) { running, stopped, zombie };
+
+/// Fixed-size public process record. The name contains only the basename,
+/// with no pointers, arguments or residual bytes from earlier images.
+pub const ProcessInfo = extern struct {
+    pid: u32,
+    ppid: u32,
+    pgid: u32,
+    sid: u32,
+    threads: u16,
+    state: ProcessState,
+    name_len: u8,
+    name: [32]u8 = @splat(0),
+
+    /// Replace terminal controls in executable names before display.
+    pub fn displayName(self: *const ProcessInfo, buf: *[32]u8) []const u8 {
+        const n = @min(self.name_len, self.name.len);
+        for (buf[0..n], self.name[0..n]) |*out, byte|
+            out.* = if (std.ascii.isPrint(byte)) byte else '?';
+        return buf[0..n];
+    }
+};
+
+test "process snapshots have stable offsets and safe terminal names" {
+    const t = std.testing;
+    try t.expectEqual(52, @sizeOf(ProcessInfo));
+    try t.expectEqual(20, @offsetOf(ProcessInfo, "name"));
+    var info = ProcessInfo{ .pid = 2, .ppid = 1, .pgid = 2, .sid = 1, .threads = 1, .state = .running, .name_len = 4 };
+    @memcpy(info.name[0..4], "a\x1b\nb");
+    var name: [32]u8 = undefined;
+    try t.expectEqualStrings("a??b", info.displayName(&name));
+    info.name_len = 255;
+    try t.expectEqual(32, info.displayName(&name).len);
+}
 
 /// Per-thread readiness scans and actual event sleeps since thread creation.
 pub const IoStats = extern struct {

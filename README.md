@@ -10,7 +10,7 @@ Cater is a 64-bit operating system kernel written in Zig 0.17.1. It runs on RISC
 
 - The **preemptive scheduler** runs across four harts by default. User programs can use a subset of the Linux RISC-V syscall ABI or the native Cater API for capability handles, shared memory and channel IPC.
 - The **virtual filesystem** provides a read-only boot archive at `/`, temporary storage at `/tmp`, devices at `/dev` and a separate FAT32 disk at `/data`.
-- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `truncate`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci`, `threads`, `fdcat`, `events`, `timeout` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
+- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `truncate`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci`, `threads`, `fdcat`, `events`, `timeout`, `ps`, `setsid` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
 - A **buddy allocator** manages physical frames and a slab allocator backs the kernel heap. Each process has its own page tables with copy-on-write support, W^X mappings and user copies that keep `SUM=0`.
 - **Limine** supplies boot information. The kernel discovers the UART, PLIC, PCIe host and VirtIO-MMIO devices through the device tree and uses Flanterm for framebuffer output. The HAL isolates CPU-specific code.
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 30 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 32 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 69 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 75 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -123,7 +123,24 @@ musl-test --signalfd
 dynamic-test --timeout
 ```
 
-[`timeout`](user/apps/timeout.zig) accepts seconds by default or a duration ending in `ms`, `s`, `m` or `h`. Zero disables the deadline. On expiration it sends `TERM` (override with `-s`), waits one second (override with `-k`) and sends `KILL` if needed. It forwards `HUP`, `INT` and `TERM` and supervises only its direct child. It returns 124 on timeout. Use `--preserve-status` for the child's status, including 128 plus the signal number on termination. Errors in the supervisor, execution failures and missing commands return 125, 126 and 127 respectively.
+[`timeout`](user/apps/timeout.zig) accepts seconds by default or a duration ending in `ms`, `s`, `m` or `h`. Zero disables the deadline. On expiration it sends `TERM` (override with `-s`), waits one second (override with `-k`) and sends `KILL` if needed. It forwards `HUP`, `INT` and `TERM` to its direct child by default. Use `-g` to target a new process group, including workers left in it when the leader exits during the grace period. It returns 124 on timeout. Use `--preserve-status` for the child's status, including 128 plus the signal number on termination. Errors in the supervisor, execution failures and missing commands return 125, 126 and 127 respectively.
+
+## Process groups and sessions
+
+Run these commands in the Cater shell to inspect related programs and limit a shell job.
+
+```sh
+ps
+ps -p 1
+ps -g 0
+setsid ps -s 0
+setsid -f -w echo done
+timeout -g -v -k 100ms 400ms busybox sh -c '(trap "" TERM; exec /bin/busybox sleep 5) & wait'
+```
+
+[`ps`](user/apps/ps.zig) shows the PID, parent, process group, session, thread count, state and command. Filter by PID with `-p`, group with `-g` or session with `-s`. Zero selects the corresponding ID of `ps`. A running process can be waiting for input. A zombie has exited and still has a status for its parent.
+
+[`setsid`](user/apps/setsid.zig) starts a new session. It forks if the caller leads a group or if you pass `-f`. With `-w` it waits for a forked command and returns its status. In the final example the shell receives `TERM` and the remaining worker receives `KILL` after the grace period. Workers that start a separate session leave the monitored group. See [process groups and child waits](docs/userspace-and-syscalls.md#process-groups-and-child-waits) for the SDK and Linux interfaces.
 
 ## Local sockets
 

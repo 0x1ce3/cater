@@ -90,6 +90,8 @@ pub fn mapError(err: anyerror) i64 {
         error.TooManyOpenFiles => negErrno(.EMFILE),
         error.OutOfMemory, error.OutOfVirtualSpace, error.ProcessTableFull => negErrno(.ENOMEM),
         error.NoChild => negErrno(.ECHILD),
+        error.NoProcess => negErrno(.ESRCH),
+        error.GroupDenied => negErrno(.EPERM),
         error.TooManyArguments, error.StackOverflow => negErrno(.E2BIG),
         error.InvalidElf, error.UnsupportedArch, error.WxViolation, error.SegmentOutOfBounds => negErrno(.ENOEXEC),
         else => negErrno(.EINVAL),

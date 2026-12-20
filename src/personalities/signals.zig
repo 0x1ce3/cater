@@ -27,7 +27,7 @@ pub fn dispatch(p: *Process, tf: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i6
             const tid = if (group) args[1] else args[0];
             const sig = if (group) args[2] else args[1];
             if (sig > abi.SIGRTMAX) return neg(.EINVAL);
-            if (tid == 0 or tid > std.math.maxInt(i32)) return neg(if (nr == abi.Sys.kill) .EOPNOTSUPP else .EINVAL);
+            if (nr != abi.Sys.kill and (tid == 0 or tid > std.math.maxInt(i32))) return neg(.EINVAL);
             if (group and (args[0] == 0 or args[0] > std.math.maxInt(i32))) return neg(.EINVAL);
             var event = Event{ .sig = @intCast(sig), .sender = p.pid };
             if (nr == abi.Sys.tgkill or nr == abi.Sys.tkill) event.code = -6;
@@ -40,7 +40,7 @@ pub fn dispatch(p: *Process, tf: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i6
             const result = switch (nr) {
                 abi.Sys.tgkill, abi.Sys.rt_tgsigqueueinfo => signal.sendThread(@intCast(args[0]), @intCast(tid), event),
                 abi.Sys.tkill => signal.sendThread(null, @intCast(tid), event),
-                else => signal.send(@intCast(tid), event),
+                else => signal.send(p, @truncate(@as(i64, @bitCast(tid))), event),
             };
             result catch |err| return switch (err) {
                 error.NoProcess => neg(.ESRCH),
@@ -181,7 +181,7 @@ pub fn finish(p: *Process, nr: u64, args: [6]u64, result: i64) void {
                 }
                 proc.currentTask().restart_arg = args[0];
             },
-            abi.Sys.wait4 => proc.currentTask().restart_arg = args[0],
+            abi.Sys.wait4, abi.Sys.waitid => proc.currentTask().restart_arg = args[0],
             else => {},
         }
     }

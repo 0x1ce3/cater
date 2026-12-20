@@ -39,6 +39,7 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
         native.Sys.local_sockets => localSockets(proc, args[0], args[1], args[2]),
         native.Sys.local_unlink => localUnlink(proc, args[0]),
         native.Sys.pci_info => pciInfo(proc, args[0], args[1]),
+        native.Sys.processes => copySnapshot(proc, args[0], args[1], native.ProcessInfo, native.process_capacity, proc_mod.snapshot),
         native.Sys.net_endpoints => copySnapshot(proc, args[0], args[1], native.EndpointInfo, native.endpoint_capacity, net.endpoints),
         native.Sys.tcp_stats => copySnapshot(proc, args[0], args[1], native.TcpStats, native.tcp_capacity, net.tcpStats),
         native.Sys.net_info => netInfo(proc, args[0], false),

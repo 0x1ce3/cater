@@ -74,9 +74,10 @@ pub fn main(_: []const [:0]const u8) u8 {
                 1,
                 "Built-ins: help, cd [dir], pwd, mkdir dir, rmdir dir, rm file\n" ++
                     "           mv [-n] old new, sync path, sysinfo, clear, poweroff, exit\n" ++
-                    "Commands:  ls, cat, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, timeout, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
+                    "Commands:  ls, cat, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, timeout, ps, setsid, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
                     "UDP:       udp [--info] [--ttl 1-255] [--tos 0-255] host port message [timeout-ms]\n" ++
-                    "Events:    events [samples [period-ms]], timeout [-v] [-k grace] duration command [args...]\n" ++
+                    "Events:    events [samples [period-ms]], timeout [-g] [-v] [-k grace] duration command [args...]\n" ++
+                    "Processes: ps [-p pid | -g pgid | -s sid], setsid [-f] [-w] command [args...]\n" ++
                     "Probes:    musl-test or dynamic-test --eventfd|--timerfd|--epoll|--epoll-wait|--pselect|--signalfd\n" ++
                     "Linux:     musl-test [--signals|--entropy|--threads|--futex|--lifecycle], busybox sh -c 'command', busybox echo|cat|ls|cp [args]\n" ++
                     "Dynamic:   dynamic-test [--threads|--futex|--lifecycle], /usr/bin/busybox sh -c 'command'\n" ++

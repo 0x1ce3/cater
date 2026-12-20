@@ -125,7 +125,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
             proc_mod.cloneThread(proc, frame, args) catch |err| return mapError(err),
         posix.Sys.execve => sysExecve(proc, frame, args[0], args[1], args[2]),
         posix.Sys.mmap => sysMmap(proc, args[0], args[1], args[2], args[3], args[4], args[5]),
-        posix.Sys.wait4 => sysWait4(proc, args[0], args[1], args[2]),
+        posix.Sys.getpgid, posix.Sys.getsid, posix.Sys.setpgid, posix.Sys.setsid, posix.Sys.wait4, posix.Sys.waitid => @import("processes.zig").dispatch(proc, nr, args) catch |err| return mapError(err),
         else => negErrno(.ENOSYS),
     };
 }
@@ -663,17 +663,6 @@ noinline fn sysExecve(
 
     // Return `null` so the dispatcher does not clobber `a0` in the brand-new TrapFrame.
     return null;
-}
-
-fn sysWait4(proc: *Process, pid_raw: u64, wstatus_va: u64, options_raw: u64) i64 {
-    const target_pid: i32 = @truncate(@as(i64, @bitCast(pid_raw)));
-    if (options_raw & ~@as(u64, posix.WNOHANG | posix.WUNTRACED | posix.WCONTINUED) != 0) return negErrno(.EINVAL);
-    const res = proc_mod.wait4(proc, target_pid, @intCast(options_raw)) catch |e| return mapError(e);
-
-    if (res.pid != 0 and wstatus_va != 0) {
-        mm_usercopy.writeUserValue(i32, proc.address_space, wstatus_va, &res.wstatus) catch |e| return mapError(e);
-    }
-    return @intCast(res.pid);
 }
 
 /// Copies a NULL-terminated array of user C-strings (up to 32 items) into kernel heap slices.

@@ -9,9 +9,10 @@ const io = cater.io;
 const p = cater.abi.posix;
 const options = @import("timeout_args.zig");
 
-const usage = "usage: timeout [-v] [-k grace] [-s signal] [--preserve-status] duration command [args...]\n" ++
+const usage = "usage: timeout [-g] [-v] [-k grace] [-s signal] [--preserve-status] duration command [args...]\n" ++
     "Durations accept ms, s, m or h. The default unit is seconds. Zero disables the deadline.\n" ++
-    "The default signal is TERM. A direct child still running after the grace period (default 1s) receives KILL.\n";
+    "The default signal is TERM. Surviving targets receive KILL after the grace period (default 1s).\n" ++
+    "Use -g or --group to supervise a new process group. The default target is the direct child.\n";
 
 fn arm(fd: i32, ns: u64) !void {
     const spec = p.ItimerSpec{ .value = .{
@@ -21,37 +22,75 @@ fn arm(fd: i32, ns: u64) !void {
     if (api.timerfdSettime(fd, 0, &spec, null) != 0) return error.Timer;
 }
 
-fn send(pid: u32, sig: u32, verbose: bool) !void {
-    if (verbose) io.eprint("timeout: sending signal {d} to pid {d}\n", .{ sig, pid });
-    const rc = api.kill(pid, sig);
-    if (rc < 0 and rc != p.negErrno(.ESRCH)) return error.Signal;
-}
+const Target = struct {
+    pid: u32,
+    group: bool,
+    verbose: bool,
+    status: ?u8 = null,
+    timed_out: bool = false,
+    escalating: bool = false,
 
-fn statusCode(status: i32) u8 {
-    const sig = status & 127;
-    return @intCast(if (sig == 0) (status >> 8) & 255 else 128 + sig);
-}
+    fn send(self: *const Target, sig: u32) !void {
+        if (self.verbose) io.eprint("timeout: sending signal {d} to {s} {d}\n", .{ sig, if (self.group) @as([]const u8, "group") else "pid", self.pid });
+        if (self.group) {
+            const rc = api.killpg(self.pid, sig);
+            if (rc < 0 and rc != p.negErrno(.ESRCH)) return error.Signal;
+            // A command can move itself into another group after exec.
+            // Still bound the direct child without signaling its new peers.
+            if (self.status != null or api.getpgid(self.pid) == self.pid) return;
+        }
+        const rc = api.kill(self.pid, sig);
+        if (rc < 0 and rc != p.negErrno(.ESRCH)) return error.Signal;
+    }
 
-fn reap(pid: u32) !?u8 {
-    var status: i32 = 0;
-    const result = api.wait4(@intCast(pid), &status, p.WNOHANG);
-    if (result == 0 or result == p.negErrno(.EINTR)) return null;
-    if (result != pid) return error.Wait;
-    return statusCode(status);
-}
+    fn completed(self: *Target, preserve: bool) !?u8 {
+        if (self.status == null) {
+            var status: i32 = 0;
+            const result = api.wait4(@intCast(self.pid), &status, p.WNOHANG);
+            if (result == 0 or result == p.negErrno(.EINTR)) return null;
+            if (result != self.pid) return error.Wait;
+            self.status = cater.command.statusCode(status);
+        }
+        // A leader can exit on TERM while its workers ignore it. Keep
+        // the already armed grace timer until the group drains or expires.
+        if (self.group and self.escalating and api.killpg(self.pid, 0) == 0) return null;
+        return if (self.timed_out and !preserve) 124 else self.status.?;
+    }
+
+    fn expire(self: *Target, cfg: options.Options, timer: i32) !void {
+        if (!self.timed_out) {
+            self.timed_out = true;
+            try self.send(cfg.signal);
+            if (cfg.signal == p.SIGKILL) return;
+            if (cfg.grace != 0) {
+                self.escalating = true;
+                return arm(timer, cfg.grace);
+            }
+        }
+        self.escalating = false;
+        try self.send(p.SIGKILL);
+    }
+};
 
 fn monitor(cfg: options.Options, pid: u32, signals: i32, timer: i32) !u8 {
-    // No failure in the monitoring path may leave a running child behind.
+    var target = Target{ .pid = pid, .group = cfg.group, .verbose = cfg.verbose };
     errdefer {
-        _ = api.kill(pid, p.SIGKILL);
-        while (api.wait4(@intCast(pid), null, 0) == p.negErrno(.EINTR)) {}
+        target.send(p.SIGKILL) catch {};
+        if (target.status == null) {
+            _ = api.kill(pid, p.SIGKILL);
+            while (api.wait4(@intCast(pid), null, 0) == p.negErrno(.EINTR)) {}
+        }
+    }
+    // Both sides close the fork/exec race. EACCES means the child has
+    // already entered its image after setting its own group.
+    if (cfg.group) {
+        const rc = api.setpgid(pid, pid);
+        if (rc != 0 and rc != p.negErrno(.EACCES) and rc != p.negErrno(.ESRCH)) return error.Group;
     }
     try arm(timer, cfg.duration);
     const limit: usize = @intCast(@max(signals, timer) + 1);
-    var timed_out = false;
-    var stopping = false;
     while (true) {
-        if (try reap(pid)) |code| return if (timed_out and !cfg.preserve) 124 else code;
+        if (try target.completed(cfg.preserve)) |code| return code;
         var ready = p.FdSet{};
         ready.insert(@intCast(signals));
         ready.insert(@intCast(timer));
@@ -60,30 +99,21 @@ fn monitor(cfg: options.Options, pid: u32, signals: i32, timer: i32) !u8 {
         if (n < 0) return error.Select;
         // If exit and expiration are observed together, prefer the status
         // already published by the child over sending a late signal.
-        if (try reap(pid)) |code| return if (timed_out and !cfg.preserve) 124 else code;
+        if (try target.completed(cfg.preserve)) |code| return code;
         if (ready.contains(@intCast(signals))) {
             var records: [4]p.SignalFdInfo = undefined;
             const count = cater.events.readSignals(signals, &records);
             if (count < 0 and count != p.negErrno(.EAGAIN)) return error.ReadSignal;
             if (count > 0) {
                 for (records[0..@intCast(count)]) |r| {
-                    if (r.signo != p.SIGCHLD) try send(pid, r.signo, cfg.verbose);
+                    if (r.signo != p.SIGCHLD) try target.send(r.signo);
                 }
             }
         }
         if (!ready.contains(@intCast(timer))) continue;
         var ticks: u64 = 0;
         if (cater.events.read(timer, &ticks) != 0 or ticks == 0) return error.ReadTimer;
-        timed_out = true;
-        if (stopping or cfg.signal == p.SIGKILL) {
-            try send(pid, p.SIGKILL, cfg.verbose);
-        } else {
-            try send(pid, cfg.signal, cfg.verbose);
-            stopping = true;
-            if (cfg.grace == 0) {
-                try send(pid, p.SIGKILL, cfg.verbose);
-            } else try arm(timer, cfg.grace);
-        }
+        try target.expire(cfg, timer);
     }
 }
 
@@ -103,6 +133,7 @@ fn run(cfg: options.Options, args: []const [:0]const u8, env: cater.command.Envi
     const pid = api.fork();
     if (pid < 0) return error.Fork;
     if (pid == 0) {
+        if (cfg.group and api.setpgid(0, 0) != 0) api.exitGroup(125);
         if (api.sigaction(p.SIGCHLD, &previous, null) != 0 or api.sigprocmask(p.SIG_SETMASK, &old, null) != 0)
             api.exitGroup(125);
         const failure = cater.command.exec(args, env);
