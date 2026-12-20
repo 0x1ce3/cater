@@ -8,7 +8,7 @@ Cater is a 64-bit operating system kernel written in Zig 0.17.1. It runs on RISC
 
 - The **preemptive scheduler** runs across four harts by default. User programs can use a subset of the Linux RISC-V syscall ABI or the native Cater API for capability handles, shared memory and channel IPC.
 - The **virtual filesystem** provides a read-only boot archive at `/`, temporary storage at `/tmp`, devices at `/dev` and a separate FAT32 disk at `/data`.
-- The **userspace** image includes `init`, `sh`, `ls`, `cat`, `echo` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `rm` and `sysinfo`.
+- The **userspace** image includes `init`, `sh`, `ls`, `cat`, `echo` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm` and `sysinfo`.
 - A **buddy allocator** manages physical frames and a slab allocator backs the kernel heap. Each process has its own page tables with copy-on-write support, W^X mappings and user copies that keep `SUM=0`.
 - **Limine** supplies boot information. The kernel discovers the UART, PLIC and VirtIO-MMIO devices through the device tree and uses Flanterm for framebuffer output. The HAL isolates CPU-specific code.
 
@@ -45,15 +45,29 @@ zig build run
 On the first `zig build run`, the launcher creates `cater-data.img` in the project root. Try these commands in the shell.
 
 ```sh
-echo hello > /data/note.txt
-echo Cater >> /data/note.txt
-cat /data/note.txt
+mkdir "/data/Project Notes"
+cd "/data/Project Notes"
+mkdir archive
+echo hello > "archive/My report.txt"
+echo Cater >> "archive/My report.txt"
 poweroff
 ```
 
-Run `zig build run` again and use `cat /data/note.txt` to read both lines. Use `rm /data/note.txt` to delete the file.
+Run `zig build run` again. The first three commands below list the saved file and print both lines. The remaining commands remove the example file and its empty directories.
 
-The data disk supports up to 128 files in one directory. Use 8.3 names made of ASCII letters, digits, hyphens and underscores. The boot image stays read-only. Automated tests use a temporary disk. To back up your files, shut down QEMU before copying `cater-data.img`.
+```sh
+cd "/data/Project Notes"
+ls archive
+cat "archive/My report.txt"
+rm "archive/My report.txt"
+rmdir archive
+cd /data
+rmdir "Project Notes"
+```
+
+Use single or double quotes around paths containing spaces. Each file or directory name can contain up to 128 UTF-8 bytes. ASCII letters match regardless of case. Directories grow as entries are added.
+
+M13 data images work without reformatting. Back up `cater-data.img` with QEMU shut down before using new features. M13 kernels cannot mount images containing subdirectories or long names. Automated tests use a temporary disk and keep the boot image read-only.
 
 ## Documentation
 

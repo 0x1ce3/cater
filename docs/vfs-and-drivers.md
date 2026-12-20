@@ -61,12 +61,21 @@ The driver scans enabled `virtio,mmio` nodes and selects the first writable bloc
 
 ### Supported volume
 
-`fat32.zig` checks the boot sector, geometry, both FAT copies and every live chain before mounting. It rejects cycles, shared clusters, out-of-range links and mismatches between file length and chain length. The [FAT layout reference](https://elm-chan.org/docs/fat_e.html) describes the boot sector, cluster numbers and short directory entries.
+`fat32.zig` validates the boot sector, geometry, both FAT copies and every live chain before mounting. An iterative scan checks the directory tree without consuming a kernel stack frame per level. The scan rejects cycles, shared clusters, invalid parent links, duplicate names or aliases, out-of-range links and chains that disagree with file sizes. The [FAT layout reference](https://elm-chan.org/docs/fat_e.html) covers directory entries and long names.
 
-- The launcher creates a `CATER DATA` volume with 512-byte clusters and a preallocated eight-cluster root. It supports 128 regular files. Names are case-insensitive ASCII 8.3 and appear in lowercase in directory listings. Subdirectories, long names and file-backed mappings are unsupported on this volume.
-- The VFS supports create, read, write, append, seek, stat, directory listing, truncation to zero and unlink. Unlinking an open file returns `EBUSY`. A full root or exhausted clusters return `ENOSPC`. Device errors return `EIO` and disable further data transfers for that mount.
-- Extension zeroes holes and flushes data and both FATs before publishing the new size. Truncation and deletion flush the directory update before releasing clusters. FSInfo free-space hints remain unknown. There is no journal. A power failure during an update can leave orphaned clusters or a volume that fails validation. Keep backups of important images.
+- **Directories.** The launcher creates a `CATER DATA` volume with 512-byte clusters and an eight-cluster root. Each new subdirectory starts with one cluster containing `.` and `..`. All directories can grow and reuse deleted entries. Metadata stays in memory while the volume is mounted.
+- **Names.** `vfat.zig` converts UTF-8 to VFAT UTF-16 slots, associates each sequence with a unique 8.3 alias and verifies slot order, padding and the alias checksum at mount. Directory listings preserve long names and show short-only entries in lowercase. Both names refer to the same inode and open count. ASCII letters match case-insensitively. Other characters match exactly. Each name may occupy up to 128 UTF-8 bytes. Trailing spaces, trailing periods and reserved FAT characters are invalid.
+- **Operations.** Files support creation, reads, writes, append, seek, stat, truncation to zero and unlink. Directories support creation, traversal, listing and removal when empty. Removing a nonempty directory returns `ENOTEMPTY`. Removing an open file or open empty directory returns `EBUSY`. File-backed mappings and rename remain unsupported on this volume.
+- **Compatibility.** M14 reads existing M13 images in place. An M13 kernel expects an eight-cluster root containing only short file entries. Back up the disk before using subdirectories, long names or an expanded root if you need to return to M13.
+
+### Write ordering and failures
+
+The volume reserves memory and checks available clusters before growing a directory. It initializes new directory pages before linking them and writes long-name slots before publishing a short entry on another page. Deletion retires the short entry before freeing clusters. File extension zeroes holes and flushes data and both FATs before publishing the new size. Truncation flushes the directory update before releasing clusters.
+
+Cluster exhaustion returns `ENOSPC`. Device errors return `EIO` and disable further transfers on that mount. FSInfo free-space hints remain unknown. The volume has no journal. An interrupted update can leave reserved clusters or inconsistent metadata that prevents a later mount.
 
 ### Verification
 
-`zig build test` exercises the filesystem with a simulated disk, including corrupt metadata, fragmented chains, partial writes and failed flushes. `zig build test-qemu` creates a fresh temporary disk for two QEMU processes. The first PID 1 writes a file spanning three sectors and checks truncation, unlink and space errors. The next PID 1 checks the saved length, every byte and the directory listing. The launcher requires separate save and restore markers and successful exits from both boots.
+`zig build test` covers fragmented directories, aliases, UTF-16 sequences spanning slots, malformed metadata, allocation failures, partial writes and failed flushes on an in-memory disk. It also tests shell quoting and syntax errors before redirection.
+
+`zig build test-qemu` runs two QEMU processes against the same temporary disk. The first PID 1 writes a three-sector file and a second file in a nested directory. The next PID 1 verifies both payloads, checks the long name in the directory listing, then removes the nested file and its directories. Both boots check that an open file cannot be unlinked through its alias. The launcher requires distinct save and restore markers and successful exits from both processes.
