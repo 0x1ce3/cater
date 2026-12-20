@@ -82,9 +82,11 @@ High Address (user_stack_top)
 | `dup` / `dup3` | `23` / `24` | Duplicate POSIX file descriptors with optional `O_CLOEXEC` |
 | `fcntl` | `25` | Duplicate descriptors, control close-on-exec and change socket or pipe blocking mode |
 | `mkdirat` / `unlinkat` | `34` / `35` | Create or unlink files and empty directories on writable mounts |
+| `truncate` / `ftruncate` | `45` / `46` | Resize a regular file by path or writable descriptor |
 | `renameat2` | `276` | Move an entry within a writable mount |
 | `fsync` / `fdatasync` | `82` / `83` | Flush file data and metadata through the block device |
 | `msync` | `227` | Synchronize shared mappings with `MS_SYNC` |
+| `mincore` | `232` | Query page presence in the calling address space |
 | `openat` / `close` | `56` / `57` | Open VFS `FileObject` into `FdTable` / close descriptor |
 | `pipe2` | `59` | Create connected POSIX anonymous pipe pair |
 | `getdents64` | `61` | Read Linux `linux_dirent64` directory entries |
@@ -130,16 +132,29 @@ A successful move retains the source inode, offset and any open views. A closed 
 
 ### File mappings and writeback
 
-The [FAT32 adapter](../src/subsystems/vfs/fatfs.zig) supports two forms of `mmap`. Use a readable regular file, a nonzero length, a page-aligned byte offset and exactly one of `MAP_PRIVATE` and `MAP_SHARED`. The requested pages must fit the file rounded up to 4096 bytes. Empty FAT32 files and fixed file mappings are unsupported. A private view and the read-only native `file_as_vmo` export snapshot the current data, including pending shared edits. Private stores stay local and follow copy-on-write across `fork`.
+Use a readable regular file, a nonzero length, a page-aligned byte offset and exactly one of `MAP_PRIVATE` and `MAP_SHARED`. Fixed file mappings are unsupported.
 
-Shared views on `/data` use the same physical pages across independent opens, aliases and `fork`. Write access requires `O_RDWR`. Shared executable views are rejected. File reads see shared stores, and ordinary in-place writes update the cached pages. A mapping retains the file after `close`. Unlink, replacement of the mapped destination, truncation and extension return `EBUSY` until the last shared range is released. Bytes after EOF in the last page never extend the file.
+- `MAP_PRIVATE` and native `file_as_vmo` make eager snapshots, including pending shared edits. Private mappings must fit the page-rounded snapshot. A private store stays local and follows copy-on-write across `fork`. Resizing the original leaves a snapshot unchanged.
+- `MAP_SHARED` on `/data` reserves the requested address range. The file interval must fit the 32-bit FAT32 offset space. Empty files and ranges extending beyond EOF are allowed. The [pager](memory-management.md#shared-file-pages) loads pages on first access from either userspace or a kernel user copy. Shared writes require `O_RDWR`. Shared executable views are rejected.
+
+Independent opens, aliases and children share file contents. Descriptor reads see mapped stores. Descriptor writes and appends update resident pages. The mapping pins the file after `close`. Unlinking a mapped file or replacing it as a rename destination returns `EBUSY`.
+
+#### Changing the file size
+
+`truncate(path, bytes)` resizes an existing regular file on `/data` or `/tmp`. `ftruncate(fd, bytes)` requires a writable descriptor and preserves its position. A negative length or a read-only descriptor gives `EINVAL`. Sizes exceeding 32 bits give `EFBIG`. Insufficient FAT32 space gives `ENOSPC` and leaves the previous size intact. If a conflicting kernel copy still pins an affected page, retry after `EBUSY`.
+
+A successful resize leaves the virtual range in place. Bytes after EOF in the last partial page read as zero initially. Stores there do not extend the file or survive growth. A user instruction touching a page wholly beyond EOF terminates the process with `SIGBUS`. A kernel user copy to or from that page reports `EFAULT`. Growth can make that same address usable again. It exposes zero-filled bytes even after a prior shrink. `O_TRUNC` applies the same rules.
+
+#### Residency and writeback
+
+`mincore(address, length, vector)` needs an aligned start, a positive length and one output byte per rounded page. Bit zero reports a present translation in the calling process. A cached page can still require a first fault in another alias or a forked child. A hole returns `ENOMEM`. The [shell probe](../README.md#resizing-and-probing-files) measures the page count before and after reading one byte.
 
 - `msync(address, length, MS_SYNC)` uses a page-aligned address and a positive length. It rounds the end up, checks coverage and writes only file bytes in the selected pages. Holes return `ENOMEM`. Other flags return `EINVAL`. Private and anonymous ranges require no file writes.
 - `fsync` and `fdatasync` both flush the whole file, required metadata and the device cache. Directory sync issues a device barrier. Synchronizing a pipe or console returns `EINVAL`.
 - `munmap` writes overlapping shared pages before releasing them. Middle cuts preserve both remaining ranges and their file offsets. A writeback failure keeps the range mapped. A fixed anonymous mapping cannot silently replace a shared file range.
 - `execve` flushes before switching images. Exit tries to flush writable views and logs errors. Use explicit sync to observe failures while the caller can still respond.
 
-The first view loads the whole file into memory. The [process table of mapped ranges](../src/subsystems/proc/file_mappings.zig) lives above the memory manager and performs disk I/O outside page-table locks. Writeback compares a stable page copy with disk contents. Applications must coordinate concurrent writers and sync calls. See [write ordering and failures](vfs-and-drivers.md#write-ordering-and-failures) for crash guarantees.
+The shared cache holds at most 64 pages per file and writes modified bytes back before eviction. The [process table of mapped ranges](../src/subsystems/proc/file_mappings.zig) lives above the memory manager and performs disk I/O outside page-table locks. Writeback compares a stable page copy with disk contents. Applications must coordinate concurrent writers and sync calls. See [write ordering and failures](vfs-and-drivers.md#write-ordering-and-failures) for crash guarantees.
 
 ### Descriptor flags and readiness
 

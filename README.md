@@ -10,7 +10,7 @@ Cater is a 64-bit operating system kernel written in Zig 0.17.1. It runs on RISC
 
 - The **preemptive scheduler** runs across four harts by default. User programs can use a subset of the Linux RISC-V syscall ABI or the native Cater API for capability handles, shared memory and channel IPC.
 - The **virtual filesystem** provides a read-only boot archive at `/`, temporary storage at `/tmp`, devices at `/dev` and a separate FAT32 disk at `/data`.
-- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
+- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `truncate`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
 - A **buddy allocator** manages physical frames and a slab allocator backs the kernel heap. Each process has its own page tables with copy-on-write support, W^X mappings and user copies that keep `SUM=0`.
 - **Limine** supplies boot information. The kernel discovers the UART, PLIC, PCIe host and VirtIO-MMIO devices through the device tree and uses Flanterm for framebuffer output. The HAL isolates CPU-specific code.
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 21 U-mode ELF apps, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 22 U-mode ELF apps, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 33 userspace suites twice on 4 harts to check storage and networking
+# 4. Run 8 kernel and 35 userspace suites twice on 4 harts to check storage and networking
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -182,6 +182,26 @@ mmap "Final note.txt"
 The final command prints `Cater`. After `poweroff` and another `zig build run`, try `cat "/data/Final note.txt"`. Use a fresh name for another run. `mv -n` refuses an existing destination. Plain `mv` can replace a closed file. Both paths must belong to the same writable mount, either `/data` or `/tmp`. Moving an ancestor updates the shell prompt and `pwd`. Give the exact destination path, including the filename.
 
 `mmap file` prints a snapshot. `mmap file byte-offset text` writes within the existing size and waits for `msync`. Offsets count bytes from zero. `sync path` flushes that file or directory. The [recovery log](docs/vfs-and-drivers.md#write-ordering-and-failures) protects individual metadata operations and writes of up to 4096 bytes per transaction. A larger update can leave a completed prefix. Use a temporary file, sync it and rename it to publish a complete replacement.
+
+### Resizing and probing files
+
+Use a fresh path on the data disk. This example creates a 12345-byte file, edits its third page and checks what happens after shrinking and growing it again.
+
+```sh
+cd /data
+truncate -s 12345 "test file"
+mmap --probe "test file" 9000
+mmap "test file" 9000 Cater
+mmap --probe "test file" 9000
+truncate -s 8999 "test file"
+truncate -s 12345 "test file"
+mmap --probe "test file" 9000
+rm "test file"
+```
+
+The three probes show `0x00`, `0x43` (the letter `C`) and `0x00`. Each probe opens a fresh shared view. `pages=4 resident=0->1` means the view spans four pages and touching one byte installed one translation. The count applies to the process's view. Other processes can share the underlying data.
+
+`truncate -s bytes file` creates a missing file or sets its exact length on `/data` or `/tmp`. It discards bytes above a smaller length. Growth exposes zeros. [Shared mappings](docs/userspace-and-syscalls.md#changing-the-file-size) and `mmap --probe` require `/data`. Touching a page entirely beyond EOF terminates the accessing process with `SIGBUS`.
 
 ### Copying and comparing trees
 

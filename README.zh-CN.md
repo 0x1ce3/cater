@@ -10,7 +10,7 @@ Cater 是用 Zig 0.17.1 编写的 64 位操作系统内核，目前运行在 QEM
 
 - 内核默认在四个硬件线程上进行**抢占式调度**。用户程序可以使用 Linux RISC-V 系统调用子集，也可以通过 Cater 原生接口使用能力句柄、共享内存和通道 IPC。
 - **根文件系统** `/` 来自只读启动归档，`/tmp` 使用内存，`/dev` 提供控制台等设备，`/data` 挂载独立的 FAT32 数据盘。
-- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
+- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
 - **伙伴分配器和 Slab 分配器**分别管理物理页和内核堆。进程拥有独立的页表，支持写时复制、W^X 和保持 `SUM=0` 的用户内存拷贝。
 - **Limine** 提供启动信息。内核通过设备树发现串口、PLIC、PCIe 主桥和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、21 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、22 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 33 组用户态测试，验证文件持久化和网络收发
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 35 组用户态测试，验证文件持久化和网络收发
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -182,6 +182,26 @@ mmap "Final note.txt"
 最后一条命令会输出 `Cater`。输入 `poweroff` 关机，用 `zig build run` 重新启动后，运行 `cat "/data/Final note.txt"` 可以再次读到修改后的内容。重复试验时请换一个新文件名。`mv -n` 会拒绝覆盖已有目标，普通 `mv` 可以替换已关闭的文件。两个路径需要在同一可写挂载点内，可以都在 `/data` 或都在 `/tmp`。目标路径要包含文件名。移动上级目录后，Shell 提示符和 `pwd` 会显示更新后的路径。
 
 `mmap 文件` 显示文件快照。`mmap 文件 字节偏移 文本` 在原有大小内改写文件并等待 `msync` 完成，偏移从零开始。`sync 路径` 刷新指定文件或目录。[恢复日志](docs/vfs-and-drivers.md#write-ordering-and-failures)保护单次元数据操作和每批最多 4096 字节的写入。较大的写入如果中途停止，可能只保留已提交的部分。要完整替换文件，可以先写临时文件，执行 `sync` 后再用 `mv` 替换目标。
+
+### 调整文件大小和查看按需分页
+
+请在数据盘上使用新文件名。下面的命令创建一个 12345 字节的文件，修改第三页的内容，再把文件缩小并重新扩展。
+
+```sh
+cd /data
+truncate -s 12345 "test file"
+mmap --probe "test file" 9000
+mmap "test file" 9000 Cater
+mmap --probe "test file" 9000
+truncate -s 8999 "test file"
+truncate -s 12345 "test file"
+mmap --probe "test file" 9000
+rm "test file"
+```
+
+三次读取的结果依次为 `0x00`、`0x43`（字母 `C`）和 `0x00`。每次探测都新建一个共享映射。`pages=4 resident=0->1` 表示映射覆盖四页，访问一个字节后建立了一页映射。这个数字只统计当前进程的视图，其他进程可以共享底层数据。
+
+`truncate -s 字节数 文件名` 可以在 `/data` 或 `/tmp` 创建文件或调整已有文件的长度。缩小时会丢弃超出新长度的内容，扩展时新增区域用零填充。[共享映射](docs/userspace-and-syscalls.md#changing-the-file-size)和 `mmap --probe` 目前只支持 `/data`。如果访问的整页都位于文件末尾之后，访问进程会因 `SIGBUS` 终止。
 
 ### 复制和比较目录树
 

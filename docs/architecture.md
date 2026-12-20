@@ -16,7 +16,8 @@ Four foundational invariants govern every module in the tree:
 ```text
 +-------------------------------------------------------------------------+
 | Userspace (user/apps/*, user/lib/* -> imports ONLY src/abi/ cater_abi)  |
-|   - /bin/init, sh, ls, cat, cp, cmp, find, mmap, echo, lspci, utest     |
+|   - /bin/init, sh, ls, cat, cp, cmp, find, mmap, truncate, echo         |
+|   - /bin/lspci, utest                                                   |
 |   - /bin/ping, netinfo, netstat, nslookup, httpget                      |
 |   - /bin/echod, muxd, tcp, udp, udpechod                                |
 +-------------------------------------------------------------------------+

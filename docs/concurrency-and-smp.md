@@ -39,7 +39,11 @@ Each directory `FileObject` has a sleepable cursor mutex. `getdents64` holds it 
 
 The [file range table](../src/subsystems/proc/file_mappings.zig) belongs to the process’s single active user thread. Fork copies its ranges before publishing the child. A range pins the shared backing and its owner vnode. The volume mutex protects lookup by stable FAT record, cache removal, file I/O and the two scratch pages used to compare pending stores with disk. Fork and middle unmaps retain the backing before publishing another range.
 
-Mapping a file acquires its backing before taking the address-space lock. Synchronization validates address coverage and releases that lock before entering the filesystem. Unmap reserves space for a possible split before dropping page references. Exit performs writeback with interrupts enabled before publishing the zombie. Vnode destructors still perform no disk I/O.
+A missing page releases the rank-2 address-space lock before taking the volume mutex. User faults enable interrupts while the pager may sleep. The pager loads the page, checks the range again under its address-space lock and records the translation before releasing the volume mutex. Fork inherits the range and file offset. Children install shared translations on first access. Private pages follow the usual CoW rules.
+
+The volume mutex also protects the reverse mapping from file offsets to address spaces and virtual addresses. Eviction and resize remove each affected translation under its own address-space lock, drop that lock and issue a synchronous HAL TLB invalidation across harts. The cache retains the frame throughout. A surviving usercopy pin prevents reuse. Truncation leaves the old file intact if a pin blocks the operation.
+
+Unmap synchronizes the affected range and detaches its resident entries before changing the VMA. If the VMA split fails, the original range can fault back in. Exec and exit detach all translations before releasing their backing references. Exit performs writeback with interrupts enabled before publishing the zombie. Vnode destructors perform no disk I/O.
 
 ### I/O waits and deadlines
 
