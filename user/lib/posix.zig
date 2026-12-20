@@ -107,7 +107,7 @@ pub fn bind(fd: i32, local: *const posix.SockAddrIn) i64 {
     return syscall3(posix.Sys.bind, @bitCast(@as(i64, fd)), @intFromPtr(local), @sizeOf(posix.SockAddrIn));
 }
 
-/// Enables passive TCP opens with a bounded queue.
+/// Enable passive TCP or local connections with a bounded queue.
 pub fn listen(fd: i32, backlog: u32) i64 {
     return syscall2(posix.Sys.listen, @bitCast(@as(i64, fd)), backlog);
 }
@@ -204,7 +204,7 @@ pub fn recvfrom(fd: i32, bytes: []u8, flags: u32, source: ?*posix.SockAddrIn) i6
     return syscall6(posix.Sys.recvfrom, @bitCast(@as(i64, fd)), @intFromPtr(bytes.ptr), bytes.len, flags, @intFromPtr(source), if (source == null) 0 else @intFromPtr(&len));
 }
 
-/// Disconnects a UDP peer while keeping the local port.
+/// Disconnect a datagram peer while keeping the local binding.
 pub fn disconnect(fd: i32) i64 {
     const family: u16 = posix.AF_UNSPEC;
     return syscall3(posix.Sys.connect, @bitCast(@as(i64, fd)), @intFromPtr(&family), @sizeOf(u16));

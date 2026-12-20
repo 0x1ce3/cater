@@ -62,6 +62,7 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Local names",
         "Local datagrams",
         "Named socket lifetime",
+        "Named socket SDK",
     };
     return check(output, &titles);
 }

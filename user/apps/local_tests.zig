@@ -35,6 +35,9 @@ pub fn run() void {
     cater.io.writeAll(1, passed(53) ++ "Local datagrams, filtering, source names, disconnect and batches\n");
     both("--unix-life", "musl unix lifetime passed\n");
     cater.io.writeAll(1, passed(54) ++ "Named socket lifetime, exec, queued rights and concurrent connects\n");
+    namedSdk();
+    namedCommands();
+    cater.io.writeAll(1, passed(55) ++ "Named socket SDK, independent fdcat processes and path cleanup\n");
 }
 
 fn sdk() void {
@@ -79,4 +82,51 @@ fn sdk() void {
     assert(local.receive(pair[1], &bytes, &result, p.MSG_DONTWAIT) == 1 and result.count == 1, "suite51: retry");
     result.close();
     assert(api.close(file) == 0 and api.close(pair[0]) == 0 and api.close(pair[1]) == 0, "suite51: cleanup");
+}
+
+fn namedSdk() void {
+    const service = local.Address.abstract("ut\x00service\x00") catch unreachable;
+    const client = local.Address.abstract("ut\x00client") catch unreachable;
+    const listener: i32 = @intCast(local.socket(p.SOCK_STREAM | p.SOCK_CLOEXEC));
+    const stream: i32 = @intCast(local.socket(p.SOCK_STREAM | p.SOCK_CLOEXEC));
+    assert(listener >= 0 and stream >= 0, "suite55: open");
+    assert(local.bind(listener, &service) == 0 and api.listen(listener, 2) == 0, "suite55: listen");
+    assert(local.bind(stream, &client) == 0 and local.connect(stream, &service) == 0, "suite55: connect");
+    var name: local.Address = .{};
+    const child: i32 = @intCast(local.accept(listener, &name, p.SOCK_NONBLOCK | p.SOCK_CLOEXEC));
+    assert(child >= 0 and std.mem.eql(u8, name.bytes(), client.bytes()), "suite55: peer name");
+    assert(local.address(child, false, &name) == 0 and std.mem.eql(u8, name.bytes(), service.bytes()), "suite55: local name");
+    assert(local.address(stream, true, &name) == 0 and std.mem.eql(u8, name.bytes(), service.bytes()), "suite55: remote name");
+    assert(api.close(listener) == 0 and api.close(stream) == 0 and api.close(child) == 0, "suite55: close streams");
+
+    const server: i32 = @intCast(local.socket(p.SOCK_DGRAM | p.SOCK_NONBLOCK));
+    const sender: i32 = @intCast(local.socket(p.SOCK_DGRAM | p.SOCK_NONBLOCK));
+    assert(local.bind(server, &service) == 0 and local.bind(sender, &client) == 0, "suite55: bind datagrams");
+    assert(local.passCredentials(server, true) == 0, "suite55: sender data");
+    const file: i32 = @intCast(api.open("/etc/motd", p.O_RDONLY, 0));
+    assert(file >= 0 and local.sendTo(sender, "!", &.{file}, 0, &service) == 1, "suite55: addressed rights");
+    assert(api.close(file) == 0 and api.close(sender) == 0, "suite55: sender exit");
+    var buf: [24]u8 = undefined;
+    var received = local.Received{};
+    assert(local.receive(server, &buf, &received, p.MSG_CMSG_CLOEXEC) == 1 and buf[0] == '!', "suite55: payload");
+    assert(received.source != null and std.mem.eql(u8, received.source.?.bytes(), client.bytes()), "suite55: source");
+    assert(received.count == 1 and received.credentials.?.pid == api.getpid(), "suite55: credentials");
+    assert(api.read(received.descriptors[0], &buf) == buf.len and std.mem.eql(u8, &buf, "Welcome to Cater Kernel\n"), "suite55: contents");
+    received.close();
+    assert(api.close(server) == 0, "suite55: close datagrams");
+}
+
+fn namedCommands() void {
+    const capture = support.captureTool;
+    const motd = "Welcome to Cater Kernel\n";
+    const command = "/bin/fdcat --send @demo /etc/motd | /bin/fdcat --listen @demo";
+    capture(&.{ "/bin/busybox", "sh", "-c", command }, null, 0, motd, true);
+    const pipeline = "/bin/fdcat --send /tmp/handoff /bin/fdcat | /bin/fdcat --listen /tmp/handoff > /tmp/received";
+    capture(&.{ "/usr/bin/busybox", "sh", "-c", pipeline }, null, 0, "", true);
+    var stat: p.Stat = .{};
+    assert(api.stat("/tmp/handoff", &stat) == p.negErrno(.ENOENT), "suite55: unlink socket");
+    support.tool(&.{ "/bin/fdcat", "--listen", "/tmp/received" }, 1, "bind failed (-98)");
+    support.tool(&.{ "/bin/cmp", "/bin/fdcat", "/tmp/received" }, 0, "");
+    assert(api.unlink("/tmp/received", 0) == 0, "suite55: unlink data");
+    support.tool(&.{ "/bin/fdcat", "--send" }, 2, "usage: fdcat");
 }

@@ -133,7 +133,7 @@ flowchart LR
 
 The next milestone lets independent processes find each other and exchange open files.
 
-- [ ] **M38 — Named local sockets (in progress).** Both musl runtimes now pass the 54-suite MMIO regression with pathname and abstract connections, accept rollback, datagram delivery, concurrent opens, descriptor transfer after exec and cleanup. Finish SDK and command coverage. Run combined M36–M38 acceptance locally and on GitHub.
+- [ ] **M38 — Named local sockets (in progress).** Both musl runtimes now pass the 54-suite MMIO regression with pathname and abstract connections, accept rollback, datagram delivery, concurrent opens, descriptor transfer after exec and cleanup. The SDK and named `fdcat` modes passed 55 suites on debug PCI and release-safe MMIO. Add live socket diagnostics and atomic pathname cleanup. Run combined M36–M38 acceptance locally and on GitHub.
 - [ ] **M39 — Linux event descriptors.** Plan for `eventfd`, `timerfd` and `epoll`. Verify blocking, nonblocking and timed waits, descriptor reuse, simultaneous socket and pipe activity, and shutdown under both musl runtimes.
 - [ ] **Network expansion.** Add IPv6, multicast, broadcast and support for multiple interfaces.
 - [ ] **Userspace compatibility.** Track the remaining [Linux ABI gaps](userspace-and-syscalls.md#system-calls-used-by-the-fixtures). Priority-inheritance futexes, CPU affinity changes, interactive job control and additional C runtimes remain open.
