@@ -1,4 +1,4 @@
-//! Root Zig build script for the Cater hybrid operating system kernel.
+//! Root Zig build script for the Cater Kernel.
 //!
 //! Coordinates multi-architecture kernel compilation, pinned third-party C/EFI
 //! dependencies (`limine`, `limine_protocol`, `flanterm`, `dtc/libfdt`),
@@ -155,7 +155,7 @@ fn buildInitrd(
         "--dir",    "etc",
         "--dir",    "tmp",
         "--dir",    "dev",
-        "--inline", "etc/motd=Welcome to Cater Hybrid OS v0.2.0 (RISC-V 64 SMP)\n",
+        "--inline", "etc/motd=Welcome to Cater Kernel\n",
     });
 
     const user_apps = [_][]const u8{

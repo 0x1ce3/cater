@@ -1,4 +1,4 @@
-//! Unified Hybrid `FileObject` embedding `ob.ObjectHeader`.
+//! Unified `FileObject` embedding `ob.ObjectHeader`.
 //!
 //! Bridges Cater's capability-based Object Model (`src/ob/`) and POSIX file
 //! descriptors (`FdTable`). Every open file, directory, device, or pipe endpoint

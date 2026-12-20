@@ -4,7 +4,7 @@ This document defines the architectural invariants, coding rules, build/test gat
 
 ## 1. Architectural Vision & Invariants
 
-Cater is a **64-bit, multi-architecture Hybrid Operating System Kernel** written in **Zig 0.17.1**, initially targeting **RISC-V 64 (`riscv64`, S-mode)** on QEMU (`virt`) while preserving clean abstraction boundaries for `x86_64`, `aarch64`, and `loongarch64`.
+Cater is a **64-bit, multi-architecture operating system kernel** written in **Zig 0.17.1**, initially targeting **RISC-V 64 (`riscv64`, S-mode)** on QEMU (`virt`) while preserving clean abstraction boundaries for `x86_64`, `aarch64`, and `loongarch64`.
 
 ### Non-Negotiable Design Rules
 
@@ -12,7 +12,7 @@ Cater is a **64-bit, multi-architecture Hybrid Operating System Kernel** written
    - **Layer 0 (`src/abi/`, `src/lib/`, `src/boot/`, `src/hal/`)**: Shared kernel/user ABI (`cater_abi`), pure freestanding utilities, boot protocol translation (`Limine` -> neutral `BootInfo`), and compile-time verified CPU/ISA HAL (`hal/arch/<arch>`).
    - **Layer 1 (`src/ke/`)**: Microkernel core (per-CPU context, synchronization, lock hierarchy, scheduler with `satp` switching and SMP `on_cpu` reaping barrier, monotonic time, structured logger, panic unwinder).
    - **Layer 2 (`src/mm/`, `src/ob/`, `src/ipc/`)**: 3-tier memory subsystem (Buddy PMM + `PageFrame` DB, Slab heap, VMAR/VMO, per-process CoW `AddressSpace`, permanent `SUM=0` HHDM `usercopy`), unified reference-counted `ObjectHeader`, capability `Rights` & generation-tagged `HandleTable`, and bidirectional `Channel` IPC.
-   - **Layer 3 (`src/drivers/`, `src/subsystems/`)**: Runtime-discovered platform/peripheral drivers (via `libfdt` DTB, including PLIC interrupt-driven NS16550A RX) behind VTable interfaces, plus modular in-kernel executive subsystems (`subsystems/vfs/` Hybrid VFS + `FileObject` and `subsystems/proc/` `Process`, `FdTable`, W^X ELF64 loader).
+   - **Layer 3 (`src/drivers/`, `src/subsystems/`)**: Runtime-discovered platform/peripheral drivers (via `libfdt` DTB, including PLIC interrupt-driven NS16550A RX) behind VTable interfaces, plus modular in-kernel executive subsystems (`subsystems/vfs/` VFS + `FileObject` and `subsystems/proc/` `Process`, `FdTable`, W^X ELF64 loader).
    - **Layer 4 (`src/personalities/`)**: Dual coexisting syscall ABI personalities (`posix` upstream Linux `riscv64` ABI `< 0xCA7E_0000` and `native` Cater Object/Handle/Channel ABI `>= 0xCA7E_0000`).
    - **Userspace (`user/lib/`, `user/apps/`)**: Standalone U-mode binaries cross-compiled into `initrd.tar`; strictly forbidden from importing internal kernel packages (may import only `std` and `cater_abi`).
    - Lower layers **never** import higher layers directly; upward notifications use callbacks, VTables, or trap dispatch hooks.

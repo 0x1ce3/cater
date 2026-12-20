@@ -4,7 +4,7 @@
 //! normalized `BootInfo` structure, wires Zig's root `panic` handler, and
 //! coordinates layered initialization across diagnostics, HAL, FDT drivers,
 //! traps/timers, 3-tier memory management, 4-hart SMP, preemptive scheduling,
-//! hybrid objects/IPC, executive subsystems, and ABI personalities.
+//! objects and IPC, executive subsystems, and ABI personalities.
 
 const std = @import("std");
 const build_options = @import("build_options");
@@ -49,7 +49,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     // 2. Initialize graphical Flanterm console if firmware supplied a framebuffer.
     const fb_ok = if (info.framebuffer) |fb| log.initFramebuffer(fb) else false;
 
-    log.info(.boot, "Cater Hybrid Kernel v0.2.0 booting (bootloader={s} {s})", .{
+    log.info(.boot, "Cater Kernel booting (bootloader={s} {s})", .{
         info.bootloader_name,
         info.bootloader_version,
     });
@@ -153,7 +153,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
             log.fatal(.boot, "Failed to spawn PID 1 '{s}': {s}", .{ init_path, @errorName(e) });
             @panic("PID 1 spawn failed");
         };
-        log.info(.boot, "Cater Hybrid OS ready on {d} CPUs; spawned PID {d} ({s}) in U-mode", .{
+        log.info(.boot, "Cater Kernel ready on {d} CPUs; spawned PID {d} ({s}) in U-mode", .{
             online,
             init_proc.pid,
             init_path,

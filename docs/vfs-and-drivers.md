@@ -1,10 +1,10 @@
-# Cater Hybrid VFS Executive, Initrd & Interrupt-Driven Console
+# Cater VFS Executive, Initrd & Interrupt-Driven Console
 
-This specification describes Cater's Layer 3 Hybrid Virtual Filesystem (`src/subsystems/vfs/`), its fusion with Layer 2 `ob.ObjectHeader` capabilities, the deterministic USTAR Initrd pipeline, and PLIC interrupt-driven NS16550A console input.
+This specification describes Cater's Layer 3 Virtual Filesystem (`src/subsystems/vfs/`), its fusion with Layer 2 `ob.ObjectHeader` capabilities, the deterministic USTAR Initrd pipeline, and PLIC interrupt-driven NS16550A console input.
 
 ---
 
-## 1. Hybrid VFS & Object Model Fusion
+## 1. VFS & Object Model Fusion
 
 Rather than treating POSIX files and kernel capability objects as separate worlds, Cater unifies them at `FileObject` while keeping descriptor tables cleanly specialized:
 

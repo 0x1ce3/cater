@@ -370,7 +370,7 @@ fn sysUname(proc: *Process, uts_va: u64) i64 {
     copyZ(&uts.sysname, "Cater");
     copyZ(&uts.nodename, "cater-qemu");
     copyZ(&uts.release, "0.2.0");
-    copyZ(&uts.version, "Cater Hybrid Kernel (Zig 0.17.1)");
+    copyZ(&uts.version, "Cater Kernel");
     copyZ(&uts.machine, "riscv64");
     copyZ(&uts.domainname, "(none)");
     mm_usercopy.writeUserValue(posix.UtsName, proc.address_space, uts_va, &uts) catch |e| return mapError(e);

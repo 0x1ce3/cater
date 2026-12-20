@@ -1,4 +1,4 @@
-//! Layer 3 Hybrid Virtual Filesystem (VFS) Executive facade.
+//! Layer 3 Virtual Filesystem (VFS) Executive facade.
 //!
 //! Coordinates mounting of the Limine USTAR Initrd (`tarfs` at `/`), writable
 //! heap filesystem (`ramfs` at `/tmp`), and hardware/pseudo-device tree

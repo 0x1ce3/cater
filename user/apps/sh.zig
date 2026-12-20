@@ -61,7 +61,7 @@ pub fn main(_: []const [:0]const u8) u8 {
         } else if (mem.eql(u8, cmd, "clear")) {
             cater.io.writeAll(1, "\x1b[2J\x1b[H");
         } else if (mem.eql(u8, cmd, "poweroff")) {
-            cater.io.writeAll(1, "Powering off Cater OS...\n");
+            cater.io.writeAll(1, "Powering off Cater...\n");
             cater.native.debugPoweroff(0);
         } else {
             runExternal(tokens[0..argc]);
@@ -79,7 +79,7 @@ fn runSysInfo() void {
     const free_mib = (info.free_frames * 4096) / (1024 * 1024);
     const total_mib = (info.total_frames * 4096) / (1024 * 1024);
     cater.io.print(
-        "Cater Hybrid Kernel v{d}.{d} | CPUs: {d}/{d} online | RAM: {d}/{d} MiB free | Procs: {d} | Uptime: {d} ms\n",
+        "Cater Kernel v{d}.{d} | CPUs: {d}/{d} online | RAM: {d}/{d} MiB free | Procs: {d} | Uptime: {d} ms\n",
         .{
             info.version_major,
             info.version_minor,

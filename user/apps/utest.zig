@@ -1,4 +1,4 @@
-//! Automated Phase 2 U-Mode Integration Self-Test Suite (`/bin/utest`).
+//! Automated U-Mode Integration Self-Test Suite (`/bin/utest`).
 //!
 //! Runs as PID 1 in hardware RISC-V U-mode (`SPP=0`, `SUM=0`) during
 //! `zig build test-qemu`, verifying 7 end-to-end userspace suites across both
@@ -15,17 +15,17 @@ const ro_sentinel: []const u8 = "CATER-RODATA-IMMUTABLE-GUARD-2026";
 
 /// PID 1 `/bin/utest` entry point.
 pub fn main(_: []const [:0]const u8) u8 {
-    cater.io.writeAll(1, "\n[UTEST] === Starting Cater Phase 2 U-Mode Integration Suite (PID 1) ===\n");
+    cater.io.writeAll(1, "\n[UTEST] === Starting Cater U-Mode Integration Suite (PID 1) ===\n");
 
     suite1PrivilegeAndUsercopy();
     suite2DynamicMemoryAndWx();
-    suite3HybridVfsAndMmapFile();
+    suite3VfsAndMmapFile();
     suite4CowForkAndWait4();
     suite5ExecvePipeAndPsAbi();
     suite6UmodeFaultContainment();
     suite7CaterNativeCapabilities();
 
-    cater.io.writeAll(1, "[UTEST] === All 7 Phase 2 U-Mode Integration Suites Passed ===\n");
+    cater.io.writeAll(1, "[UTEST] === All 7 U-Mode Integration Suites Passed ===\n");
     cater.io.writeAll(1, "[KTEST] ALL TESTS PASSED\n");
     cater.native.debugPoweroff(0);
 }
@@ -112,10 +112,10 @@ fn suite2DynamicMemoryAndWx() void {
 }
 
 // ---------------------------------------------------------------------------
-// Suite 3: Hybrid VFS (tarfs, ramfs, devfs, pipe2, file-backed mmap)
+// Suite 3: VFS (tarfs, ramfs, devfs, pipe2, file-backed mmap)
 // ---------------------------------------------------------------------------
 
-fn suite3HybridVfsAndMmapFile() void {
+fn suite3VfsAndMmapFile() void {
     // 1. Read + file-backed mmap `/etc/motd` from tarfs.
     const motd_fd: i32 = @intCast(cater.posix.open("/etc/motd", posix.O_RDONLY, 0));
     assert(motd_fd >= 0, "suite3: open /etc/motd failed");
@@ -178,7 +178,7 @@ fn suite3HybridVfsAndMmapFile() void {
     assert(cater.posix.read(pfds[0], &pbuf) == 0, "suite3: pipe EOF expected");
     _ = cater.posix.close(pfds[0]);
 
-    cater.io.writeAll(1, "[UTEST] [PASS 3/7] Hybrid VFS (tarfs, file mmap, ramfs, devfs & pipe2)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 3/7] VFS (tarfs, file mmap, ramfs, devfs & pipe2)\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -307,7 +307,7 @@ fn suite7CaterNativeCapabilities() void {
     const vmo_ro: u32 = @intCast(ro_rc);
     assert(cater.native.vmoWrite(vmo_ro, 0, "nope") == posix.negErrno(.EACCES), "suite7: attenuated RO VMO allowed write");
 
-    // 3. Hybrid VFS -> VMO export (`file_as_vmo`).
+    // 3. VFS -> VMO export (`file_as_vmo`).
     const motd_fd: i32 = @intCast(cater.posix.open("/etc/motd", posix.O_RDONLY, 0));
     assert(motd_fd >= 0, "suite7: open /etc/motd failed");
     const f_vmo_rc = cater.native.fileAsVmo(motd_fd);
