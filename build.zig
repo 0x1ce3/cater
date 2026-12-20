@@ -100,6 +100,7 @@ pub fn build(b: *std.Build) void {
         "tools/mktar.zig",
         "src/host_tests.zig",
         "user/apps/shell_parser.zig",
+        "user/apps/httpget.zig",
         "user/lib/ipv4.zig",
         "user/lib/dns.zig",
     };
@@ -178,6 +179,7 @@ fn buildInitrd(
         "ping",
         "netinfo",
         "nslookup",
+        "httpget",
         "lspci",
         "utest",
     };
