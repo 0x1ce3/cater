@@ -4,6 +4,10 @@
     .fingerprint = 0x6e5325988cc8a3b9,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
+        .busybox = .{
+            .url = "git+https://github.com/docker-library/busybox.git#6cfd37926f21c6aab62861d803f1523a686a5490",
+            .hash = "N-V-__8AACLedwD-ik8bHoZNjAowUJ074VYfIvf4t4xRzANj",
+        },
         .limine = .{
             .url = "git+https://codeberg.org/Limine/Limine.git#deba356b4a70ee183ec3214864f0ba2ffe510b8c",
             .hash = "N-V-__8AANwVTQBCzMpOT528ZKC2DvBQkl3rzZgOk5ia5Xyp",

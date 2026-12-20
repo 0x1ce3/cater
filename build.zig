@@ -278,6 +278,25 @@ fn buildInitrd(
         run_mktar.addPrefixedArtifactArg(b.fmt("bin/{s}=", .{app_name}), app_exe);
     }
 
+    // Use the Linux CRT, TLS implementation and syscall wrappers supplied by musl.
+    const probe = b.addExecutable(.{
+        .name = "musl-test",
+        .linkage = .static,
+        .root_module = b.createModule(.{
+            .target = b.resolveTargetQuery(.{ .cpu_arch = .riscv64, .os_tag = .linux, .abi = .musl }),
+            .optimize = .small,
+            .link_libc = true,
+            .strip = true,
+        }),
+    });
+    probe.root_module.addCSourceFile(.{ .file = b.path("user/linux/musl_test.c"), .flags = &.{ "-Wall", "-Wextra", "-Werror" } });
+    run_mktar.addArg("--file");
+    run_mktar.addPrefixedArtifactArg("bin/musl-test=", probe);
+
+    const busybox = b.dependency("busybox", .{});
+    run_mktar.addArg("--busybox");
+    run_mktar.addFileArg(busybox.path("latest-1/musl/riscv64/rootfs.tar.gz"));
+
     run_mktar.addArg("--out");
     return run_mktar.addOutputFileArg("initrd.tar");
 }

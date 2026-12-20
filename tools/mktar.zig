@@ -54,6 +54,14 @@ pub fn main(init: std.process.Init) !void {
                 .data = data,
                 .mode = mode,
             } });
+        } else if (mem.eql(u8, arg, "--busybox") and idx + 1 < args.len) {
+            idx += 1;
+            const layer = try cwd.readFileAlloc(io, args[idx], arena, read_limit);
+            try entries.append(arena, .{ .file = .{
+                .tar_path = "bin/busybox",
+                .data = try extractBusyBox(arena, layer),
+                .mode = 0o755,
+            } });
         } else if (mem.eql(u8, arg, "--inline") and idx + 1 < args.len) {
             idx += 1;
             const spec = args[idx];
@@ -76,7 +84,7 @@ pub fn main(init: std.process.Init) !void {
 
     const out = out_path orelse {
         std.debug.print(
-            "usage: mktar --out <initrd.tar> [--dir <path>] [--file <tar>=<host>] [--inline <tar>=<text>]\n",
+            "usage: mktar --out <initrd.tar> [--dir <path>] [--file <tar>=<host>] [--inline <tar>=<text>] [--busybox <rootfs.tar.gz>]\n",
             .{},
         );
         return error.MissingArguments;
@@ -115,6 +123,53 @@ pub fn buildArchive(allocator: mem.Allocator, entries: []const TarEntrySpec) ![]
 
     try tw.finishPedantically();
     return try aw.toOwnedSlice();
+}
+
+// The pinned musl image stores all applets as hard links to its first file.
+// Read only that payload. No archive paths or links reach the host filesystem.
+fn extractBusyBox(allocator: mem.Allocator, layer: []const u8) ![]u8 {
+    var source = Io.Reader.fixed(layer);
+    var window: [std.compress.flate.max_window_len]u8 = undefined;
+    var gzip = std.compress.flate.Decompress.init(&source, .gzip, &window);
+    return readBusyBox(allocator, &gzip.reader);
+}
+
+fn readBusyBox(allocator: mem.Allocator, reader: *Io.Reader) ![]u8 {
+    var name: [256]u8 = undefined;
+    var link: [256]u8 = undefined;
+    var it = std.tar.Iterator.init(reader, .{ .file_name_buffer = &name, .link_name_buffer = &link });
+    while (try it.next()) |file| {
+        if (file.kind != .file) continue;
+        if (!mem.eql(u8, file.name, "bin/[") or file.size > 2 * 1024 * 1024) return error.InvalidBusyBoxLayer;
+        const bytes = try allocator.alloc(u8, @intCast(file.size));
+        errdefer allocator.free(bytes);
+        try reader.readSliceAll(bytes);
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+        if (!mem.eql(u8, &std.fmt.bytesToHex(digest, .lower), "c681b88a60ca5c03620e2dd1bd25bcba3bb529c141f0bda8d5c6cf0b995e3198"))
+            return error.BusyBoxDigestMismatch;
+        return bytes;
+    }
+    return error.MissingBusyBox;
+}
+
+test "BusyBox import rejects other payloads and does not follow archive paths" {
+    const t = std.testing;
+    const archive = try buildArchive(t.allocator, &.{
+        .{ .dir = "bin" },
+        .{ .file = .{ .tar_path = "bin/[", .data = "wrong executable", .mode = 0o755 } },
+    });
+    defer t.allocator.free(archive);
+    var reader = Io.Reader.fixed(archive);
+    try t.expectError(error.BusyBoxDigestMismatch, readBusyBox(t.allocator, &reader));
+    const other = try buildArchive(t.allocator, &.{
+        .{ .file = .{ .tar_path = "bin/other", .data = "another program", .mode = 0o755 } },
+    });
+    defer t.allocator.free(other);
+    reader = .fixed(other);
+    try t.expectError(error.InvalidBusyBoxLayer, readBusyBox(t.allocator, &reader));
+    reader = .fixed(&@as([1024]u8, @splat(0)));
+    try t.expectError(error.MissingBusyBox, readBusyBox(t.allocator, &reader));
 }
 
 fn stripLeadingSlash(path: []const u8) []const u8 {
