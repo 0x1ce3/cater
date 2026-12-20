@@ -48,6 +48,7 @@ pub fn main(init: std.process.Init) !void {
     var expect_marker: []const u8 = "[KTEST] ALL TESTS PASSED";
     var timeout_sec: u64 = 60;
     var echo_port: ?u16 = null;
+    var udp_port: ?u16 = null;
 
     var idx: usize = 1;
     while (idx < args.len) : (idx += 1) {
@@ -79,6 +80,10 @@ pub fn main(init: std.process.Init) !void {
         } else if (mem.eql(u8, arg, "--qemu") and idx + 1 < args.len) {
             idx += 1;
             executable = args[idx];
+        } else if (mem.eql(u8, arg, "--udp-port") and idx + 1 < args.len) {
+            idx += 1;
+            udp_port = try std.fmt.parseInt(u16, args[idx], 10);
+            if (udp_port == 0) return error.InvalidArguments;
         } else if (mem.eql(u8, arg, "--echo-port") and idx + 1 < args.len) {
             idx += 1;
             echo_port = try std.fmt.parseInt(u16, args[idx], 10);
@@ -166,10 +171,12 @@ pub fn main(init: std.process.Init) !void {
     const netdev_index = argv.items.len + 1;
     // Test and opt-in interactive listeners are visible on host loopback only.
     const forward = if (test_mode) @as(?u16, 53536) else echo_port;
-    const network = if (forward) |port|
+    var network: []const u8 = if (forward) |port|
         try std.fmt.allocPrint(arena, "user,id=net0,ipv6=off,hostfwd=tcp:127.0.0.1:{d}-10.0.2.15:2222", .{port})
     else
         "user,id=net0,ipv6=off";
+    const udp_forward = if (test_mode) @as(?u16, 53537) else udp_port;
+    if (udp_forward) |port| network = try std.fmt.allocPrint(arena, "{s},hostfwd=udp:127.0.0.1:{d}-10.0.2.15:2223", .{ network, port });
     try argv.appendSlice(arena, &.{ "-netdev", network });
     const mmio_net = "virtio-net-device,netdev=net0,mac=52:54:00:ca:7e:15";
     const pci_net = "virtio-net-pci,disable-legacy=on,netdev=net0,mac=52:54:00:ca:7e:15";
@@ -212,7 +219,7 @@ pub fn main(init: std.process.Init) !void {
     if (!pci) try argv.appendSlice(arena, &.{ "-global", "virtio-mmio.force-legacy=true" });
     try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, .first);
     // A different lease and prefix expose a guest that still hardcodes SLIRP defaults.
-    argv.items[netdev_index] = "user,id=net0,ipv6=off,net=10.42.0.0/16,host=10.42.0.2,dns=10.42.0.3,dhcpstart=10.42.1.42,hostfwd=tcp:127.0.0.1:53536-10.42.1.42:2222";
+    argv.items[netdev_index] = "user,id=net0,ipv6=off,net=10.42.0.0/16,host=10.42.0.2,dns=10.42.0.3,dhcpstart=10.42.1.42,hostfwd=tcp:127.0.0.1:53536-10.42.1.42:2222,hostfwd=udp:127.0.0.1:53537-10.42.1.42:2223";
     if (pci) {
         // The second boot must find the NIC behind a firmware-configured
         // bridge and route its INTx pin through a different root slot.
