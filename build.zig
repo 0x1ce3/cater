@@ -185,6 +185,7 @@ fn buildInitrd(
         "sh",
         "ls",
         "cat",
+        "mmap",
         "echo",
         "ping",
         "netinfo",
