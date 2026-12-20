@@ -81,7 +81,7 @@ pub fn setMask(p: *Process, mask: u64, temporary: bool) void {
     const guard = lock().lock();
     defer lock().unlock(guard);
     if (temporary) p.signals.restore_mask = p.signals.mask;
-    p.signals.mask = mask & ~abi.unmaskable;
+    p.signals.replaceMask(mask);
     refreshLocked(p);
 }
 
@@ -94,7 +94,7 @@ pub fn setAction(p: *Process, sig: u32, action: abi.SigAction) void {
 }
 
 /// Wait for a particular set, giving matching signals priority over EINTR.
-/// A null deadline denotes an infinite wait. No periodic scans are needed.
+/// The maximum deadline denotes an infinite wait. No periodic scans are needed.
 pub fn takeTimed(p: *Process, set: u64, deadline: u64) error{ Interrupted, WouldBlock }!signals.Event {
     while (true) {
         var keys: [1]usize = undefined;
@@ -153,7 +153,7 @@ fn deliver(p: *Process, tf: *hal.Trap.TrapFrame) void {
         }
         const event = p.fault_signal orelse state.take(state.ready()) orelse {
             if (state.restore_mask) |mask| {
-                state.mask = mask;
+                state.replaceMask(mask);
                 state.restore_mask = null;
                 lock().unlock(guard);
                 continue;

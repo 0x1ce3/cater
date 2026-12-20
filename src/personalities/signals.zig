@@ -140,9 +140,26 @@ pub fn sleep(p: *Process, clock: u64, flags: u64, request: u64, remaining: u64) 
 /// Record only restartable calls with no committed bytes. The actual
 /// handler disposition is selected later, under the process lock.
 pub fn finish(p: *Process, nr: u64, args: [6]u64, result: i64) void {
+    if (nr == abi.Sys.ppoll and result != neg(.EINTR)) {
+        // A readiness result or error ends the temporary mask immediately.
+        // An interrupted wait saves the original mask in its signal frame.
+        if (p.signals.restore_mask) |mask| {
+            p.signals.restore_mask = null;
+            signal.setMask(p, mask, false);
+        }
+    }
     if (result == neg(.EINTR)) {
         switch (nr) {
-            abi.Sys.read, abi.Sys.write, abi.Sys.readv, abi.Sys.writev, abi.Sys.wait4, abi.Sys.accept, abi.Sys.accept4, abi.Sys.sendto, abi.Sys.recvfrom, abi.Sys.sendmsg, abi.Sys.recvmsg => p.restart_arg = args[0],
+            abi.Sys.read, abi.Sys.readv, abi.Sys.accept, abi.Sys.accept4, abi.Sys.recvfrom, abi.Sys.recvmsg => {
+                // Replaying a timed receive would grant a second full timeout.
+                const file = p.fd_table.getRetained(@intCast(args[0])) catch return;
+                defer file.release();
+                if (@import("../subsystems/net/socket.zig").Socket.fromFile(file)) |socket| {
+                    if (socket.receive_timeout.load(.monotonic) != 0) return;
+                }
+                p.restart_arg = args[0];
+            },
+            abi.Sys.write, abi.Sys.writev, abi.Sys.wait4, abi.Sys.sendto, abi.Sys.sendmsg => p.restart_arg = args[0],
             else => {},
         }
     }

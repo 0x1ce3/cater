@@ -87,6 +87,17 @@ pub const State = struct {
         return self.pending & ~self.mask;
     }
 
+    /// A blocked default-ignored signal can be collected synchronously.
+    /// Discard it on unmask so it cannot spuriously interrupt a wait.
+    pub fn replaceMask(self: *State, mask: u64) void {
+        self.mask = mask & ~abi.unmaskable;
+        var candidates = self.ready();
+        while (candidates != 0) : (candidates &= candidates - 1) {
+            const sig: u32 = @as(u32, @ctz(candidates)) + 1;
+            if (self.ignores(sig)) self.discard(sig);
+        }
+    }
+
     fn discard(self: *State, sig: u32) void {
         self.pending &= ~bit(sig);
         if (sig < abi.SIGRTMIN) return;
@@ -206,4 +217,14 @@ test "fork, exec and one-shot handlers preserve only the specified state" {
     try t.expect(s.autoReap());
     try t.expectEqual(abi.SIG_DFL, s.actions[abi.SIGUSR1 - 1].handler);
     try t.expectEqual(s.mask, s.pending);
+}
+
+test "blocked child notification can be waited for or discarded on unmask" {
+    var s: State = .{};
+    s.replaceMask(bit(abi.SIGCHLD));
+    try s.post(.{ .sig = abi.SIGCHLD, .sender = 100 });
+    try std.testing.expectEqual(100, s.take(s.mask).?.sender);
+    try s.post(.{ .sig = abi.SIGCHLD, .sender = 101 });
+    s.replaceMask(0);
+    try std.testing.expectEqual(0, s.ready());
 }
