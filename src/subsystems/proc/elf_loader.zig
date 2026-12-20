@@ -11,6 +11,7 @@ const mem = std.mem;
 const mm_as = @import("../../mm/address_space.zig");
 const mm_addr = @import("../../mm/addr.zig");
 const hal = @import("../../hal/hal.zig");
+const time = @import("../../ke/time.zig");
 const align_util = @import("../../lib/align.zig");
 
 const page_size = mm_addr.page_size;
@@ -244,18 +245,14 @@ fn populatePsAbiStack(
         .{ AuxTag.euid, 0 },
         .{ AuxTag.gid, 0 },
         .{ AuxTag.egid, 0 },
-        .{ AuxTag.clktck, @import("../../ke/time.zig").tick_hz },
+        .{ AuxTag.clktck, time.tick_hz },
         .{ AuxTag.secure, 0 },
         .{ AuxTag.execfn, execfn },
         .{ AuxTag.null_tag, 0 },
     };
 
     const total_words: usize = 1 + argv.len + 1 + envp.len + 1 + auxv.len * 2;
-    if ((total_words & 1) != 0) {
-        sp -= 8; // Pad so final `sp` is strictly 16-byte aligned per RISC-V psABI
-    }
-
-    const vector_bytes: u64 = @as(u64, total_words) * 8;
+    const vector_bytes = align_util.alignUp(total_words * @sizeOf(u64), 16);
     if (sp - stack_base < vector_bytes) return error.StackOverflow;
     const final_sp = sp - vector_bytes;
     std.debug.assert((final_sp & 15) == 0);

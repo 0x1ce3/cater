@@ -32,11 +32,14 @@ const negErrno = posix.negErrno;
 ///
 /// Returns `null` when `execve` has already replaced the entire `TrapFrame`,
 /// or a signed syscall return value to place in `a0`.
-/// Separate stack frames keep the 4 KiB scratch buffers of unrelated calls
-/// out of the common dispatch path. IRQs can nest on the 16 KiB thread stack.
+/// A process-owned scratch page leaves room on the guarded kernel stack
+/// for filesystem calls interrupted by timer traps.
 pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i64 {
     return switch (nr) {
         posix.Sys.fcntl => sysFcntl(proc, args[0], args[1], args[2]),
+        posix.Sys.ioctl => sysIoctl(proc, args[0], args[1], args[2]),
+        posix.Sys.sendfile => sysSendfile(proc, args[0], args[1], args[2], args[3]),
+        posix.Sys.rt_sigprocmask => sysSigprocmask(proc, args[0], args[1], args[2], args[3]),
         posix.Sys.ppoll => sysPpoll(proc, args),
         posix.Sys.socket => sysSocket(proc, args[0], args[1], args[2]),
         posix.Sys.getsockname, posix.Sys.getpeername, posix.Sys.getsockopt, posix.Sys.setsockopt => sysSocketInfo(proc, nr, args),
@@ -68,7 +71,10 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
             const code: i32 = @truncate(@as(i64, @bitCast(args[0])));
             proc_mod.exitCurrent(code);
         },
-        posix.Sys.set_tid_address => @intCast(scheduler.currentThread().tid),
+        posix.Sys.set_tid_address => blk: {
+            proc.clear_child_tid = args[0];
+            break :blk proc.pid;
+        },
         posix.Sys.nanosleep => sysNanosleep(proc, args[0]),
         posix.Sys.clock_gettime => sysClockGettime(proc, args[0], args[1]),
         posix.Sys.sched_yield => blk: {
@@ -76,14 +82,20 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
             break :blk 0;
         },
         posix.Sys.uname => sysUname(proc, args[0]),
-        posix.Sys.getpid => @intCast(proc.pid),
+        posix.Sys.umask => blk: {
+            const old = proc.creation_mask;
+            proc.creation_mask = @intCast(args[0] & 0o777);
+            break :blk old;
+        },
+        // Cater has one identity. Keep stat, auxv and the direct queries in sync.
+        posix.Sys.getuid, posix.Sys.geteuid, posix.Sys.getgid, posix.Sys.getegid => 0,
+        posix.Sys.getpid, posix.Sys.gettid => @intCast(proc.pid),
         posix.Sys.getppid => @intCast(proc.ppid),
-        posix.Sys.gettid => @intCast(scheduler.currentThread().tid),
         posix.Sys.brk => @intCast(proc.address_space.sysBrk(args[0])),
         posix.Sys.mincore => sysMincore(proc, args[0], args[1], args[2]),
         posix.Sys.msync => sysMsync(proc, args[0], args[1], args[2]),
         posix.Sys.munmap => sysMunmap(proc, args[0], args[1]),
-        posix.Sys.clone => sysClone(proc, frame),
+        posix.Sys.clone => if (args[0] == posix.SIGCHLD and args[1] == 0) sysClone(proc, frame) else negErrno(.EINVAL),
         posix.Sys.execve => sysExecve(proc, frame, args[0], args[1], args[2]),
         posix.Sys.mmap => sysMmap(proc, args[0], args[1], args[2], args[3], args[4], args[5]),
         posix.Sys.wait4 => sysWait4(proc, args[0], args[1], args[2]),
@@ -133,6 +145,30 @@ fn mapError(err: anyerror) i64 {
         error.InvalidElf, error.UnsupportedArch, error.WxViolation, error.SegmentOutOfBounds => negErrno(.ENOEXEC),
         else => negErrno(.EINVAL),
     };
+}
+
+fn sysSigprocmask(proc: *Process, how: u64, set_va: u64, old_va: u64, size: u64) i64 {
+    if (size != @sizeOf(u64)) return negErrno(.EINVAL);
+    const old = proc.signal_mask;
+    // Snapshot first so a single buffer can serve as both input and output.
+    const next = if (set_va != 0) blk: {
+        const set = mm_usercopy.readUserValue(u64, proc.address_space, set_va) catch |e| return mapError(e);
+        break :blk posix.updateSignalMask(old, @truncate(how), set) catch return negErrno(.EINVAL);
+    } else old;
+    if (old_va != 0) mm_usercopy.writeUserValue(u64, proc.address_space, old_va, &old) catch |e| return mapError(e);
+    proc.signal_mask = next;
+    return 0;
+}
+
+fn sysIoctl(proc: *Process, raw: u64, request: u64, arg: u64) i64 {
+    const fd = castFd(raw) orelse return negErrno(.EBADF);
+    const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
+    defer file.release();
+    if (request != posix.TIOCGWINSZ or !vfs.devfs.isConsole(file.vnode)) return negErrno(.ENOTTY);
+    // The serial console has no host resize channel.
+    const size = posix.Winsize{ .rows = 24, .cols = 80 };
+    mm_usercopy.writeUserValue(posix.Winsize, proc.address_space, arg, &size) catch |e| return mapError(e);
+    return 0;
 }
 
 fn sysFcntl(proc: *Process, raw: u64, cmd: u64, arg: u64) i64 {
@@ -412,7 +448,7 @@ noinline fn sendMessage(proc: *Process, socket: *Socket, vectors: []const posix.
     if (flags & ~@as(u64, posix.MSG_DONTWAIT | posix.MSG_NOSIGNAL) != 0) return negErrno(.EOPNOTSUPP);
     if (socket.asDatagram() != null) return sendPacket(proc, socket, vectors, addr, len, flags);
     if (addr != 0 and len != 0) return negErrno(.EISCONN);
-    var payload: [4096]u8 = undefined;
+    const payload = proc.ioBuffer() catch return negErrno(.ENOMEM);
     var used: usize = 0;
     for (vectors) |vec| {
         const n = @min(payload.len - used, vec.iov_len);
@@ -502,7 +538,7 @@ fn sysShutdown(proc: *Process, fd_raw: u64, how: u64) i64 {
 }
 
 noinline fn sysGetcwd(proc: *Process, buf_va: u64, size: u64) i64 {
-    var buf: [4096]u8 = undefined;
+    const buf = proc.ioBuffer() catch return negErrno(.ENOMEM);
     const dir = proc.retainCwd();
     defer if (dir) |node| node.release();
     // The reverse walk ends immediately before the reserved terminator.
@@ -547,7 +583,7 @@ fn sysMkdirat(proc: *Process, dirfd_raw: u64, path_va: u64, mode: u64) i64 {
     const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
     const cwd = pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
     defer if (cwd) |dir| dir.release();
-    vfs.mkdir(cwd, path, @truncate(mode)) catch |e| return mapError(e);
+    vfs.mkdir(cwd, path, @as(u32, @truncate(mode)) & 0o7777 & ~proc.creation_mask) catch |e| return mapError(e);
     return 0;
 }
 
@@ -640,7 +676,7 @@ fn sysOpenat(proc: *Process, dirfd_raw: u64, path_va: u64, flags_raw: u64, mode_
     const cwd = pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
     defer if (cwd) |dir| dir.release();
     const flags: u32 = @truncate(flags_raw);
-    const mode: u32 = @truncate(mode_raw);
+    const mode: u32 = @as(u32, @truncate(mode_raw)) & 0o7777 & ~proc.creation_mask;
 
     // EMFILE must not leave a created or truncated file behind.
     const fd = proc.fd_table.reserveFd() catch |e| return mapError(e);
@@ -692,12 +728,12 @@ noinline fn sysGetdents64(proc: *Process, fd_raw: u64, dirp_va: u64, count: u64)
     const max_bytes: usize = @intCast(@min(count, 4096));
     if (max_bytes < @sizeOf(posix.Dirent64Header) + 2) return negErrno(.EINVAL);
 
-    var kbuf: [4096]u8 = undefined;
+    const kbuf = proc.ioBuffer() catch return negErrno(.ENOMEM);
     var pos: usize = 0;
 
     const read_entry = file.vnode.ops.readdir orelse return negErrno(.ENOTDIR);
-    file.dir_lock.lock();
-    defer file.dir_lock.unlock();
+    file.cursor_lock.lock();
+    defer file.cursor_lock.unlock();
     var cursor = file.dir_cursor;
     while (true) {
         const maybe_ent = read_entry(file.vnode, cursor) catch |e| return mapError(e);
@@ -748,6 +784,37 @@ fn sysLseek(proc: *Process, fd_raw: u64, offset_raw: u64, whence_raw: u64) i64 {
     return @intCast(new_off);
 }
 
+// Limit each transfer to a page. A short write must not consume the rest
+// of the read, particularly on a nonblocking pipe with little free space.
+noinline fn sysSendfile(proc: *Process, out_raw: u64, in_raw: u64, offset_va: u64, count: u64) i64 {
+    const src = proc.fd_table.getRetained(castFd(in_raw) orelse return negErrno(.EBADF)) catch |e| return mapError(e);
+    defer src.release();
+    const dst = proc.fd_table.getRetained(castFd(out_raw) orelse return negErrno(.EBADF)) catch |e| return mapError(e);
+    defer dst.release();
+    if (src.flags & posix.O_ACCMODE == posix.O_WRONLY or dst.flags & posix.O_ACCMODE == posix.O_RDONLY)
+        return negErrno(.EBADF);
+    if (src.vnode.kind != .file or src.vnode == dst.vnode or dst.flags & posix.O_APPEND != 0)
+        return negErrno(.EINVAL);
+    var offset: u64 = 0;
+    if (offset_va != 0) {
+        offset = mm_usercopy.readUserValue(u64, proc.address_space, offset_va) catch |e| return mapError(e);
+        if (offset > std.math.maxInt(i64)) return negErrno(.EINVAL);
+        // Validate both ends before a write can escape to the destination.
+        for ([_]u64{ offset_va, offset_va + 7 }) |va| {
+            const pa = proc.address_space.pinUserPageForCopy(va, true) orelse return negErrno(.EFAULT);
+            _ = mm_frame.decRef(pa);
+        }
+    }
+    if (count == 0) return 0;
+    const bounce = proc.ioBuffer() catch return negErrno(.ENOMEM);
+    const written = src.transferTo(dst, if (offset_va != 0) offset else null, bounce[0..@min(count, bounce.len)]) catch |e| return mapError(e);
+    if (offset_va != 0 and written > 0) {
+        const next = offset + written;
+        mm_usercopy.writeUserValue(u64, proc.address_space, offset_va, &next) catch |e| return mapError(e);
+    }
+    return @intCast(written);
+}
+
 noinline fn sysRead(proc: *Process, fd_raw: u64, buf_va: u64, count: u64) i64 {
     const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
@@ -770,7 +837,7 @@ noinline fn sysRead(proc: *Process, fd_raw: u64, buf_va: u64, count: u64) i64 {
         return @intCast(socket.readInto(count, dest, mm_usercopy.ReadDestination.deliver) catch |err| return mapError(err));
     }
     const chunk_len: usize = @intCast(@min(count, 4096));
-    var bounce: [4096]u8 = undefined;
+    const bounce = proc.ioBuffer() catch return negErrno(.ENOMEM);
     const n = file.read(bounce[0..chunk_len]) catch |e| return mapError(e);
     if (n > 0) {
         mm_usercopy.copyToUser(proc.address_space, buf_va, bounce[0..n]) catch |e| return mapError(e);
@@ -788,7 +855,7 @@ noinline fn sysWrite(proc: *Process, fd_raw: u64, buf_va: u64, count: u64) i64 {
     }
     if (count == 0) return 0;
 
-    var bounce: [4096]u8 = undefined;
+    const bounce = proc.ioBuffer() catch return negErrno(.ENOMEM);
     var total: usize = 0;
     // A stream write which made progress must not sleep again waiting for
     // window credit. Each bounce can already span several TCP segments.

@@ -330,6 +330,31 @@ pub fn getppid() i64 {
     return syscall0(posix.Sys.getppid);
 }
 
+/// Return the Linux thread ID of the caller.
+pub fn gettid() i64 {
+    return syscall0(posix.Sys.gettid);
+}
+
+/// Query the real user ID.
+pub fn getuid() i64 {
+    return syscall0(posix.Sys.getuid);
+}
+
+/// Query the effective user ID.
+pub fn geteuid() i64 {
+    return syscall0(posix.Sys.geteuid);
+}
+
+/// Query the real group ID.
+pub fn getgid() i64 {
+    return syscall0(posix.Sys.getgid);
+}
+
+/// Query the effective group ID.
+pub fn getegid() i64 {
+    return syscall0(posix.Sys.getegid);
+}
+
 /// Populates kernel identification strings in `uts`.
 pub fn uname(uts: *posix.UtsName) i64 {
     return syscall1(posix.Sys.uname, @intFromPtr(uts));
@@ -414,9 +439,29 @@ pub fn munmap(addr: u64, length: usize) i64 {
     return syscall2(posix.Sys.munmap, addr, length);
 }
 
+/// Read the terminal size of an open console.
+pub fn windowSize(fd: i32, size: *posix.Winsize) i64 {
+    return syscall3(posix.Sys.ioctl, @bitCast(@as(i64, fd)), posix.TIOCGWINSZ, @intFromPtr(size));
+}
+
+/// Copy from a regular file. A supplied offset leaves the input cursor unchanged.
+pub fn sendfile(out: i32, in: i32, offset: ?*i64, count: usize) i64 {
+    return syscall4(posix.Sys.sendfile, @bitCast(@as(i64, out)), @bitCast(@as(i64, in)), @intFromPtr(offset), count);
+}
+
+/// Exchange the permission mask applied to new files and directories.
+pub fn umask(mask: u32) i64 {
+    return syscall1(posix.Sys.umask, mask);
+}
+
+/// Query or change the calling thread's blocked signals.
+pub fn sigprocmask(how: u32, set: ?*const u64, old: ?*u64) i64 {
+    return syscall4(posix.Sys.rt_sigprocmask, how, @intFromPtr(set), @intFromPtr(old), @sizeOf(u64));
+}
+
 /// Forks the calling process using Copy-on-Write (`SYS_clone`), returning `0` in child and child PID in parent.
 pub inline fn fork() i64 {
-    return syscall2(posix.Sys.clone, 17, 0);
+    return syscall2(posix.Sys.clone, posix.SIGCHLD, 0);
 }
 
 /// Replaces the current process image with the ELF64 binary at `path`.
