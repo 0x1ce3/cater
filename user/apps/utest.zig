@@ -415,10 +415,52 @@ fn suite8Storage() void {
     const n = api.getdents64(dir, &buf);
     assert(n > 0 and mem.indexOf(u8, buf[0..@intCast(n)], "check.bin") != null, "suite8: directory entry missing");
     _ = api.close(dir);
+    checkDirectories(first);
 
     if (first) {
         cater.io.writeAll(1, "[UTEST] [PASS 8/8] FAT32 saved\n");
     } else {
         cater.io.writeAll(1, "[UTEST] [PASS 8/8] FAT32 restored\n");
+    }
+}
+
+fn checkDirectories(first: bool) void {
+    const api = cater.posix;
+    const parent = "/data/Project Notes";
+    const folder = parent ++ "/archive";
+    const name = "Volume test report.txt";
+    const payload = "saved in a subdirectory";
+    if (first) {
+        assert(api.mkdir(parent, 0o755) == 0, "suite8: mkdir parent failed");
+        assert(api.mkdir(folder, 0o755) == 0, "suite8: mkdir child failed");
+        const fd: i32 = @intCast(api.open(folder ++ "/" ++ name, posix.O_CREAT | posix.O_WRONLY, 0o644));
+        assert(fd >= 0 and api.write(fd, payload) == payload.len, "suite8: nested write failed");
+        assert(api.close(fd) == 0, "suite8: nested close failed");
+    }
+    assert(api.mkdir("/data/project notes", 0o755) == posix.negErrno(.EEXIST), "suite8: duplicate directory");
+    assert(api.unlink(folder, 0) == posix.negErrno(.EISDIR), "suite8: unlink directory");
+    assert(api.unlink(folder, posix.AT_REMOVEDIR) == posix.negErrno(.ENOTEMPTY), "suite8: removed nonempty directory");
+    assert(api.chdir("/data/project NOTES/ARCHIVE") == 0, "suite8: nested chdir failed");
+    var buf: [512]u8 = undefined;
+    const dir: i32 = @intCast(api.open(".", posix.O_RDONLY | posix.O_DIRECTORY, 0));
+    assert(api.getdents64(dir, buf[0..32]) == posix.negErrno(.EINVAL), "suite8: short listing buffer looked like EOF");
+    const n = api.getdents64(dir, &buf);
+    assert(n > 0 and mem.indexOf(u8, buf[0..@intCast(n)], name) != null, "suite8: long name missing");
+    const fd: i32 = @intCast(api.open("../archive/volume test report.TXT", posix.O_RDONLY, 0));
+    assert(fd >= 0 and api.read(fd, &buf) == payload.len, "suite8: nested read failed");
+    assert(mem.eql(u8, buf[0..payload.len], payload), "suite8: nested payload mismatch");
+    assert(api.unlink("volume~1.txt", 0) == posix.negErrno(.EBUSY), "suite8: alias bypassed open file");
+    assert(api.close(fd) == 0, "suite8: close report failed");
+    if (!first) {
+        assert(api.unlink(name, 0) == 0, "suite8: remove report failed");
+        assert(api.unlink("./", posix.AT_REMOVEDIR) == posix.negErrno(.EINVAL), "suite8: dot removal allowed");
+        assert(api.unlink("..", posix.AT_REMOVEDIR) == posix.negErrno(.EINVAL), "suite8: dot-dot removal allowed");
+        assert(api.unlink(folder, posix.AT_REMOVEDIR) == posix.negErrno(.EBUSY), "suite8: removed open directory");
+    }
+    assert(api.close(dir) == 0 and api.chdir("/") == 0, "suite8: leave directory failed");
+    if (!first) {
+        assert(api.unlink(folder, posix.AT_REMOVEDIR) == 0, "suite8: remove archive failed");
+        assert(api.unlink(parent, posix.AT_REMOVEDIR) == 0, "suite8: remove parent failed");
+        assert(api.chdir(parent) == posix.negErrno(.ENOENT), "suite8: removed directory visible");
     }
 }

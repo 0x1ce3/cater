@@ -89,8 +89,8 @@ test "FAT32 rejects cycles, cross-linked files and out-of-range clusters on moun
     {
         const vol = try Volume.mount(testing.allocator, device);
         defer vol.deinit();
-        _ = try vol.write(try vol.create("a"), 512, "X");
-        _ = try vol.write(try vol.create("b"), 0, "Y");
+        _ = try vol.write(try vol.create(vol.root, "a", false), 512, "X");
+        _ = try vol.write(try vol.create(vol.root, "b", false), 0, "Y");
     }
     const writes = disk.writes;
     for ([_]u32{ 10, 12, 0x0fff_fff7, 2, 0 }) |bad| {
@@ -107,55 +107,225 @@ test "FAT32 reuses freed clusters, preserves partial writes, and zeroes gaps acr
     {
         const vol = try Volume.mount(testing.allocator, device);
         defer vol.deinit();
-        const a = try vol.create("A.bin");
-        const b = try vol.create("b");
+        const a = try vol.create(vol.root, "A.bin", false);
+        const b = try vol.create(vol.root, "b", false);
         _ = try vol.write(a, 0, "abcdef");
         _ = try vol.write(b, 0, "old secret");
         _ = try vol.write(a, 510, "123456");
         _ = try vol.write(a, 512, "XY");
-        try vol.clear(b, true);
-        try testing.expectError(error.NotFound, vol.lookup("b"));
-        const reuse = try vol.create("reuse");
+        try vol.unlink(vol.root, "b", false);
+        try testing.expectError(error.NotFound, vol.lookup(vol.root, "b"));
+        const reuse = try vol.create(vol.root, "reuse", false);
         _ = try vol.write(reuse, 120 * 512, "end");
         try testing.expectError(error.NoSpace, vol.write(a, std.math.maxInt(u64), "x"));
         try testing.expectError(error.NoSpace, vol.write(a, total * 512, "x"));
-        try testing.expectEqual(516, vol.size(a));
+        try testing.expectEqual(516, a.size());
     }
     const restored = try Volume.mount(testing.allocator, device);
     defer restored.deinit();
-    const a = try restored.lookup("a.BIN");
+    const a = try restored.lookup(restored.root, "a.BIN");
     var buf: [520]u8 = undefined;
     try testing.expectEqual(516, try restored.read(a, 0, &buf));
     try testing.expectEqualStrings("abcdef", buf[0..6]);
     try testing.expect(mem.allEqual(u8, buf[6..510], 0));
     try testing.expectEqualStrings("12XY56", buf[510..516]);
-    const reuse = try restored.lookup("reuse");
+    const reuse = try restored.lookup(restored.root, "reuse");
     try testing.expectEqual(520, try restored.read(reuse, 0, &buf));
     try testing.expect(mem.allEqual(u8, &buf, 0));
     try testing.expectEqual(3, try restored.read(reuse, 120 * 512, &buf));
     try testing.expectEqualStrings("end", buf[0..3]);
     const free = restored.free;
-    try restored.clear(reuse, false);
+    try restored.truncate(reuse);
     try testing.expectEqual(free + 121, restored.free);
     try testing.expectEqual(0, try restored.read(reuse, 0, &buf));
 }
 
-test "FAT32 enforces 8.3 names and directory capacity and stops on flush failure" {
+test "FAT32 grows the root, checks space before mutation and stops on flush failure" {
     var disk = try Disk.init();
     defer testing.allocator.free(disk.bytes);
     const vol = try Volume.mount(testing.allocator, disk.device());
     defer vol.deinit();
-    try testing.expectError(error.InvalidPath, vol.create("a..b"));
-    try testing.expectError(error.NameTooLong, vol.create("very_long.txt"));
-    for (0..fat.slots) |i| {
+    try testing.expectError(error.InvalidPath, vol.create(vol.root, "a?b", false));
+    try testing.expectError(error.NameTooLong, vol.create(vol.root, &@as([129]u8, @splat('a')), false));
+    for (0..128) |i| {
         var buf: [12]u8 = undefined;
-        _ = try vol.create(try std.fmt.bufPrint(&buf, "file{d}", .{i}));
+        _ = try vol.create(vol.root, try std.fmt.bufPrint(&buf, "file{d}", .{i}), false);
     }
-    try testing.expectError(error.AlreadyExists, vol.create("FILE0"));
-    try testing.expectError(error.NoSpace, vol.create("more"));
+    try testing.expectError(error.AlreadyExists, vol.create(vol.root, "FILE0", false));
+    const free = vol.free;
+    vol.free = 0;
+    try testing.expectError(error.NoSpace, vol.create(vol.root, "more", false));
+    vol.free = free;
+    const extra = try vol.create(vol.root, "more", false);
+    try testing.expectEqual(free - 1, vol.free);
     disk.fail_flush = true;
-    try testing.expectError(error.IoError, vol.write(0, 0, "X"));
+    try testing.expectError(error.IoError, vol.write(extra, 0, "X"));
     const writes = disk.writes;
-    try testing.expectError(error.IoError, vol.clear(0, true));
+    try testing.expectError(error.IoError, vol.unlink(vol.root, "more", false));
     try testing.expectEqual(writes, disk.writes);
+}
+
+test "nested FAT32 directories preserve names, resolve colliding aliases and release closed trees" {
+    var disk = try Disk.init();
+    defer testing.allocator.free(disk.bytes);
+    const device = disk.device();
+    const folder = "Project Notes";
+    const sub = "archive \u{1f4c1}";
+    const original = "project-notes.txt";
+    const free = total - root - 8;
+    {
+        const vol = try Volume.mount(testing.allocator, device);
+        defer vol.deinit();
+        const outer = try vol.create(vol.root, folder, true);
+        const parent = outer.subdir.?;
+        const dir = (try vol.create(parent, sub, true)).subdir.?;
+        _ = try vol.create(dir, "projec~1.txt", false);
+        const a = try vol.create(dir, original, false);
+        const b = try vol.create(dir, "project-backup.txt", false);
+        try testing.expectEqual(a, try vol.lookup(dir, "PROJEC~2.TXT"));
+        try testing.expectEqual(b, try vol.lookup(dir, "projec~3.txt"));
+        try testing.expectError(error.AlreadyExists, vol.create(dir, "PROJEC~3.TXT", true));
+        try testing.expectError(error.AlreadyExists, vol.create(dir, "Project-Notes.txt", false));
+        try testing.expectError(error.NotADirectory, vol.unlink(dir, original, true));
+        try testing.expectError(error.IsADirectory, vol.unlink(vol.root, folder, false));
+        try testing.expectError(error.IsADirectory, vol.write(outer, 0, "x"));
+        try testing.expectError(error.NotEmpty, vol.unlink(parent, sub, true));
+        try testing.expectError(error.NotFound, vol.lookup(parent, original));
+        try testing.expectEqual(4, try vol.write(a, 0, "data"));
+    }
+    {
+        const vol = try Volume.mount(testing.allocator, device);
+        defer vol.deinit();
+        const outer = try vol.lookup(vol.root, "PROJECT notes");
+        try testing.expectEqualStrings(folder, outer.name);
+        const child = try vol.lookup(outer.subdir.?, sub);
+        const dir = child.subdir.?;
+        const file = try vol.lookup(dir, "projec~2.txt");
+        try testing.expectEqualStrings(original, file.name);
+        var buf: [4]u8 = undefined;
+        try testing.expectEqual(4, try vol.read(file, 0, &buf));
+        try testing.expectEqualStrings("data", &buf);
+        file.handles.store(1, .release);
+        try testing.expectError(error.Busy, vol.unlink(dir, original, false));
+        file.handles.store(0, .release);
+        for (1..4) |i| {
+            var alias: [12]u8 = undefined;
+            try vol.unlink(dir, try std.fmt.bufPrint(&alias, "projec~{d}.txt", .{i}), false);
+        }
+        child.handles.store(1, .release);
+        try testing.expectError(error.Busy, vol.unlink(outer.subdir.?, sub, true));
+        child.handles.store(0, .release);
+        try vol.unlink(outer.subdir.?, sub, true);
+        try vol.unlink(vol.root, folder, true);
+        try testing.expectEqual(free, vol.free);
+    }
+    const clean = try Volume.mount(testing.allocator, device);
+    defer clean.deinit();
+    try testing.expectEqual(free, clean.free);
+    try testing.expectEqual(0, clean.root.records.items.len);
+}
+
+test "VFAT sequences cross fragmented directory pages and reuse deleted slots" {
+    var disk = try Disk.init();
+    defer testing.allocator.free(disk.bytes);
+    const device = disk.device();
+    const full_slots = "abcdefghijklmnopqrstuvwxyz";
+    const longest: [128]u8 = @splat('x');
+    {
+        const vol = try Volume.mount(testing.allocator, device);
+        defer vol.deinit();
+        const dir = (try vol.create(vol.root, "dir", true)).subdir.?;
+        for (0..13) |i| {
+            var buf: [8]u8 = undefined;
+            _ = try vol.create(dir, try std.fmt.bufPrint(&buf, "f{d}", .{i}), false);
+        }
+        const first = try vol.lookup(dir, "f0");
+        _ = try vol.write(first, 0, "reserved");
+        const free = vol.free;
+        const writes = disk.writes;
+        vol.free = 1;
+        try testing.expectError(error.NoSpace, vol.create(dir, full_slots, true));
+        try testing.expectEqual(writes, disk.writes);
+        vol.free = free;
+        const entry = try vol.create(dir, full_slots, false);
+        try testing.expectEqual(17, entry.index);
+        try testing.expectEqual(0x42, disk.bytes[root + 8][480]);
+        try testing.expectEqual(0x01, disk.bytes[root + 10][0]);
+        try testing.expectEqualStrings("ABCDEF~1   ", disk.bytes[root + 10][32..43]);
+        try testing.expectEqual(first, try vol.lookup(dir, "f0"));
+        _ = try vol.create(dir, &longest, false);
+    }
+    {
+        const vol = try Volume.mount(testing.allocator, device);
+        defer vol.deinit();
+        const dir = (try vol.lookup(vol.root, "dir")).subdir.?;
+        try testing.expectEqualStrings(&longest, (try vol.lookup(dir, &longest)).name);
+        try vol.unlink(dir, full_slots, false);
+        try testing.expectEqual(0xe5, disk.bytes[root + 8][480]);
+        try testing.expectEqual(0xe5, disk.bytes[root + 10][0]);
+        const replacement = try vol.create(dir, "abcdefghijkl\u{1f4c4}.txt", false);
+        try testing.expectEqual(17, replacement.index);
+    }
+    const vol = try Volume.mount(testing.allocator, device);
+    defer vol.deinit();
+    const dir = (try vol.lookup(vol.root, "dir")).subdir.?;
+    try testing.expectError(error.NotFound, vol.lookup(dir, full_slots));
+    try testing.expectEqualStrings("abcdefghijkl\u{1f4c4}.txt", (try vol.lookup(dir, "abcdef~1.txt")).name);
+}
+
+test "FAT32 rejects invalid UTF-8, malformed VFAT slots, cycles and bad parent links without writing" {
+    var disk = try Disk.init();
+    defer testing.allocator.free(disk.bytes);
+    const device = disk.device();
+    {
+        const vol = try Volume.mount(testing.allocator, device);
+        defer vol.deinit();
+        for ([_][]const u8{ ".", "..", "a ", "a.", "a/b", "a:b", "\xff", "\xed\xa0\x80" }) |bad| {
+            try testing.expectError(error.InvalidPath, vol.create(vol.root, bad, false));
+        }
+        try testing.expectEqual(0, disk.writes);
+        const dir = (try vol.create(vol.root, "Long Folder Name", true)).subdir.?;
+        _ = try vol.create(dir, "child", true);
+    }
+    const writes = disk.writes;
+    for ([_]usize{ 0, 13, 32, 45, 64, 64 + 26 }) |offset| {
+        disk.bytes[root][offset] ^= 1;
+        try testing.expectError(error.IoError, Volume.mount(testing.allocator, device));
+        disk.bytes[root][offset] ^= 1;
+    }
+    for ([_]usize{ root + 8, root + 9 }) |idx| {
+        for ([_]usize{ 26, 58 }) |offset| {
+            disk.bytes[idx][offset] ^= 1;
+            try testing.expectError(error.IoError, Volume.mount(testing.allocator, device));
+            disk.bytes[idx][offset] ^= 1;
+        }
+    }
+    disk.setLink(10, 10);
+    try testing.expectError(error.IoError, Volume.mount(testing.allocator, device));
+    try testing.expectEqual(writes, disk.writes);
+}
+
+fn createWithAllocationFailures(allocator: mem.Allocator) !void {
+    var disk = try Disk.init();
+    defer testing.allocator.free(disk.bytes);
+    {
+        const vol = try Volume.mount(allocator, disk.device());
+        defer vol.deinit();
+        const dir = (try vol.create(vol.root, "parent", true)).subdir.?;
+        const longest: [128]u8 = @splat('x');
+        _ = try vol.create(dir, &longest, false);
+        const before = disk.writes;
+        _ = vol.create(dir, "a new subdirectory across two sectors", true) catch |err| {
+            try testing.expectEqual(before, disk.writes);
+            try testing.expectEqual(1, dir.records.items.len);
+            try testing.expectEqual(1, dir.pages.items.len);
+            return err;
+        };
+    }
+    const restored = try Volume.mount(allocator, disk.device());
+    defer restored.deinit();
+}
+
+test "FAT32 allocation failures clean up partial directory trees without publishing a new entry" {
+    try testing.checkAllAllocationFailures(testing.allocator, createWithAllocationFailures, .{});
 }
