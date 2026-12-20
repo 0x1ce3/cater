@@ -256,6 +256,7 @@ pub const Socket = struct {
 
     fn ioError(err: anyerror) VfsError {
         return switch (err) {
+            error.Interrupted => error.Interrupted,
             error.NotConnected => error.NotConnected,
             error.DestinationRequired => error.DestinationRequired,
             error.ConnectionReset => error.ConnectionReset,

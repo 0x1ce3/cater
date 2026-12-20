@@ -96,12 +96,18 @@ pub fn advanceSyscallPc(frame: *TrapFrame) void {
 }
 
 /// Transitions the calling thread into hardware U-mode from `src_frame` using `trap_stack_top`.
-pub fn returnToUser(src_frame: *const TrapFrame, trap_stack_top: usize) noreturn {
+pub fn returnToUser(src_frame: *TrapFrame, trap_stack_top: usize) noreturn {
+    _ = csr.clearSstatus(csr.Sstatus.sie);
+    if (active_hooks.on_user_return) |cb| cb(src_frame);
     riscvReturnToUser(src_frame, trap_stack_top);
 }
 
 /// C-ABI dispatcher invoked by `trap_entry.S` on every S-mode trap.
 export fn riscvTrapDispatch(frame: *TrapFrame) callconv(.c) *TrapFrame {
+    const from_user = (frame.sstatus & csr.Sstatus.spp) == 0;
+    defer if (from_user) {
+        if (active_hooks.on_user_return) |cb| cb(frame);
+    };
     const is_interrupt = (frame.scause >> 63) != 0;
     const code = frame.scause & ((@as(u64, 1) << 63) - 1);
 
@@ -128,7 +134,6 @@ export fn riscvTrapDispatch(frame: *TrapFrame) callconv(.c) *TrapFrame {
         return frame;
     }
 
-    const from_user = (frame.sstatus & csr.Sstatus.spp) == 0;
     const kind: trap_types.TrapKind = switch (code) {
         2 => .illegal_instruction,
         3 => .breakpoint,

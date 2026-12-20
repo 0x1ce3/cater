@@ -1,0 +1,176 @@
+//! Layer 4 Linux signal and sleep syscalls. Snapshot inputs before copyout
+//! to support aliases. Only the owning user thread installs a disposition,
+//! changes its mask or changes the alternate stack.
+
+const std = @import("std");
+const abi = @import("../abi/posix.zig");
+const neg = abi.negErrno;
+const hal = @import("../hal/hal.zig");
+const io_wait = @import("../ke/sync/io_wait.zig");
+const time = @import("../ke/time.zig");
+const copy = @import("../mm/usercopy.zig");
+const proc = @import("../subsystems/proc/process.zig");
+const signal = proc.signal;
+const Process = proc.Process;
+const Event = @import("../subsystems/proc/signals.zig").Event;
+
+fn valid(sig: u64) bool {
+    return sig > 0 and sig <= abi.SIGRTMAX;
+}
+
+/// Marshal the contiguous kill through rt_sigreturn syscall range.
+pub fn dispatch(p: *Process, tf: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i64 {
+    const space = p.address_space;
+    switch (nr) {
+        abi.Sys.kill, abi.Sys.tkill, abi.Sys.tgkill, abi.Sys.rt_sigqueueinfo => {
+            const tid = if (nr == abi.Sys.tgkill) args[1] else args[0];
+            const sig = if (nr == abi.Sys.tgkill) args[2] else args[1];
+            if (sig > abi.SIGRTMAX) return neg(.EINVAL);
+            if (tid == 0 or tid > std.math.maxInt(i32)) return neg(if (nr == abi.Sys.kill) .EOPNOTSUPP else .EINVAL);
+            if (nr == abi.Sys.tgkill and args[0] != tid) return neg(.ESRCH);
+            var event = Event{ .sig = @intCast(sig), .sender = p.pid };
+            if (nr == abi.Sys.tgkill or nr == abi.Sys.tkill) event.code = -6;
+            if (nr == abi.Sys.rt_sigqueueinfo) {
+                const info = copy.readUserValue(abi.SigInfo, space, args[2]) catch return neg(.EFAULT);
+                if (info.code != -1) return neg(.EPERM);
+                event.code = -1;
+                event.value = info.value;
+            }
+            signal.send(@intCast(tid), event) catch |err| return switch (err) {
+                error.NoProcess => neg(.ESRCH),
+                error.PermissionDenied => neg(.EPERM),
+                error.WouldBlock => neg(.EAGAIN),
+            };
+            return 0;
+        },
+        abi.Sys.sigaltstack => {
+            const old = signal.stackAt(p, tf);
+            const next = if (args[0] == 0) null else blk: {
+                if (old.flags == abi.SS_ONSTACK) return neg(.EPERM);
+                const stack = copy.readUserValue(abi.SigStack, space, args[0]) catch return neg(.EFAULT);
+                break :blk signal.validateStack(stack) catch |e| return neg(if (e == error.OutOfMemory) .ENOMEM else .EINVAL);
+            };
+            if (args[1] != 0) copy.writeUserValue(abi.SigStack, space, args[1], &old) catch return neg(.EFAULT);
+            if (next) |stack| p.signals.stack = stack;
+            return 0;
+        },
+        abi.Sys.rt_sigaction => {
+            if (args[3] != 8 or !valid(args[0])) return neg(.EINVAL);
+            const sig: u32 = @intCast(args[0]);
+            const next = if (args[1] == 0) null else blk: {
+                if (abi.signalBit(sig) & abi.unmaskable != 0) return neg(.EINVAL);
+                break :blk copy.readUserValue(abi.SigAction, space, args[1]) catch return neg(.EFAULT);
+            };
+            const old = p.signals.actions[sig - 1];
+            if (args[2] != 0) copy.writeUserValue(abi.SigAction, space, args[2], &old) catch return neg(.EFAULT);
+            if (next) |action| signal.setAction(p, sig, action);
+            return 0;
+        },
+        abi.Sys.rt_sigprocmask => {
+            if (args[3] != 8) return neg(.EINVAL);
+            const old = p.signals.mask;
+            const next = if (args[1] != 0) blk: {
+                const set = copy.readUserValue(u64, space, args[1]) catch return neg(.EFAULT);
+                break :blk abi.updateSignalMask(old, @truncate(args[0]), set) catch return neg(.EINVAL);
+            } else old;
+            if (args[2] != 0) copy.writeUserValue(u64, space, args[2], &old) catch return neg(.EFAULT);
+            if (next != old) signal.setMask(p, next, false);
+            return 0;
+        },
+        abi.Sys.rt_sigpending => {
+            if (args[1] > 8) return neg(.EINVAL);
+            const set = signal.pending(p);
+            copy.copyToUser(space, args[0], std.mem.asBytes(&set)[0..args[1]]) catch return neg(.EFAULT);
+            return 0;
+        },
+        abi.Sys.rt_sigsuspend => {
+            if (args[1] != 8) return neg(.EINVAL);
+            const set = copy.readUserValue(u64, space, args[0]) catch return neg(.EFAULT);
+            signal.setMask(p, set, true);
+            while (true) {
+                var key: [1]usize = undefined;
+                var waiter = io_wait.Waiter{ .keys = &key };
+                defer waiter.cancel();
+                waiter.waitInterruptible(std.math.maxInt(u64)) catch return neg(.EINTR);
+            }
+        },
+        abi.Sys.rt_sigtimedwait => {
+            if (args[3] != 8) return neg(.EINVAL);
+            const set = copy.readUserValue(u64, space, args[0]) catch return neg(.EFAULT);
+            const deadline = if (args[2] == 0) std.math.maxInt(u64) else blk: {
+                const ts = copy.readUserValue(abi.Timespec, space, args[2]) catch return neg(.EFAULT);
+                break :blk time.uptimeUs() +| (ts.waitMicros() catch return neg(.EINVAL));
+            };
+            const event = signal.takeTimed(p, set, deadline) catch |e| return neg(if (e == error.Interrupted) .EINTR else .EAGAIN);
+            if (args[1] != 0) copy.writeUserValue(abi.SigInfo, space, args[1], &event.info()) catch return neg(.EFAULT);
+            return event.sig;
+        },
+        abi.Sys.rt_sigreturn => {
+            signal.restore(p, tf);
+            return null;
+        },
+        else => return neg(.ENOSYS),
+    }
+}
+
+/// Sleep on a monotonic deadline with no device sources. A relative sleep
+/// publishes remaining time only when a signal actually interrupts it.
+pub fn sleep(p: *Process, clock: u64, flags: u64, request: u64, remaining: u64) i64 {
+    if (clock != abi.CLOCK_MONOTONIC and clock != abi.CLOCK_REALTIME) return neg(.EINVAL);
+    if (flags > 1) return neg(.EINVAL);
+    const ts = copy.readUserValue(abi.Timespec, p.address_space, request) catch return neg(.EFAULT);
+    const duration = ts.waitMicros() catch return neg(.EINVAL);
+    const deadline = if (flags == 1) duration else time.uptimeUs() +| duration;
+    while (time.uptimeUs() < deadline) {
+        var key: [1]usize = undefined;
+        var waiter = io_wait.Waiter{ .keys = &key };
+        defer waiter.cancel();
+        waiter.waitInterruptible(deadline) catch {
+            if (flags == 0 and remaining != 0) {
+                const us = deadline -| time.uptimeUs();
+                const left = abi.Timespec{ .tv_sec = @intCast(us / 1_000_000), .tv_nsec = @intCast(us % 1_000_000 * 1000) };
+                copy.writeUserValue(abi.Timespec, p.address_space, remaining, &left) catch return neg(.EFAULT);
+            }
+            return neg(.EINTR);
+        };
+    }
+    return 0;
+}
+
+/// Record only restartable calls with no committed bytes. The actual
+/// handler disposition is selected later, under the process lock.
+pub fn finish(p: *Process, nr: u64, args: [6]u64, result: i64) void {
+    if (nr == abi.Sys.ppoll and result != neg(.EINTR)) {
+        // A readiness result or error ends the temporary mask immediately.
+        // An interrupted wait saves the original mask in its signal frame.
+        if (p.signals.restore_mask) |mask| {
+            p.signals.restore_mask = null;
+            signal.setMask(p, mask, false);
+        }
+    }
+    if (result == neg(.EINTR)) {
+        switch (nr) {
+            abi.Sys.read, abi.Sys.readv, abi.Sys.accept, abi.Sys.accept4, abi.Sys.recvfrom, abi.Sys.recvmsg => {
+                // Replaying a timed receive would grant a second full timeout.
+                const file = p.fd_table.getRetained(@intCast(args[0])) catch return;
+                defer file.release();
+                if (@import("../subsystems/net/socket.zig").Socket.fromFile(file)) |socket| {
+                    if (socket.receive_timeout.load(.monotonic) != 0) return;
+                }
+                p.restart_arg = args[0];
+            },
+            abi.Sys.write, abi.Sys.writev, abi.Sys.wait4, abi.Sys.sendto, abi.Sys.sendmsg => p.restart_arg = args[0],
+            else => {},
+        }
+    }
+    if (result != neg(.EPIPE)) return;
+    const flags = switch (nr) {
+        abi.Sys.write, abi.Sys.writev, abi.Sys.sendfile => 0,
+        abi.Sys.sendto, abi.Sys.sendmmsg => args[3],
+        abi.Sys.sendmsg => args[2],
+        else => return,
+    };
+    if (flags & abi.MSG_NOSIGNAL == 0) {
+        signal.send(p.pid, .{ .sig = abi.SIGPIPE, .sender = p.pid }) catch {};
+    }
+}

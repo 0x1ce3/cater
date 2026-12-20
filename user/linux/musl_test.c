@@ -27,6 +27,8 @@
 static _Thread_local volatile unsigned initialized = 0x31415926;
 static _Thread_local volatile unsigned zeroed;
 static const char image[] = "/bin/musl-test";
+int test_signals(void);
+int after_signal_exec(void);
 
 static int startup(void) {
     CHECK(initialized == 0x31415926 && zeroed == 0);
@@ -125,6 +127,8 @@ static int blocked(void) {
 
 int main(int argc, char **argv) {
     CHECK(startup() == 0);
+    if (argc == 2 && !strcmp(argv[1], "--signals")) return test_signals();
+    if (argc == 2 && !strcmp(argv[1], "--signal-exec")) return after_signal_exec();
     if (argc == 2 && !strcmp(argv[1], "--after-exec")) {
         CHECK(!strcmp(argv[0], "renamed") && blocked() && umask(0) == 0077);
         CHECK(getenv("MUSL_CHILD") && !strcmp(getenv("MUSL_CHILD"), "yes"));

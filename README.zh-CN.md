@@ -35,7 +35,7 @@ zig build test
 # 3. 编译内核 ELF、24 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 37 组用户态测试，验证文件持久化和网络收发
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 39 组用户态测试，验证文件持久化和网络收发
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -43,6 +43,8 @@ zig build run
 ```
 
 > `tools/qemu_runner.zig` 会自动探测 Windows（`C:\Program Files\qemu\share\`）和常见 Linux（`/usr/share/qemu-efi-riscv64/`、`/usr/share/qemu/`）的 EDK2 固件路径。如需手动指定，可传入 `-Dfw-code=<路径>` 与 `-Dfw-vars=<路径>`。
+
+构建和 QEMU 结束后，可以用 `zig build prune -- --dry-run` 预览旧镜像，再用 `zig build prune` 清理。`.zig-cache/o` 内的启动镜像和 initrd 归档按文件名各保留最近两份。已安装镜像、交互数据盘和下载的依赖都会保留。
 
 ## 静态 Linux 程序
 
@@ -55,6 +57,12 @@ busybox echo hello Cater > /tmp/message
 busybox cp /tmp/message /data/message
 busybox ls -1 /data
 busybox cat /data/message
+```
+
+运行 `musl-test --signals` 可以检查信号处理、进程控制和阻塞 I/O 中断。以下 BusyBox 脚本会依次输出 `caught` 和 `hello Cater`。外层 Cater Shell 会将双引号里的脚本作为一个参数传入。
+
+```sh
+busybox sh -c "trap 'echo caught' USR1; kill -USR1 $$; /bin/echo hello Cater | /bin/cat"
 ```
 
 镜像包含一个[用 musl 编译的 C 程序](user/linux/musl_test.c)和固定版本的 RISC-V 64 BusyBox 1.37.0。Zig 会自动构建测试程序并提取 BusyBox，无需安装 Docker 或额外的交叉编译器。直接输入 `cp`、`cat` 和 `ls` 仍会运行 Cater 自带的命令。已验证的功能和限制见 [Linux 用户态兼容性说明](docs/userspace-and-syscalls.md#static-linux-programs)。

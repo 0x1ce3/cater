@@ -96,7 +96,14 @@ fn verifyArchContract(comptime Impl: type) void {
         expectFn(Impl.Trap.syscallArgs, &.{*const TF}, [6]u64);
         expectFn(Impl.Trap.setSyscallResult, &.{ *TF, i64 }, void);
         expectFn(Impl.Trap.advanceSyscallPc, &.{*TF}, void);
-        expectFn(Impl.Trap.returnToUser, &.{ *const TF, usize }, noreturn);
+        expectFn(Impl.Trap.returnToUser, &.{ *TF, usize }, noreturn);
+        const Signal = Impl.Trap.Signal;
+        const abi = @import("../abi/posix.zig");
+        expectFn(Signal.stackPointer, &.{*const TF}, u64);
+        expectFn(Signal.restart, &.{ *TF, u64 }, void);
+        expectFn(Signal.save, &.{ *const TF, *Signal.Frame, abi.SigInfo, u64, abi.SigStack }, void);
+        expectFn(Signal.enter, &.{ *TF, u64, u64, u64, u32 }, void);
+        expectFn(Signal.restore, &.{ *TF, *const Signal.Frame, u64, u64 }, bool);
     }
 
     // Shared kernel mappings can outlive the address space of their creator.

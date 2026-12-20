@@ -1,15 +1,14 @@
 //! Anonymous POSIX byte-stream pipe (`pipe2`).
 //!
 //! Exposes a connected `(read_file, write_file)` pair of `FileObject`s backed by
-//! a 4 KiB circular buffer and paired `WaitQueue`s. Uses a Rank-4 `IrqSpinLock`
-//! (`.ipc_channel`, strictly `< .scheduler_rq`) for SMP lost-wakeup-free blocking.
+//! a 4 KiB circular buffer. Subscribe before taking the rank-4 ring lock and
+//! notify after releasing it to avoid both missed wakes and lock inversion.
 
 const io_wait = @import("../../ke/sync/io_wait.zig");
 const std = @import("std");
 const mem = std.mem;
 const ring_buffer = @import("../../lib/ring_buffer.zig");
 const spinlock = @import("../../ke/sync/spinlock.zig");
-const wait_queue = @import("../../ke/sync/wait_queue.zig");
 const posix_abi = @import("../../abi/posix.zig");
 const vnode_mod = @import("vnode.zig");
 const file_object = @import("file_object.zig");
@@ -30,8 +29,6 @@ const PipeShared = struct {
     allocator: mem.Allocator,
     lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.ipc_channel),
     ring: ring_buffer.RingBuffer(u8, 4096) = .{},
-    read_waiters: wait_queue.WaitQueue = .{},
-    write_waiters: wait_queue.WaitQueue = .{},
     readers_open: u32 = 1,
     writers_open: u32 = 1,
 };
@@ -128,6 +125,10 @@ fn pipeRead(v: *Vnode, _: u64, buf: []u8) VfsError!usize {
 
     const shared = end.shared;
     while (true) {
+        var keys: [2]usize = undefined;
+        var waiter = io_wait.Waiter{ .keys = &keys };
+        waiter.watch(shared);
+        defer waiter.cancel();
         const guard = shared.lock.lock();
         if (!shared.ring.isEmpty()) {
             const full = shared.ring.isFull();
@@ -140,7 +141,6 @@ fn pipeRead(v: *Vnode, _: u64, buf: []u8) VfsError!usize {
                     break;
                 }
             }
-            _ = shared.write_waiters.wakeAll();
             shared.lock.unlock(guard);
             if (full) io_wait.notify(shared);
             return count;
@@ -155,7 +155,8 @@ fn pipeRead(v: *Vnode, _: u64, buf: []u8) VfsError!usize {
             shared.lock.unlock(guard);
             return error.WouldBlock;
         }
-        shared.read_waiters.sleepLocked(&shared.lock, guard);
+        shared.lock.unlock(guard);
+        try waiter.waitInterruptible(std.math.maxInt(u64));
     }
 }
 
@@ -167,6 +168,10 @@ fn pipeWrite(v: *Vnode, _: u64, data: []const u8) VfsError!usize {
     const shared = end.shared;
     var written: usize = 0;
     while (written < data.len) {
+        var keys: [2]usize = undefined;
+        var waiter = io_wait.Waiter{ .keys = &keys };
+        waiter.watch(shared);
+        defer waiter.cancel();
         const guard = shared.lock.lock();
         if (shared.readers_open == 0) {
             shared.lock.unlock(guard);
@@ -184,7 +189,6 @@ fn pipeWrite(v: *Vnode, _: u64, data: []const u8) VfsError!usize {
                 shared.ring.push(data[written]) catch break;
                 written += 1;
             }
-            _ = shared.read_waiters.wakeAll();
             shared.lock.unlock(guard);
             if (empty) io_wait.notify(shared);
             // Return once any bytes are pushed when matching POSIX short-write behavior if full next,
@@ -192,7 +196,10 @@ fn pipeWrite(v: *Vnode, _: u64, data: []const u8) VfsError!usize {
             continue;
         }
 
-        shared.write_waiters.sleepLocked(&shared.lock, guard);
+        shared.lock.unlock(guard);
+        waiter.waitInterruptible(std.math.maxInt(u64)) catch |e| {
+            return if (written != 0) written else e;
+        };
     }
     return written;
 }
@@ -221,14 +228,8 @@ fn pipeDestroy(v: *Vnode) void {
         const guard = shared.lock.lock();
         if (end.is_write_end) {
             shared.writers_open -|= 1;
-            if (shared.writers_open == 0) {
-                _ = shared.read_waiters.wakeAll();
-            }
         } else {
             shared.readers_open -|= 1;
-            if (shared.readers_open == 0) {
-                _ = shared.write_waiters.wakeAll();
-            }
         }
         free_shared = (shared.readers_open == 0 and shared.writers_open == 0);
         shared.lock.unlock(guard);

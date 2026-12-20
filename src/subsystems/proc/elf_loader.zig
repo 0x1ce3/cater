@@ -16,6 +16,9 @@ const align_util = @import("../../lib/align.zig");
 
 const page_size = mm_addr.page_size;
 
+/// A dedicated RX page above the stack keeps the signal stack non-executable.
+pub const signal_trampoline = mm_as.user_stack_top + page_size;
+
 const elf_magic = [4]u8{ 0x7F, 'E', 'L', 'F' };
 const elf_class_64: u8 = 2;
 const elf_data_lsb: u8 = 1;
@@ -177,6 +180,8 @@ pub fn loadIntoAddressSpace(
 
     // musl scans the complete in-memory program header table to locate PT_TLS.
     if (!executable_entry or phdr_vaddr == 0) return error.InvalidElf;
+    try target_as.mapSegmentZeroed(signal_trampoline, page_size, true, false, true);
+    try target_as.writeInitialImageBytes(signal_trampoline, hal.Trap.Signal.trampoline);
     hal.Cpu.syncInstructionCache();
 
     const brk_base = align_util.alignUp(@intCast(max_vaddr), page_size);

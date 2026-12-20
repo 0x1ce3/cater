@@ -65,6 +65,7 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
 
 fn mapNativeError(err: anyerror) i64 {
     return switch (err) {
+        error.Interrupted => negErrno(.EINTR),
         error.BadUserPointer => negErrno(.EFAULT),
         error.InvalidHandle, error.BadFd => negErrno(.EBADF),
         error.AccessDenied, error.WrongObjectType, error.PermissionDenied => negErrno(.EACCES),
@@ -451,13 +452,13 @@ noinline fn sysProcessSpawn(proc: *Process, path_va: u64, argv_va: u64, envp_va:
         argv_slices[0..argv_list.items.len],
         envp_slices[0..envp_list.items.len],
     ) catch |e| return mapNativeError(e);
-    return @intCast(child.pid);
+    return @intCast(child);
 }
 
 fn sysDebugPoweroff(proc: *Process, exit_code: u64) i64 {
     if (proc.pid != 1 and !build_options.ktest) {
         // Allow interactive `/bin/sh` child of PID 1 to power off QEMU cleanly in non-test runs.
-        if (proc.ppid != 1) return negErrno(.EPERM);
+        if (proc_mod.parentId(proc) != 1) return negErrno(.EPERM);
     }
     if (exit_code == 0) {
         sifive_test.primary.passExit();

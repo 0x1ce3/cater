@@ -101,7 +101,7 @@ fn devRead(v: *Vnode, _: u64, buf: []u8) VfsError!usize {
         },
         .console => {
             // Block until at least one RX byte arrives, then greedily drain any queued burst.
-            buf[0] = ns16550a.primary.readByteBlocking();
+            buf[0] = try ns16550a.primary.readByteBlocking();
             var count: usize = 1;
             while (count < buf.len) {
                 if (ns16550a.primary.tryReadByte()) |b| {

@@ -51,10 +51,16 @@ The [I/O waiter](../src/ke/sync/io_wait.zig) links one stack node per call under
 
 1. A provider publishes state before signaling. Registering first ensures an earlier change is visible in the predicate and a later change sets the notification bit. A transport wait registers under the interface mutex and releases it before parking.
 2. A latched event skips the sleep. Otherwise the [scheduler](../src/ke/sched/scheduler.zig) takes the home run queue at rank 6 while holding the subscription lock, marks the thread `waiting_io` and links a finite deadline into the sleep list. It releases the outer lock with interrupts still disabled before switching.
-3. The timer and notifier both take the home queue. Only the winner removes a finite timer and moves the thread to the ready list. A late notification cannot wake an ordinary mutex or pipe wait. An infinite wait has no timer node.
+3. The timer and notifier both take the home queue. Only the winner removes a finite timer and moves the thread to the ready list. A late notification cannot wake an ordinary mutex wait. An infinite wait has no timer node.
 4. The caller unregisters before the stack frame expires and rechecks the predicate against the original absolute deadline. This also handles a peer consuming the input first. No subscription survives an immediate return, timeout or copy fault.
 
 Notifications search the active registrations and coalesce repeated signals. The list is bounded by the number of waiting threads and each descriptor scan is bounded by the 64-entry ABI. The 100 Hz scheduler tick still limits timeout precision. The network timer still advances protocol retries and reclaims closed endpoints.
+
+### Process signals
+
+The rank-3 process table lock serializes signal producers, child transitions and reparenting. A process publishes the thread pointer before its first enqueue. Signal delivery and the detached-child reaper release the lifecycle lock before user copies or reference drops. The reaper observes the same final `on_cpu` barrier as a parent collecting a zombie.
+
+An interruptible wait has one extra key for the current thread's atomic interrupt flag. After subscribing, it samples the flag with acquire ordering. Posting an eligible signal publishes the flag with release ordering and notifies the key. Pipes and the UART use the same registrations as poll, releasing their rank-4 device locks before notification. A child wait uses its existing queue under the process table lock. Only the user-return hook installs handler frames, so a nested supervisor interrupt cannot redirect a kernel continuation.
 
 ## 3. Preemptive Kernel Thread Scheduler (`src/ke/sched/`)
 

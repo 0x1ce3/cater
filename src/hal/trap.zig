@@ -36,4 +36,6 @@ pub const TrapHooks = struct {
     on_exception: ?*const fn (info: TrapInfo, frame_opaque: *anyopaque) bool = null,
     /// Invoked right before returning from an interrupt or syscall trap to allow safe preemption.
     on_irq_exit: ?*const fn () void = null,
+    /// Run deferred work only on a return to user mode, after preemption.
+    on_user_return: ?*const fn (frame_opaque: *anyopaque) void = null,
 };

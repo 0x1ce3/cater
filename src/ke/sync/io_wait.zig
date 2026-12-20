@@ -39,6 +39,17 @@ pub const Waiter = struct {
         self.used = 0;
     }
 
+    /// Reserve one extra key for interruption. Subscribe before reading the
+    /// flag so a concurrent signal cannot disappear between scan and park.
+    /// Internal kernel waits continue to use wait() and ignore this source.
+    pub fn waitInterruptible(self: *Waiter, deadline: u64) error{Interrupted}!void {
+        const interrupted = &scheduler.currentThread().io_interrupted;
+        self.watch(interrupted);
+        if (interrupted.load(.acquire)) return error.Interrupted;
+        self.wait(deadline);
+        if (interrupted.load(.acquire)) return error.Interrupted;
+    }
+
     /// Park once and recheck the original predicate on return, even after
     /// timeout. A concurrent event can become visible at the same deadline.
     pub fn wait(self: *Waiter, deadline: u64) void {

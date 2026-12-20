@@ -77,7 +77,12 @@ pub fn fcntl(fd: i32, command: u32, arg: u32) i64 {
 
 /// Waits for descriptor readiness. Null means indefinite, zero is a snapshot.
 pub fn ppoll(fds: []posix.PollFd, timeout: ?*const posix.Timespec) i64 {
-    return syscall6(posix.Sys.ppoll, @intFromPtr(fds.ptr), fds.len, @intFromPtr(timeout), 0, 0, 0);
+    return ppollMasked(fds, timeout, null);
+}
+
+/// Replace the blocked set atomically for the duration of a readiness wait.
+pub fn ppollMasked(fds: []posix.PollFd, timeout: ?*const posix.Timespec, mask: ?*const u64) i64 {
+    return syscall6(posix.Sys.ppoll, @intFromPtr(fds.ptr), fds.len, @intFromPtr(timeout), @intFromPtr(mask), @sizeOf(u64), 0);
 }
 
 /// Millisecond wrapper. A negative timeout waits indefinitely.
@@ -457,6 +462,36 @@ pub fn umask(mask: u32) i64 {
 /// Query or change the calling thread's blocked signals.
 pub fn sigprocmask(how: u32, set: ?*const u64, old: ?*u64) i64 {
     return syscall4(posix.Sys.rt_sigprocmask, how, @intFromPtr(set), @intFromPtr(old), @sizeOf(u64));
+}
+
+/// Send a signal to a PID, or use signal zero to check its existence.
+pub fn kill(pid: u32, sig: u32) i64 {
+    return syscall2(posix.Sys.kill, pid, sig);
+}
+
+/// Install or query a Linux signal disposition.
+pub fn sigaction(sig: u32, action: ?*const posix.SigAction, old: ?*posix.SigAction) i64 {
+    return syscall4(posix.Sys.rt_sigaction, sig, @intFromPtr(action), @intFromPtr(old), @sizeOf(u64));
+}
+
+/// Query pending blocked signals.
+pub fn sigpending(set: *u64) i64 {
+    return syscall2(posix.Sys.rt_sigpending, @intFromPtr(set), @sizeOf(u64));
+}
+
+/// Atomically install a mask and wait for delivery.
+pub fn sigsuspend(mask: *const u64) i64 {
+    return syscall2(posix.Sys.rt_sigsuspend, @intFromPtr(mask), @sizeOf(u64));
+}
+
+/// Consume one matching signal, optionally returning the sender and value.
+pub fn sigtimedwait(set: *const u64, info: ?*posix.SigInfo, timeout: ?*const posix.Timespec) i64 {
+    return syscall4(posix.Sys.rt_sigtimedwait, @intFromPtr(set), @intFromPtr(info), @intFromPtr(timeout), @sizeOf(u64));
+}
+
+/// Install an alternate signal stack or query the current one.
+pub fn sigaltstack(stack: ?*const posix.SigStack, old: ?*posix.SigStack) i64 {
+    return syscall2(posix.Sys.sigaltstack, @intFromPtr(stack), @intFromPtr(old));
 }
 
 /// Forks the calling process using Copy-on-Write (`SYS_clone`), returning `0` in child and child PID in parent.
