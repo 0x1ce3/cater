@@ -379,6 +379,17 @@ fn replyTcp(io: Io, stream: Io.net.Stream) !void {
         const n = try stream.read(io, &parts);
         if (n == 0) break;
         count += n;
+        // The first read can split the tag or contain a full block. Echo
+        // every byte as it arrives, so streams can progress in both directions.
+        if (count >= 4 and (mem.eql(u8, request[0..4], "CTCP") or mem.eql(u8, request[0..4], "\x00\x11\x22\x33"))) {
+            while (count > 0) {
+                try sendAll(io, stream, request[0..count]);
+                parts[0] = &request;
+                count = try stream.read(io, &parts);
+            }
+            try stream.shutdown(io, .send);
+            return;
+        }
         if (count == 30 and mem.readInt(u16, request[0..2], .big) == 28 and mem.eql(u8, request[4..count], dns_large))
             return replyDnsTcp(io, stream, request[2..count]);
         if (count == 4 and mem.eql(u8, request[0..4], "FILL")) {
@@ -490,6 +501,16 @@ fn serveDns(io: Io, socket: Io.net.Socket) void {
     }
 }
 
+// Require actual pipelining without imposing a host-dependent speed threshold.
+fn multipleSegments(output: []const u8) bool {
+    const marker = "KiB/s each way, peak=";
+    const start = mem.indexOf(u8, output, marker) orelse return false;
+    const rest = output[start + marker.len ..];
+    const end = mem.indexOfScalar(u8, rest, ' ') orelse return false;
+    const peak = std.fmt.parseInt(u16, rest[0..end], 10) catch return false;
+    return peak > 1460;
+}
+
 fn runTestBoot(
     io: Io,
     arena: mem.Allocator,
@@ -569,26 +590,29 @@ fn runTestBoot(
 
     const found_marker = mem.indexOf(u8, captured.items, expect_marker) != null;
     const storage_ok = mem.indexOf(u8, captured.items, storage_marker) != null;
-    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/25] VirtIO Ethernet, ARP and ICMP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 10/25] DHCP, UDP and DNS") != null and
-        mem.indexOf(u8, captured.items, "[PASS 11/25] TCP streams") != null and
-        mem.indexOf(u8, captured.items, "[PASS 12/25] POSIX socket descriptors") != null and
-        mem.indexOf(u8, captured.items, "[PASS 13/25] UDP sockets") != null and
-        mem.indexOf(u8, captured.items, "[PASS 14/25] Parallel TCP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 15/25] TCP capacity") != null and
+    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/26] VirtIO Ethernet, ARP and ICMP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 10/26] DHCP, UDP and DNS") != null and
+        mem.indexOf(u8, captured.items, "[PASS 11/26] TCP streams") != null and
+        mem.indexOf(u8, captured.items, "[PASS 12/26] POSIX socket descriptors") != null and
+        mem.indexOf(u8, captured.items, "[PASS 13/26] UDP sockets") != null and
+        mem.indexOf(u8, captured.items, "[PASS 14/26] Parallel TCP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 15/26] TCP capacity") != null and
         mem.indexOf(u8, captured.items, "Recv-Q Send-Q Local address") != null and
         mem.indexOf(u8, captured.items, "us retransmits=") != null and
         mem.indexOf(u8, captured.items, "ESTABLISHED") != null and
-        mem.indexOf(u8, captured.items, "[PASS 16/25] TCP listeners") != null and
-        mem.indexOf(u8, captured.items, "[PASS 17/25] Echo server") != null and
-        mem.indexOf(u8, captured.items, "[PASS 18/25] Descriptor readiness") != null and
-        mem.indexOf(u8, captured.items, "[PASS 19/25] Nonblocking sockets") != null and
-        mem.indexOf(u8, captured.items, "[PASS 20/25] Event-driven echo") != null and
-        mem.indexOf(u8, captured.items, "[PASS 21/25] Connected UDP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 22/25] UDP messages") != null and
-        mem.indexOf(u8, captured.items, "[PASS 23/25] UDP echo service") != null and
-        mem.indexOf(u8, captured.items, "[PASS 24/25] DNS TCP fallback and UDP client") != null and
-        mem.indexOf(u8, captured.items, "[PASS 25/25] UDP batches") != null and
+        mem.indexOf(u8, captured.items, "[PASS 16/26] TCP listeners") != null and
+        mem.indexOf(u8, captured.items, "[PASS 17/26] Echo server") != null and
+        mem.indexOf(u8, captured.items, "[PASS 18/26] Descriptor readiness") != null and
+        mem.indexOf(u8, captured.items, "[PASS 19/26] Nonblocking sockets") != null and
+        mem.indexOf(u8, captured.items, "[PASS 20/26] Event-driven echo") != null and
+        mem.indexOf(u8, captured.items, "[PASS 21/26] Connected UDP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 22/26] UDP messages") != null and
+        mem.indexOf(u8, captured.items, "[PASS 23/26] UDP echo service") != null and
+        mem.indexOf(u8, captured.items, "[PASS 24/26] DNS TCP fallback and UDP client") != null and
+        mem.indexOf(u8, captured.items, "[PASS 25/26] UDP batches") != null and
+        mem.indexOf(u8, captured.items, "[PASS 26/26] TCP transfers") != null and
+        mem.indexOf(u8, captured.items, "tcp: 4 streams, 262156 sent, 262156 verified,") != null and
+        multipleSegments(captured.items) and
         mem.indexOf(u8, captured.items, "CONNECTED") != null and
         mem.indexOf(u8, captured.items, "udpechod: listening on 0.0.0.0:2223") != null and
         mem.indexOf(u8, captured.items, "(ppoll)") != null and
