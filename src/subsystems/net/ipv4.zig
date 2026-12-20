@@ -7,6 +7,7 @@ const mem = std.mem;
 const net = @import("../../drivers/net/device.zig");
 const dhcp = @import("dhcp.zig");
 const tcp = @import("tcp.zig");
+const udp = @import("udp.zig");
 const max_payload = @import("../../abi/native.zig").udp_max_payload;
 const Frame = net.Frame;
 const Mac = net.Mac;
@@ -62,6 +63,7 @@ const Probe = struct {
     local: u16 = 0,
     size: usize = 0,
     invalidated: bool = false,
+    send_only: bool = false,
 };
 
 /// One ICMP or UDP exchange and one TCP client share next-hop resolution.
@@ -75,6 +77,7 @@ pub const Stack = struct {
     payload: [max_payload]u8 = undefined,
     neighbor: ?Neighbor = null,
     pending: ?Probe = null,
+    ports: udp.Table = .{},
     sequence: u16 = 0,
     stream: ?*tcp.Client = null,
     tcp_hop: u32 = 0,
@@ -199,24 +202,57 @@ pub const Stack = struct {
 
     /// Starts one ping. The first frame requests ARP unless a fresh mapping exists.
     pub fn begin(self: *Stack, target: u32, now: u64, out: *Frame) error{ Busy, InvalidAddress }!usize {
-        return self.beginProbe(target, 0, "", now, out);
+        return self.beginProbe(target, 0, 0, "", now, out);
     }
 
     /// Sends one unfragmented datagram after resolving its next hop.
     pub fn beginUdp(self: *Stack, target: u32, port: u16, data: []const u8, now: u64, out: *Frame) error{ Busy, InvalidAddress, InvalidSize }!usize {
         if (port == 0 or data.len > max_payload) return error.InvalidSize;
-        return self.beginProbe(target, port, data, now, out);
+        return self.beginProbe(target, port, 0, data, now, out);
     }
 
-    fn beginProbe(self: *Stack, target: u32, port: u16, data: []const u8, now: u64, out: *Frame) error{ Busy, InvalidAddress }!usize {
+    /// Reports the native exchange port reserved for a matching reply.
+    pub fn nativePort(self: *const Stack) u16 {
+        const probe = self.pending orelse return 0;
+        return if (probe.send_only or probe.port == 0) 0 else probe.local;
+    }
+
+    /// An ARP miss reserves the shared probe slot until transmission.
+    pub const DatagramTx = union(enum) { packet: usize, arp: usize };
+
+    /// A cached route needs no probe state. A native request can keep its
+    /// payload and sequence number while this datagram goes out.
+    pub fn beginDatagram(self: *Stack, local: udp.Address, peer: udp.Address, data: []const u8, now: u64, out: *Frame) !DatagramTx {
+        if (local.ip != 0 and local.ip != self.address) return error.AddressNotAvailable;
+        if (peer.port == 0 or local.port == 0) return error.InvalidAddress;
+        if (data.len > max_payload) return error.MessageTooLarge;
+        const hop = try self.route(peer.ip);
+        if (self.cachedMac(hop, now)) |mac| {
+            @memcpy(out[42..][0..data.len], data);
+            return .{ .packet = self.udpFrame(mac, self.address, peer.ip, local.port, peer.port, data.len, out) };
+        }
+        return .{ .arp = try self.beginProbe(peer.ip, peer.port, local.port, data, now, out) };
+    }
+
+    fn cachedMac(self: *const Stack, hop: u32, now: u64) ?Mac {
+        const peer = self.neighbor orelse return null;
+        return if (peer.ip == hop and now -| peer.learned_us < cache_us) peer.mac else null;
+    }
+
+    fn beginProbe(self: *Stack, target: u32, port: u16, local: u16, data: []const u8, now: u64, out: *Frame) error{ Busy, InvalidAddress }!usize {
         if (self.pending != null or (self.stream != null and self.tcp_mac == null)) return error.Busy;
         const hop = try self.route(target);
         self.sequence +%= 1;
-        self.pending = .{ .target = target, .hop = hop, .port = port, .local = 49152 + self.sequence % 16384, .size = data.len };
+        self.pending = .{
+            .target = target,
+            .hop = hop,
+            .port = port,
+            .local = if (port != 0 and local == 0) self.ports.ephemeral(0) else local,
+            .size = data.len,
+            .send_only = local != 0,
+        };
         @memcpy(self.payload[0..data.len], data);
-        if (self.neighbor) |peer| {
-            if (peer.ip == hop and now -| peer.learned_us < cache_us) return self.sendProbe(peer.mac, now, out);
-        }
+        if (self.cachedMac(hop, now)) |mac| return self.sendProbe(mac, now, out);
         return self.arp(hop, null, out);
     }
 
@@ -268,9 +304,7 @@ pub const Stack = struct {
         }
         self.stream = stream;
         self.tcp_mac = null;
-        if (self.neighbor) |peer| {
-            if (peer.ip == self.tcp_hop and now -| peer.learned_us < cache_us) return self.sendSyn(peer.mac, now, out);
-        }
+        if (self.cachedMac(self.tcp_hop, now)) |mac| return self.sendSyn(mac, now, out);
         stream.deadline = now + 1_000_000;
         return self.arp(self.tcp_hop, null, out);
     }
@@ -310,7 +344,9 @@ pub const Stack = struct {
 
     /// Releases the probe slot, forgetting an unresponsive peer on timeout.
     pub fn finish(self: *Stack) void {
-        if (self.result() == null) self.neighbor = null;
+        if (self.pending) |probe| {
+            if (probe.rtt_us == null and !(probe.send_only and probe.sent_us != null)) self.neighbor = null;
+        }
         self.pending = null;
     }
 
@@ -385,9 +421,14 @@ pub const Stack = struct {
                 self.applyLease();
                 return if (send) self.dhcpFrame(out) else 0;
             }
-            const probe = self.pending orelse return 0;
-            if (!local or probe.invalidated or probe.sent_us == null or probe.rtt_us != null or
-                probe.port == 0 or port != probe.port or to != probe.local or sender != probe.target) return 0;
+            if (!local or to == 0 or bytes.len > max_payload) return 0;
+            if (to != self.nativePort()) {
+                self.ports.deliver(.{ .ip = dest, .port = to }, .{ .ip = sender, .port = port }, bytes);
+                return 0;
+            }
+            const probe = self.pending.?;
+            if (probe.invalidated or probe.sent_us == null or probe.rtt_us != null or
+                port != probe.port or sender != probe.target) return 0;
             @memcpy(self.payload[0..bytes.len], bytes);
             self.pending.?.size = bytes.len;
             self.pending.?.rtt_us = now -| probe.sent_us.?;
@@ -637,4 +678,48 @@ test "TCP route changes and ARP timeout unblock the connecting caller" {
     try testing.expectEqual(error.WouldBlock, stream.failed.?);
     try testing.expectEqual(0, a.tickTcp(5_000_000, &tx));
     a.detachTcp(5_000_001);
+}
+
+test "UDP socket ARP, checksum and receive routing coexist with native exchanges" {
+    var a = client;
+    var b = router;
+    var x: Frame = undefined;
+    var y: Frame = undefined;
+    const peer: udp.Address = .{ .ip = b.address, .port = 53 };
+    const ep = try a.ports.bind(testing.allocator, .{ .ip = 0, .port = 49152 }, a.address, 0);
+    defer {
+        ep.release();
+        a.ports.reap(testing.allocator);
+    }
+    try testing.expectEqual(60, (try a.beginDatagram(ep.local, peer, "", 0, &x)).arp);
+    try testing.expectEqual(0x0806, get16(x[12..]));
+    _ = b.receive(x[0..60], 1, &y);
+    try testing.expectEqual(60, a.receive(y[0..60], 2, &x));
+    try testing.expectEqual(ep.local.port, get16(x[34..]));
+    try testing.expectEqual(8, get16(x[38..]));
+    try testing.expectEqual(0, udpChecksum(a.address, b.address, x[34..42]));
+    @memcpy(y[42..45], "one");
+    _ = b.udpFrame(a.mac, b.address, a.address, peer.port, ep.local.port, 3, &y);
+    y[43] ^= 1;
+    _ = a.receive(y[0..60], 3, &x);
+    try testing.expect(ep.peek() == null);
+    y[43] ^= 1;
+    _ = a.receive(y[0..60], 4, &x);
+    try testing.expectEqual(peer, ep.peek().?.source);
+    a.finish();
+    _ = try a.beginUdp(b.address, 53, "probe", 5, &x);
+    try testing.expectEqual(0x0800, get16(x[12..]));
+    try testing.expect(a.nativePort() != ep.local.port);
+    try testing.expectEqual(60, (try a.beginDatagram(ep.local, peer, "two", 6, &x)).packet);
+    try testing.expectEqual(ep.local.port, get16(x[34..]));
+    try testing.expectEqualStrings("two", x[42..45]);
+    try testing.expectEqualStrings("probe", a.payload[0..5]);
+    _ = a.receive(y[0..60], 6, &x);
+    try testing.expectEqual(2, ep.count);
+    try testing.expect(a.result() == null);
+    _ = b.udpFrame(a.mac, b.address, a.address, peer.port, a.nativePort(), 3, &y);
+    _ = a.receive(y[0..60], 7, &x);
+    try testing.expectEqual(2, a.result().?);
+    try testing.expectEqual(2, ep.count);
+    a.finish();
 }

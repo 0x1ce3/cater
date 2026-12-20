@@ -13,6 +13,7 @@ const IrqSpinLock = @import("../../ke/sync/spinlock.zig").IrqSpinLock;
 const WaitQueue = @import("../../ke/sync/wait_queue.zig").WaitQueue;
 const Stack = @import("ipv4.zig").Stack;
 const tcp = @import("tcp.zig");
+const udp = @import("udp.zig");
 const ObjectHeader = @import("../../ob/object.zig").ObjectHeader;
 
 var primary = std.atomic.Value(?*Interface).init(null);
@@ -108,7 +109,8 @@ const Interface = struct {
                 log.err(.net, "TCP transmission failed", .{});
             };
             // Keep servicing deferred frees after a device failure.
-            const stop = self.failed and self.stack.stream == null;
+            self.stack.ports.reap(self.allocator);
+            const stop = self.failed and self.stack.stream == null and self.stack.ports.empty();
             self.lock.unlock();
             if (stop) return;
             scheduler.sleepMs(250);
@@ -227,6 +229,105 @@ fn exchange(target: u32, port: u16, buffer: []u8, size: usize) ExchangeError!u64
         if (time.uptimeUs() -| start_us >= timeout_us) return error.TimedOut;
     }
 }
+
+/// One UDP file description. The interface mutex guards the lazy binding.
+/// Callers retain the file across waits and across the unlocked copy to user.
+pub const Datagram = struct {
+    endpoint: ?*udp.Endpoint = null,
+
+    fn lockInterface() !*Interface {
+        const iface = primary.load(.acquire) orelse return error.NoDevice;
+        iface.lock.lock();
+        if (iface.failed) {
+            iface.lock.unlock();
+            return error.IoError;
+        }
+        return iface;
+    }
+
+    fn attach(self: *Datagram, iface: *Interface, address: udp.Address) !*udp.Endpoint {
+        const stack = &iface.stack;
+        const ep = try stack.ports.bind(iface.allocator, address, stack.address, stack.nativePort());
+        self.endpoint = ep;
+        return ep;
+    }
+
+    fn bound(self: *Datagram, iface: *Interface) !*udp.Endpoint {
+        return self.endpoint orelse self.attach(iface, .{ .ip = 0, .port = 0 });
+    }
+
+    /// Binds once. Port zero selects an ephemeral port on this interface.
+    pub fn bind(self: *Datagram, address: udp.Address) !void {
+        const iface = try lockInterface();
+        defer iface.lock.unlock();
+        if (self.endpoint != null) return error.InvalidArgument;
+        _ = try self.attach(iface, address);
+    }
+
+    /// An unbound socket reports the wildcard address and port zero.
+    pub fn localAddress(self: *Datagram) !udp.Address {
+        const iface = try lockInterface();
+        defer iface.lock.unlock();
+        return if (self.endpoint) |ep| ep.local else .{ .ip = 0, .port = 0 };
+    }
+
+    /// Waits for ARP if necessary, never for an application reply.
+    pub fn send(self: *Datagram, peer: udp.Address, bytes: []const u8) !void {
+        const iface = try lockInterface();
+        defer iface.lock.unlock();
+        if (iface.stack.address == 0) return error.WouldBlock;
+        const ep = try self.bound(iface);
+        const start_us = time.uptimeUs();
+        const tx = try iface.stack.beginDatagram(ep.local, peer, bytes, start_us, &iface.tx);
+        const arp_len = switch (tx) {
+            .packet => |len| return iface.transmit(len),
+            .arp => |len| len,
+        };
+        defer iface.stack.finish();
+        try iface.transmit(arp_len);
+        while (iface.stack.pending.?.sent_us == null) {
+            if (iface.stack.pending.?.invalidated) return error.WouldBlock;
+            if (time.uptimeUs() -| start_us >= timeout_us) return error.TimedOut;
+            iface.lock.unlock();
+            scheduler.sleepMs(1);
+            iface.lock.lock();
+            if (iface.failed) return error.IoError;
+        }
+    }
+
+    /// Reserves exactly one packet. Failed payload or source address copies
+    /// leave it in place. An in-flight reader pins the head against overflow.
+    pub fn receive(self: *Datagram, peek: bool, dont_wait: bool, context: anytype, comptime deliver: anytype) !usize {
+        const iface = try lockInterface();
+        defer iface.lock.unlock();
+        const ep = try self.bound(iface);
+        if (ep.reading) return error.WouldBlock;
+        ep.reading = true;
+        defer ep.reading = false;
+        const start_us = time.uptimeUs();
+        while (ep.peek() == null) {
+            if (dont_wait or time.uptimeUs() -| start_us >= timeout_us) return error.WouldBlock;
+            iface.lock.unlock();
+            scheduler.sleepMs(1);
+            iface.lock.lock();
+            if (iface.failed) return error.IoError;
+        }
+        const packet = ep.peek().?;
+        const len = packet.len;
+        {
+            iface.lock.unlock();
+            defer iface.lock.lock();
+            try deliver(context, packet.source, packet.data[0..len]);
+        }
+        if (!peek) ep.pop();
+        return len;
+    }
+
+    /// Publication is safe from a last close under a descriptor spinlock.
+    pub fn release(self: *Datagram) void {
+        if (self.endpoint) |ep| ep.release();
+    }
+};
 
 const stream_timeout_us = 8_000_000;
 const StreamError = tcp.Failure || error{ NoDevice, InvalidAddress, Busy, IoError, OutOfMemory, PeerClosed };
