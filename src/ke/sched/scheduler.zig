@@ -72,7 +72,7 @@ pub fn spawn(
 /// Prepare a user thread. Publish its process links before calling enqueueReady.
 pub fn createUserThread(
     name: []const u8,
-    process_ptr: *anyopaque,
+    user_context: *anyopaque,
     pt_root: hal.Mmu.PageTableRoot,
     initial_frame: hal.Trap.TrapFrame,
     target_cpu: ?u32,
@@ -86,7 +86,7 @@ pub fn createUserThread(
     return Thread.createUser(
         mm_slab.allocator(),
         name,
-        process_ptr,
+        user_context,
         pt_root,
         initial_frame,
         userThreadBootstrap,
@@ -96,6 +96,8 @@ pub fn createUserThread(
 
 fn userThreadBootstrap(_: usize) void {
     const cur = currentThread();
+    // The image may have been written on another CPU.
+    hal.Cpu.syncInstructionCache();
     hal.Trap.returnToUser(&cur.initial_user_frame, cur.kernel_stack_top);
 }
 

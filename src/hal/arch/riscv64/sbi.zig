@@ -93,6 +93,11 @@ pub fn sendIpi(hart_mask: usize, hart_mask_base: usize) SbiRet {
     return call(Eid.spi, 0, hart_mask, hart_mask_base, 0, 0, 0, 0);
 }
 
+/// Synchronize instruction fetch on all available harts after publishing code.
+pub fn remoteFenceI() SbiRet {
+    return call(Eid.rfnc, 0, 0, ~@as(usize, 0), 0, 0, 0, 0);
+}
+
 /// Executes a remote `sfence.vma` across harts matching `hart_mask` starting at `hart_mask_base`.
 pub fn remoteSfenceVma(
     hart_mask: usize,

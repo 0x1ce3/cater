@@ -17,23 +17,49 @@ const Signal = hal.Trap.Signal;
 const bit = abi.signalBit;
 const lock = proc.lifecycleLock;
 
-/// Publish the current interrupt predicate before traversing registrations.
-/// A matching signal may also wake a thread asleep inside wait4.
+/// Select exactly one recipient per unblocked process-directed signal.
+/// Thread-directed queues remain attached to their original TID.
 pub fn refreshLocked(p: *Process) void {
-    const thread = p.main_thread orelse return;
-    const ready = p.signals.ready() != 0;
-    thread.io_interrupted.store(ready, .release);
-    if (ready) {
-        io_wait.notify(&thread.io_interrupted);
+    var remaining = p.signals.queue.pending;
+    var node = p.tasks.first;
+    var wake = false;
+    while (node) |n| : (node = n.next) {
+        const task = proc.Task.fromNode(n);
+        if (task.exiting) continue;
+        const ready = p.leavingLocked(task) or p.signals.stopped or task.signals.select(&remaining);
+        const flag = &task.thread.io_interrupted;
+        flag.store(ready, .release);
+        if (ready) {
+            io_wait.notify(flag);
+            wake = true;
+        }
+    }
+    if (wake) {
         _ = p.child_exit_wq.wakeAll();
+        io_wait.notify(&p.signals);
     }
 }
 
-fn postLocked(p: *Process, event: signals.Event) error{WouldBlock}!void {
-    try p.signals.post(event);
+fn postLocked(p: *Process, target: ?*proc.Task, event: signals.Event) error{WouldBlock}!void {
+    const sig = event.sig;
+    const flag = bit(sig);
+    p.signals.cancelOpposite(sig);
+    var blocked = true;
+    var node = p.tasks.first;
+    while (node) |n| : (node = n.next) {
+        const task = proc.Task.fromNode(n);
+        if (task.exiting) continue;
+        if (sig == abi.SIGCONT or sig == abi.SIGKILL) task.signals.queue.pending &= ~signals.stop_mask;
+        if (flag & signals.stop_mask != 0) task.signals.queue.pending &= ~bit(abi.SIGCONT);
+        if ((target == null or target == task) and task.signals.mask & flag == 0) blocked = false;
+    }
+    if (!p.signals.ignores(sig) or blocked) {
+        const queue = if (target) |task| &task.signals.queue else &p.signals.queue;
+        try queue.post(event);
+        // A timed waiter can collect a blocked signal synchronously.
+        io_wait.notify(&p.signals);
+    }
     refreshLocked(p);
-    // A timed signal waiter can consume a blocked signal.
-    if (p.signals.pending & bit(event.sig) != 0) io_wait.notify(&p.signals);
 }
 
 /// Publish a waitable state transition independently of handler disposition.
@@ -41,7 +67,7 @@ pub fn childChangedLocked(parent: *Process, child: *Process, code: i32, status: 
     _ = parent.child_exit_wq.wakeAll();
     const action = parent.signals.actions[abi.SIGCHLD - 1];
     if (code >= 5 and action.flags & abi.SA_NOCLDSTOP != 0) return;
-    postLocked(parent, .{
+    postLocked(parent, null, .{
         .sig = abi.SIGCHLD,
         .sender = child.pid,
         .code = code,
@@ -49,17 +75,31 @@ pub fn childChangedLocked(parent: *Process, child: *Process, code: i32, status: 
     }) catch unreachable;
 }
 
-/// Signal zero performs only the PID check. PID 1 must remain available
-/// to adopt orphan processes, including while the shell is restarting.
-pub fn send(pid: u32, event: signals.Event) error{ NoProcess, WouldBlock, PermissionDenied }!void {
+const SendError = error{ NoProcess, WouldBlock, PermissionDenied };
+
+/// Address a process, deferring selection until a thread can accept the signal.
+pub fn send(pid: u32, event: signals.Event) SendError!void {
     const guard = lock().lock();
     defer lock().unlock(guard);
-    const target = proc.findLocked(pid) orelse return error.NoProcess;
+    const p = proc.findLocked(pid) orelse return error.NoProcess;
+    try sendLocked(p, null, event);
+}
+
+/// Address a live thread, optionally checking group membership for tgkill.
+pub fn sendThread(pid: ?u32, tid: u32, event: signals.Event) SendError!void {
+    const guard = lock().lock();
+    defer lock().unlock(guard);
+    const task = proc.findTaskLocked(tid) orelse return error.NoProcess;
+    if (pid != null and task.process.pid != pid.?) return error.NoProcess;
+    try sendLocked(task.process, task, event);
+}
+
+fn sendLocked(target: *Process, task: ?*proc.Task, event: signals.Event) SendError!void {
     if (event.sig == 0 or target.state == .zombie) return;
-    if (pid == 1 and target.signals.actions[event.sig - 1].handler == abi.SIG_DFL and
+    if (target.pid == 1 and target.signals.actions[event.sig - 1].handler == abi.SIG_DFL and
         !signals.defaultIgnored(event.sig)) return error.PermissionDenied;
     const stopped = target.signals.stopped;
-    try postLocked(target, event);
+    try postLocked(target, task, event);
     if (stopped and !target.signals.stopped) {
         _ = target.child_exit_wq.wakeAll();
         if (event.sig == abi.SIGCONT) {
@@ -73,16 +113,25 @@ pub fn send(pid: u32, event: signals.Event) error{ NoProcess, WouldBlock, Permis
 pub fn pending(p: *Process) u64 {
     const guard = lock().lock();
     defer lock().unlock(guard);
-    return p.signals.pending & p.signals.mask;
+    const local = &proc.currentTask().signals;
+    return (p.signals.queue.pending | local.queue.pending) & local.mask;
 }
 
 /// Only the current thread changes its mask.
 pub fn setMask(p: *Process, mask: u64, temporary: bool) void {
     const guard = lock().lock();
     defer lock().unlock(guard);
-    if (temporary) p.signals.restore_mask = p.signals.mask;
-    p.signals.replaceMask(mask);
+    const local = &proc.currentTask().signals;
+    if (temporary) local.restore_mask = local.mask;
+    p.signals.replaceMask(local, mask);
     refreshLocked(p);
+}
+
+/// Read an action under the same lock used by sibling updates.
+pub fn getAction(p: *Process, sig: u32) abi.SigAction {
+    const guard = lock().lock();
+    defer lock().unlock(guard);
+    return p.signals.actions[sig - 1];
 }
 
 /// Change a disposition after all user buffers have been successfully copied.
@@ -90,6 +139,10 @@ pub fn setAction(p: *Process, sig: u32, action: abi.SigAction) void {
     const guard = lock().lock();
     defer lock().unlock(guard);
     p.signals.setAction(sig, action);
+    if (p.signals.ignores(sig)) {
+        var node = p.tasks.first;
+        while (node) |n| : (node = n.next) proc.Task.fromNode(n).signals.queue.discard(sig);
+    }
     refreshLocked(p);
 }
 
@@ -102,9 +155,10 @@ pub fn takeTimed(p: *Process, set: u64, deadline: u64) error{ Interrupted, Would
         waiter.watch(&p.signals);
         defer waiter.cancel();
         const guard = lock().lock();
-        const event = p.signals.take(set & ~abi.unmaskable);
+        const eligible = set & ~abi.unmaskable;
+        const event = proc.currentTask().signals.queue.take(eligible) orelse p.signals.queue.take(eligible);
         if (event != null) refreshLocked(p);
-        const interrupted = p.signals.ready() != 0;
+        const interrupted = scheduler.currentThread().io_interrupted.load(.acquire);
         lock().unlock(guard);
         if (event) |e| return e;
         if (interrupted) return error.Interrupted;
@@ -118,9 +172,10 @@ pub fn takeTimed(p: *Process, set: u64, deadline: u64) error{ Interrupted, Would
 pub fn queueFault(p: *Process, sig: u32, info: hal.trap_types.TrapInfo) bool {
     const guard = lock().lock();
     defer lock().unlock(guard);
-    if (p.signals.mask & bit(sig) != 0 or p.signals.actions[sig - 1].handler <= abi.SIG_IGN) return false;
+    const task = proc.currentTask();
+    if (task.signals.mask & bit(sig) != 0 or p.signals.actions[sig - 1].handler <= abi.SIG_IGN) return false;
     const instruction = sig == abi.SIGILL or sig == abi.SIGTRAP;
-    p.fault_signal = .{
+    task.fault_signal = .{
         .sig = sig,
         .code = if (sig == abi.SIGBUS) 2 else 1,
         .sender = if (instruction) info.instruction_ptr else info.fault_addr,
@@ -133,8 +188,9 @@ pub fn queueFault(p: *Process, sig: u32, info: hal.trap_types.TrapInfo) bool {
 pub fn onUserReturn(raw: *anyopaque) void {
     const thread = scheduler.currentThread();
     const p = proc.current() orelse return;
-    if (!thread.io_interrupted.load(.acquire) and p.fault_signal == null and
-        p.signals.restore_mask == null and p.restart_arg == null) return;
+    const task = proc.currentTask();
+    if (!thread.io_interrupted.load(.acquire) and task.fault_signal == null and
+        task.signals.restore_mask == null and task.restart_arg == null) return;
     const tf: *hal.Trap.TrapFrame = @ptrCast(@alignCast(raw));
     hal.Cpu.enableIrq();
     defer hal.Cpu.disableIrq();
@@ -143,18 +199,25 @@ pub fn onUserReturn(raw: *anyopaque) void {
 
 fn deliver(p: *Process, tf: *hal.Trap.TrapFrame) void {
     const state = &p.signals;
-    const restart_arg = p.restart_arg;
-    p.restart_arg = null;
+    const task = proc.currentTask();
+    const local = &task.signals;
+    const restart_arg = task.restart_arg;
+    task.restart_arg = null;
     while (true) {
         const guard = lock().lock();
+        if (p.leavingLocked(task)) {
+            lock().unlock(guard);
+            proc.exitThread(0);
+        }
         if (state.stopped) {
             p.child_exit_wq.sleepLocked(lock(), guard);
             continue;
         }
-        const event = p.fault_signal orelse state.take(state.ready()) orelse {
-            if (state.restore_mask) |mask| {
-                state.replaceMask(mask);
-                state.restore_mask = null;
+        const event = task.fault_signal orelse state.next(local) orelse {
+            if (local.restore_mask) |mask| {
+                state.replaceMask(local, mask);
+                local.restore_mask = null;
+                refreshLocked(p);
                 lock().unlock(guard);
                 continue;
             }
@@ -163,16 +226,18 @@ fn deliver(p: *Process, tf: *hal.Trap.TrapFrame) void {
             if (restart_arg) |arg| Signal.restart(tf, arg);
             return;
         };
-        p.fault_signal = null;
+        task.fault_signal = null;
         const sig = event.sig;
         const action = state.actions[sig - 1];
         if (state.ignores(sig)) {
+            refreshLocked(p);
             lock().unlock(guard);
             continue;
         }
         if (action.handler == abi.SIG_DFL) {
             if (bit(sig) & signals.stop_mask != 0) {
                 state.stopped = true;
+                refreshLocked(p);
                 p.child_event = @intCast((sig << 8) | 0x7f);
                 if (proc.findLocked(p.ppid)) |parent| childChangedLocked(parent, p, 5, @intCast(sig));
                 lock().unlock(guard);
@@ -181,7 +246,7 @@ fn deliver(p: *Process, tf: *hal.Trap.TrapFrame) void {
             lock().unlock(guard);
             proc.exitCurrentSignal(@intCast(sig));
         }
-        const saved = state.enter(sig, action);
+        const saved = state.enter(local, sig, action);
         refreshLocked(p);
         lock().unlock(guard);
         if (action.flags & abi.SA_RESTART != 0) {
@@ -193,8 +258,8 @@ fn deliver(p: *Process, tf: *hal.Trap.TrapFrame) void {
 }
 
 /// Snapshot the installed stack with SS_ONSTACK derived from the current SP.
-pub fn stackAt(p: *Process, tf: *const hal.Trap.TrapFrame) abi.SigStack {
-    var stack = p.signals.stack;
+pub fn stackAt(_: *Process, tf: *const hal.Trap.TrapFrame) abi.SigStack {
+    var stack = proc.currentTask().signals.stack;
     if (stack.contains(Signal.stackPointer(tf))) stack.flags = abi.SS_ONSTACK;
     return stack;
 }
@@ -229,6 +294,6 @@ pub noinline fn restore(p: *Process, tf: *hal.Trap.TrapFrame) void {
     usercopy.copyFromUser(p.address_space, std.mem.asBytes(&frame), sp) catch proc.exitCurrentSignal(abi.SIGSEGV);
     const stack = validateStack(frame.stack) catch proc.exitCurrentSignal(abi.SIGSEGV);
     if (!Signal.restore(tf, &frame, mm.user_va_min, mm.user_va_max)) proc.exitCurrentSignal(abi.SIGSEGV);
-    p.signals.stack = stack;
+    proc.currentTask().signals.stack = stack;
     setMask(p, frame.mask, false);
 }

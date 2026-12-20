@@ -49,10 +49,18 @@ pub const Sys = struct {
     pub const exit: u64 = 93;
     pub const exit_group: u64 = 94;
     pub const set_tid_address: u64 = 96;
+    /// Wait, wake or requeue threads on a 32-bit user word.
+    pub const futex: u64 = 98;
+    /// Register the calling thread's robust mutex list.
+    pub const set_robust_list: u64 = 99;
+    /// Inspect a robust mutex list registration.
+    pub const get_robust_list: u64 = 100;
     pub const nanosleep: u64 = 101;
     pub const clock_gettime: u64 = 113;
     /// Sleep until a relative or absolute clock deadline.
     pub const clock_nanosleep: u64 = 115;
+    /// Return the CPU mask of a live task.
+    pub const sched_getaffinity: u64 = 123;
     pub const sched_yield: u64 = 124;
     /// Send a signal to a process.
     pub const kill: u64 = 129;
@@ -79,6 +87,8 @@ pub const Sys = struct {
     pub const uname: u64 = 160;
     /// Exchange the process creation mask.
     pub const umask: u64 = 166;
+    /// Return the running CPU and NUMA node.
+    pub const getcpu: u64 = 168;
     pub const getpid: u64 = 172;
     pub const getppid: u64 = 173;
     /// Real user ID.
@@ -346,6 +356,59 @@ pub const MS_SYNC: u32 = 4;
 
 /// `wait4` non-blocking flag.
 pub const WNOHANG: u32 = 1;
+
+/// Linux futex commands and modifiers supported by the kernel.
+pub const Futex = struct {
+    /// Compare and wait with an optional relative timeout.
+    pub const wait: u32 = 0;
+    /// Notify a bounded number of waiters.
+    pub const wake: u32 = 1;
+    /// Wake a prefix of a queue and transfer more waiters.
+    pub const requeue: u32 = 3;
+    /// Require a matching source value before requeueing.
+    pub const cmp_requeue: u32 = 4;
+    /// Subscribe to selected wake bits with an absolute deadline.
+    pub const wait_bitset: u32 = 9;
+    /// Notify only waiters with intersecting bits.
+    pub const wake_bitset: u32 = 10;
+    /// Use a process-local key even on a shared mapping.
+    pub const private: u32 = 128;
+    /// Select the realtime clock for an absolute wait.
+    pub const clock_realtime: u32 = 256;
+    /// A wake mask matching all waiters.
+    pub const any: u32 = 0xffff_ffff;
+};
+
+/// Linux robust_list_head on a 64-bit user ABI.
+pub const RobustListHead = extern struct {
+    next: u64,
+    futex_offset: i64,
+    pending: u64,
+};
+
+/// Linux clone flags for a single thread group with shared resources.
+pub const Clone = struct {
+    /// Address space, filesystem view, descriptors, dispositions and thread group.
+    pub const thread: u64 = 0x100 | 0x200 | 0x400 | 0x800 | 0x1_0000;
+    /// Share System V semaphore adjustments. No semaphore operations exist yet.
+    pub const sysvsem: u64 = 0x4_0000;
+    /// Supply the initial user TLS pointer.
+    pub const settls: u64 = 0x8_0000;
+    /// Publish the new TID to the parent before returning.
+    pub const parent_settid: u64 = 0x10_0000;
+    /// Clear a child word and wake a waiter when the thread exits.
+    pub const child_cleartid: u64 = 0x20_0000;
+    /// Historical no-op still supplied by musl.
+    pub const detached: u64 = 0x40_0000;
+    /// Publish the TID to the child before its first user instruction.
+    pub const child_settid: u64 = 0x100_0000;
+
+    /// Reject unimplemented resource-sharing combinations and exit signals.
+    pub fn isThread(flags: u64) bool {
+        const allowed = thread | sysvsem | settls | parent_settid | child_cleartid | detached | child_settid;
+        return flags & thread == thread and flags & ~allowed == 0;
+    }
+};
 /// Report a child stopped by a signal.
 pub const WUNTRACED: u32 = 2;
 /// Report a child resumed by SIGCONT.

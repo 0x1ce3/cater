@@ -65,8 +65,7 @@ pub const Pager = struct {
         }
     }
 
-    /// The owning process is in the kernel and has only one user thread.
-    /// No remote CPU can use these addresses during unmap, exec or exit.
+    /// The caller serializes range changes and faults with mapping_mutex.
     pub fn detach(self: *Pager, space: *AddressSpace, start: u64, end: u64) void {
         self.mutex.lock();
         defer self.mutex.unlock();
@@ -84,8 +83,9 @@ pub const Pager = struct {
         const space = alias.space;
         const guard = space.lock.lock();
         const pa = space.pt_root.unmap4k(va) catch unreachable;
+        const shootdown = remote or space.shared_root;
         space.lock.unlock(guard);
-        if (remote) hal.Mmu.flushShared(va, page_size);
+        if (shootdown) hal.Mmu.flushShared(va, page_size);
         _ = frame.decRef(pa);
     }
 };
@@ -160,10 +160,26 @@ pub const AddressSpace = struct {
     allocator: mem.Allocator,
     pt_root: hal.Mmu.PageTableRoot,
     lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.vmar),
+    // Serialize provider lifetime and file range changes before taking a
+    // provider mutex. Resident pages need only the VM lock above.
+    mapping_mutex: Mutex = .{},
+    shared_root: bool = false,
     vmas: std.ArrayList(VmaRegion) = .empty,
     brk_base: u64 = 0,
     brk_curr: u64 = 0,
     mmap_cursor: u64 = user_mmap_base,
+
+    /// Before publishing a sibling, require remote fences for this root
+    /// until the last TCB has left it. No CPU residency snapshot is needed.
+    pub fn shareRoot(self: *AddressSpace) void {
+        const guard = self.lock.lock();
+        defer self.lock.unlock(guard);
+        self.shared_root = true;
+    }
+
+    fn publishCode(self: *AddressSpace) void {
+        if (self.shared_root) hal.Cpu.syncSharedInstructions() else hal.Cpu.syncInstructionCache();
+    }
 
     /// Allocates a new isolated user `AddressSpace` sharing the kernel higher half.
     pub fn create(allocator: mem.Allocator) AddressSpaceError!*AddressSpace {
@@ -188,6 +204,7 @@ pub const AddressSpace = struct {
         {
             const guard = self.lock.lock();
             defer self.lock.unlock(guard);
+            self.shared_root = false;
 
             for (self.vmas.items) |vma| {
                 // File ranges detach only their resident translations before teardown.
@@ -419,7 +436,7 @@ pub const AddressSpace = struct {
             try self.pt_root.map(VirtAddr.fromInt(va), pa, .size_4k, flags, frame.allocZeroedPage);
         }
         self.vmas.appendAssumeCapacity(region);
-        if (access.execute) hal.Cpu.syncInstructionCache();
+        if (access.execute) self.publishCode();
         return base;
     }
 
@@ -498,7 +515,8 @@ pub const AddressSpace = struct {
                 self.pt_root.remap4k(virt, leaf.phys, vma.toPageFlags(cow)) catch unreachable;
             }
         }
-        if (access.execute) hal.Cpu.syncInstructionCache();
+        if (self.shared_root) hal.Mmu.flushShared(VirtAddr.fromInt(start), end - start);
+        if (access.execute) self.publishCode();
     }
 
     fn splitPrivateLocked(self: *AddressSpace, boundary: u64) void {
@@ -523,6 +541,9 @@ pub const AddressSpace = struct {
         const guard = self.lock.lock();
         defer self.lock.unlock(guard);
         try self.unmapRangeLocked(start_va, end_va);
+        // Reuse released stacks and their intermediate page tables. Without
+        // this rewind, join loops consume a new virtual range on each launch.
+        if (start_va >= user_mmap_base) self.mmap_cursor = @min(self.mmap_cursor, start_va);
     }
 
     /// Clones this `AddressSpace` using Copy-on-Write (`PageFrame.ref_count`) for `fork`/`clone`.
@@ -534,6 +555,9 @@ pub const AddressSpace = struct {
             const guard = self.lock.lock();
             defer self.lock.unlock(guard);
 
+            // A sibling may still have a writable TLB entry. Revoke it
+            // before any CoW fault, including after a partial clone failure.
+            defer if (self.shared_root) hal.Mmu.flushShared(VirtAddr.fromInt(0), user_va_max);
             child.brk_base = self.brk_base;
             child.brk_curr = self.brk_curr;
             child.mmap_cursor = self.mmap_cursor;
@@ -594,6 +618,39 @@ pub const AddressSpace = struct {
         return self.pin(va, write, false) catch null;
     }
 
+    /// A stable HHDM view for an atomic user word or one page of copyout.
+    /// The VM lock prevents fork, revocation or replacement during the store.
+    pub const LockedPage = struct {
+        space: *AddressSpace,
+        guard: spinlock.IrqGuard,
+        phys: PhysAddr,
+        shared: bool,
+
+        /// End the nonblocking access before any allocation or sleep.
+        pub fn unlock(self: LockedPage) void {
+            self.space.lock.unlock(self.guard);
+        }
+    };
+
+    /// Resolve faults outside the spinlock, then revalidate the translation.
+    pub fn lockUserPage(self: *AddressSpace, va: u64, write: bool) ?LockedPage {
+        const page = mem.alignBackward(u64, va, page_size);
+        while (true) {
+            const pa = self.pinUserPageForCopy(va, write) orelse return null;
+            const guard = self.lock.lock();
+            // If the mapping survived, its own reference now covers this access.
+            _ = frame.decRef(pa);
+            if (self.pt_root.queryLeaf4k(VirtAddr.fromInt(page))) |leaf| {
+                if (leaf.phys.value == pa.value and leaf.flags.user and
+                    (if (write) leaf.flags.writable else leaf.flags.readable))
+                {
+                    return .{ .space = self, .guard = guard, .phys = pa, .shared = self.findVmaLocked(page).?.shared };
+                }
+            }
+            self.lock.unlock(guard);
+        }
+    }
+
     fn pin(self: *AddressSpace, va: u64, write: bool, execute: bool) FaultError!PhysAddr {
         if (va < user_va_min or va >= user_va_max) return error.InvalidAccess;
         const page = mem.alignBackward(u64, va, page_size);
@@ -620,9 +677,22 @@ pub const AddressSpace = struct {
             offset = vma.file_offset + (page - vma.start);
         }
 
-        // One thread per address space keeps the provider alive while we
-        // drop the VM lock for potentially blocking filesystem I/O.
+        // A sibling can detach and free the provider while this fault
+        // sleeps. Revalidate before dereferencing it or installing an alias.
         if (!hal.Cpu.irqEnabled() or percpu.current().spinlock_depth != 0) return error.InvalidAccess;
+        self.mapping_mutex.lock();
+        defer self.mapping_mutex.unlock();
+        {
+            const guard = self.lock.lock();
+            defer self.lock.unlock(guard);
+            const vma = self.findVmaLocked(page) orelse return error.InvalidAccess;
+            if (vma.pager != pager or vma.file_offset + (page - vma.start) != offset) return error.InvalidAccess;
+            if (if (execute) !vma.executable else if (write) !vma.writable else !vma.readable) return error.InvalidAccess;
+            if (self.pt_root.queryLeaf4k(virt)) |pte| {
+                frame.incRef(pte.phys);
+                return pte.phys;
+            }
+        }
         pager.mutex.lock();
         defer pager.mutex.unlock();
         const pa = pager.load(pager, offset) orelse return error.BusError;
@@ -656,6 +726,7 @@ pub const AddressSpace = struct {
             if (rc == 1) {
                 // Sole owner (`.acquire` load synchronizes with any peer's `.acq_rel` decRef): promote in place.
                 self.pt_root.remap4k(virt, leaf.phys, rw_flags) catch return false;
+                if (self.shared_root) hal.Mmu.flushShared(virt, page_size);
                 return true;
             }
 
@@ -666,6 +737,7 @@ pub const AddressSpace = struct {
                 _ = frame.decRef(new_pa);
                 return false;
             };
+            if (self.shared_root) hal.Mmu.flushShared(virt, page_size);
             _ = frame.decRef(leaf.phys);
             return true;
         }
@@ -740,10 +812,19 @@ pub const AddressSpace = struct {
 
     fn unmapPagesRangeLocked(self: *AddressSpace, start_va: u64, end_va: u64) void {
         var va = start_va;
-        while (va < end_va) : (va += page_size) {
-            if (self.pt_root.unmap4k(VirtAddr.fromInt(va))) |phys| {
-                _ = frame.decRef(phys);
-            } else |_| {}
+        // Keep revoked frames alive until every hart has dropped its old
+        // translation. Batching bounds both kernel stack use and SBI calls.
+        while (va < end_va) {
+            var retired: [32]PhysAddr = undefined;
+            var count: usize = 0;
+            const start = va;
+            while (va < end_va and count < retired.len) : (va += page_size) {
+                const phys = self.pt_root.unmap4k(VirtAddr.fromInt(va)) catch continue;
+                retired[count] = phys;
+                count += 1;
+            }
+            if (self.shared_root and count != 0) hal.Mmu.flushShared(VirtAddr.fromInt(start), va - start);
+            for (retired[0..count]) |phys| _ = frame.decRef(phys);
         }
     }
 

@@ -48,7 +48,7 @@ Cater keeps hardware `sstatus.SUM == 0` permanently in S-mode so accidental kern
   - `copyFromUser`, `copyToUser`, `copyStringFromUser`, `readUserValue`, and `writeUserValue` reject addresses outside `[user_va_min, user_va_max)` or overflowing `u64` with `error.BadUserPointer` (`-EFAULT`).
   - Page-by-page translation calls `AddressSpace.pinUserPageForCopy(page_va, is_write)`: under Rank-2 `AddressSpace.lock`, resolves writable CoW or demand-zero faults, verifies `PTE.U == 1` and `PTE.W == 1` (for writes — rejecting writes to `.rodata`/`.text` with `-EFAULT`!), pins the physical frame (`frame.incRef`), unlocks, copies through HHDM (`phys.toManyPtr(u8)`), and releases the pin (`frame.decRef`).
 - **SMP-Safe Copy-on-Write (`src/mm/address_space.zig`)**:
-  - `cloneCow()` demotes private writable leaf PTEs to read-only with RISC-V RSW bit 8 (`PteBits.cow`) in both parent and child, increments `PageFrame.ref_count`, and flushes TLBs outside `AddressSpace.lock`.
+  - `cloneCow()` demotes private writable leaf PTEs to read-only with RISC-V RSW bit 8 (`PteBits.cow`) in both parent and child, increments `PageFrame.ref_count`, and invalidates writable translations on sibling CPUs before releasing `AddressSpace.lock`.
   - On a write page fault (`handlePageFault`), if `frame.refCount(phys) == 1` (`.acquire` load synchronizing with any peer's `.acq_rel` `decRef`), the sole owner promotes the PTE to writable in place via `remap4k`. If `ref_count > 1`, Cater copies the 4 KiB page FIRST, atomically remaps the PTE to the new frame SECOND, and calls `frame.decRef(old_phys)` THIRD.
 
 ---
@@ -73,7 +73,7 @@ High Address (user_stack_top)
 
 ### Static Linux programs
 
-[Try the shell commands](../README.md#static-linux-programs) with the ordinary boot image. Two static Linux executables share the initrd with [two dynamic programs](#dynamic-linux-programs) and 22 Cater programs. Both enter through their own Linux startup code and use the standard Linux syscall numbers.
+[Try the shell commands](../README.md#static-linux-programs) with the ordinary boot image. Two static Linux executables share the initrd with [two dynamic programs](#dynamic-linux-programs) and 23 Cater programs. Both enter through their own Linux startup code and use the standard Linux syscall numbers.
 
 | Executable | Source and build | Exercised behavior |
 | --- | --- | --- |
@@ -90,13 +90,13 @@ The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `A
 
 #### System calls used by the fixtures
 
-- The first musl run reached `set_tid_address` and then faulted on an F/D instruction. The [trap frame](../src/hal/arch/riscv64/trap.zig) now carries user floating-point state. A process has one user thread, so `gettid` and `set_tid_address` return its PID. The latter records a 32-bit word to clear on exit. An exec discards that pointer. `clone` accepts the fork form with `SIGCHLD` and a zero stack argument.
+- The first musl run reached `set_tid_address` and then faulted on an F/D instruction. The [trap frame](../src/hal/arch/riscv64/trap.zig) now carries user floating-point state. `gettid` and `set_tid_address` return the caller's TID, which equals the PID for the initial thread. `clone` accepts a fork with `SIGCHLD` and a zero stack, or a [shared-resource thread](#threads-and-futexes).
 - BusyBox queried IDs and previously attempted credential changes after missing ID calls. Real and effective UID and GID now match the single zero-valued identity in `stat` and the auxiliary vector. There are no credential changes or permission checks based on separate users. `umask` starts at `0022` and affects ramfs file and directory creation. FAT32 retains its fixed modes.
 - `rt_sigprocmask` operates on an eight-byte kernel set, never blocks `SIGKILL` or `SIGSTOP`, and supports a null input to query the current mask. The creation and signal masks survive fork and exec. See [signal delivery](#signal-delivery) for disposition and wait semantics.
 - musl and `ls` use `ioctl(TIOCGWINSZ)` for terminal detection. The serial console reports 80 columns and 24 rows. Pipes, other devices and unknown requests return `ENOTTY`. A bad descriptor returns `EBADF`.
 - `cat` and `cp` probed `sendfile` and fell back to `read` and `write` before the syscall was available. Each call can move up to 4096 bytes from a regular file. A supplied signed offset advances independently of the descriptor. With a null offset, duplicates and fork share the input position. Only bytes accepted by the destination advance it. Callers loop on short results. A nonregular source, a self-copy, an append destination or a negative offset returns `EINVAL`. An invalid offset pointer gives `EFAULT` before output.
 
-Suites 36–42 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Multithreaded programs remain outside this acceptance scope.
+Suites 36–46 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
 
 ### Dynamic Linux programs
 
@@ -125,15 +125,27 @@ The [VirtIO entropy driver](vfs-and-drivers.md#8-virtio-entropy) supplies the by
 
 Use [the shell checks](../README.md#entropy) for the normal case. The second test boot limits QEMU to 127 bytes every 10 ms. The runner requires the matching device and guest markers. Run `zig build test-qemu -Dvirtio-rng=false` to exercise the absent-device path.
 
+### Threads and futexes
+
+A [process](../src/subsystems/proc/process.zig) owns the address space, file mappings, descriptor and capability tables, working directory, creation mask, signal dispositions and child list. Each [task](../src/subsystems/proc/task.zig) has a TID, kernel stack, user register state, signal mask, alternate stack, directed queue, robust-list head and clear-on-exit word. Up to 64 tasks can run or wait in one group. The scheduler assigns them to CPUs in round-robin order. `getcpu` returns that CPU and node zero. `sched_getaffinity` returns a one-bit mask. CPU migration and changing affinity are unsupported.
+
+- The [Linux clone interface](https://man7.org/linux/man-pages/man2/clone.2.html) accepts the shared VM, filesystem, descriptor, signal-handler and thread-group flags together. The RISC-V HAL installs the supplied stack and optional TLS pointer. TID stores complete before the new thread enters user mode. Unsupported sharing combinations return `EINVAL`.
+- A fork from a worker creates one child thread with its own PID, the caller's mask and an independent copy-on-write address space. A successful exec stops the other tasks and waits for the [last context switches](concurrency-and-smp.md#thread-lifetime). The surviving thread takes the process ID. Failed image validation leaves the group intact.
+- `exit` leaves the group running until its last thread exits. `exit_group` and unhandled fatal signals interrupt sibling waits. The parent receives one wait status. `set_tid_address` installs a 32-bit word for an exit-time zero store and wake. Exec discards that pointer.
+
+The [futex queues](../src/subsystems/proc/futex.zig) support [compare and wait](https://man7.org/linux/man-pages/man2/FUTEX_WAIT.2const.html), bounded wakes, [bitsets](https://man7.org/linux/man-pages/man2/FUTEX_WAIT_BITSET.2const.html) and [conditional or unconditional requeue](https://man7.org/linux/man-pages/man2/FUTEX_CMP_REQUEUE.2const.html). Ordinary waits use relative time. Bitset waits use absolute deadlines. Both clocks currently count from boot. Check the word again after waking. Mismatches return `EAGAIN`, expiry returns `ETIMEDOUT` and invalid alignment or a zero bitset returns `EINVAL`. The kernel handles non-PI [robust lists](https://man7.org/linux/man-pages/man2/set_robust_list.2.html) on exit and exec, examining at most 2048 links plus the pending entry. Priority inheritance, wake operations with arithmetic and `clone3` remain unsupported.
+
+The [SDK](../user/lib/thread.zig) exposes `cater.Thread.start` and `join` for one owner. Keep the thread object and its argument at stable addresses until join completes. The worker returns a machine word. Its 64 KiB stack has a 4 KiB inaccessible guard. Freestanding workers use explicit arguments. The musl runtime supplies TLS to its own pthreads. Try the [shell commands](../README.md#threads) or inspect the [synchronization](../user/linux/threads.c), [futex](../user/linux/futex.c) and [lifecycle](../user/linux/lifecycle.c) checks.
+
 ### Signal delivery
 
-Each process has a [signal state](../src/subsystems/proc/signals.zig) protected by the process table lock. Signals 1–31 coalesce, retaining the first sender. Signals 32–64 share 32 queue entries. The lowest eligible number is selected first, FIFO within a number, with priority for `SIGKILL`. A full queue returns `EAGAIN`. Positive PID and TID targeting, signal zero probes and `SI_QUEUE` application values work. Each process has one thread. Process group targeting, interactive terminal job control, interval timers and core dumps remain open.
+Each process has a [signal state](../src/subsystems/proc/signals.zig) protected by the process table lock. Signals 1–31 coalesce, retaining the first sender. Signals 32–64 share 32 entries per queue. `SIGKILL` has priority, followed by directed signals and then process signals. Each queue orders eligible numbers lowest first and keeps FIFO order within a number. A full queue returns `EAGAIN`. Positive PID and TID targeting, signal zero probes and `SI_QUEUE` application values work. A process-directed signal selects one unmasked member. `tkill` and `tgkill` target one TID and the latter checks group membership. Process group targeting, interactive terminal job control, interval timers and core dumps remain open.
 
 - A fork copies dispositions, the mask and the alternate stack. The pending set starts empty. A successful exec keeps ignored dispositions, pending signals and the mask, resets caught handlers and disables the alternate stack.
 - The [return hook](../src/subsystems/proc/signal_delivery.zig) runs after syscalls, resolved user faults and interrupts from U-mode. An unhandled synchronous exception terminates the faulting process. A handler receives the signal number, `siginfo_t` and a [RISC-V context](../src/hal/arch/riscv64/signal.zig) on a 16-byte aligned user stack. The frame includes the user PC, integer registers, floating-point state and saved mask. Signal return rebuilds privileged status from constants. An inaccessible or malformed return frame terminates the caller with `SIGSEGV`.
 - `SA_ONSTACK`, `SA_SIGINFO`, `SA_NODEFER`, `SA_RESETHAND`, `SA_RESTART`, `SA_NOCLDSTOP` and `SA_NOCLDWAIT` are supported. A signal handler normally blocks its own signal and all signals in its action mask. The alternate stack must hold at least 2048 bytes. Its active range cannot be replaced during a handler.
 - `wait4` accepts `WNOHANG`, `WUNTRACED` and `WCONTINUED`. An explicit `SIG_IGN` for `SIGCHLD` or `SA_NOCLDWAIT` sends exited children to the kernel reaper. With the default disposition the parent still collects status. `SIGSTOP` and `SIGCONT` suspend and resume user execution.
-- An eligible signal interrupts pipe and console I/O, socket waits, poll, sleep or child waits. `SA_RESTART` can replay a read, write, accept, single-message transfer or child wait with no committed result. Timed socket receives, poll and sleep return `EINTR`. Relative sleeps report the remaining time. Partial writes return their byte count. A broken write can deliver `SIGPIPE` alongside `EPIPE`. `MSG_NOSIGNAL` suppresses that notification on sends.
+- An eligible signal interrupts pipe, console and channel I/O, socket waits, futexes, poll, sleep or child waits. `SA_RESTART` can replay a read, write, accept, single-message transfer, untimed futex wait or child wait with no committed result. Timed socket receives, poll and sleep return `EINTR`. Relative sleeps report the remaining time. Partial writes return their byte count. A broken write can deliver `SIGPIPE` alongside `EPIPE`. `MSG_NOSIGNAL` suppresses that notification on sends.
 
 See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.html) and [RISC-V context definition](https://github.com/torvalds/linux/blob/master/arch/riscv/include/uapi/asm/ucontext.h) for the upstream interfaces.
 
@@ -166,9 +178,12 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `sendfile` | `71` | Copy a regular file to an output descriptor with an optional input offset |
 | `ppoll` | `73` | Wait for descriptor readiness with an optional timeout |
 | `fstatat` / `fstat` | `79` / `80` | Populate 128-byte Linux generic `Stat` |
-| `exit` / `exit_group` | `93` / `94` | Terminate process, reparent orphans to PID 1, wake parent |
+| `exit` / `exit_group` | `93` / `94` | Terminate one task or the entire thread group |
 | `set_tid_address` | `96` | Register the exit-clear address and return the Linux thread ID |
+| `futex` | `98` | Compare, wait, wake and requeue aligned words |
+| `set_robust_list` / `get_robust_list` | `99` / `100` | Register or inspect a thread's robust mutex list within its group |
 | `nanosleep` / `clock_gettime` / `clock_nanosleep` | `101` / `113` / `115` | Interruptible relative or absolute sleep and monotonic uptime |
+| `sched_getaffinity` | `123` | Read the assigned CPU mask |
 | `sched_yield` | `124` | Voluntarily yield CPU |
 | `kill` / `tkill` / `tgkill` | `129`–`131` | Send to a positive process or thread ID |
 | `sigaltstack` / `rt_sigsuspend` | `132` / `133` | Manage the alternate stack or wait with a temporary mask |
@@ -177,6 +192,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `rt_sigqueueinfo` / `rt_sigreturn` | `138` / `139` | Queue a value or restore a signal frame |
 | `uname` | `160` | Report `Cater 0.2.0 riscv64` system identification |
 | `umask` | `166` | Exchange the process creation mask |
+| `getcpu` | `168` | Query the caller's CPU and NUMA node |
 | `getuid` / `geteuid` / `getgid` / `getegid` | `174`–`177` | Query the single user and group identity |
 | `getpid` / `getppid` / `gettid` | `172` / `173` / `178` | Process and thread identifiers |
 | `socket` | `198` | Create an IPv4 stream or datagram socket with optional nonblocking I/O |
@@ -190,7 +206,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `recvmmsg` / `sendmmsg` | `243` / `269` | Receive or send a batch of socket messages |
 | `brk` / `munmap` / `mmap` | `214` / `215` / `222` | Dynamic heap, anonymous & file-backed W^X mappings |
 | `mprotect` | `226` | Change a [private mapping](#file-mappings-and-writeback) under W^X |
-| `clone` / `execve` / `wait4` | `220` / `221` / `260` | CoW `fork`, atomic ELF image replacement, and SMP-safe zombie reaping |
+| `clone` / `execve` / `wait4` | `220` / `221` / `260` | CoW `fork`, thread creation, ELF image replacement and SMP-safe reaping |
 
 ### Directory descriptors
 
@@ -372,7 +388,7 @@ A zero lease duration means DHCP is still negotiating. A zero DNS address means 
 
 `udp_exchange` takes a remote IPv4 address in `a0`, a nonzero port in `a1`, the request pointer and length in `a2` and `a3`, and the response pointer and capacity in `a4` and `a5`. Address and port are numeric values in host byte order. The kernel copies the request before transmission and copies the reply after releasing the network mutex. Invalid user memory returns `-EFAULT`. Requests above 1472 bytes and insufficient reply capacity return `-EINVAL` without partial delivery. The one-second timeout includes ARP. The SDK retains `udpExchange` for native callers. `lookup` and `resolve` use [datagram sockets](#ipv4-datagram-sockets).
 
-Each process lazily allocates one 4 KiB scratch page for synchronous POSIX I/O. Its sole user thread retains exclusive access across sleeps and migration. Keeping this page off the 16 KiB guarded kernel stack leaves space for FAT32 journal writes and nested timer traps. CI runs the QEMU suites in debug and safe builds to exercise both code layouts.
+Each thread lazily allocates its own 4 KiB scratch page for synchronous POSIX I/O. A blocked syscall retains exclusive access until it returns. Keeping this page off the 16 KiB guarded kernel stack leaves space for FAT32 journal writes and nested timer traps. CI runs the QEMU suites in debug and safe builds to exercise both code layouts.
 
 ### Network diagnostics
 

@@ -48,6 +48,12 @@ An anonymous range, a native VMO and a private file snapshot share the same page
 
 The address-space lock serializes `mprotect` with faults and page-table changes. The kernel checks coverage and reserves metadata for both boundary splits before modifying hardware translations. A protected page with no user access keeps a supervisor-only leaf so unmapping and restoring access can still find its frame. A write upgrade examines the frame reference count, including on pages that were read-only at fork. A shared private frame must first go through copy-on-write. The heap grows by extending a contiguous writable heap tail or creating a new one after a protected interval.
 
+### Shared address spaces
+
+The first thread clone marks the page-table root as shared before the new task becomes runnable. The mark lasts through the final context switch. Fork demotions, CoW replacement and protection changes use synchronous HAL translation fences across CPUs. The RISC-V HAL also synchronizes instruction fetch across harts when publishing executable pages. A user copyout revalidates a writable translation under the VM lock and holds it for at most one page, preventing fork or unmap from redirecting the store.
+
+Unmap retains up to 32 retired frames per batch until the remote fence completes. A subsequent stack allocation can reuse the released address range and intermediate page tables. A thread's exit word and each futex use the same aligned HHDM access path. See [thread lifetime](concurrency-and-smp.md#thread-lifetime) for the final root handoff.
+
 ### Shared file pages
 
 A [shared file mapping](userspace-and-syscalls.md#file-mappings-and-writeback) starts as a range in `AddressSpace` with a file offset and a `Pager` supplied by the filesystem. Reserving a large range allocates no data frames. A fault resolves the offset through the provider and installs a 4 KiB translation. The same path serves `SUM=0` user copies. Each translation and each in-flight user copy holds its own reference in addition to the cache's reference.

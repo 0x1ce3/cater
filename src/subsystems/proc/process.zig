@@ -24,9 +24,15 @@ const vfs = @import("../vfs/mod.zig");
 const fd_table_mod = @import("fd_table.zig");
 const elf_loader = @import("elf_loader.zig");
 const signals = @import("signals.zig");
+const futex = @import("futex.zig");
 /// Signal delivery shares the process lifecycle lock with fork and wait.
 pub const signal = @import("signal_delivery.zig");
 
+/// Linux execution context owned by a single kernel thread.
+pub const Task = @import("task.zig").Task;
+/// Per-process bound on runnable and blocked user threads.
+pub const max_tasks: usize = 64;
+/// Shared POSIX descriptor table.
 pub const FdTable = fd_table_mod.FdTable;
 
 /// Maximum simultaneously active + unreaped zombie processes.
@@ -68,19 +74,22 @@ pub const Process = struct {
     // Shared with signal producers under the process table lock.
     signals: signals.State = .{},
     child_event: ?i32 = null,
-    // Only the process's single user thread reads and updates these fields.
-    restart_arg: ?u64 = null,
-    fault_signal: ?signals.Event = null,
-    creation_mask: u32 = 0o022,
-    clear_child_tid: u64 = 0,
-    io_scratch: ?*[4096]u8 = null,
+    // The lifecycle lock covers live membership and group transitions.
+    clone_mutex: @import("../../ke/sync/mutex.zig").Mutex = .{},
+    tasks: std.DoublyLinkedList = .{},
+    task_count: usize = 0,
+    retired: usize = 0,
+    last_task: ?*Task = null,
+    group_status: ?i32 = null,
+    exec_owner: ?*Task = null,
+    drained: wait_queue.WaitQueue = .{},
+    creation_mask: std.atomic.Value(u32) = .init(0o022),
     address_space: *mm_as.AddressSpace,
     file_mappings: @import("file_mappings.zig").FileMappings = .{},
     fd_table: FdTable,
     handle_table: ob_handle.HandleTable,
     cwd_lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.object_handle),
     cwd: ?*vfs.Vnode = null,
-    main_thread: ?*scheduler.Thread = null,
     /// Child transitions, caught signals and resumption share this queue.
     child_exit_wq: wait_queue.WaitQueue = .{},
 
@@ -88,13 +97,26 @@ pub const Process = struct {
         .destroy = destroyFromHeader,
     };
 
-    /// Borrow a page for one synchronous syscall. The sole user thread owns
-    /// this buffer across sleeps and migration. Nested IRQs never borrow it.
+    /// Borrow the calling thread's scratch page across a synchronous syscall.
     pub fn ioBuffer(self: *Process) error{OutOfMemory}!*[4096]u8 {
-        if (self.io_scratch) |page| return page;
-        const page = try self.allocator.create([4096]u8);
-        self.io_scratch = page;
-        return page;
+        const task = currentTask();
+        std.debug.assert(task.process == self);
+        return task.ioBuffer();
+    }
+
+    /// A group exit stops every member. Exec keeps only its initiating task.
+    pub fn leavingLocked(self: *const Process, task: *Task) bool {
+        return self.group_status != null or (self.exec_owner != null and self.exec_owner != task);
+    }
+
+    /// Find a live member while holding the lifecycle lock.
+    pub fn findTaskLocked(self: *Process, tid: u32) ?*Task {
+        var node = self.tasks.first;
+        while (node) |n| : (node = n.next) {
+            const task = Task.fromNode(n);
+            if (!task.exiting and task.tid == tid) return task;
+        }
+        return null;
     }
 
     /// Safely downcasts a generic `*ob.ObjectHeader` to `*Process`.
@@ -151,11 +173,8 @@ pub const Process = struct {
         if (self.cwd) |dir| dir.release();
         self.fd_table.closeAll();
         self.handle_table.deinit();
-        if (self.main_thread) |t| {
-            t.destroyExited(alloc);
-            self.main_thread = null;
-        }
-        if (self.io_scratch) |page| alloc.destroy(page);
+        std.debug.assert(self.retired == 0 and self.task_count == 0);
+        if (self.last_task) |last| last.destroyExited();
         self.address_space.destroy();
         alloc.destroy(self);
     }
@@ -164,6 +183,7 @@ pub const Process = struct {
 var proc_table_lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.object_handle);
 var proc_table: [max_processes]?*Process = @splat(null);
 var next_pid: std.atomic.Value(u32) = .init(1);
+var retired_tasks: std.DoublyLinkedList = .{};
 var reaper_wait: wait_queue.WaitQueue = .{};
 
 /// Serialize signal publication, parent changes and child state transitions.
@@ -180,6 +200,15 @@ pub fn findLocked(pid: u32) ?*Process {
     return null;
 }
 
+/// Thread IDs share the PID allocator, so tkill can search the live groups.
+pub fn findTaskLocked(tid: u32) ?*Task {
+    for (proc_table) |slot| {
+        const p = slot orelse continue;
+        if (p.findTaskLocked(tid)) |task| return task;
+    }
+    return null;
+}
+
 /// Read the parent identity consistently with orphan adoption.
 pub fn parentId(proc: *const Process) u32 {
     const guard = proc_table_lock.lock();
@@ -187,11 +216,24 @@ pub fn parentId(proc: *const Process) u32 {
     return proc.ppid;
 }
 
-/// Collect children whose parents requested automatic reaping. All final
+/// Collect retired threads and children marked for automatic reaping. All final
 /// references are dropped outside the lock, after leaving the exiting stack.
 pub fn reapDetached(_: usize) void {
     while (true) {
         const guard = proc_table_lock.lock();
+        if (retired_tasks.popFirst()) |node| {
+            const task = Task.fromNode(node);
+            const owner = task.process;
+            proc_table_lock.unlock(guard);
+            task.destroyExited();
+            // The last member cannot destroy or replace the page table until
+            // every previously retired member has switched to another root.
+            const done = proc_table_lock.lock();
+            owner.retired -= 1;
+            _ = owner.drained.wakeAll();
+            proc_table_lock.unlock(done);
+            continue;
+        }
         for (&proc_table) |*slot| {
             const child = slot.* orelse continue;
             if (child.state != .detached) continue;
@@ -205,8 +247,13 @@ pub fn reapDetached(_: usize) void {
 
 /// Returns the `*Process` owning the currently executing thread, or `null` for kernel threads.
 pub fn current() ?*Process {
-    const ptr = scheduler.currentThread().process_ptr orelse return null;
-    return @ptrCast(@alignCast(ptr));
+    if (scheduler.currentThread().user_context == null) return null;
+    return currentTask().process;
+}
+
+/// Borrow the execution context while handling a U-mode operation.
+pub fn currentTask() *Task {
+    return @ptrCast(@alignCast(scheduler.currentThread().user_context.?));
 }
 
 /// Returns the number of live (running + zombie) processes in the global table.
@@ -261,7 +308,7 @@ pub fn spawnFromVfs(
         .allocator = gpa,
         .pid = next_pid.fetchAdd(1, .monotonic),
         .ppid = if (parent) |p| p.pid else 0,
-        .creation_mask = if (parent) |p| p.creation_mask else 0o022,
+        .creation_mask = .init(if (parent) |p| p.creation_mask.load(.monotonic) else 0o022),
         .address_space = as,
         .fd_table = FdTable.init(),
         .handle_table = htab,
@@ -299,17 +346,63 @@ pub fn spawnFromVfs(
 
     const initial_frame = hal.Trap.initUserFrame(loaded.entry_pc, loaded.user_sp, 0);
     const pid = proc.pid;
-    try start(proc, initial_frame);
+    try start(proc, initial_frame, if (parent != null) .spawn else .fresh);
     return pid;
 }
 
-fn start(proc: *Process, frame: hal.Trap.TrapFrame) ProcError!void {
-    const thread = try scheduler.createUserThread(proc.name(), proc, proc.address_space.pt_root, frame, null);
-    const guard = proc_table_lock.lock();
-    proc.main_thread = thread;
+fn publishLocked(proc: *Process, task: *Task) void {
+    proc.tasks.append(&task.node);
+    proc.task_count += 1;
     signal.refreshLocked(proc);
+}
+
+fn start(proc: *Process, frame: hal.Trap.TrapFrame, kind: enum { fresh, spawn, fork }) ProcError!void {
+    const task = try Task.create(proc, proc.pid, frame);
+    const guard = proc_table_lock.lock();
+    if (kind != .fresh) task.signals.inherit(&currentTask().signals, kind == .fork);
+    publishLocked(proc, task);
     proc_table_lock.unlock(guard);
-    scheduler.enqueueReady(thread);
+    scheduler.enqueueReady(task.thread);
+}
+
+/// Linux clone with shared memory, descriptors, cwd and dispositions. The
+/// destination stack and both TID stores are checked before publication.
+pub fn cloneThread(proc: *Process, frame: *const hal.Trap.TrapFrame, args: [6]u64) !u32 {
+    const Clone = posix_abi.Clone;
+    const flags = args[0];
+    const stack = args[1];
+    const tls = if (flags & Clone.settls != 0) args[3] else null;
+    if (!Clone.isThread(flags) or stack <= mm_as.user_va_min or stack > mm_as.user_va_max or stack & 15 != 0)
+        return error.InvalidArgument;
+    if (tls) |value| if (value >= mm_as.user_va_max) return error.InvalidArgument;
+    const page = proc.address_space.lockUserPage(stack - 1, true) orelse return error.BadUserPointer;
+    page.unlock();
+    // Serialize creators so the capacity check and user stores are one
+    // transaction. A racing exec waits for this caller to leave the group.
+    proc.clone_mutex.lock();
+    defer proc.clone_mutex.unlock();
+    {
+        const guard = proc_table_lock.lock();
+        defer proc_table_lock.unlock(guard);
+        if (proc.task_count >= max_tasks or proc.group_status != null or proc.exec_owner != null) return error.WouldBlock;
+    }
+    const tid = next_pid.fetchAdd(1, .monotonic);
+    const task = try Task.create(proc, tid, hal.Trap.cloneThreadFrame(frame, stack, tls));
+    errdefer task.discard();
+    if (flags & Clone.child_cleartid != 0) task.clear_child_tid = args[4];
+    if (flags & Clone.parent_settid != 0 and flags & Clone.child_settid != 0) {
+        const word = try usercopy.AtomicWord.lock(proc.address_space, args[2], true);
+        word.unlock();
+    }
+    if (flags & Clone.child_settid != 0) try usercopy.AtomicWord.store(proc.address_space, args[4], tid);
+    if (flags & Clone.parent_settid != 0) try usercopy.AtomicWord.store(proc.address_space, args[2], tid);
+    proc.address_space.shareRoot();
+    const guard = proc_table_lock.lock();
+    task.signals.inherit(&currentTask().signals, false);
+    publishLocked(proc, task);
+    proc_table_lock.unlock(guard);
+    scheduler.enqueueReady(task.thread);
+    return tid;
 }
 
 /// Spawns a minimal synthetic U-mode process executing raw machine code (for kernel self-tests).
@@ -356,13 +449,15 @@ pub fn spawnRawUmodeTest(name_label: []const u8, code_bytes: []const u8) ProcErr
     errdefer unregisterProcess(proc);
 
     const frame = hal.Trap.initUserFrame(code_va, stack_va + mm_addr.page_size - 16, 0);
-    try start(proc, frame);
+    try start(proc, frame, .fresh);
     return proc;
 }
 
 /// Clones `parent` via Copy-on-Write (`fork`/`clone`), returning the child's PID to the parent.
 pub fn forkCow(parent: *Process, parent_frame: *const hal.Trap.TrapFrame) ProcError!u32 {
     const gpa = mm_slab.allocator();
+    parent.address_space.mapping_mutex.lock();
+    defer parent.address_space.mapping_mutex.unlock();
     const child_as = try parent.address_space.cloneCow();
     errdefer child_as.destroy();
 
@@ -379,7 +474,7 @@ pub fn forkCow(parent: *Process, parent_frame: *const hal.Trap.TrapFrame) ProcEr
         .allocator = gpa,
         .pid = next_pid.fetchAdd(1, .monotonic),
         .ppid = parent.pid,
-        .creation_mask = parent.creation_mask,
+        .creation_mask = .init(parent.creation_mask.load(.monotonic)),
         .address_space = child_as,
         .fd_table = FdTable.init(),
         .handle_table = child_htab,
@@ -402,7 +497,7 @@ pub fn forkCow(parent: *Process, parent_frame: *const hal.Trap.TrapFrame) ProcEr
 
     const child_frame = hal.Trap.cloneForkFrame(parent_frame);
     const child_pid = child.pid;
-    try start(child, child_frame);
+    try start(child, child_frame, .fork);
     return child_pid;
 }
 
@@ -430,15 +525,35 @@ pub fn execveFromVfs(
     const effective_argv: []const []const u8 = if (argv.len > 0) argv else &.{path};
     const loaded = try elf_loader.loadIntoAddressSpace(new_as, elf_bytes, path, effective_argv, envp);
 
-    try proc.file_mappings.sync(0, mm_as.user_va_max);
-    proc.file_mappings.clear(proc.address_space);
-
-    // Point of no return: swap address space, activate new satp, close O_CLOEXEC fds, reset trap frame.
-    const old_as = proc.address_space;
-    proc.address_space = new_as;
-    proc.clear_child_tid = 0;
+    // Report image and writeback failures before stopping sibling threads.
+    {
+        proc.address_space.mapping_mutex.lock();
+        defer proc.address_space.mapping_mutex.unlock();
+        try proc.file_mappings.sync(0, mm_as.user_va_max);
+    }
+    const task = currentTask();
     {
         const guard = proc_table_lock.lock();
+        defer proc_table_lock.unlock(guard);
+        if (proc.group_status != null or proc.exec_owner != null) return error.WouldBlock;
+        proc.exec_owner = task;
+        signal.refreshLocked(proc);
+    }
+    waitForSiblings(proc, 1);
+    // No other task can return to the old image or install a new mapping.
+    // Finish any writes made while the other threads were stopping.
+    const old_as = proc.address_space;
+    futex.releaseRobust(old_as, task.tid, task.robust_head);
+    proc.file_mappings.finish(old_as);
+    proc.address_space = new_as;
+    task.clear_child_tid = 0;
+    task.signals.stack = .{};
+    task.signals.restore_mask = null;
+    {
+        const guard = proc_table_lock.lock();
+        task.tid = proc.pid;
+        task.robust_head = 0;
+        proc.exec_owner = null;
         proc.signals.exec();
         signal.refreshLocked(proc);
         proc_table_lock.unlock(guard);
@@ -454,33 +569,71 @@ pub fn execveFromVfs(
     old_as.destroy();
 }
 
-/// Terminates the current user process with normal exit status `exit_code`.
-pub fn exitCurrent(exit_code: i32) noreturn {
-    const wstatus: i32 = (exit_code & 0xFF) << 8;
-    terminateCurrent(wstatus);
-}
-
-/// Terminates the current user process due to an unhandled U-mode fault signal `sig`.
-pub fn exitCurrentSignal(sig: i32) noreturn {
-    const wstatus: i32 = sig & 0x7F;
-    terminateCurrent(wstatus);
-}
-
-fn terminateCurrent(wstatus: i32) noreturn {
-    const proc = current() orelse @panic("exitCurrent called from non-user kernel thread");
-
-    // A fatal U-mode exception enters with IRQs masked. The user context
-    // cannot resume, so writeback may run as ordinary preemptible work.
-    if (proc.clear_child_tid != 0 or proc.file_mappings.ranges.items.len != 0) {
-        hal.Cpu.enableIrq();
-        // Linux ignores a failed store during exit. The mapping may already
-        // be gone. There are no other threads in this address space to wake.
-        if (proc.clear_child_tid != 0) {
-            const zero: u32 = 0;
-            usercopy.writeUserValue(u32, proc.address_space, proc.clear_child_tid, &zero) catch {};
+fn waitForSiblings(proc: *Process, survivors: usize) void {
+    while (true) {
+        const guard = proc_table_lock.lock();
+        if (proc.task_count == survivors and proc.retired == 0) {
+            proc_table_lock.unlock(guard);
+            return;
         }
-        if (proc.file_mappings.ranges.items.len != 0) proc.file_mappings.finish(proc.address_space);
+        proc.drained.sleepLocked(&proc_table_lock, guard);
     }
+}
+
+/// Exit just the calling thread. The last member publishes a process status.
+pub fn exitThread(exit_code: i32) noreturn {
+    terminateCurrent((exit_code & 0xff) << 8, false);
+}
+
+/// Linux exit_group records one status and interrupts all sibling waits.
+pub fn exitCurrent(exit_code: i32) noreturn {
+    terminateCurrent((exit_code & 0xff) << 8, true);
+}
+
+/// An unhandled synchronous or fatal signal terminates the entire group.
+pub fn exitCurrentSignal(sig: i32) noreturn {
+    terminateCurrent(sig & 0x7f, true);
+}
+
+fn terminateCurrent(status: i32, group: bool) noreturn {
+    const task = currentTask();
+    const proc = task.process;
+    // A fatal trap can enter with IRQs masked. No returning user context
+    // remains, so clear-child-TID and file writeback may fault or sleep.
+    hal.Cpu.enableIrq();
+    {
+        const guard = proc_table_lock.lock();
+        // Stop routing new signals before a joiner observes the TID clear.
+        task.exiting = true;
+        if (group and proc.group_status == null) proc.group_status = status;
+        signal.refreshLocked(proc);
+        proc_table_lock.unlock(guard);
+    }
+    futex.releaseRobust(proc.address_space, task.tid, task.robust_head);
+    if (task.clear_child_tid != 0) futex.clearTid(proc.address_space, task.clear_child_tid);
+
+    const wstatus = blk: {
+        const guard = proc_table_lock.lock();
+        proc.tasks.remove(&task.node);
+        proc.task_count -= 1;
+        if (proc.task_count != 0) {
+            proc.retired += 1;
+            task.node = .{};
+            retired_tasks.append(&task.node);
+            _ = reaper_wait.wakeOne();
+            signal.refreshLocked(proc);
+            // The reaper waits for the release store in the final switch.
+            // Do not let a preemption temporarily clear on_cpu before exit.
+            proc_table_lock.unlockKeepIrqDisabled(guard);
+            scheduler.exitCurrentThread();
+        }
+        proc.last_task = task;
+        const final = proc.group_status orelse status;
+        proc_table_lock.unlock(guard);
+        break :blk final;
+    };
+    waitForSiblings(proc, 0);
+    proc.file_mappings.finish(proc.address_space);
 
     // Release all user resources before transitioning to zombie.
     proc.setCwd(null);
@@ -582,7 +735,7 @@ pub fn wait4(parent: *Process, target_pid: i32, options: u32) ProcError!WaitResu
             return .{ .pid = 0, .wstatus = 0 };
         }
 
-        if (parent.signals.ready() != 0) {
+        if (scheduler.currentThread().io_interrupted.load(.acquire)) {
             proc_table_lock.unlock(guard);
             return error.Interrupted;
         }

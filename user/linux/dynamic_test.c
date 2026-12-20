@@ -37,7 +37,16 @@ static int inspect(struct dl_phdr_info *info, size_t size, void *context) {
     return entry_found;
 }
 
-int main(void) {
+int test_threads(int (*dso_add)(int));
+int test_futex(void);
+int test_lifecycle(void);
+int test_thread_mappings(void);
+
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--thread-mappings")) return test_thread_mappings();
+    if (argc == 2 && !strcmp(argv[1], "--lifecycle")) return test_lifecycle();
+    if (argc == 2 && !strcmp(argv[1], "--futex")) return test_futex();
+    if (argc == 2 && !strcmp(argv[1], "--threads")) return test_threads(counter_add);
     const Elf64_Ehdr *loader = (const Elf64_Ehdr *)getauxval(AT_BASE);
     const Elf64_Phdr *ph = (const Elf64_Phdr *)getauxval(AT_PHDR);
     const uintptr_t entry = getauxval(AT_ENTRY);

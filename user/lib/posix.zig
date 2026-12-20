@@ -350,6 +350,31 @@ pub fn gettid() i64 {
     return syscall0(posix.Sys.gettid);
 }
 
+/// Query the caller's logical CPU number.
+pub fn getcpu(cpu: *u32) i64 {
+    return syscall3(posix.Sys.getcpu, @intFromPtr(cpu), 0, 0);
+}
+
+/// Look up the scheduler's CPU mask for a TID, or zero for the caller.
+pub fn getAffinity(tid: u32, mask: *u64) i64 {
+    return syscall3(posix.Sys.sched_getaffinity, tid, @sizeOf(u64), @intFromPtr(mask));
+}
+
+/// Compare a process-local word and sleep for at most the relative timeout.
+pub fn futexWait(word: *const u32, expected: u32, timeout: ?*const posix.Timespec) i64 {
+    return syscall6(posix.Sys.futex, @intFromPtr(word), posix.Futex.wait | posix.Futex.private, expected, @intFromPtr(timeout), 0, 0);
+}
+
+/// Notify a bounded number of process-local waiters.
+pub fn futexWake(word: *const u32, count: u32) i64 {
+    return syscall6(posix.Sys.futex, @intFromPtr(word), posix.Futex.wake | posix.Futex.private, count, 0, 0, 0);
+}
+
+/// Atomically check the source word, wake a prefix and move additional waiters.
+pub fn futexRequeue(word: *const u32, expected: u32, wake: u32, next: *const u32, count: u32) i64 {
+    return syscall6(posix.Sys.futex, @intFromPtr(word), posix.Futex.cmp_requeue | posix.Futex.private, wake, count, @intFromPtr(next), expected);
+}
+
 /// Query the real user ID.
 pub fn getuid() i64 {
     return syscall0(posix.Sys.getuid);

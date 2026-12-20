@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 26 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 27 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 42 userspace suites twice on 4 harts to check storage and networking
+# 4. Run 8 kernel and 46 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -78,6 +78,22 @@ dynamic-test
 ```
 
 The first line prints `musl dynamic linking passed`. The loader lists `libcounter.so` and `libc.so`. The test also opens `libplugin.so` at runtime. The last command prints `dynamic`. The short name `busybox` still runs the static build in `/bin`. See [dynamic loading](docs/userspace-and-syscalls.md#dynamic-linux-programs) for the tested ABI and limits.
+
+## Threads
+
+Start `zig build run` and try these commands in the guest.
+
+```sh
+threads 8
+musl-test --threads
+dynamic-test --threads
+musl-test --futex
+dynamic-test --lifecycle
+```
+
+[`threads`](user/apps/threads.zig) starts 1–16 workers with the [Cater SDK](user/lib/thread.zig). It prints the process ID, each thread ID, its CPU and its affinity mask. On the default four-hart machine the last line reads `Joined 8 workers on 4 CPUs`.
+
+Both Linux probes accept `--threads`, `--futex` and `--lifecycle`. The last check deliberately faults a child after another thread makes the page read-only. A warning for that child followed by `musl lifecycle passed` is expected. With a writable data disk, `musl-test --thread-mappings` checks concurrent page faults and writeback through a temporary file on `/data`. See [thread and futex support](docs/userspace-and-syscalls.md#threads-and-futexes) for limits.
 
 ## Entropy
 

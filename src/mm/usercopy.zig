@@ -22,6 +22,42 @@ pub const UserCopyError = error{
     NameTooLong,
 };
 
+/// An aligned 32-bit user word accessed only through its locked HHDM
+/// translation. Callers must release the VM lock before sleeping.
+pub const AtomicWord = struct {
+    page: AddressSpace.LockedPage,
+    ptr: *u32,
+    address: u64,
+
+    /// Validate the mapping and resolve CoW before taking any waiter lock.
+    pub fn lock(space: *AddressSpace, address: u64, write: bool) error{ BadUserPointer, InvalidAlignment }!AtomicWord {
+        if (address & 3 != 0) return error.InvalidAlignment;
+        const page = space.lockUserPage(address, write) orelse return error.BadUserPointer;
+        return .{
+            .page = page,
+            .ptr = @ptrCast(@alignCast(page.phys.toManyPtr(u8) + address % page_size)),
+            .address = address,
+        };
+    }
+
+    /// Observe a store by the thread that releases a userspace lock.
+    pub fn load(self: AtomicWord) u32 {
+        return @atomicLoad(u32, self.ptr, .acquire);
+    }
+
+    /// Release the VM guard after the final atomic access.
+    pub fn unlock(self: AtomicWord) void {
+        self.page.unlock();
+    }
+
+    /// Publish a TID or the exit-time zero at a writable address.
+    pub fn store(space: *AddressSpace, address: u64, value: u32) !void {
+        const word = try lock(space, address, true);
+        defer word.unlock();
+        @atomicStore(u32, word.ptr, value, .release);
+    }
+};
+
 /// Destination for a synchronous stream read. The caller pins the process
 /// and the stream reserves the bytes until deliver succeeds.
 pub const ReadDestination = struct {
@@ -77,10 +113,9 @@ pub fn copyToUser(as: *AddressSpace, user_dst: u64, kernel_src: []const u8) User
         const page_off: usize = @intCast(cur_va - page_va);
         const chunk = @min(page_size - page_off, kernel_src.len - copied);
 
-        const pa = as.pinUserPageForCopy(page_va, true) orelse return error.BadUserPointer;
-        defer _ = frame.decRef(pa);
-
-        const dst_ptr = pa.toManyPtr(u8) + page_off;
+        const page = as.lockUserPage(page_va, true) orelse return error.BadUserPointer;
+        defer page.unlock();
+        const dst_ptr = page.phys.toManyPtr(u8) + page_off;
         @memcpy(dst_ptr[0..chunk], kernel_src[copied .. copied + chunk]);
         copied += chunk;
     }

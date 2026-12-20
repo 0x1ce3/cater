@@ -67,6 +67,12 @@ pub const Cpu = struct {
         asm volatile ("fence.i" ::: .{ .memory = true });
     }
 
+    /// Publish executable mappings to peers running the same address space.
+    pub fn syncSharedInstructions() void {
+        syncInstructionCache();
+        if (!sbi.remoteFenceI().isSuccess()) @panic("shared instruction synchronization failed");
+    }
+
     /// Enables Supervisor timer, software (IPI), and external (PLIC) interrupt sources in `sie`.
     pub fn enableCoreInterruptSources() void {
         csr.setSie(csr.Sie.ssie | csr.Sie.stie | csr.Sie.seie);
@@ -95,6 +101,8 @@ pub const Trap = struct {
     pub const setHooks = trap.setHooks;
     pub const initUserFrame = trap.initUserFrame;
     pub const cloneForkFrame = trap.cloneForkFrame;
+    /// Prepare an independent user stack and optional TLS register.
+    pub const cloneThreadFrame = trap.cloneThreadFrame;
     pub const syscallNumber = trap.syscallNumber;
     pub const syscallArgs = trap.syscallArgs;
     pub const setSyscallResult = trap.setSyscallResult;

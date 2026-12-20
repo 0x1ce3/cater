@@ -68,6 +68,15 @@ pub fn cloneForkFrame(parent: *const TrapFrame) TrapFrame {
     return child;
 }
 
+/// Start a new user thread at the instruction following clone. Only the
+/// saved user tp changes. Trap entry still restores the kernel's per-CPU tp.
+pub fn cloneThreadFrame(parent: *const TrapFrame, stack: u64, tls: ?u64) TrapFrame {
+    var child = cloneForkFrame(parent);
+    child.regs[2] = stack;
+    if (tls) |pointer| child.regs[4] = pointer;
+    return child;
+}
+
 /// Returns the syscall number (`a7` / `x17`) from a saved U-mode `TrapFrame`.
 pub fn syscallNumber(frame: *const TrapFrame) u64 {
     return frame.regs[17];

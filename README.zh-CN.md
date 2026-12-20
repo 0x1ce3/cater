@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、26 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、27 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 42 组用户态测试，验证文件持久化和网络收发
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 46 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -78,6 +78,22 @@ dynamic-test
 ```
 
 第一条会输出 `musl dynamic linking passed`。第二条会列出启动依赖 `libcounter.so` 和 `libc.so`。测试程序还会在运行时打开 `libplugin.so`。最后一条输出 `dynamic`。直接输入 `busybox` 仍会运行 `/bin` 下的静态版本。已验证的功能和限制见[动态链接说明](docs/userspace-and-syscalls.md#dynamic-linux-programs)。
+
+## 线程
+
+运行 `zig build run`，在 Cater 里执行以下命令。
+
+```sh
+threads 8
+musl-test --threads
+dynamic-test --threads
+musl-test --futex
+dynamic-test --lifecycle
+```
+
+[`threads`](user/apps/threads.zig) 使用 [Cater SDK](user/lib/thread.zig) 创建 1 到 16 个工作线程，列出进程 ID、线程 ID、所在 CPU 和亲和性掩码。默认四核配置下，第一条命令最后会输出 `Joined 8 workers on 4 CPUs`。
+
+静态和动态 Linux 测试程序都支持 `--threads`、`--futex` 和 `--lifecycle`。生命周期测试会让子进程尝试写入另一线程刚改为只读的页面，预期先看到该子进程的异常警告，然后输出 `musl lifecycle passed`。如果数据盘可写，还可以运行 `musl-test --thread-mappings`。它会在 `/data` 创建临时文件，检查多个线程并发缺页后的数据回写，再删除文件。具体范围见[线程与 futex 说明](docs/userspace-and-syscalls.md#threads-and-futexes)。
 
 ## 随机数
 

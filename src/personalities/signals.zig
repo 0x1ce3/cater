@@ -27,7 +27,7 @@ pub fn dispatch(p: *Process, tf: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i6
             const sig = if (nr == abi.Sys.tgkill) args[2] else args[1];
             if (sig > abi.SIGRTMAX) return neg(.EINVAL);
             if (tid == 0 or tid > std.math.maxInt(i32)) return neg(if (nr == abi.Sys.kill) .EOPNOTSUPP else .EINVAL);
-            if (nr == abi.Sys.tgkill and args[0] != tid) return neg(.ESRCH);
+            if (nr == abi.Sys.tgkill and (args[0] == 0 or args[0] > std.math.maxInt(i32))) return neg(.EINVAL);
             var event = Event{ .sig = @intCast(sig), .sender = p.pid };
             if (nr == abi.Sys.tgkill or nr == abi.Sys.tkill) event.code = -6;
             if (nr == abi.Sys.rt_sigqueueinfo) {
@@ -36,7 +36,12 @@ pub fn dispatch(p: *Process, tf: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i6
                 event.code = -1;
                 event.value = info.value;
             }
-            signal.send(@intCast(tid), event) catch |err| return switch (err) {
+            const result = switch (nr) {
+                abi.Sys.tgkill => signal.sendThread(@intCast(args[0]), @intCast(tid), event),
+                abi.Sys.tkill => signal.sendThread(null, @intCast(tid), event),
+                else => signal.send(@intCast(tid), event),
+            };
+            result catch |err| return switch (err) {
                 error.NoProcess => neg(.ESRCH),
                 error.PermissionDenied => neg(.EPERM),
                 error.WouldBlock => neg(.EAGAIN),
@@ -51,7 +56,7 @@ pub fn dispatch(p: *Process, tf: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i6
                 break :blk signal.validateStack(stack) catch |e| return neg(if (e == error.OutOfMemory) .ENOMEM else .EINVAL);
             };
             if (args[1] != 0) copy.writeUserValue(abi.SigStack, space, args[1], &old) catch return neg(.EFAULT);
-            if (next) |stack| p.signals.stack = stack;
+            if (next) |stack| proc.currentTask().signals.stack = stack;
             return 0;
         },
         abi.Sys.rt_sigaction => {
@@ -61,14 +66,14 @@ pub fn dispatch(p: *Process, tf: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i6
                 if (abi.signalBit(sig) & abi.unmaskable != 0) return neg(.EINVAL);
                 break :blk copy.readUserValue(abi.SigAction, space, args[1]) catch return neg(.EFAULT);
             };
-            const old = p.signals.actions[sig - 1];
+            const old = signal.getAction(p, sig);
             if (args[2] != 0) copy.writeUserValue(abi.SigAction, space, args[2], &old) catch return neg(.EFAULT);
             if (next) |action| signal.setAction(p, sig, action);
             return 0;
         },
         abi.Sys.rt_sigprocmask => {
             if (args[3] != 8) return neg(.EINVAL);
-            const old = p.signals.mask;
+            const old = proc.currentTask().signals.mask;
             const next = if (args[1] != 0) blk: {
                 const set = copy.readUserValue(u64, space, args[1]) catch return neg(.EFAULT);
                 break :blk abi.updateSignalMask(old, @truncate(args[0]), set) catch return neg(.EINVAL);
@@ -143,8 +148,8 @@ pub fn finish(p: *Process, nr: u64, args: [6]u64, result: i64) void {
     if (nr == abi.Sys.ppoll and result != neg(.EINTR)) {
         // A readiness result or error ends the temporary mask immediately.
         // An interrupted wait saves the original mask in its signal frame.
-        if (p.signals.restore_mask) |mask| {
-            p.signals.restore_mask = null;
+        if (proc.currentTask().signals.restore_mask) |mask| {
+            proc.currentTask().signals.restore_mask = null;
             signal.setMask(p, mask, false);
         }
     }
@@ -157,9 +162,13 @@ pub fn finish(p: *Process, nr: u64, args: [6]u64, result: i64) void {
                 if (@import("../subsystems/net/socket.zig").Socket.fromFile(file)) |socket| {
                     if (socket.receive_timeout.load(.monotonic) != 0) return;
                 }
-                p.restart_arg = args[0];
+                proc.currentTask().restart_arg = args[0];
             },
-            abi.Sys.write, abi.Sys.writev, abi.Sys.wait4, abi.Sys.sendto, abi.Sys.sendmsg => p.restart_arg = args[0],
+            abi.Sys.futex => {
+                // Restart unbounded waits without extending any timeout.
+                if (args[3] == 0) proc.currentTask().restart_arg = args[0];
+            },
+            abi.Sys.write, abi.Sys.writev, abi.Sys.wait4, abi.Sys.sendto, abi.Sys.sendmsg => proc.currentTask().restart_arg = args[0],
             else => {},
         }
     }
@@ -171,6 +180,6 @@ pub fn finish(p: *Process, nr: u64, args: [6]u64, result: i64) void {
         else => return,
     };
     if (flags & abi.MSG_NOSIGNAL == 0) {
-        signal.send(p.pid, .{ .sig = abi.SIGPIPE, .sender = p.pid }) catch {};
+        signal.sendThread(p.pid, proc.currentTask().tid, .{ .sig = abi.SIGPIPE, .sender = p.pid }) catch {};
     }
 }

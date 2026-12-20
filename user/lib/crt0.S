@@ -25,3 +25,32 @@ _start:
     unimp
     .option pop
 .size _start, . - _start
+
+/* Linux clone returns in the child with a new sp. Stash the entry
+ * function and its argument on that stack before entering the kernel.
+ * The parent never switches stacks or writes the child result. */
+.section .text._cater_clone, "ax", @progbits
+.global _cater_clone
+.type _cater_clone, @function
+.balign 4
+_cater_clone:
+    addi a1, a1, -16
+    sd a3, 0(a1)
+    sd a4, 8(a1)
+    mv a4, a2
+    li a3, 0
+    li a7, 220
+    ecall
+    bnez a0, 1f
+    ld t0, 0(sp)
+    ld a0, 8(sp)
+    addi sp, sp, 16
+    li s0, 0
+    jalr t0
+    li a0, 0
+    li a7, 93
+    ecall
+    unimp
+1:
+    ret
+.size _cater_clone, . - _cater_clone

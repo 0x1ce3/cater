@@ -25,6 +25,7 @@ const proc_mod = @import("../subsystems/proc/process.zig");
 const fd_table_mod = @import("../subsystems/proc/fd_table.zig");
 const posix = @import("../abi/posix.zig");
 const signals = @import("signals.zig");
+const threads = @import("threads.zig");
 
 const Process = proc_mod.Process;
 const Errno = posix.Errno;
@@ -34,7 +35,7 @@ const negErrno = posix.negErrno;
 ///
 /// Returns `null` when `execve` has already replaced the entire `TrapFrame`,
 /// or a signed syscall return value to place in `a0`.
-/// A process-owned scratch page leaves room on the guarded kernel stack
+/// A thread-owned scratch page leaves room on the guarded kernel stack
 /// for filesystem calls interrupted by timer traps.
 pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i64 {
     return switch (nr) {
@@ -73,12 +74,16 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.fstat => sysFstat(proc, args[0], args[1]),
         posix.Sys.exit, posix.Sys.exit_group => {
             const code: i32 = @truncate(@as(i64, @bitCast(args[0])));
+            if (nr == posix.Sys.exit) proc_mod.exitThread(code);
             proc_mod.exitCurrent(code);
         },
         posix.Sys.set_tid_address => blk: {
-            proc.clear_child_tid = args[0];
-            break :blk proc.pid;
+            const task = proc_mod.currentTask();
+            task.clear_child_tid = args[0];
+            break :blk task.tid;
         },
+        posix.Sys.futex => threads.operate(proc, args) catch |err| return mapError(err),
+        posix.Sys.set_robust_list, posix.Sys.get_robust_list, posix.Sys.getcpu, posix.Sys.sched_getaffinity => threads.query(proc, nr, args) catch |err| return mapError(err),
         posix.Sys.nanosleep => signals.sleep(proc, posix.CLOCK_MONOTONIC, 0, args[0], args[1]),
         posix.Sys.clock_nanosleep => signals.sleep(proc, args[0], args[1], args[2], args[3]),
         posix.Sys.clock_gettime => sysClockGettime(proc, args[0], args[1]),
@@ -87,21 +92,21 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
             break :blk 0;
         },
         posix.Sys.uname => sysUname(proc, args[0]),
-        posix.Sys.umask => blk: {
-            const old = proc.creation_mask;
-            proc.creation_mask = @intCast(args[0] & 0o777);
-            break :blk old;
-        },
+        posix.Sys.umask => proc.creation_mask.swap(@intCast(args[0] & 0o777), .monotonic),
         // Cater has one identity. Keep stat, auxv and the direct queries in sync.
         posix.Sys.getuid, posix.Sys.geteuid, posix.Sys.getgid, posix.Sys.getegid => 0,
-        posix.Sys.getpid, posix.Sys.gettid => @intCast(proc.pid),
+        posix.Sys.getpid => proc.pid,
+        posix.Sys.gettid => proc_mod.currentTask().tid,
         posix.Sys.getppid => @intCast(proc_mod.parentId(proc)),
         posix.Sys.brk => @intCast(proc.address_space.sysBrk(args[0])),
         posix.Sys.mincore => sysMincore(proc, args[0], args[1], args[2]),
         posix.Sys.msync => sysMsync(proc, args[0], args[1], args[2]),
         posix.Sys.munmap => sysMunmap(proc, args[0], args[1]),
         posix.Sys.mprotect => sysMprotect(proc, args[0], args[1], args[2]),
-        posix.Sys.clone => if (args[0] == posix.SIGCHLD and args[1] == 0) sysClone(proc, frame) else negErrno(.EINVAL),
+        posix.Sys.clone => if (args[0] == posix.SIGCHLD and args[1] == 0)
+            sysClone(proc, frame)
+        else
+            proc_mod.cloneThread(proc, frame, args) catch |err| return mapError(err),
         posix.Sys.execve => sysExecve(proc, frame, args[0], args[1], args[2]),
         posix.Sys.mmap => sysMmap(proc, args[0], args[1], args[2], args[3], args[4], args[5]),
         posix.Sys.wait4 => sysWait4(proc, args[0], args[1], args[2]),
@@ -580,7 +585,7 @@ fn sysMkdirat(proc: *Process, dirfd_raw: u64, path_va: u64, mode: u64) i64 {
     const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
     const cwd = pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
     defer if (cwd) |dir| dir.release();
-    vfs.mkdir(cwd, path, @as(u32, @truncate(mode)) & 0o7777 & ~proc.creation_mask) catch |e| return mapError(e);
+    vfs.mkdir(cwd, path, @as(u32, @truncate(mode)) & 0o7777 & ~proc.creation_mask.load(.monotonic)) catch |e| return mapError(e);
     return 0;
 }
 
@@ -673,7 +678,7 @@ fn sysOpenat(proc: *Process, dirfd_raw: u64, path_va: u64, flags_raw: u64, mode_
     const cwd = pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
     defer if (cwd) |dir| dir.release();
     const flags: u32 = @truncate(flags_raw);
-    const mode: u32 = @as(u32, @truncate(mode_raw)) & 0o7777 & ~proc.creation_mask;
+    const mode: u32 = @as(u32, @truncate(mode_raw)) & 0o7777 & ~proc.creation_mask.load(.monotonic);
 
     // EMFILE must not leave a created or truncated file behind.
     const fd = proc.fd_table.reserveFd() catch |e| return mapError(e);
@@ -1069,6 +1074,8 @@ noinline fn sysMincore(proc: *Process, address: u64, length: u64, out: u64) i64 
 }
 
 fn sysMsync(proc: *Process, address: u64, length: u64, flags: u64) i64 {
+    proc.address_space.mapping_mutex.lock();
+    defer proc.address_space.mapping_mutex.unlock();
     if (flags != posix.MS_SYNC) return negErrno(.EINVAL);
     const end = mappings.endOf(address, length) catch |err| return mapError(err);
     if (!proc.address_space.covers(address, end)) return negErrno(.ENOMEM);
@@ -1077,6 +1084,8 @@ fn sysMsync(proc: *Process, address: u64, length: u64, flags: u64) i64 {
 }
 
 fn sysMunmap(proc: *Process, addr_va: u64, length: u64) i64 {
+    proc.address_space.mapping_mutex.lock();
+    defer proc.address_space.mapping_mutex.unlock();
     if (length == 0) return negErrno(.EINVAL);
     proc.file_mappings.unmap(proc.address_space, addr_va, length) catch |e| return mapError(e);
     return 0;
@@ -1112,6 +1121,8 @@ fn sysMmap(
     offset: u64,
 ) i64 {
     if (length == 0 or length > mm_as.user_va_max) return negErrno(.EINVAL);
+    proc.address_space.mapping_mutex.lock();
+    defer proc.address_space.mapping_mutex.unlock();
     const access = pageAccess(prot) catch |err| return mapError(err);
     const sharing = flags & (posix.MAP_SHARED | posix.MAP_PRIVATE);
     if (sharing != posix.MAP_SHARED and sharing != posix.MAP_PRIVATE) return negErrno(.EINVAL);
