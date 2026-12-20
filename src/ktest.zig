@@ -497,6 +497,46 @@ noinline fn testDescriptorPublication() !void {
     if (table.getRetained(0) != error.BadFd or table.getRetained(1) != error.BadFd) return error.InheritedPair;
 }
 
+const local_transport = @import("subsystems/net/local.zig");
+
+fn interruptAccept(listener: *local_transport.Endpoint, _: []const u8) !void {
+    // Model shutdown by another CPU while the address copy is unlocked.
+    try listener.shutdown(posix_abi.SHUT_RD);
+    return error.BadUserPointer;
+}
+
+noinline fn testPendingSocket(allocator: std.mem.Allocator) !void {
+    const Socket = @import("subsystems/net/socket.zig").Socket;
+    const name = try posix_abi.LocalAddress.abstract("ktest");
+    const owner = posix_abi.Ucred{ .pid = 1 };
+    const file = try Socket.createLocal(allocator, posix_abi.SOCK_SEQPACKET, true);
+    defer file.release();
+    const server = Socket.fromFile(file).?.localEndpoint().?;
+    try server.bind(name, null, 0);
+    try server.listen(2, owner);
+    const client = try Socket.createLocal(allocator, posix_abi.SOCK_SEQPACKET, true);
+    defer client.release();
+    const endpoint = Socket.fromFile(client).?.localEndpoint().?;
+    try endpoint.connect(name, null, owner);
+    _ = try endpoint.send("f", &.{client}, owner, true, 0, null, null);
+    if (server.accept(server, interruptAccept) != error.BadUserPointer) return error.BadAccept;
+    if (endpoint.poll(null) & posix_abi.POLLHUP == 0) return error.PendingClient;
+}
+
+noinline fn testSocketCleanup() !void {
+    // Each failing prefix must return all resources, including the registry
+    // entry, the pending child and a queued reference to the client.
+    for (0..9) |index| {
+        var failure = FaultAllocator{ .remaining = index };
+        if (testPendingSocket(failure.allocator())) |_| {
+            if (index != 8) return error.UnexpectedAllocation;
+        } else |err| if (err != error.OutOfMemory or index == 8) return err;
+        if (failure.bytes != 0 or failure.live != 0) return error.UnbalancedAllocations;
+        var one: [1]@import("abi/native.zig").LocalSocketInfo = undefined;
+        if (local_transport.snapshot(0, &one) != 0) return error.LeakedSocket;
+    }
+}
+
 fn testSocketInodes() !void {
     const first = "/tmp/ktest.sock";
     const second = "/tmp/ktest-moved.sock";
@@ -516,6 +556,7 @@ fn testVfsAndPipes() void {
     const gpa = mm_slab.allocator();
     if (!vfs.isReady()) @panic("ktest[6]: VFS not ready");
     testSocketInodes() catch |err| @panic(@errorName(err));
+    testSocketCleanup() catch |err| @panic(@errorName(err));
 
     // 1. Verify Limine-loaded USTAR Initrd via tarfs (`/etc/motd` + FileObject.asVmo).
     const motd = vfs.readFileAlloc(gpa, null, "/etc/motd") catch @panic("ktest[6]: read /etc/motd failed");

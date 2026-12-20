@@ -148,6 +148,14 @@ pub fn mkdir(base: ?*Vnode, raw_path: []const u8, mode: u32) VfsError!void {
     created.release();
 }
 
+/// Remove only the specified socket inode at a bound pathname.
+pub fn unlinkSocket(base: ?*Vnode, path: []const u8, inode: u64) VfsError!void {
+    const info = try mount_mod.mutationParent(base, path);
+    defer info.parent.release();
+    const remove = info.parent.ops.unlink_socket orelse return error.NotFound;
+    try remove(info.parent, info.leaf_name, inode);
+}
+
 /// Remove a file or an empty directory relative to a retained base.
 pub fn unlink(base: ?*Vnode, raw_path: []const u8, is_dir: bool) VfsError!void {
     const info = try mount_mod.mutationParent(base, raw_path);

@@ -7,6 +7,7 @@ const names = @import("local_index.zig");
 const Address = abi.LocalAddress;
 const std = @import("std");
 const abi = @import("../../abi/posix.zig");
+const native = @import("../../abi/native.zig");
 const FileObject = @import("../vfs/file_object.zig").FileObject;
 const Socket = @import("socket.zig").Socket;
 const io_wait = @import("../../ke/sync/io_wait.zig");
@@ -201,6 +202,53 @@ fn resolve(addr: *const Address, base: ?*vfs.Vnode, kind: u32) !Link {
     return Link.capture(ep);
 }
 
+/// Copy a bounded page of rows after an exclusive socket ID. Each page
+/// is consistent even when sockets are concurrently accepted or released.
+pub fn snapshot(after: u64, records: []native.LocalSocketInfo) usize {
+    const guard = lock.lock();
+    defer lock.unlock(guard);
+    var cursor = registry.afterId(after);
+    var count: usize = 0;
+    while (cursor) |entry| {
+        if (count == records.len) break;
+        const ep: *Endpoint = @fieldParentPtr("identity", entry);
+        const peer = if (ep.peer) |link| link.get() else null;
+        const state: native.LocalState = if (ep.backlog != 0)
+            .listen
+        else if (ep.pending_file != null)
+            .pending
+        else if (ep.peer != null)
+            if (peer != null) .connected else .disconnected
+        else if (entry.bound)
+            .bound
+        else
+            .idle;
+        var row = native.LocalSocketInfo{
+            .id = ep.owner.node.ino,
+            .peer_id = if (ep.peer) |link| link.id else 0,
+            .peer_pid = ep.credentials.pid,
+            .kind = @intCast(ep.kind),
+            .state = state,
+            .queued = @intCast(if (ep.backlog != 0) ep.pending_count else ep.rx.count),
+            .capacity = @intCast(if (ep.backlog != 0) ep.backlog else queue_depth),
+            .shutdown = @as(u8, @intFromBool(ep.rx.read_closed)) | (@as(u8, @intFromBool(ep.rx.write_closed)) << 1),
+        };
+        const name = entry.address.pathName() orelse entry.address.bytes()[2..];
+        row.name_len = @intCast(name.len);
+        @memcpy(row.name[0..name.len], name);
+        var node = ep.rx.messages.first;
+        while (node) |n| : (node = n.next) {
+            const msg = Message.fromNode(n);
+            row.bytes += @intCast(msg.end - msg.start);
+            row.files += @intCast(msg.count);
+        }
+        records[count] = row;
+        count += 1;
+        cursor = entry.next();
+    }
+    return count;
+}
+
 /// One endpoint per local file description. The socket owns the address
 /// storage, receive queue and any unaccepted child files. Peers are weak.
 pub const Endpoint = struct {
@@ -287,6 +335,17 @@ pub const Endpoint = struct {
             else => err,
         };
         try registry.bind(&self.identity, addr, self.kind, ino);
+    }
+
+    /// Unlink a bound path only if its directory entry still has this inode.
+    /// The VFS performs the comparison under its own directory lock.
+    pub fn unlink(self: *Endpoint, base: ?*vfs.Vnode) !void {
+        const guard = lock.lock();
+        const addr = self.identity.address;
+        const inode = self.identity.inode();
+        lock.unlock(guard);
+        const id = inode orelse return error.InvalidArgument;
+        try vfs.unlinkSocket(base, addr.pathName().?, id);
     }
 
     fn autoBind(self: *Endpoint) !void {

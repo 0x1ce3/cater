@@ -95,6 +95,8 @@ pub const VnodeOps = struct {
     /// Create a socket inode. The transport binding is kept outside the VFS.
     create_socket: ?*const fn (dir: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode = null,
     mkdir: ?*const fn (dir: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode = null,
+    /// Remove a socket only when the final component has the given inode.
+    unlink_socket: ?*const fn (*Vnode, []const u8, u64) VfsError!void = null,
     unlink: ?*const fn (dir: *Vnode, name: []const u8, is_dir: bool) VfsError!void = null,
     rename: ?*const fn (*Vnode, []const u8, *Vnode, []const u8, bool) VfsError!void = null,
     sync: ?*const fn (*Vnode, u64, u64) VfsError!void = null,

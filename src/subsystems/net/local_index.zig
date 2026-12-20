@@ -39,6 +39,17 @@ pub const Entry = struct {
     name_node: Names.Node = undefined,
     address: Address = .{},
     bound: bool = false,
+
+    /// Read the VFS identity only for a published pathname binding.
+    pub fn inode(self: *const Entry) ?u64 {
+        if (!self.bound or self.name_node.key.inode == 0) return null;
+        return self.name_node.key.inode;
+    }
+
+    /// Advance in ascending endpoint ID order under the registry lock.
+    pub fn next(self: *Entry) ?*Entry {
+        return @fieldParentPtr("id_node", self.id_node.next() orelse return null);
+    }
 };
 
 /// Separate the published name from the identity pinned by a connection.
@@ -67,6 +78,19 @@ pub const Registry = struct {
     /// An old connection cannot accidentally select a replacement listener.
     pub fn byId(self: *Registry, id: u64) ?*Entry {
         return @fieldParentPtr("id_node", self.ids.getEntryFor(id).node orelse return null);
+    }
+
+    /// Return the first strictly greater ID, even if the cursor has closed.
+    pub fn afterId(self: *Registry, id: u64) ?*Entry {
+        var cursor = self.ids.root;
+        var found: ?*Identifiers.Node = null;
+        while (cursor) |node| {
+            if (node.key > id) {
+                found = node;
+                cursor = node.children[0];
+            } else cursor = node.children[1];
+        }
+        return @fieldParentPtr("id_node", found orelse return null);
     }
 
     /// Look up a socket inode or a type-specific abstract name.
@@ -139,7 +163,13 @@ test "pathname lookup follows the inode, and old peers retain their own identity
     try registry.bind(&replacement, address, abi.SOCK_STREAM, 42);
     try t.expectEqual(&old, registry.lookup(&renamed, abi.SOCK_DGRAM, 41).?);
     try t.expectEqual(&replacement, registry.lookup(&address, abi.SOCK_STREAM, 42).?);
+    try t.expectEqual(&old, registry.afterId(0).?);
+    try t.expectEqual(&replacement, old.next().?);
+    try t.expectEqual(41, old.inode().?);
     registry.remove(&old);
+    try t.expectEqual(&replacement, registry.afterId(11).?);
+    try t.expect(registry.afterId(12) == null);
+    try t.expect(registry.afterId(std.math.maxInt(u64)) == null);
     try t.expect(registry.byId(11) == null);
     try t.expect(registry.lookup(&renamed, abi.SOCK_STREAM, 41) == null);
     try t.expectEqual(&replacement, registry.byId(12).?);

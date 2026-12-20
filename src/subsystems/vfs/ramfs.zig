@@ -48,6 +48,7 @@ const ram_vnode_ops = VnodeOps{
     .create_socket = ramSocket,
     .mkdir = ramMkdir,
     .unlink = ramUnlink,
+    .unlink_socket = ramUnlinkSocket,
     .truncate = ramTruncate,
     .stat = ramStat,
     .asVmo = ramAsVmo,
@@ -249,7 +250,15 @@ fn ramCreateChild(dir_v: *Vnode, name: []const u8, kind: vnode_mod.NodeKind, mod
     return &child.vnode;
 }
 
-fn ramUnlink(dir_v: *Vnode, name: []const u8, is_dir: bool) VfsError!void {
+fn ramUnlinkSocket(dir: *Vnode, name: []const u8, inode: u64) VfsError!void {
+    return unlinkChild(dir, name, false, inode);
+}
+
+fn ramUnlink(dir: *Vnode, name: []const u8, is_dir: bool) VfsError!void {
+    return unlinkChild(dir, name, is_dir, null);
+}
+
+fn unlinkChild(dir_v: *Vnode, name: []const u8, is_dir: bool, socket_inode: ?u64) VfsError!void {
     const dir = RamNode.fromVnode(dir_v);
     if (dir_v.kind != .directory) return error.NotADirectory;
 
@@ -262,6 +271,9 @@ fn ramUnlink(dir_v: *Vnode, name: []const u8, is_dir: bool) VfsError!void {
 
         for (dir.children.items, 0..) |entry, idx| {
             if (!mem.eql(u8, entry.name, name)) continue;
+            if (socket_inode) |ino| {
+                if (entry.node.vnode.kind != .socket or entry.node.vnode.ino != ino) return error.NotFound;
+            }
             if (is_dir) {
                 if (entry.node.vnode.kind != .directory) return error.NotADirectory;
                 if (entry.node.children.items.len != 0) return error.NotEmpty;
