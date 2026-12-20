@@ -77,6 +77,12 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Signal SDK",
         "Timed commands",
         "Signal forwarding",
+        "Process groups",
+        "Child waits",
+        "Group signals",
+        "Process snapshots",
+        "Session commands",
+        "Group deadlines",
     };
     return check(output, &titles);
 }
