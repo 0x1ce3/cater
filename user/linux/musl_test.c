@@ -6,6 +6,7 @@
 #include <fenv.h>
 #include <sched.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -114,6 +115,30 @@ static int rejected_images(void) {
         CHECK(lseek(fd, 0, SEEK_SET) == 0);
         CHECK(write(fd, &test, sizeof test) == sizeof test);
         CHECK(execve(path, args, args + 1) == -1 && errno == ENOEXEC);
+        CHECK(fcntl(fd, F_GETFD) == FD_CLOEXEC);
+    }
+    struct with_interp {
+        Elf64_Ehdr eh;
+        Elf64_Phdr ph[3];
+        char name[64];
+    } interp = {
+        .eh = test.eh,
+        .ph = {
+            {.p_type = PT_LOAD, .p_flags = PF_R | PF_X, .p_vaddr = 0x10000,
+             .p_filesz = sizeof interp, .p_memsz = sizeof interp, .p_align = 4096},
+            {.p_type = PT_INTERP, .p_offset = offsetof(struct with_interp, name)},
+        },
+    };
+    interp.eh.e_phnum = 3;
+    const char *paths[] = {"/missing-loader", "/bin/dynamic-test", "/bin/echo",
+                           "/lib/ld-musl-riscv64.so.1", "relative", "/unterminated"};
+    for (size_t i = 0; i < sizeof paths / sizeof *paths; i++) {
+        strcpy(interp.name, paths[i]);
+        interp.ph[1].p_filesz = strlen(paths[i]) + (i != 5);
+        interp.ph[2] = i == 3 ? interp.ph[1] : (Elf64_Phdr){0};
+        CHECK(lseek(fd, 0, SEEK_SET) == 0);
+        CHECK(write(fd, &interp, sizeof interp) == sizeof interp);
+        CHECK(execve(path, args, args + 1) == -1 && errno == (i == 0 ? ENOENT : ENOEXEC));
         CHECK(fcntl(fd, F_GETFD) == FD_CLOEXEC);
     }
     CHECK(close(fd) == 0 && unlink(path) == 0);

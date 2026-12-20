@@ -94,6 +94,35 @@ pub const FileObject = struct {
         return n;
     }
 
+    /// Positional reads bypass the open description's cursor. The filesystem
+    /// serializes data access independently of descriptor traversal.
+    pub fn readAt(self: *FileObject, offset: u64, buf: []u8) VfsError!usize {
+        if (self.flags & posix_abi.O_ACCMODE == posix_abi.O_WRONLY) return error.PermissionDenied;
+        if (self.vnode.kind == .directory) return error.IsADirectory;
+        if (self.vnode.kind != .file) return error.InvalidSeek;
+        const read_fn = self.vnode.ops.read orelse return error.NotSupported;
+        return read_fn(self.vnode, offset, buf);
+    }
+
+    /// Snapshot only the requested pages for MAP_PRIVATE. A null backing
+    /// represents an entire range beyond EOF, where accesses raise SIGBUS.
+    pub fn snapshot(self: *FileObject, offset: u64, length: usize) VfsError!?*mm_vmo.VmObject {
+        const bytes: usize = @intCast(@min(self.stat().size -| offset, length));
+        if (bytes == 0) return null;
+        const vmo = mm_vmo.VmObject.createAnonymous(self.allocator, bytes) catch return error.OutOfMemory;
+        errdefer vmo.release();
+        var done: usize = 0;
+        while (done < bytes) {
+            const pa = vmo.pagePhys(done / mm_vmo.page_size).?;
+            const in_page = done % mm_vmo.page_size;
+            const n = @min(bytes - done, mm_vmo.page_size - in_page);
+            const got = try self.readAt(offset + done, pa.toManyPtr(u8)[in_page..][0..n]);
+            if (got == 0) return error.IoError;
+            done += got;
+        }
+        return vmo;
+    }
+
     /// Writes `data` at the current cursor (or EOF when `O_APPEND` is set).
     pub fn write(self: *FileObject, data: []const u8) VfsError!usize {
         if (self.vnode.kind == .file) self.cursor_lock.lock();

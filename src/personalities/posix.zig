@@ -65,6 +65,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.getdents64 => sysGetdents64(proc, args[0], args[1], args[2]),
         posix.Sys.lseek => sysLseek(proc, args[0], args[1], args[2]),
         posix.Sys.read => sysRead(proc, args[0], args[1], args[2]),
+        posix.Sys.pread64 => sysPread(proc, args[0], args[1], args[2], args[3]),
         posix.Sys.getrandom => sysGetrandom(proc, args[0], args[1], args[2]),
         posix.Sys.write => sysWrite(proc, args[0], args[1], args[2]),
         posix.Sys.readv, posix.Sys.writev, posix.Sys.sendmsg, posix.Sys.recvmsg, posix.Sys.sendmmsg, posix.Sys.recvmmsg => sysVector(proc, nr, args),
@@ -99,6 +100,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.mincore => sysMincore(proc, args[0], args[1], args[2]),
         posix.Sys.msync => sysMsync(proc, args[0], args[1], args[2]),
         posix.Sys.munmap => sysMunmap(proc, args[0], args[1]),
+        posix.Sys.mprotect => sysMprotect(proc, args[0], args[1], args[2]),
         posix.Sys.clone => if (args[0] == posix.SIGCHLD and args[1] == 0) sysClone(proc, frame) else negErrno(.EINVAL),
         posix.Sys.execve => sysExecve(proc, frame, args[0], args[1], args[2]),
         posix.Sys.mmap => sysMmap(proc, args[0], args[1], args[2], args[3], args[4], args[5]),
@@ -834,6 +836,18 @@ noinline fn sysGetrandom(proc: *Process, buf_va: u64, count: u64, flags: u64) i6
     return @intCast(n);
 }
 
+noinline fn sysPread(proc: *Process, raw: u64, dest: u64, count: u64, offset: u64) i64 {
+    if (offset > std.math.maxInt(i64)) return negErrno(.EINVAL);
+    const fd = castFd(raw) orelse return negErrno(.EBADF);
+    const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
+    defer file.release();
+    if (file.flags & posix.O_ACCMODE == posix.O_WRONLY) return negErrno(.EBADF);
+    const buf = proc.ioBuffer() catch return negErrno(.ENOMEM);
+    const n = file.readAt(offset, buf[0..@min(count, buf.len)]) catch |e| return mapError(e);
+    if (n != 0) mm_usercopy.copyToUser(proc.address_space, dest, buf[0..n]) catch |err| return mapError(err);
+    return @intCast(n);
+}
+
 noinline fn sysRead(proc: *Process, fd_raw: u64, buf_va: u64, count: u64) i64 {
     const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
@@ -1068,54 +1082,68 @@ fn sysMunmap(proc: *Process, addr_va: u64, length: u64) i64 {
     return 0;
 }
 
+fn pageAccess(raw: u64) error{ InvalidArgument, AccessDenied }!mm_as.Protection {
+    if (raw & ~@as(u64, posix.PROT_READ | posix.PROT_WRITE | posix.PROT_EXEC) != 0) return error.InvalidArgument;
+    const write = raw & posix.PROT_WRITE != 0;
+    const execute = raw & posix.PROT_EXEC != 0;
+    if (write and execute) return error.AccessDenied;
+    return .{ .read = write or raw & posix.PROT_READ != 0, .write = write, .execute = execute };
+}
+
+fn sysMprotect(proc: *Process, address: u64, length: u64, prot: u64) i64 {
+    const access = pageAccess(prot) catch |err| return mapError(err);
+    if (address % mm_as.page_size != 0) return negErrno(.EINVAL);
+    if (length == 0) return 0;
+    const end = mappings.endOf(address, length) catch return negErrno(.ENOMEM);
+    proc.address_space.protect(address, end, access) catch |err| switch (err) {
+        error.NotMapped => return negErrno(.ENOMEM),
+        else => return mapError(err),
+    };
+    return 0;
+}
+
 fn sysMmap(
     proc: *Process,
     addr_hint: u64,
-    length_raw: u64,
-    prot_raw: u64,
-    flags_raw: u64,
+    length: u64,
+    prot: u64,
+    flags: u64,
     fd_raw: u64,
-    offset_raw: u64,
+    offset: u64,
 ) i64 {
-    if (length_raw == 0 or length_raw > mm_as.user_va_max) return negErrno(.EINVAL);
-    const length: usize = @intCast(length_raw);
-    const prot: u32 = @truncate(prot_raw);
-    const flags: u32 = @truncate(flags_raw);
-
-    const is_r = (prot & posix.PROT_READ) != 0;
-    const is_w = (prot & posix.PROT_WRITE) != 0;
-    const is_x = (prot & posix.PROT_EXEC) != 0;
-    if (is_w and is_x) return negErrno(.EACCES); // Strict W^X enforcement
-
-    if ((flags & posix.MAP_ANONYMOUS) != 0) {
-        const fixed = (flags & posix.MAP_FIXED) != 0;
-        if (fixed) {
-            const end = mappings.endOf(addr_hint, length) catch |e| return mapError(e);
-            if (proc.file_mappings.overlaps(addr_hint, end)) return negErrno(.EBUSY);
-        }
-        const va = proc.address_space.mapAnonymous(addr_hint, length, is_r, is_w, is_x, fixed) catch |e|
-            return mapError(e);
+    if (length == 0 or length > mm_as.user_va_max) return negErrno(.EINVAL);
+    const access = pageAccess(prot) catch |err| return mapError(err);
+    const sharing = flags & (posix.MAP_SHARED | posix.MAP_PRIVATE);
+    if (sharing != posix.MAP_SHARED and sharing != posix.MAP_PRIVATE) return negErrno(.EINVAL);
+    const shared = sharing == posix.MAP_SHARED;
+    if (flags & ~@as(u64, posix.MAP_SHARED | posix.MAP_PRIVATE | posix.MAP_FIXED | posix.MAP_ANONYMOUS) != 0)
+        return negErrno(.EINVAL);
+    const fixed: ?u64 = if (flags & posix.MAP_FIXED != 0) addr_hint else null;
+    if (fixed) |base| {
+        const end = mappings.endOf(base, length) catch |e| return mapError(e);
+        if (proc.file_mappings.overlaps(base, end)) return negErrno(.EBUSY);
+    }
+    if (flags & posix.MAP_ANONYMOUS != 0) {
+        const va = proc.address_space.mapAnonymous(fixed, length, access, shared) catch |e| return mapError(e);
         return @intCast(va);
     }
 
-    if (offset_raw % mm_as.page_size != 0 or (flags_raw != posix.MAP_SHARED and flags_raw != posix.MAP_PRIVATE))
-        return negErrno(.EINVAL);
-    if (prot_raw & ~@as(u64, posix.PROT_READ | posix.PROT_WRITE | posix.PROT_EXEC) != 0 or prot_raw == 0)
-        return negErrno(.EINVAL);
+    if (offset % mm_as.page_size != 0 or offset > std.math.maxInt(i64)) return negErrno(.EINVAL);
     const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
     defer file.release();
     if (file.vnode.kind != .file) return negErrno(.ENODEV);
     const mode = file.flags & posix.O_ACCMODE;
     if (mode != posix.O_RDONLY and mode != posix.O_RDWR) return negErrno(.EACCES);
-    if (flags == posix.MAP_SHARED) {
-        if (is_x or (is_w and mode != posix.O_RDWR)) return negErrno(.EACCES);
-        const va = proc.file_mappings.map(proc.address_space, file.vnode, offset_raw, length, is_w) catch |e| return mapError(e);
+    if (shared) {
+        if (fixed != null or prot == posix.PROT_NONE) return negErrno(.EINVAL);
+        if (access.execute or (access.write and mode != posix.O_RDWR)) return negErrno(.EACCES);
+        const va = proc.file_mappings.map(proc.address_space, file.vnode, offset, length, access.write) catch |e| return mapError(e);
         return @intCast(va);
     }
-    const vmo = file.asVmo() catch |e| return mapError(e);
-    defer vmo.release();
-    const va = proc.address_space.mapVmoAt(vmo, offset_raw, length, is_r or is_w, is_w, is_x, false) catch |e| return mapError(e);
+    const vmo = file.snapshot(offset, mem.alignForward(u64, length, mm_as.page_size)) catch |e| return mapError(e);
+    defer if (vmo) |object| object.release();
+    const va = proc.address_space.mapSnapshot(vmo, fixed, length, access) catch |e| return mapError(e);
     return @intCast(va);
 }
 

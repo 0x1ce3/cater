@@ -22,6 +22,9 @@ comptime {
 /// CPU control, interrupt masking, and memory barrier primitives.
 pub const Cpu = arch_impl.Cpu;
 
+/// Accepted ELF machine code for native 64-bit user images.
+pub const elf_machine: u16 = arch_impl.elf_machine;
+
 /// Per-CPU register binding (`tp` on riscv64, `GS_BASE` on x86_64, `TPIDR_EL1` on aarch64).
 pub const PerCpu = arch_impl.PerCpu;
 
@@ -48,6 +51,8 @@ pub const Power = arch_impl.Power;
 
 /// Statically validates that an architecture module satisfies the complete Cater HAL contract.
 fn verifyArchContract(comptime Impl: type) void {
+    if (@TypeOf(Impl.elf_machine) != u16 or Impl.elf_machine == 0)
+        @compileError("HAL requires a nonzero 16-bit ELF machine code");
     const required_namespaces = [_][]const u8{
         "Cpu",
         "PerCpu",

@@ -34,6 +34,8 @@ pub const Sys = struct {
     /// Scatter one read across multiple output buffers.
     pub const readv: u64 = 65;
     pub const writev: u64 = 66;
+    /// Read at an explicit file position without advancing the descriptor.
+    pub const pread64: u64 = 67;
     /// Transfer a regular file directly to an output descriptor.
     pub const sendfile: u64 = 71;
     /// Wait for a set of descriptors with a timespec timeout.
@@ -121,6 +123,8 @@ pub const Sys = struct {
     pub const clone: u64 = 220;
     pub const execve: u64 = 221;
     pub const mmap: u64 = 222;
+    /// Replace the permissions of a mapped page range.
+    pub const mprotect: u64 = 226;
     /// Write modified shared file pages to disk.
     pub const msync: u64 = 227;
     /// Query page residency without faulting the input range.
@@ -796,6 +800,9 @@ test "Linux 64-bit datagram vectors and message layout" {
 
 test "Linux file mapping, durability and rename wire values" {
     const t = std.testing;
+    try t.expectEqual(67, Sys.pread64);
+    try t.expectEqual(226, Sys.mprotect);
+    try t.expectEqual(278, Sys.getrandom);
     try t.expectEqual(82, Sys.fsync);
     try t.expectEqual(83, Sys.fdatasync);
     try t.expectEqual(45, Sys.truncate);

@@ -33,7 +33,7 @@ Boot registers each mounted root and its containing directory. Descending throug
 ## 3. Deterministic USTAR Initrd Pipeline
 
 1. `build.zig` cross-compiles all standalone userspace applications under `user/apps/{init,sh,ls,cp,cmp,find,cat,mmap,truncate,echo,ping,netinfo,netstat,nslookup,httpget,echod,muxd,tcp,udp,udpechod,lspci,utest}.zig` for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.
-2. `tools/mktar.zig` packs `/bin/*`, `/etc/motd`, and mountpoint directories (`bin`, `etc`, `tmp`, `dev`, `data`) into `zig-out/img/initrd.tar` using Zig 0.17.1's `std.tar.Writer` with `mtime = 0`.
+2. The build also constructs the [Linux fixtures](userspace-and-syscalls.md#dynamic-linux-programs). `tools/mktar.zig` packs `/bin`, `/usr/bin`, `/lib`, `/etc` and the mountpoint directories into `initrd.tar` with `std.tar.Writer` and `mtime = 0`. Only digest-checked programs and the interpreter are extracted from the pinned archives.
 3. `tools/mkimage.zig --initrd` places `initrd.tar` at `/boot/initrd.tar` inside the 64 MiB GPT+FAT32 UEFI image alongside `/boot/cater.elf`, `/limine.conf`, and `/EFI/BOOT/BOOTRISCV64.EFI`.
 4. Limine v11 loads `/boot/initrd.tar` via `LimineModuleRequest` (`src/boot/limine.zig`), exposing it cleanly through `BootInfo.modules`. `mm/kernel_space.zig` maps all boot modules in HHDM before `vfs.initFromBootInfo` mounts `tarfs`.
 

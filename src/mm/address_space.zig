@@ -90,6 +90,17 @@ pub const Pager = struct {
     }
 };
 
+/// Permissions for a user range. A writable page must also be readable.
+pub const Protection = struct {
+    read: bool,
+    write: bool,
+    execute: bool,
+
+    fn validate(self: Protection) AddressSpaceError!void {
+        if (self.write and (!self.read or self.execute)) return error.InvalidRange;
+    }
+};
+
 /// Tracked contiguous virtual memory area inside a user `AddressSpace`.
 pub const VmaRegion = struct {
     start: u64,
@@ -101,14 +112,31 @@ pub const VmaRegion = struct {
     shared: bool = false,
     pager: ?*Pager = null,
     file_offset: u64 = 0,
+    /// First page wholly beyond a private file snapshot. Retain the end
+    /// address when splitting so the unbacked suffix still faults with SIGBUS.
+    backed_end: u64 = user_va_max,
+    heap: bool = false,
+
+    fn residentLimit(self: VmaRegion) u64 {
+        return @min(self.end, self.backed_end);
+    }
+
+    fn setAccess(self: *VmaRegion, access: Protection) void {
+        self.readable = access.read;
+        self.writable = access.write;
+        self.executable = access.execute;
+    }
 
     /// Builds hardware `PageFlags` matching this VMA's permissions.
     pub fn toPageFlags(self: VmaRegion, cow: bool) PageFlags {
+        // Keep the frame reachable for teardown and a future mprotect.
+        // A permissionless hardware entry can be mistaken for a page table.
+        const hidden = !self.readable and !self.writable and !self.executable;
         return .{
-            .readable = self.readable,
+            .readable = self.readable or hidden,
             .writable = if (cow) false else self.writable,
             .executable = self.executable,
-            .user = true,
+            .user = !hidden,
             .global = false,
             .cow = cow,
         };
@@ -163,7 +191,7 @@ pub const AddressSpace = struct {
 
             for (self.vmas.items) |vma| {
                 // File ranges detach only their resident translations before teardown.
-                if (vma.pager == null) self.unmapPagesRangeLocked(vma.start, vma.end);
+                if (vma.pager == null) self.unmapPagesRangeLocked(vma.start, vma.residentLimit());
             }
             self.vmas.deinit(alloc);
             hal.Mmu.destroyUserRoot(self.pt_root, frame.freeSinglePage);
@@ -182,7 +210,8 @@ pub const AddressSpace = struct {
         writable: bool,
         executable: bool,
     ) AddressSpaceError!void {
-        if (len == 0) return error.InvalidRange;
+        if (len == 0 or len > user_va_max or (!readable and !executable)) return error.InvalidRange;
+        try (Protection{ .read = readable, .write = writable, .execute = executable }).validate();
         if (!align_util.isAligned(@intCast(start_va), page_size)) return error.InvalidAlignment;
         const aligned_len = align_util.alignUp(len, page_size);
         const end_va = std.math.add(u64, start_va, aligned_len) catch return error.InvalidRange;
@@ -268,7 +297,7 @@ pub const AddressSpace = struct {
 
         if (new_page_end > old_page_end) {
             // Reject expansion colliding with any existing non-heap VMA.
-            if (self.overlapsAnyExcludingBrkLocked(old_page_end, new_page_end)) {
+            if (self.overlapsAnyLocked(old_page_end, new_page_end)) {
                 return self.brk_curr;
             }
             var va: u64 = old_page_end;
@@ -289,75 +318,30 @@ pub const AddressSpace = struct {
                     return self.brk_curr;
                 };
             }
-            self.updateBrkVmaLocked(new_page_end) catch {
+            self.extendBrkLocked(old_page_end, new_page_end) catch {
                 self.unmapPagesRangeLocked(old_page_end, new_page_end);
                 return self.brk_curr;
             };
         } else if (new_page_end < old_page_end) {
-            self.unmapPagesRangeLocked(new_page_end, old_page_end);
-            self.updateBrkVmaLocked(new_page_end) catch {};
+            self.unmapRangeLocked(new_page_end, old_page_end) catch return self.brk_curr;
         }
 
         self.brk_curr = requested_va;
         return self.brk_curr;
     }
 
-    /// Maps an anonymous zero-filled region (`mmap(MAP_ANONYMOUS)`), returning its user VA.
-    pub fn mapAnonymous(
-        self: *AddressSpace,
-        hint_va: u64,
-        length: usize,
-        readable: bool,
-        writable: bool,
-        executable: bool,
-        fixed: bool,
-    ) AddressSpaceError!u64 {
-        if (length == 0 or length > user_va_max) return error.InvalidRange;
-        if (writable and executable) return error.InvalidRange; // Enforce W^X in userspace
-        const aligned_len = align_util.alignUp(length, page_size);
-
-        const guard = self.lock.lock();
-        defer self.lock.unlock(guard);
-
-        const base_va: u64 = if (fixed) blk: {
-            if (!align_util.isAligned(@intCast(hint_va), page_size)) return error.InvalidAlignment;
-            const end_va = std.math.add(u64, hint_va, aligned_len) catch return error.InvalidRange;
-            if (hint_va < user_va_min or end_va > user_va_max) return error.InvalidRange;
-            try self.unmapRangeLocked(hint_va, end_va);
-            break :blk hint_va;
-        } else blk: {
-            break :blk self.findMmapGapLocked(aligned_len) orelse return error.OutOfVirtualSpace;
-        };
-
-        const end_va = base_va + aligned_len;
-        const flags = PageFlags{
-            .readable = readable,
-            .writable = writable,
-            .executable = executable,
-            .user = true,
-            .global = false,
-        };
-
-        var va = base_va;
-        errdefer self.unmapPagesRangeLocked(base_va, va);
-        while (va < end_va) : (va += page_size) {
-            const pa = frame.allocZeroedPage() orelse return error.OutOfMemory;
-            errdefer _ = frame.decRef(pa);
-            try self.pt_root.map(VirtAddr.fromInt(va), pa, .size_4k, flags, frame.allocZeroedPage);
-        }
-
-        try self.vmas.append(self.allocator, .{
-            .start = base_va,
-            .end = end_va,
-            .readable = readable,
-            .writable = writable,
-            .executable = executable,
-            .shared = false,
-        });
-        return base_va;
+    /// Map zero-filled frames, optionally replacing a private range.
+    pub fn mapAnonymous(self: *AddressSpace, fixed: ?u64, length: usize, access: Protection, shared: bool) AddressSpaceError!u64 {
+        return self.mapFrames(.zero, length, access, fixed, shared);
     }
 
-    /// Maps an anonymous `VmObject` into user virtual space, retaining every physical frame.
+    /// A private snapshot can be shorter than the reserved address range.
+    /// Only pages with file data are present. Remaining full pages are SIGBUS.
+    pub fn mapSnapshot(self: *AddressSpace, snapshot: ?*const vmo_mod.VmObject, fixed: ?u64, length: usize, access: Protection) AddressSpaceError!u64 {
+        return self.mapFrames(.{ .object = snapshot }, length, access, fixed, false);
+    }
+
+    /// Map a native VMO. A zero length requests the entire object.
     pub fn mapVmo(
         self: *AddressSpace,
         vmo: *const vmo_mod.VmObject,
@@ -367,51 +351,76 @@ pub const AddressSpace = struct {
         executable: bool,
         shared: bool,
     ) AddressSpaceError!u64 {
-        return self.mapVmoAt(vmo, 0, length, readable, writable, executable, shared);
+        if (length > vmo.size_bytes) return error.InvalidRange;
+        return self.mapFrames(.{ .object = vmo }, if (length == 0) vmo.size_bytes else length, .{
+            .read = readable or writable,
+            .write = writable,
+            .execute = executable,
+        }, null, shared);
     }
 
-    /// Map a page-aligned subrange. Frames are retained independently of
-    /// the originating VMO. The caller owns any file writeback policy.
-    pub fn mapVmoAt(self: *AddressSpace, vmo: *const vmo_mod.VmObject, offset: usize, length: usize, readable: bool, writable: bool, executable: bool, shared: bool) AddressSpaceError!u64 {
-        if (writable and executable) return error.InvalidRange;
-        if (offset % page_size != 0 or offset >= vmo.size_bytes or length > vmo.size_bytes - offset) return error.InvalidRange;
-        const map_bytes = if (length == 0) vmo.size_bytes - offset else align_util.alignUp(length, page_size);
-        if (map_bytes == 0 or map_bytes > vmo.size_bytes - offset) return error.InvalidRange;
-        const page_count = map_bytes >> addr.page_shift;
+    const Frames = union(enum) {
+        zero,
+        object: ?*const vmo_mod.VmObject,
+    };
 
+    fn mapFrames(
+        self: *AddressSpace,
+        frames: Frames,
+        length: usize,
+        access: Protection,
+        fixed: ?u64,
+        shared: bool,
+    ) AddressSpaceError!u64 {
+        try access.validate();
+        if (length == 0 or length > user_va_max) return error.InvalidRange;
+        const bytes = align_util.alignUp(length, page_size);
+        const backed: usize = switch (frames) {
+            .zero => bytes,
+            .object => |maybe| if (maybe) |obj| @min(bytes, obj.size_bytes) else 0,
+        };
         const guard = self.lock.lock();
         defer self.lock.unlock(guard);
-
-        const base_va = self.findMmapGapLocked(map_bytes) orelse return error.OutOfVirtualSpace;
-        const end_va = base_va + map_bytes;
-        const flags = PageFlags{
-            .readable = readable,
-            .writable = writable,
-            .executable = executable,
-            .user = true,
-            .global = false,
+        // Reserve space for both an optional split and the replacement VMA.
+        try self.vmas.ensureUnusedCapacity(self.allocator, if (fixed != null) 2 else 1);
+        const base = if (fixed) |start| blk: {
+            if (start % page_size != 0) return error.InvalidAlignment;
+            if (start < user_va_min or start >= user_va_max or bytes > user_va_max - start) return error.InvalidRange;
+            const end = start + bytes;
+            // Shared pager aliases require a sleepable detach by the owner.
+            for (self.vmas.items) |vma| {
+                if (vma.pager != null and start < vma.end and end > vma.start) return error.AlreadyMapped;
+            }
+            try self.unmapRangeLocked(start, end);
+            break :blk start;
+        } else self.findMmapGapLocked(bytes) orelse return error.OutOfVirtualSpace;
+        const region = VmaRegion{
+            .start = base,
+            .end = base + bytes,
+            .readable = access.read,
+            .writable = access.write,
+            .executable = access.execute,
+            .shared = shared,
+            .backed_end = if (backed < bytes) base + backed else user_va_max,
         };
-
-        var mapped: usize = 0;
-        errdefer self.unmapPagesRangeLocked(base_va, base_va + @as(u64, mapped) * page_size);
-        for (0..page_count) |i| {
-            const pa = vmo.pagePhys(offset / page_size + i) orelse return error.InvalidRange;
-            const va = base_va + @as(u64, i) * page_size;
-            frame.incRef(pa);
+        const flags = region.toPageFlags(false);
+        var va = base;
+        errdefer self.unmapPagesRangeLocked(base, va);
+        while (va < region.residentLimit()) : (va += page_size) {
+            const pa = switch (frames) {
+                .zero => frame.allocZeroedPage() orelse return error.OutOfMemory,
+                .object => |obj| blk: {
+                    const page = obj.?.pagePhys((va - base) / page_size) orelse return error.InvalidRange;
+                    frame.incRef(page);
+                    break :blk page;
+                },
+            };
             errdefer _ = frame.decRef(pa);
             try self.pt_root.map(VirtAddr.fromInt(va), pa, .size_4k, flags, frame.allocZeroedPage);
-            mapped += 1;
         }
-
-        try self.vmas.append(self.allocator, .{
-            .start = base_va,
-            .end = end_va,
-            .readable = readable,
-            .writable = writable,
-            .executable = executable,
-            .shared = shared,
-        });
-        return base_va;
+        self.vmas.appendAssumeCapacity(region);
+        if (access.execute) hal.Cpu.syncInstructionCache();
+        return base;
     }
 
     /// Reserve a sparse shared view. No page tables or file bytes are
@@ -459,6 +468,50 @@ pub const AddressSpace = struct {
         return true;
     }
 
+    /// Check the entire range and reserve both splits before changing any
+    /// permissions. Shared mappings keep their original capability rights.
+    pub fn protect(self: *AddressSpace, start: u64, end: u64, access: Protection) (AddressSpaceError || error{AccessDenied})!void {
+        try access.validate();
+        if (start < user_va_min or start >= end or end > user_va_max or
+            start % page_size != 0 or end % page_size != 0) return error.InvalidRange;
+        const guard = self.lock.lock();
+        defer self.lock.unlock(guard);
+        var pos = start;
+        while (pos < end) {
+            const vma = self.findVmaLocked(pos) orelse return error.NotMapped;
+            if (vma.shared or vma.pager != null) return error.AccessDenied;
+            pos = vma.end;
+        }
+        try self.vmas.ensureUnusedCapacity(self.allocator, 2);
+        self.splitPrivateLocked(start);
+        self.splitPrivateLocked(end);
+        for (self.vmas.items) |*vma| {
+            if (vma.start < start or vma.end > end) continue;
+            vma.setAccess(access);
+            var va = vma.start;
+            while (va < vma.residentLimit()) : (va += page_size) {
+                const virt = VirtAddr.fromInt(va);
+                const leaf = self.pt_root.queryLeaf4k(virt) orelse continue;
+                // A formerly read-only page may have become shared at fork.
+                // Granting write must never make that frame mutable in place.
+                const cow = access.write and frame.refCount(leaf.phys) > 1;
+                self.pt_root.remap4k(virt, leaf.phys, vma.toPageFlags(cow)) catch unreachable;
+            }
+        }
+        if (access.execute) hal.Cpu.syncInstructionCache();
+    }
+
+    fn splitPrivateLocked(self: *AddressSpace, boundary: u64) void {
+        for (self.vmas.items) |*region| {
+            if (boundary <= region.start or boundary >= region.end) continue;
+            var right = region.*;
+            right.start = boundary;
+            region.end = boundary;
+            self.vmas.appendAssumeCapacity(right);
+            return;
+        }
+    }
+
     /// Unmaps `[start_va, start_va + length)` (`SYS_munmap`), releasing frame refcounts and updating VMAs.
     pub fn unmapRange(self: *AddressSpace, start_va: u64, length: usize) AddressSpaceError!void {
         if (length == 0 or length > user_va_max) return error.InvalidRange;
@@ -490,7 +543,7 @@ pub const AddressSpace = struct {
                 // A child acquires its own reverse mappings on first touch.
                 if (vma.pager != null) continue;
                 var va = vma.start;
-                while (va < vma.end) : (va += page_size) {
+                while (va < vma.residentLimit()) : (va += page_size) {
                     const leaf = self.pt_root.queryLeaf4k(VirtAddr.fromInt(va)) orelse continue;
                     const needs_cow = vma.writable and !vma.shared;
 
@@ -552,6 +605,7 @@ pub const AddressSpace = struct {
             defer self.lock.unlock(guard);
             const vma = self.findVmaLocked(page) orelse return error.InvalidAccess;
             if (if (execute) !vma.executable else if (write) !vma.writable else !vma.readable) return error.InvalidAccess;
+            if (page >= vma.backed_end) return error.BusError;
             var leaf = self.pt_root.queryLeaf4k(virt);
             if (vma.pager == null and (leaf == null or (write and leaf.?.flags.cow))) {
                 if (!self.resolveFaultLocked(page, write)) return error.InvalidAccess;
@@ -640,35 +694,23 @@ pub const AddressSpace = struct {
         return false;
     }
 
-    fn overlapsAnyExcludingBrkLocked(self: *const AddressSpace, start: u64, end: u64) bool {
-        for (self.vmas.items) |vma| {
-            if (vma.start == self.brk_base and self.brk_base != 0) continue;
-            if (start < vma.end and end > vma.start) return true;
-        }
-        return false;
-    }
-
-    fn updateBrkVmaLocked(self: *AddressSpace, new_end: u64) AddressSpaceError!void {
-        for (self.vmas.items, 0..) |*vma, idx| {
-            if (vma.start == self.brk_base) {
-                if (new_end <= self.brk_base) {
-                    _ = self.vmas.swapRemove(idx);
-                } else {
-                    vma.end = new_end;
-                }
+    fn extendBrkLocked(self: *AddressSpace, old_end: u64, new_end: u64) AddressSpaceError!void {
+        // A protection change may have split the heap into several regions.
+        // Only extend a writable heap tail contiguous with the old break.
+        for (self.vmas.items) |*vma| {
+            if (vma.heap and vma.end == old_end and vma.readable and vma.writable) {
+                vma.end = new_end;
                 return;
             }
         }
-        if (new_end > self.brk_base) {
-            try self.vmas.append(self.allocator, .{
-                .start = self.brk_base,
-                .end = new_end,
-                .readable = true,
-                .writable = true,
-                .executable = false,
-                .shared = false,
-            });
-        }
+        try self.vmas.append(self.allocator, .{
+            .start = old_end,
+            .end = new_end,
+            .readable = true,
+            .writable = true,
+            .executable = false,
+            .heap = true,
+        });
     }
 
     fn findMmapGapLocked(self: *AddressSpace, aligned_len: usize) ?u64 {
@@ -721,7 +763,7 @@ pub const AddressSpace = struct {
             }
 
             // FileMappings has detached the resident subset under the provider mutex.
-            if (vma.pager == null) self.unmapPagesRangeLocked(@max(start_va, vma.start), @min(end_va, vma.end));
+            if (vma.pager == null) self.unmapPagesRangeLocked(@max(start_va, vma.start), @min(end_va, vma.residentLimit()));
             if (start_va <= vma.start and end_va >= vma.end) {
                 _ = self.vmas.swapRemove(idx);
             } else if (start_va <= vma.start and end_va < vma.end) {

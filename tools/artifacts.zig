@@ -1,0 +1,21 @@
+//! Host build manifest shared by the image builder and cache cleaner.
+//! Only exact names declared here can be treated as generated programs.
+
+/// Freestanding apps installed under /bin.
+pub const user_apps = [_][]const u8{
+    "init", "sh",       "ls",      "cp",      "cmp",      "find",    "cat",   "mmap", "truncate",
+    "echo", "ping",     "netinfo", "netstat", "nslookup", "httpget", "echod", "muxd", "tcp",
+    "udp",  "udpechod", "lspci",   "utest",
+};
+
+/// Host test roots. Zig caches their executables under a common name.
+pub const host_tests = [_][]const u8{
+    "tools/mkimage.zig",
+    "tools/mktar.zig",
+    "tools/prune.zig",
+    "src/host_tests.zig",
+    "user/apps/shell_parser.zig",
+    "user/apps/httpget.zig",
+    "user/lib/ipv4.zig",
+    "user/lib/dns.zig",
+};

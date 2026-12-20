@@ -42,6 +42,12 @@ Inspired by Zircon and Windows NT, virtual memory semantics are cleanly split fr
 - **`VmAddressRegion` (VMAR)**: A reference-counted address-range manager backed by Zig's intrusive `std.Treap` (`key = base VirtAddr`). Tracks all mapped regions, enforces non-overlapping intervals, allocates free virtual gaps (including unmapped guard pages for kernel stacks), and commits/unmaps PTEs through `hal.Mmu`.
 - **Kernel Page Table Switch**: Before waking secondary CPUs, Cater constructs its own kernel root page table with strict **W^X** enforcement across kernel ELF sections (`.text` R+X, `.rodata` R, `.data`/`.bss` R+W), maps HHDM using 2 MiB / 1 GiB huge pages where aligned, maps discovered MMIO peripherals, and activates `satp` cleanly.
 
+### Private page protections
+
+An anonymous range, a native VMO and a private file snapshot share the same page installer. A snapshot records its file-backed limit as an absolute virtual address. Splitting or clipping the range preserves that limit, and a fault on a whole page beyond the limit raises `SIGBUS`. Shared file pages follow the separate pager path below.
+
+The address-space lock serializes `mprotect` with faults and page-table changes. The kernel checks coverage and reserves metadata for both boundary splits before modifying hardware translations. A protected page with no user access keeps a supervisor-only leaf so unmapping and restoring access can still find its frame. A write upgrade examines the frame reference count, including on pages that were read-only at fork. A shared private frame must first go through copy-on-write. The heap grows by extending a contiguous writable heap tail or creating a new one after a protected interval.
+
 ### Shared file pages
 
 A [shared file mapping](userspace-and-syscalls.md#file-mappings-and-writeback) starts as a range in `AddressSpace` with a file offset and a `Pager` supplied by the filesystem. Reserving a large range allocates no data frames. A fault resolves the offset through the provider and installs a 4 KiB translation. The same path serves `SUM=0` user copies. Each translation and each in-flight user copy holds its own reference in addition to the cache's reference.

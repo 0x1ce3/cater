@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 24 U-mode ELF apps, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 26 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 40 userspace suites twice on 4 harts to check storage and networking
+# 4. Run 8 kernel and 42 userspace suites twice on 4 harts to check storage and networking
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -44,7 +44,7 @@ zig build run
 
 > `tools/qemu_runner.zig` automatically searches standard Windows (`C:\Program Files\qemu\share\`) and Linux (`/usr/share/qemu-efi-riscv64/`, `/usr/share/qemu/`) EDK2 paths. Override with `-Dfw-code=<path>` and `-Dfw-vars=<path>` if installed elsewhere.
 
-After builds and QEMU stop, use `zig build prune -- --dry-run` to preview obsolete images and `zig build prune` to remove them. This keeps two copies of each boot image and initrd name under `.zig-cache/o`. The installed image, interactive disk and downloaded dependencies stay in place.
+After builds and QEMU stop, use `zig build prune -- --dry-run` to preview obsolete files and `zig build prune` to remove them. Under `.zig-cache/o` the tool keeps at least the two newest copies per image, initrd, kernel, app and host tool. It reserves as many test executables as test roots and protects all compiler outputs still referenced by Zig's manifests. A discarded program takes only its matching objects and debug files with it. Obsolete archives lose their matching run manifests so Zig can rebuild them. The installed image, interactive disk and downloaded dependencies stay in place.
 
 ## Static Linux programs
 
@@ -66,6 +66,18 @@ busybox sh -c "trap 'echo caught' USR1; kill -USR1 $$; /bin/echo hello Cater | /
 ```
 
 The image includes a [musl C program](user/linux/musl_test.c) and the pinned RISC-V 64 BusyBox 1.37.0 musl executable. Zig builds the probe and extracts BusyBox without Docker or a separate cross compiler. Plain `cp`, `cat` and `ls` still select the Cater tools. See [Linux compatibility](docs/userspace-and-syscalls.md#static-linux-programs) for the tested subset, dependency details and limitations.
+
+## Dynamic Linux programs
+
+Run these commands in the Cater shell to check shared libraries and try Alpine's dynamically linked BusyBox.
+
+```sh
+dynamic-test
+/lib/ld-musl-riscv64.so.1 --list /bin/dynamic-test
+/usr/bin/busybox sh -c 'echo dynamic | /bin/cat'
+```
+
+The first line prints `musl dynamic linking passed`. The loader lists `libcounter.so` and `libc.so`. The test also opens `libplugin.so` at runtime. The last command prints `dynamic`. The short name `busybox` still runs the static build in `/bin`. See [dynamic loading](docs/userspace-and-syscalls.md#dynamic-linux-programs) for the tested ABI and limits.
 
 ## Entropy
 
