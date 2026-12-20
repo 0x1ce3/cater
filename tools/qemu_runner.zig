@@ -625,25 +625,12 @@ fn multipleSegments(output: []const u8) bool {
     return peak > 1460;
 }
 
-const required_suites = 47;
-
-inline fn passed(comptime index: usize) []const u8 {
-    return std.fmt.comptimePrint("[PASS {d}/{d}] ", .{ index, required_suites });
-}
-
-fn completeSuites(output: []const u8) bool {
-    var tail = output;
-    for (1..required_suites + 1) |index| {
-        var buf: [48]u8 = undefined;
-        const marker = std.fmt.bufPrint(&buf, "[UTEST] [PASS {d}/{d}] ", .{ index, required_suites }) catch unreachable;
-        const at = mem.indexOf(u8, tail, marker) orelse {
-            std.debug.print("Missing or out of order suite {d}\n", .{index});
-            return false;
-        };
-        tail = tail[at + marker.len ..];
+fn completeSuites(output: []const u8, first: bool, rng: bool) bool {
+    if (@import("suite_report.zig").mismatch(output, first, rng)) |index| {
+        std.debug.print("Missing or mismatched U-mode suite marker {d}\n", .{index});
+        return false;
     }
-    const summary = std.fmt.comptimePrint("[UTEST] === All {d} U-Mode Integration Suites Passed ===", .{required_suites});
-    return mem.indexOf(u8, tail, summary) != null;
+    return true;
 }
 
 fn runTestBoot(
@@ -724,52 +711,13 @@ fn runTestBoot(
         return error.QemuTimeout;
     }
 
-    const found_marker = completeSuites(captured.items) and mem.indexOf(u8, captured.items, expect_marker) != null;
+    const found_marker = completeSuites(captured.items, boot == .first, rng) and mem.indexOf(u8, captured.items, expect_marker) != null;
     const recovered = mem.indexOf(u8, captured.items, "FAT32 recovery completed (replay)") != null;
-    const storage_ok = recovered == (boot == .second) and mem.indexOf(u8, captured.items, storage_marker) != null and
-        mem.indexOf(u8, captured.items, if (boot == .first) passed(30) ++ "FAT32 moves saved" else passed(30) ++ "FAT32 moves restored") != null and
-        mem.indexOf(u8, captured.items, if (boot == .first) passed(31) ++ "File mappings saved" else passed(31) ++ "File mappings restored") != null and
-        mem.indexOf(u8, captured.items, passed(32) ++ "Directory descriptors and moved working directories") != null and
-        mem.indexOf(u8, captured.items, if (boot == .first) passed(33) ++ "File tools saved" else passed(33) ++ "File tools restored and cleaned") != null and
-        mem.indexOf(u8, captured.items, passed(34) ++ "Live resize, remote invalidation and SIGBUS") != null and
-        mem.indexOf(u8, captured.items, if (boot == .first) passed(35) ++ "Paging saved (73 pages, 64 resident)" else passed(35) ++ "Paging restored and cleaned (73 pages, 64 resident)") != null;
-    const linux_ok = mem.indexOf(u8, captured.items, passed(36) ++ "Linux musl startup") != null and
-        mem.indexOf(u8, captured.items, if (boot == .first) passed(37) ++ "BusyBox saved (8211 bytes)" else passed(37) ++ "BusyBox restored and cleaned (8211 bytes)") != null and
-        mem.indexOf(u8, captured.items, passed(38) ++ "BusyBox shell") != null and
-        mem.indexOf(u8, captured.items, passed(39) ++ "Linux signals") != null and
-        mem.indexOf(u8, captured.items, if (rng) passed(40) ++ "VirtIO entropy" else passed(40) ++ "Entropy unavailable") != null and
-        mem.indexOf(u8, captured.items, passed(41) ++ "Dynamic musl") != null and
-        mem.indexOf(u8, captured.items, passed(42) ++ "Private mappings") != null and
-        mem.indexOf(u8, captured.items, passed(43) ++ "Linux pthreads") != null and
-        mem.indexOf(u8, captured.items, passed(44) ++ "Linux futex") != null and
-        mem.indexOf(u8, captured.items, passed(45) ++ "Linux thread groups") != null and
-        mem.indexOf(u8, captured.items, passed(46) ++ "Cater threads") != null and
-        mem.indexOf(u8, captured.items, passed(47) ++ "IPv4 UDP controls") != null;
-    const network_ok = mem.indexOf(u8, captured.items, passed(9) ++ "VirtIO Ethernet, ARP and ICMP") != null and
-        mem.indexOf(u8, captured.items, passed(10) ++ "DHCP, UDP and DNS") != null and
-        mem.indexOf(u8, captured.items, passed(11) ++ "TCP streams") != null and
-        mem.indexOf(u8, captured.items, passed(12) ++ "POSIX socket descriptors") != null and
-        mem.indexOf(u8, captured.items, passed(13) ++ "UDP sockets") != null and
-        mem.indexOf(u8, captured.items, passed(14) ++ "Parallel TCP") != null and
-        mem.indexOf(u8, captured.items, passed(15) ++ "TCP capacity") != null and
-        mem.indexOf(u8, captured.items, "Recv-Q Send-Q Local address") != null and
+    const storage_ok = recovered == (boot == .second) and mem.indexOf(u8, captured.items, storage_marker) != null;
+    const network_ok = mem.indexOf(u8, captured.items, "Recv-Q Send-Q Local address") != null and
         mem.indexOf(u8, captured.items, "us retransmits=") != null and
         mem.indexOf(u8, captured.items, "ESTABLISHED") != null and
-        mem.indexOf(u8, captured.items, passed(16) ++ "TCP listeners") != null and
-        mem.indexOf(u8, captured.items, passed(17) ++ "Echo server") != null and
-        mem.indexOf(u8, captured.items, passed(18) ++ "Descriptor readiness") != null and
-        mem.indexOf(u8, captured.items, passed(19) ++ "Nonblocking sockets") != null and
-        mem.indexOf(u8, captured.items, passed(20) ++ "Event-driven echo") != null and
-        mem.indexOf(u8, captured.items, passed(21) ++ "Connected UDP") != null and
-        mem.indexOf(u8, captured.items, passed(22) ++ "UDP messages") != null and
-        mem.indexOf(u8, captured.items, passed(23) ++ "UDP echo service") != null and
-        mem.indexOf(u8, captured.items, passed(24) ++ "DNS TCP fallback and UDP client") != null and
-        mem.indexOf(u8, captured.items, passed(25) ++ "UDP batches") != null and
-        mem.indexOf(u8, captured.items, passed(26) ++ "TCP transfers") != null and
-        mem.indexOf(u8, captured.items, passed(27) ++ "Event waits") != null and
         mem.indexOf(u8, captured.items, "idle 120 ms, 64 fds, scans=2 sleeps=1 signals=0 timeouts=1") != null and
-        mem.indexOf(u8, captured.items, passed(28) ++ "Stream messages") != null and
-        mem.indexOf(u8, captured.items, passed(29) ++ "Mixed echo") != null and
         mem.indexOf(u8, captured.items, "muxd: streams=2 datagrams=3 sleeps=") != null and
         mem.indexOf(u8, captured.items, "tcp: 4 streams, 262156 sent, 262156 verified,") != null and
         multipleSegments(captured.items) and
@@ -791,10 +739,10 @@ fn runTestBoot(
         mem.indexOf(u8, captured.items, inventory) != null and mem.indexOf(u8, captured.items, entropy) != null and
         mem.indexOf(u8, captured.items, rng_inventory) != null;
     if (!transport_ok) std.debug.print("Missing {s} disk, NIC, entropy or topology marker\n", .{transport});
-    if (!term.success() or !found_marker or !storage_ok or !network_ok or !linux_ok or !transport_ok) {
+    if (!term.success() or !found_marker or !storage_ok or !network_ok or !transport_ok) {
         std.debug.print(
-            "\n[qemu_runner] FAIL: term={f}, marker_found={} (expected \"{s}\"), linux_ok={}, network_ok={}, storage_ok={} (expected \"{s}\")\n",
-            .{ term, found_marker, expect_marker, linux_ok, network_ok, storage_ok, storage_marker },
+            "\n[qemu_runner] FAIL: term={f}, marker_found={} (expected \"{s}\"), network_ok={}, storage_ok={} (expected \"{s}\")\n",
+            .{ term, found_marker, expect_marker, network_ok, storage_ok, storage_marker },
         );
         return error.KernelSelfTestFailed;
     }
