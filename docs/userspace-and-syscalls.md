@@ -59,7 +59,7 @@ Cater keeps hardware `sstatus.SUM == 0` permanently in S-mode so accidental kern
 ```text
 High Address (user_stack_top)
   +------------------------------+
-  | envp strings & argv strings  |
+  | path, envp and argv strings  |
   +------------------------------+
   | 16-byte alignment padding    |
   +------------------------------+
@@ -69,6 +69,33 @@ High Address (user_stack_top)
   | argc                         |  <-- Initial U-mode `sp` (16-byte aligned)
   +------------------------------+
 ```
+
+### Static Linux programs
+
+[Try the shell commands](../README.md#static-linux-programs) with the ordinary boot image. Two Linux executables share the initrd with 22 Cater programs. Both enter through their own Linux startup code and use the standard Linux syscall numbers.
+
+| Executable | Source and build | Exercised behavior |
+| --- | --- | --- |
+| `/bin/musl-test` | Zig 0.17.1 cross-compiles [a C program](../user/linux/musl_test.c) for `riscv64-linux-musl` and links it statically with musl's CRT. | `ET_EXEC`, argument and environment vectors, `getauxval`, initialized and zeroed TLS, heap, anonymous mappings, errno, signal masks, rounding modes, fork, exec and wait. |
+| `/bin/busybox` | [BusyBox 1.37.0 musl](https://github.com/docker-library/busybox/tree/6cfd37926f21c6aab62861d803f1523a686a5490/latest-1/musl) for RISC-V 64. The [build manifest](../build.zig.zon) pins the Docker Library Git tree. | Self-relocating static `ET_DYN`, `echo`, `cat`, `ls -1` and `cp` using pipes, tarfs, ramfs and FAT32. |
+
+[The initrd packer](../tools/mktar.zig) reads only the executable backing the hard-linked applets in `latest-1/musl/riscv64/rootfs.tar.gz`. It checks the file's SHA-256 before installing it as `bin/busybox`. The repository stores the dependency pin and no prebuilt executables. BusyBox is GPL-2.0-only. The [upstream source](https://busybox.net/downloads/busybox-1.37.0.tar.bz2) and [pinned build recipe](https://github.com/docker-library/busybox/blob/6cfd37926f21c6aab62861d803f1523a686a5490/latest-1/musl/Dockerfile.builder) describe this separate program.
+
+#### Startup contract
+
+The loader accepts a file-backed executable entry and a complete, readable, mapped program header table. It rejects `PT_INTERP`, W+X, incompatible page offsets, overlapping load pages, out-of-range segments and incomplete tables with `ENOEXEC` before replacing the old address space or closing descriptors. Static PIE uses a fixed load bias of `0x400000`. The runtime locates `PT_TLS` through the program headers and initializes its own TLS and user `tp`.
+
+The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `AT_FLAGS`, `AT_ENTRY`, the real and effective user and group IDs, `AT_CLKTCK`, `AT_SECURE`, `AT_EXECFN` and `AT_NULL`. `AT_EXECFN` names the supplied path even when `argv[0]` is an alias. Each vector can contain up to 32 strings of up to 255 bytes excluding NUL. Oversized vectors and strings fail with `E2BIG`. There is no entropy-backed `AT_RANDOM` yet.
+
+#### System calls used by the fixtures
+
+- The first musl run reached `set_tid_address` and then faulted on an F/D instruction. The [trap frame](../src/hal/arch/riscv64/trap.zig) now carries user floating-point state. A process has one user thread, so `gettid` and `set_tid_address` return its PID. The latter records a 32-bit word to clear on exit. An exec discards that pointer. `clone` accepts the fork form with `SIGCHLD` and a zero stack argument.
+- BusyBox queried IDs and previously attempted credential changes after missing ID calls. Real and effective UID and GID now match the single zero-valued identity in `stat` and the auxiliary vector. There are no credential changes or permission checks based on separate users. `umask` starts at `0022` and affects ramfs file and directory creation. FAT32 retains its fixed modes.
+- `rt_sigprocmask` operates on an eight-byte kernel set, never blocks `SIGKILL` or `SIGSTOP`, and supports a null input to query the current mask. Both masks survive fork and exec. Signal delivery, handlers, futex wakeups and `ppoll` mask replacement remain open.
+- musl and `ls` use `ioctl(TIOCGWINSZ)` for terminal detection. The serial console reports 80 columns and 24 rows. Pipes, other devices and unknown requests return `ENOTTY`. A bad descriptor returns `EBADF`.
+- `cat` and `cp` probed `sendfile` and fell back to `read` and `write` before the syscall was available. Each call can move up to 4096 bytes from a regular file. A supplied signed offset advances independently of the descriptor. With a null offset, duplicates and fork share the input position. Only bytes accepted by the destination advance it. Callers loop on short results. A nonregular source, a self-copy, an append destination or a negative offset returns `EINVAL`. An invalid offset pointer gives `EFAULT` before output.
+
+Suites 36 and 37 run on both boots of `zig build test-qemu`. The C probe also attempts five invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Other BusyBox applets, dynamically linked programs and multithreaded processes remain outside this acceptance scope.
 
 ---
 
@@ -83,6 +110,7 @@ High Address (user_stack_top)
 | `getcwd` / `chdir` / `fchdir` | `17` / `49` / `50` | Query the working directory or change it by path or descriptor |
 | `dup` / `dup3` | `23` / `24` | Duplicate POSIX file descriptors with optional `O_CLOEXEC` |
 | `fcntl` | `25` | Duplicate descriptors, control close-on-exec and change socket or pipe blocking mode |
+| `ioctl` | `29` | Query the console window size with `TIOCGWINSZ` |
 | `mkdirat` / `unlinkat` | `34` / `35` | Create or unlink files and empty directories on writable mounts |
 | `truncate` / `ftruncate` | `45` / `46` | Resize a regular file by path or writable descriptor |
 | `renameat2` | `276` | Move an entry within a writable mount |
@@ -93,13 +121,17 @@ High Address (user_stack_top)
 | `pipe2` | `59` | Create connected POSIX anonymous pipe pair |
 | `getdents64` | `61` | Read Linux `linux_dirent64` directory entries |
 | `lseek` / `read` / `write` / `readv` / `writev` | `62` / `63` / `64` / `65` / `66` | File, pipe, socket and console I/O. Seek by byte on regular files or by entry on directories. |
+| `sendfile` | `71` | Copy a regular file to an output descriptor with an optional input offset |
 | `ppoll` | `73` | Wait for descriptor readiness with an optional timeout |
 | `fstatat` / `fstat` | `79` / `80` | Populate 128-byte Linux generic `Stat` |
 | `exit` / `exit_group` | `93` / `94` | Terminate process, reparent orphans to PID 1, wake parent |
-| `set_tid_address` | `96` | Return current thread ID |
+| `set_tid_address` | `96` | Register the exit-clear address and return the Linux thread ID |
 | `nanosleep` / `clock_gettime` | `101` / `113` | Sleep or query monotonic uptime |
 | `sched_yield` | `124` | Voluntarily yield CPU |
+| `rt_sigprocmask` | `135` | Query or update the blocked signal set |
 | `uname` | `160` | Report `Cater 0.2.0 riscv64` system identification |
+| `umask` | `166` | Exchange the process creation mask |
+| `getuid` / `geteuid` / `getgid` / `getegid` | `174`–`177` | Query the single user and group identity |
 | `getpid` / `getppid` / `gettid` | `172` / `173` / `178` | Process and thread identifiers |
 | `socket` | `198` | Create an IPv4 stream or datagram socket with optional nonblocking I/O |
 | `bind` | `200` | Reserve a local TCP or UDP port |
@@ -291,7 +323,7 @@ A zero lease duration means DHCP is still negotiating. A zero DNS address means 
 
 `udp_exchange` takes a remote IPv4 address in `a0`, a nonzero port in `a1`, the request pointer and length in `a2` and `a3`, and the response pointer and capacity in `a4` and `a5`. Address and port are numeric values in host byte order. The kernel copies the request before transmission and copies the reply after releasing the network mutex. Invalid user memory returns `-EFAULT`. Requests above 1472 bytes and insufficient reply capacity return `-EINVAL` without partial delivery. The one-second timeout includes ARP. The SDK retains `udpExchange` for native callers. `lookup` and `resolve` use [datagram sockets](#ipv4-datagram-sockets).
 
-Both dispatchers and handlers with large scratch buffers use separate stack frames. This keeps unrelated 4 KiB buffers out of the common syscall path and leaves room for nested IRQs on each 16 KiB kernel stack. CI runs the QEMU suites in debug and safe builds to exercise both code layouts.
+Each process lazily allocates one 4 KiB scratch page for synchronous POSIX I/O. Its sole user thread retains exclusive access across sleeps and migration. Keeping this page off the 16 KiB guarded kernel stack leaves space for FAT32 journal writes and nested timer traps. CI runs the QEMU suites in debug and safe builds to exercise both code layouts.
 
 ### Network diagnostics
 

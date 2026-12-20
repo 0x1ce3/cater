@@ -39,7 +39,7 @@ Cater is a **64-bit, multi-architecture operating system kernel** written in **Z
    - Never sleep, block, or acquire a `Mutex` while holding any `SpinLock`/`IrqSpinLock`.
 
 5. **Pragmatic Reuse of Proven Dependencies**:
-   - External wheels are pinned by exact commit hash in `build.zig.zon` (`limine`, `flanterm`, `dtc/libfdt`).
+   - External wheels are pinned by exact commit hash in `build.zig.zon` (`limine`, `flanterm`, `dtc/libfdt` and the BusyBox musl fixture).
    - C dependencies must be completely wrapped inside safe, idiomatic Zig modules (`src/drivers/bus/fdt.zig`, `src/drivers/video/fb_console.zig`). Raw C pointers must never leak into kernel core packages.
 
 ## 2. Zig 0.17.1 Conventions & Code Style
@@ -56,7 +56,7 @@ Cater is a **64-bit, multi-architecture operating system kernel** written in **Z
   - Use `std.debug.FullPanic(fn ([]const u8, ?usize) noreturn)` for root panic wiring.
   - Use intrusive `std.DoublyLinkedList` (`Node` + `@fieldParentPtr`) and `std.Treap` for zero-allocation kernel lists and interval trees.
   - Use unmanaged `std.ArrayList(T)` (`.empty`) and `std.bit_set.Static` / `std.bit_set.Dynamic`.
-  - Disable floating-point and vector extensions (`-f`, `-d`, `-v`) in the kernel target so trap handlers never corrupt user FP state; reserve `x4` (`tp`) exclusively for Per-CPU context on `riscv64`.
+  - Disable floating-point and vector extensions (`-f`, `-d`, `-v`) in the kernel target and confine user F/D register saves and restores to the RISC-V HAL trap assembly. Reserve `x4` (`tp`) exclusively for Per-CPU context on `riscv64`.
 - **Documentation & Comments (100% English)**:
   - Every `.zig` file must begin with a `//!` module doc comment stating responsibility, layer, and concurrency/safety invariants.
   - Every `pub` symbol must have a concise `///` doc comment.
@@ -67,12 +67,12 @@ Cater is a **64-bit, multi-architecture operating system kernel** written in **Z
 
 | Command | Purpose |
 | :--- | :--- |
-| `zig build` | Compile the host `fatcheck` tool, `cater.elf`, all 22 U-mode ELF apps, `initrd.tar`, and GPT+FAT32 UEFI disk image (`zig-out/img/cater-riscv64.img`). |
+| `zig build` | Compile the host `fatcheck` tool, `cater.elf`, 24 U-mode ELF programs (22 Cater apps, the static musl probe and BusyBox), `initrd.tar`, and GPT+FAT32 UEFI disk image (`zig-out/img/cater-riscv64.img`). |
 | `zig build fmt` | Format all Zig files in place (`build.zig`, `src/`, `tools/`, `user/`). |
 | `zig build fmt-check` | Verify zero formatting diffs (CI & pre-commit gate). |
 | `zig build test` | Run native host unit tests (`tools/mkimage.zig`, `tools/mktar.zig`, `src/abi/*`, `src/lib/*`, Buddy PMM, Slab, `HandleTable`, VFS component walks, directory entry validation, FAT32 moves, resize boundaries, fault injection, journal replay, read-only recovery projections and corruption diagnostics, IPv4, UDP, DHCP, DNS, TCP, IPv4 socket addresses, UDP port allocation, peer filtering, packet queues, ICMP error matching and message layouts, TCP flow isolation, loss recovery, congestion control, RTT estimation, stream reassembly, passive handshakes, listener backlogs, deferred FIN, nonblocking UDP resolution, socket timeouts, poll events, notification filtering and deadlines, HTTP request parsing and PCI resources). |
 | `zig build fatcheck -- --json cater-data.img` | Inspect an offline data disk without writing it. Stop QEMU first. Use [the installed executable](README.md#checking-a-data-disk) for exact exit codes. |
-| `zig build test-qemu` | Boot 4-hart QEMU twice on a temporary data disk. Verify 8 kernel suites, 35 user suites, live resizing, demand paging, remote invalidation, dirty eviction, directory descriptors across moves and fork, recursive copy, comparison, traversal and cleanup across reboots, FAT32 recovery with offline checks before staging, before recovery and after cleanup, stable renames, shared mappings and writeback, VirtIO-MMIO v1/v2, two DHCP subnets, DNS, 16 concurrent TCP clients, four simultaneous verified TCP transfers, forked server stack reuse, `netstat` and `netstat -t`, POSIX TCP and UDP sockets on host loopback port 53535, nonblocking I/O, `fcntl`, `ppoll`, inbound TCP and both `echod` modes on TCP port 53536, connected and batched UDP, TCP DNS fallback, the UDP client and echo service on UDP ports 53536 and 53537, idle wait counters, TCP messages and partial batches, concurrent TCP and UDP echo under backpressure with pipe control, and clean `sifive_test` exits. |
+| `zig build test-qemu` | Boot 4-hart QEMU twice on a temporary data disk. Verify 8 kernel suites, 37 user suites, static musl startup, TLS and floating-point isolation, BusyBox file transfers across reboots, live resizing, demand paging, remote invalidation, dirty eviction, directory descriptors across moves and fork, recursive copy, comparison, traversal and cleanup across reboots, FAT32 recovery with offline checks before staging, before recovery and after cleanup, stable renames, shared mappings and writeback, VirtIO-MMIO v1/v2, two DHCP subnets, DNS, 16 concurrent TCP clients, four simultaneous verified TCP transfers, forked server stack reuse, `netstat` and `netstat -t`, POSIX TCP and UDP sockets on host loopback port 53535, nonblocking I/O, `fcntl`, `ppoll`, inbound TCP and both `echod` modes on TCP port 53536, connected and batched UDP, TCP DNS fallback, the UDP client and echo service on UDP ports 53536 and 53537, idle wait counters, TCP messages and partial batches, concurrent TCP and UDP echo under backpressure with pipe control, and clean `sifive_test` exits. |
 | `zig build test-qemu -Dvirtio-pci=true` | Run both boots with modern VirtIO-PCI disks and direct then bridged PCI Ethernet. Check the userspace PCI inventory. |
 | `zig build run` with `mv`, `sync`, `truncate` and `mmap` in the guest | Exercise [persistent file operations](README.md#moving-and-editing-files) on the interactive data disk. |
 | `zig build tcp-echo` | Run a host echo peer on `127.0.0.1:53538` for guest `tcp` transfers and `tcp --bench`. |
