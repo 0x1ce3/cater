@@ -141,6 +141,10 @@ Half-open and ready connections share the backlog. A full backlog or flow table 
 
 [`echod`](../user/apps/echod.zig) uses one [`ppoll` loop](userspace-and-syscalls.md#descriptor-flags-and-readiness) to handle up to eight clients. It stops polling the listener while all eight slots are occupied. Each slot holds a 2048-byte buffer and a 30-second idle deadline. A short write switches that slot to write interest until the unsent suffix drains. A client that stops reading cannot block the others. The optional connection count closes the listener after the last accept and lets active clients finish.
 
+[`muxd`](../user/apps/muxd.zig) runs the [same event loop](../user/apps/echo_loop.zig) with UDP and stdin enabled. The loop services each ready connection once per pass. It retains one datagram and its source across an ARP retry, including an empty payload. A pipe or serial `q` stops admission and drains active streams. See the [two-port example](../README.md#mixed-tcp-and-udp-server).
+
+The network worker signals the affected flow on handshake completion, changes to cumulative ACKs or receive sequence, available write credit, FIN or an error. A newly queued child wakes the listener. A full UDP queue or a filtered packet leaves readers asleep. ARP resolution and retry expiry restore UDP send interest. A lease change or permanent device error invalidates all interface waits. The [wait protocol](concurrency-and-smp.md#io-waits-and-deadlines) also covers native requests, pipes and the UART receive interrupt.
+
 `echod --fork` selects the blocking version. Each worker closes its inherited listener and echoes binary input until EOF or a 30-second receive timeout. The parent closes its copy of each accepted descriptor and reaps up to eight workers.
 
 ### Network tests
@@ -170,6 +174,10 @@ Suites 21 and 22 switch peers across `dup` and `fork`, verify that an override r
 Suites 23 and 24 launch [`udpechod`](../user/apps/udpechod.zig) and [`udp`](../user/apps/udp.zig). Two host sockets take turns sending binary packets through the forwarding rule. A truncated `large.test` reply forces TCP fallback. The fixture splits the length prefix and places the answer after a 1600-byte record. The guest also checks the client's stdout through a pipe. Suite 25 checks batch byte counts, a zero-length packet in the middle, deadlines, partial completion and resuming after an invalid vector.
 
 Suite 26 sends the 1031-byte FAT32 test file through [`tcp`](../user/apps/tcp.zig), compares its binary echo with the file and runs four simultaneous full-duplex streams. Each connection sends and checks 65539 deterministic bytes. The [runner](../tools/qemu_runner.zig) requires the exact totals, EOF, cleanup and a peak flight above 1460 bytes. Throughput is measured against the guest monotonic clock, with no minimum speed. The interactive host peer uses the same echo loop on a separate loopback port.
+
+Suite 27 measures a quiet 120 ms wait over 64 entries, including the console, pipe aliases and a UDP socket. It writes to a different pipe during the wait and requires exactly two scans, one sleep, one timeout and no notification wakeups. It then checks data and final close through aliases, shared socket shutdown and a fresh deadline. Kernel suite 3 forces a notification between registration and parking.
+
+Suite 28 tests stream vector faults, failed metadata copies, peeking through an alias, per-call flags, batched sends and receives, a short final send and EOF. Suite 29 launches `muxd` with pipe input. The host withholds reads from a 131075-byte upload until a second TCP client and three UDP packets from two peers have completed. It compares both streams byte for byte before the guest sends the quit command and verifies cleanup.
 
 Run `zig test src/subsystems/net/tcp.zig` for deterministic transport tests. A paired active and passive connection loses its first segment and receives segments four, two and three in that order across the sequence boundary. Other cases cover an entire lost burst, a second hole during recovery, RTT sampling after retransmission, zero-window probes, overlapping data, a deferred FIN and a pinned read across shutdown. They use explicit timestamps and require no host packet filters.
 

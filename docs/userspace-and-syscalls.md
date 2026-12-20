@@ -100,9 +100,9 @@ High Address (user_stack_top)
 | `getsockname` / `getpeername` | `204` / `205` | Query a local IPv4 endpoint or the TCP or UDP peer |
 | `setsockopt` / `getsockopt` | `208` / `209` | Manage the receive timeout and query type, listener state or pending error |
 | `connect` / `shutdown` | `203` / `210` | Select a TCP or UDP peer or shut down one or both directions |
-| `sendto` / `recvfrom` | `206` / `207` | Send or receive one IPv4 datagram |
-| `sendmsg` / `recvmsg` | `211` / `212` | Gather or scatter one UDP datagram with optional address metadata |
-| `recvmmsg` / `sendmmsg` | `243` / `269` | Receive or send a batch of independent datagrams |
+| `sendto` / `recvfrom` | `206` / `207` | Send or receive a connected stream prefix or one IPv4 datagram |
+| `sendmsg` / `recvmsg` | `211` / `212` | Gather or scatter a TCP prefix or one UDP datagram |
+| `recvmmsg` / `sendmmsg` | `243` / `269` | Receive or send a batch of socket messages |
 | `brk` / `munmap` / `mmap` | `214` / `215` / `222` | Dynamic heap, anonymous & file-backed W^X mappings |
 | `clone` / `execve` / `wait4` | `220` / `221` / `260` | CoW `fork`, atomic ELF image replacement, and SMP-safe zombie reaping |
 
@@ -122,7 +122,9 @@ Each `PollFd` occupies eight bytes. Set `fd` and `events` before calling `ppoll(
 - `POLLOUT` indicates write readiness. A TCP send may still be short. Keep the unsent suffix and wait for the next writable result. `POLLRDHUP` requests notification when the stream's read side shuts down.
 - Regular files are always ready. The console checks the UART receive ring and hardware status without consuming input. Each pipe end reports its own buffer state and peer closure.
 
-A null timeout waits indefinitely. A zero `Timespec` takes one snapshot. Positive timeouts use the monotonic clock and round up to microseconds. The SDK's `poll` accepts a negative millisecond count for an indefinite wait. Up to 64 entries are allowed. A non-null signal mask returns `EOPNOTSUPP`. The kernel rescans after `sleepMs(1)`, so wakeup latency depends on the scheduler tick. No driver lock or descriptor reference spans the sleep. A readiness result can become stale if an alias consumes the data first.
+A null timeout waits indefinitely. A zero `Timespec` takes one snapshot. Positive timeouts use the monotonic clock and round up to microseconds. The SDK's `poll` accepts a negative millisecond count for an indefinite wait. Up to 64 entries are allowed. A non-null signal mask returns `EOPNOTSUPP`. The kernel [subscribes before sampling](concurrency-and-smp.md#io-waits-and-deadlines) and rescans on a matching event or deadline. Each scan reacquires the current file for each descriptor. No driver lock or descriptor reference spans the sleep. A readiness result can become stale if an alias consumes the data first.
+
+Use `cater.native.ioStats(&stats)` around a call to measure the current thread. The 40-byte `IoStats` record has five cumulative `u64` fields. `scans` counts descriptor passes. `sleeps` counts actual I/O parks, including transport waits. `notifications` and `timeouts` count the winning wakeups. `avoided_sleeps` counts a notification or deadline observed just before parking. Other scheduling, timer interrupts and ordinary blocking pipe reads do not contribute. The [mixed echo server](../user/apps/muxd.zig) prints the sleep and wake totals at exit.
 
 ### IPv4 stream sockets
 
@@ -140,6 +142,14 @@ A nonblocking read with no data and no EOF returns `EAGAIN`. A socket `write` re
 `dup`, `dup3` and `fork` share one open file description. Close-on-exec belongs to each descriptor individually. The final file reference releases the [TCP stream](vfs-and-drivers.md#tcp-client). `fstat` reports `S_IFSOCK`. Seeking returns `ESPIPE` and file-backed `mmap` returns `ENODEV`.
 
 The interface supports up to 16 TCP flows across native clients, POSIX clients and inbound connections. Unconnected sockets use no slots. A full table returns `ENOBUFS` and the same descriptor can retry after a slot becomes available. Repeating `connect` on a connected socket returns `EISCONN`. A second attempt during an active open returns `EALREADY`. An unconnected read or shutdown returns `ENOTCONN`, and an unconnected write returns `EPIPE`. `connect` and `shutdown` distinguish a closed descriptor (`EBADF`) from an open file of another kind (`ENOTSOCK`).
+
+#### Stream messages
+
+`send` and `recv` in the [SDK](../user/lib/posix.zig) use `sendto` and `recvfrom` with null address arguments. TCP already has a peer. A supplied send destination with nonzero length returns `EISCONN`. The output source length is zero. `MSG_DONTWAIT` applies only to this call, including through aliases. Sends accept `MSG_NOSIGNAL` and report `EPIPE` directly. Receives accept `MSG_PEEK` to inspect the current prefix without consuming it or granting window credit.
+
+`sendmsg` and `recvmsg` use the same `MsgHdr` and 64-vector bound as UDP. A TCP call may stop anywhere in a vector, including at the end of the contiguous receive ring span. A send gathers at most 4096 bytes. A receive publishes the payload and all result fields before consuming bytes. A bad destination can leave partial copies in user memory, but a retry still sees the original bytes. A successful TCP receive clears the source length, control length and flags. Unsupported flags and outgoing ancillary data return `EOPNOTSUPP`.
+
+For `sendmmsg` and `recvmmsg`, up to 64 entries share one retained socket. The return value counts entries. Check `msg_len` for the byte count of each. A short send ends the batch, so resume at the unsent suffix of its final entry before sending later entries. A receive batch uses one relative deadline. `MSG_WAITFORONE` switches to nonblocking mode after the first result. A zero-length stream result ends the batch after publishing that entry. With nonempty buffers this denotes EOF. TCP preserves byte order and has no message boundaries.
 
 ### TCP listeners
 
@@ -172,7 +182,7 @@ The [socket options](https://man7.org/linux/man-pages/man7/socket.7.html) use `S
 Use `socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP)` to open a UDP socket. Protocol `0` selects UDP as well. See the [SDK wrappers](../user/lib/posix.zig) and [DNS lookup](../user/lib/native.zig) for a working caller. Cater implements a subset of the [Linux UDP interface](https://man7.org/linux/man-pages/man7/udp.7.html).
 
 - `bind` accepts `INADDR_ANY` or the current interface address. A zero port requests an ephemeral port. `getsockname` returns the local address and port, both zero before binding. The first successful `connect`, explicit send or receive can bind an unbound socket. The binding and receive queue survive `dup` and `fork` until the final file reference is released.
-- [`sendto`](https://man7.org/linux/man-pages/man2/sendto.2.html) takes an optional destination `SockAddrIn` and either zero or `MSG_DONTWAIT`. A successful call sends one complete datagram of 0 to 1472 bytes. Larger messages return `EMSGSIZE`. A blocking ARP miss may wait up to one second for the next hop. With `O_NONBLOCK` or `MSG_DONTWAIT`, a cold route triggers an ARP request and returns `EAGAIN` without queuing the payload. Wait for `POLLOUT` before retrying. Sending never waits for the peer's application to respond.
+- [`sendto`](https://man7.org/linux/man-pages/man2/sendto.2.html) takes an optional destination `SockAddrIn` and accepts `MSG_DONTWAIT` and `MSG_NOSIGNAL`. A successful call sends one complete datagram of 0 to 1472 bytes. Larger messages return `EMSGSIZE`. A blocking ARP miss may wait up to one second for the next hop. With `O_NONBLOCK` or `MSG_DONTWAIT`, a cold route triggers an ARP request and returns `EAGAIN` without queuing the payload. Wait for `POLLOUT` before retrying. Sending never waits for the peer's application to respond.
 - [`recvfrom`](https://man7.org/linux/man-pages/man2/recvfrom.2.html) returns one packet, including a possible empty packet. A short buffer receives a prefix and discards the tail. `MSG_TRUNC` returns the original packet length. `MSG_PEEK` leaves the packet queued. `MSG_DONTWAIT` or `O_NONBLOCK` returns `EAGAIN` immediately for an empty queue. Otherwise the [receive timeout](#socket-addresses-and-options) applies. A nonempty `read` buffer receives one datagram without source metadata.
 - The raw receive syscall accepts a null source pointer. If supplied, the source address uses the same layout as TCP. Pass its capacity through a 32-bit length pointer. The kernel writes at most that many address bytes and returns the full length of 16 through the pointer. A copy fault leaves the packet available for retry.
 
@@ -193,7 +203,7 @@ Each [`MsgHdr`](../src/abi/posix.zig) contains a pointer to at most 64 `IoVec` e
 
 [`sendmmsg`](https://man7.org/linux/man-pages/man2/sendmmsg.2.html) and [`recvmmsg`](https://man7.org/linux/man-pages/man2/recvmmsg.2.html) process up to 64 `MMsgHdr` entries in order. Each entry represents a separate datagram. The return value counts completed messages, including empty ones. Each `msg_len` records a byte count. On partial success retry only the unprocessed suffix. An error on the first message returns a negative errno.
 
-The optional relative `Timespec` is an input shared by the entire receive batch. `MSG_WAITFORONE` waits for the first packet and then drains available packets. `MSG_DONTWAIT` or `O_NONBLOCK` disables waiting. An empty queue at the deadline returns `EAGAIN` if there has been no progress. The four-packet queue still limits how many packets can arrive before a reader must drain it. These message calls currently support UDP only.
+The optional relative `Timespec` is an input shared by the entire receive batch. `MSG_WAITFORONE` waits for the first packet and then drains available packets. `MSG_DONTWAIT` or `O_NONBLOCK` disables waiting. An empty queue at the deadline returns `EAGAIN` if there has been no progress. The four-packet queue still limits how many packets can arrive before a reader must drain it. See [stream messages](#stream-messages) for TCP short counts and EOF.
 
 ### Cater Native Capability Personality (`a7 >= 0xCA7E_0000`, `src/personalities/native.zig`)
 
@@ -202,6 +212,7 @@ The optional relative `Timespec` is an input shared by the entire receive batch.
 | `sys_info` | `0xCA7E_0000` | Copy `SysInfo` telemetry (version, CPUs, RAM frames, uptime, processes) |
 | `vmo_create` / `vmo_map` | `0xCA7E_0001` / `0xCA7E_0002` | Allocate anonymous `VmObject` handle / map into user space with rights check |
 | `vmo_read` / `vmo_write` | `0xCA7E_0003` / `0xCA7E_0004` | Read/write VMO contents via `usercopy` respecting capability rights |
+| `io_stats` | `0xCA7E_0005` | Copy the calling thread’s [I/O wait counters](#descriptor-flags-and-readiness) to `a0` |
 | `channel_create` | `0xCA7E_0010` | Create paired bidirectional `Channel` capability handles |
 | `channel_send` / `channel_recv` | `0xCA7E_0011` / `0xCA7E_0012` | Send/receive inline bytes + transferred capability handles across processes |
 | `handle_close` / `handle_dup` | `0xCA7E_0020` / `0xCA7E_0021` | Close handle or duplicate with monotonically attenuated `Rights` |
