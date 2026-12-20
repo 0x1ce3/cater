@@ -66,6 +66,8 @@ pub const Sys = struct {
     pub const timerfd_gettime: u64 = 87;
     pub const exit: u64 = 93;
     pub const exit_group: u64 = 94;
+    /// Wait for selected child transitions and optionally retain their status.
+    pub const waitid: u64 = 95;
     pub const set_tid_address: u64 = 96;
     /// Wait, wake or requeue threads on a 32-bit user word.
     pub const futex: u64 = 98;
@@ -102,6 +104,14 @@ pub const Sys = struct {
     pub const rt_sigqueueinfo: u64 = 138;
     /// Resume the user context saved by the kernel for a handler.
     pub const rt_sigreturn: u64 = 139;
+    /// Assign the caller or one of its children to a process group.
+    pub const setpgid: u64 = 154;
+    /// Query a process group.
+    pub const getpgid: u64 = 155;
+    /// Query a session.
+    pub const getsid: u64 = 156;
+    /// Start a session with the caller as group and session leader.
+    pub const setsid: u64 = 157;
     pub const uname: u64 = 160;
     /// Exchange the process creation mask.
     pub const umask: u64 = 166;
@@ -599,6 +609,26 @@ pub const Clone = struct {
 };
 /// Report a child stopped by a signal.
 pub const WUNTRACED: u32 = 2;
+/// Select stopped child transitions with waitid.
+pub const WSTOPPED: u32 = WUNTRACED;
+/// Select exited or killed children with waitid.
+pub const WEXITED: u32 = 4;
+/// Inspect a transition without consuming it.
+pub const WNOWAIT: u32 = 0x0100_0000;
+/// Wait for any child.
+pub const P_ALL: u32 = 0;
+/// Wait for a specified child.
+pub const P_PID: u32 = 1;
+/// Wait for children in a process group.
+pub const P_PGID: u32 = 2;
+/// Child returned an exit status.
+pub const CLD_EXITED: i32 = 1;
+/// Child terminated due to a signal.
+pub const CLD_KILLED: i32 = 2;
+/// Child stopped due to a signal.
+pub const CLD_STOPPED: i32 = 5;
+/// Child resumed after a stop.
+pub const CLD_CONTINUED: i32 = 6;
 /// Report a child resumed by SIGCONT.
 pub const WCONTINUED: u32 = 8;
 

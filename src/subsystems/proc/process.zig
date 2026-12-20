@@ -20,6 +20,7 @@ const spinlock = @import("../../ke/sync/spinlock.zig");
 const wait_queue = @import("../../ke/sync/wait_queue.zig");
 const scheduler = @import("../../ke/sched/scheduler.zig");
 const posix_abi = @import("../../abi/posix.zig");
+const native = @import("../../abi/native.zig");
 const vfs = @import("../vfs/mod.zig");
 const fd_table_mod = @import("fd_table.zig");
 const elf_loader = @import("elf_loader.zig");
@@ -36,7 +37,7 @@ pub const max_tasks: usize = 64;
 pub const FdTable = fd_table_mod.FdTable;
 
 /// Maximum simultaneously active + unreaped zombie processes.
-pub const max_processes: usize = 64;
+pub const max_processes: usize = native.process_capacity;
 
 /// Process execution lifecycle state.
 pub const ProcessState = enum(u8) {
@@ -45,13 +46,12 @@ pub const ProcessState = enum(u8) {
     detached = 2,
 };
 
-/// Result returned by `wait4`.
-pub const WaitResult = struct {
-    pid: u32,
-    wstatus: i32,
-};
+/// Linux process group and session membership.
+pub const groups = @import("groups.zig");
+/// Shared selection and status conversion for wait4 and waitid.
+pub const children = @import("child_wait.zig");
 
-/// Errors returned by process management operations.
+/// Process lifecycle, memory and executable loading failures.
 pub const ProcError = error{
     ProcessTableFull,
     NoChild,
@@ -66,6 +66,9 @@ pub const Process = struct {
     allocator: mem.Allocator,
     pid: u32,
     ppid: u32,
+    membership: groups.Membership = undefined,
+    executed: bool = false,
+    adopted: bool = false,
     name_buf: [32]u8 = @splat(0),
     name_len: u8 = 0,
     state: ProcessState = .running,
@@ -191,6 +194,11 @@ pub fn lifecycleLock() *spinlock.IrqSpinLock {
     return &proc_table_lock;
 }
 
+/// Iterate over membership while the caller holds the lifecycle lock.
+pub fn tableLocked() []const ?*Process {
+    return &proc_table;
+}
+
 /// Borrow a process only until the caller releases the lifecycle lock.
 pub fn findLocked(pid: u32) ?*Process {
     for (proc_table) |slot| {
@@ -207,6 +215,31 @@ pub fn findTaskLocked(tid: u32) ?*Task {
         if (p.findTaskLocked(tid)) |task| return task;
     }
     return null;
+}
+
+/// Capture one process list under the membership lock. The caller owns
+/// the destination in kernel memory and copies to userspace after release.
+pub fn snapshot(records: []native.ProcessInfo) error{}!usize {
+    const guard = proc_table_lock.lock();
+    defer proc_table_lock.unlock(guard);
+    var n: usize = 0;
+    for (proc_table) |entry| {
+        const p = entry orelse continue;
+        if (n == records.len) break;
+        if (p.state == .detached) continue;
+        records[n] = .{
+            .pid = p.pid,
+            .ppid = p.ppid,
+            .pgid = p.membership.pgid,
+            .sid = p.membership.sid,
+            .threads = @intCast(p.task_count),
+            .state = if (p.state == .zombie) .zombie else if (p.signals.stopped) .stopped else .running,
+            .name_len = p.name_len,
+        };
+        @memcpy(records[n].name[0..p.name_len], p.name());
+        n += 1;
+    }
+    return n;
 }
 
 /// Read the parent identity consistently with orphan adoption.
@@ -314,12 +347,6 @@ pub fn spawnFromVfs(
         .handle_table = htab,
     };
     proc.setName(path);
-    if (parent) |p| {
-        const guard = proc_table_lock.lock();
-        proc.signals.inherit(&p.signals);
-        proc.signals.exec();
-        proc_table_lock.unlock(guard);
-    }
     proc.setCwd(base_cwd);
     errdefer proc.setCwd(null);
     errdefer proc.fd_table.closeAll();
@@ -341,9 +368,6 @@ pub fn spawnFromVfs(
         _ = proc.fd_table.installAt(2, con, false) catch {};
     }
 
-    try registerProcess(proc);
-    errdefer unregisterProcess(proc);
-
     const initial_frame = hal.Trap.initUserFrame(loaded.entry_pc, loaded.user_sp, 0);
     const pid = proc.pid;
     try start(proc, initial_frame, if (parent != null) .spawn else .fresh);
@@ -358,10 +382,30 @@ fn publishLocked(proc: *Process, task: *Task) void {
 
 fn start(proc: *Process, frame: hal.Trap.TrapFrame, kind: enum { fresh, spawn, fork }) ProcError!void {
     const task = try Task.create(proc, proc.pid, frame);
-    const guard = proc_table_lock.lock();
-    if (kind != .fresh) task.signals.inherit(&currentTask().signals, kind == .fork);
-    publishLocked(proc, task);
-    proc_table_lock.unlock(guard);
+    errdefer task.discard();
+    {
+        const guard = proc_table_lock.lock();
+        defer proc_table_lock.unlock(guard);
+        // Publish the initial task, inherited signal state and membership
+        // in one transaction. Group sends must never see a partial process.
+        for (&proc_table) |*slot| {
+            if (slot.* != null) continue;
+            if (kind == .fresh) {
+                proc.membership = .initial(proc.pid);
+            } else {
+                const source = currentTask();
+                std.debug.assert(source.process.pid == proc.ppid);
+                proc.membership = source.process.membership;
+                proc.signals.inherit(&source.process.signals);
+                task.signals.inherit(&source.signals, kind == .fork);
+                if (kind == .spawn) proc.signals.exec();
+            }
+            proc.executed = kind != .fork;
+            slot.* = proc;
+            publishLocked(proc, task);
+            break;
+        } else return error.ProcessTableFull;
+    }
     scheduler.enqueueReady(task.thread);
 }
 
@@ -445,9 +489,6 @@ pub fn spawnRawUmodeTest(name_label: []const u8, code_bytes: []const u8) ProcErr
         } else |_| {}
     }
 
-    try registerProcess(proc);
-    errdefer unregisterProcess(proc);
-
     const frame = hal.Trap.initUserFrame(code_va, stack_va + mm_addr.page_size - 16, 0);
     try start(proc, frame, .fresh);
     return proc;
@@ -480,20 +521,12 @@ pub fn forkCow(parent: *Process, parent_frame: *const hal.Trap.TrapFrame) ProcEr
         .handle_table = child_htab,
     };
     child.setName(parent.name());
-    {
-        const guard = proc_table_lock.lock();
-        child.signals.inherit(&parent.signals);
-        proc_table_lock.unlock(guard);
-    }
     child.cwd = parent.retainCwd();
     errdefer child.setCwd(null);
     try child.file_mappings.clone(gpa, &parent.file_mappings);
     errdefer child.file_mappings.clear(child_as);
     child.fd_table.cloneFrom(&parent.fd_table);
     errdefer child.fd_table.closeAll();
-
-    try registerProcess(child);
-    errdefer unregisterProcess(child);
 
     const child_frame = hal.Trap.cloneForkFrame(parent_frame);
     const child_pid = child.pid;
@@ -536,6 +569,9 @@ pub fn execveFromVfs(
         const guard = proc_table_lock.lock();
         defer proc_table_lock.unlock(guard);
         if (proc.group_status != null or proc.exec_owner != null) return error.WouldBlock;
+        // The exec can no longer fail. Serialize this point against the
+        // parent's last opportunity to assign the child to a job.
+        proc.executed = true;
         proc.exec_owner = task;
         signal.refreshLocked(proc);
     }
@@ -554,6 +590,7 @@ pub fn execveFromVfs(
         task.tid = proc.pid;
         task.robust_head = 0;
         proc.exec_owner = null;
+        proc.setName(path);
         proc.signals.exec();
         signal.refreshLocked(proc);
         proc_table_lock.unlock(guard);
@@ -563,7 +600,6 @@ pub fn execveFromVfs(
     new_as.pt_root.activate();
 
     proc.fd_table.closeOnExec();
-    proc.setName(path);
     frame.* = hal.Trap.initUserFrame(loaded.entry_pc, loaded.user_sp, 0);
 
     old_as.destroy();
@@ -642,6 +678,7 @@ fn terminateCurrent(status: i32, group: bool) noreturn {
 
     {
         const guard = proc_table_lock.lock();
+        const stopped = groups.StoppedGroups.captureLocked();
         proc.wait_status = wstatus;
         proc.state = .zombie;
 
@@ -656,6 +693,7 @@ fn terminateCurrent(status: i32, group: bool) noreturn {
             const p = maybe_p orelse continue;
             if (p.ppid == proc.pid) {
                 p.ppid = 1;
+                p.adopted = true;
                 if (p.state == .zombie) reparented_zombie = true;
             }
         }
@@ -665,12 +703,14 @@ fn terminateCurrent(status: i32, group: bool) noreturn {
             }
         }
 
+        stopped.resumeOrphansLocked();
         if (findLocked(proc.ppid)) |parent| {
             if (parent.signals.autoReap()) {
                 proc.state = .detached;
                 _ = reaper_wait.wakeOne();
             }
-            signal.childChangedLocked(parent, proc, if (wstatus & 127 != 0) 2 else 1, if (wstatus & 127 != 0) wstatus & 127 else wstatus >> 8);
+            const record = (children.Result{ .pid = proc.pid, .wstatus = wstatus }).info();
+            signal.childChangedLocked(parent, proc, record.code, @intCast(record.value));
         }
         // A parent can now remove the zombie and wait for on_cpu to clear.
         // A preemption here would also clear on_cpu, even though this thread
@@ -681,65 +721,48 @@ fn terminateCurrent(status: i32, group: bool) noreturn {
     scheduler.exitCurrentThread();
 }
 
-/// Waits for and reaps a child process matching `target_pid` (`-1` = any child, `> 0` = exact PID).
-pub fn wait4(parent: *Process, target_pid: i32, options: u32) ProcError!WaitResult {
+/// Select and optionally consume one child transition under the lifecycle
+/// lock. The winning waiter releases a zombie after dropping the lock.
+pub fn waitChild(parent: *Process, request: children.Request) ProcError!children.Result {
+    var guard = proc_table_lock.lock();
+    const selector = request.selector.resolve(parent.membership.pgid);
     while (true) {
-        const guard = proc_table_lock.lock();
-
-        var has_matching_child = false;
-        var reaped_proc: ?*Process = null;
-        var reaped_pid: u32 = 0;
-        var reaped_status: i32 = 0;
-
+        var eligible = false;
         for (&proc_table) |*slot| {
             const child = slot.* orelse continue;
             if (child.ppid != parent.pid or child.state == .detached) continue;
-            if (target_pid > 0 and child.pid != @as(u32, @intCast(target_pid))) continue;
+            if (!selector.matches(child.pid, child.membership.pgid)) continue;
+            const exited = child.state == .zombie;
+            if (exited and request.options & posix_abi.WEXITED == 0) continue;
+            eligible = true;
+            const status = if (exited) child.wait_status else child.child_event orelse continue;
+            if (!request.accepts(status)) continue;
 
-            has_matching_child = true;
-            if (child.state == .zombie) {
-                reaped_proc = child;
-                reaped_pid = child.pid;
-                reaped_status = child.wait_status;
-                slot.* = null;
-                break;
+            const result = children.Result{ .pid = child.pid, .wstatus = status };
+            const consume = request.options & posix_abi.WNOWAIT == 0;
+            if (consume) {
+                if (exited) slot.* = null else child.child_event = null;
+                // Other threads waiting for this child may now have none.
+                if (exited) _ = parent.child_exit_wq.wakeAll();
             }
-            if (child.child_event) |status| {
-                const flag = if (status == 0xffff) posix_abi.WCONTINUED else posix_abi.WUNTRACED;
-                if (options & flag != 0) {
-                    child.child_event = null;
-                    const result = WaitResult{ .pid = child.pid, .wstatus = status };
-                    proc_table_lock.unlock(guard);
-                    return result;
-                }
-            }
-        }
-
-        if (reaped_proc) |zombie| {
             proc_table_lock.unlock(guard);
-            // Release table reference outside lock -> awaits `on_cpu == false` and frees stack + AddressSpace.
-            zombie.release();
-            return .{
-                .pid = reaped_pid,
-                .wstatus = reaped_status,
-            };
+            if (consume and exited) child.release();
+            return result;
         }
-
-        if (!has_matching_child) {
+        if (!eligible) {
             proc_table_lock.unlock(guard);
             return error.NoChild;
         }
-
-        if (options & posix_abi.WNOHANG != 0) {
+        if (request.options & posix_abi.WNOHANG != 0) {
             proc_table_lock.unlock(guard);
-            return .{ .pid = 0, .wstatus = 0 };
+            return .{};
         }
-
         if (scheduler.currentThread().io_interrupted.load(.acquire)) {
             proc_table_lock.unlock(guard);
             return error.Interrupted;
         }
         parent.child_exit_wq.sleepLocked(&proc_table_lock, guard);
+        guard = proc_table_lock.lock();
     }
 }
 
@@ -799,27 +822,4 @@ pub fn handleTrapException(info: hal.trap_types.TrapInfo, _: *anyopaque) bool {
     }
 
     return false;
-}
-
-fn registerProcess(proc: *Process) ProcError!void {
-    const guard = proc_table_lock.lock();
-    defer proc_table_lock.unlock(guard);
-    for (&proc_table) |*slot| {
-        if (slot.* == null) {
-            slot.* = proc;
-            return;
-        }
-    }
-    return error.ProcessTableFull;
-}
-
-fn unregisterProcess(proc: *Process) void {
-    const guard = proc_table_lock.lock();
-    defer proc_table_lock.unlock(guard);
-    for (&proc_table) |*slot| {
-        if (slot.* == proc) {
-            slot.* = null;
-            return;
-        }
-    }
 }

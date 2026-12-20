@@ -77,12 +77,43 @@ pub fn childChangedLocked(parent: *Process, child: *Process, code: i32, status: 
 
 const SendError = error{ NoProcess, WouldBlock, PermissionDenied };
 
-/// Address a process, deferring selection until a thread can accept the signal.
-pub fn send(pid: u32, event: signals.Event) SendError!void {
+/// Deliver to every selected process under one membership snapshot. A
+/// successful target suffices even if another queue was full or protected.
+pub fn send(caller: *Process, pid: i32, event: signals.Event) SendError!void {
+    const requested = try proc.children.Selector.signed(pid);
     const guard = lock().lock();
     defer lock().unlock(guard);
-    const p = proc.findLocked(pid) orelse return error.NoProcess;
-    try sendLocked(p, null, event);
+    const selector = requested.resolve(caller.membership.pgid);
+    if (selector == .process) {
+        const id = selector.process;
+        const target = proc.findLocked(id) orelse if (proc.findTaskLocked(id)) |task| task.process else return error.NoProcess;
+        return sendLocked(target, null, event);
+    }
+    var delivered = false;
+    var failure: SendError = error.NoProcess;
+    for (proc.tableLocked()) |entry| {
+        const target = entry orelse continue;
+        if (target.state == .detached) continue;
+        if (selector == .all and (target.pid == 1 or target == caller)) continue;
+        if (!selector.matches(target.pid, target.membership.pgid)) continue;
+        sendLocked(target, null, event) catch |err| {
+            failure = err;
+            continue;
+        };
+        delivered = true;
+    }
+    if (!delivered) return failure;
+}
+
+/// Post a kernel-generated job control signal to all running members.
+/// The caller holds the lifecycle lock throughout the group transition.
+pub fn groupLocked(pgid: u32, sig: u32) void {
+    std.debug.assert(sig > 0 and sig < abi.SIGRTMIN);
+    for (proc.tableLocked()) |entry| {
+        const target = entry orelse continue;
+        if (target.state != .running or target.membership.pgid != pgid) continue;
+        sendLocked(target, null, .{ .sig = sig, .code = 128 }) catch continue;
+    }
 }
 
 /// Address a live thread, optionally checking group membership for tgkill.
@@ -104,7 +135,7 @@ fn sendLocked(target: *Process, task: ?*proc.Task, event: signals.Event) SendErr
         _ = target.child_exit_wq.wakeAll();
         if (event.sig == abi.SIGCONT) {
             target.child_event = 0xffff;
-            if (proc.findLocked(target.ppid)) |parent| childChangedLocked(parent, target, 6, abi.SIGCONT);
+            if (proc.findLocked(target.ppid)) |parent| childChangedLocked(parent, target, abi.CLD_CONTINUED, abi.SIGCONT);
         }
     }
 }
@@ -236,10 +267,15 @@ fn deliver(p: *Process, tf: *hal.Trap.TrapFrame) void {
         }
         if (action.handler == abi.SIG_DFL) {
             if (bit(sig) & signals.stop_mask != 0) {
+                if (sig != abi.SIGSTOP and proc.groups.orphanedLocked(p.membership.pgid)) {
+                    refreshLocked(p);
+                    lock().unlock(guard);
+                    continue;
+                }
                 state.stopped = true;
                 refreshLocked(p);
                 p.child_event = @intCast((sig << 8) | 0x7f);
-                if (proc.findLocked(p.ppid)) |parent| childChangedLocked(parent, p, 5, @intCast(sig));
+                if (proc.findLocked(p.ppid)) |parent| childChangedLocked(parent, p, abi.CLD_STOPPED, @intCast(sig));
                 lock().unlock(guard);
                 continue;
             }
