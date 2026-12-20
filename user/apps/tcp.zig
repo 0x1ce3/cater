@@ -1,0 +1,212 @@
+//! Userspace TCP transfer client. A single poll loop owns the sockets and
+//! keeps input alive through short writes. Benchmark data is verified by offset.
+
+const std = @import("std");
+const cater = @import("cater");
+const api = cater.posix;
+const p = cater.abi.posix;
+const native = cater.abi.native;
+const again = p.negErrno(.EAGAIN);
+const timeout_ms = 10_000;
+
+fn usage() u8 {
+    cater.io.eprint("usage: tcp <host> <port> [file|-]\n       tcp --bench <host> <port> <bytes> [streams]\n", .{});
+    return 2;
+}
+
+fn connect(peer: *const p.SockAddrIn) !i32 {
+    const raw = api.socket(p.AF_INET, p.SOCK_STREAM | p.SOCK_CLOEXEC, 0);
+    if (raw < 0) return error.SocketFailed;
+    const fd: i32 = @intCast(raw);
+    errdefer _ = api.close(fd);
+    const rc = api.connect(fd, peer);
+    if (rc < 0) {
+        cater.io.eprint("tcp: connect failed ({d})\n", .{rc});
+        return error.ConnectFailed;
+    }
+    if (api.fcntl(fd, p.F_SETFL, p.O_NONBLOCK) < 0) return error.NonblockingFailed;
+    return fd;
+}
+
+fn wait(events: []p.PollFd) !void {
+    const count = api.poll(events, timeout_ms);
+    if (count < 0) return error.PollFailed;
+    if (count == 0) return error.IdleTimeout;
+    for (events) |event| {
+        if (event.revents & (p.POLLERR | p.POLLNVAL) != 0) return error.DescriptorError;
+    }
+}
+
+fn finish(fd: i32) !void {
+    if (api.shutdown(fd, p.SHUT_WR) < 0) return error.ShutdownFailed;
+}
+
+fn transfer(peer: *const p.SockAddrIn, path: ?[:0]const u8) !void {
+    const input: i32 = if (path) |name| blk: {
+        if (std.mem.eql(u8, name, "-")) break :blk 0;
+        const rc = api.open(name.ptr, p.O_RDONLY | p.O_CLOEXEC, 0);
+        if (rc < 0) return error.OpenFailed;
+        break :blk @intCast(rc);
+    } else -1;
+    defer {
+        if (input > 0) _ = api.close(input);
+    }
+    const fd = try connect(peer);
+    defer _ = api.close(fd);
+    var out: [4096]u8 = undefined;
+    var in: [4096]u8 = undefined;
+    var pending: []const u8 = &.{};
+    var sending = input >= 0;
+    var receiving = true;
+    if (!sending) try finish(fd);
+    while (sending or receiving) {
+        var events = [_]p.PollFd{
+            .{ .fd = if (sending and pending.len == 0) input else -1, .events = p.POLLIN },
+            .{ .fd = fd, .events = if (receiving) p.POLLIN else 0 },
+        };
+        if (pending.len != 0) events[1].events |= p.POLLOUT;
+        try wait(&events);
+        if (events[0].revents & (p.POLLIN | p.POLLHUP) != 0) {
+            const n = api.read(input, &out);
+            if (n < 0) return error.InputFailed;
+            if (n == 0) {
+                sending = false;
+                try finish(fd);
+            } else pending = out[0..@intCast(n)];
+        }
+        if (events[1].revents & p.POLLOUT != 0) {
+            const n = api.write(fd, pending);
+            if (n > 0) pending = pending[@intCast(n)..] else if (n != again) return error.SendFailed;
+        }
+        if (receiving and events[1].revents & (p.POLLIN | p.POLLHUP) != 0) {
+            const n = api.read(fd, &in);
+            if (n == again) continue;
+            if (n < 0) return error.ReceiveFailed;
+            if (n == 0) receiving = false;
+            var written: usize = 0;
+            while (written < n) {
+                const rc = api.write(1, in[written..@intCast(n)]);
+                if (rc <= 0) return error.OutputFailed;
+                written += @intCast(rc);
+            }
+        }
+    }
+}
+
+fn nowUs() !u64 {
+    var ts: p.Timespec = .{};
+    if (api.clockGettime(p.CLOCK_MONOTONIC, &ts) < 0) return error.ClockFailed;
+    return @intCast(ts.tv_sec * 1_000_000 + @divTrunc(ts.tv_nsec, 1000));
+}
+
+fn pattern(id: usize, offset: usize) u8 {
+    if (offset < 4) return "CTCP"[offset];
+    return @truncate((offset * 31 + id * 73) ^ (offset >> 8) ^ (offset >> 16));
+}
+
+const Flow = struct {
+    fd: i32 = -1,
+    local: u16 = 0,
+    sent: usize = 0,
+    received: usize = 0,
+    done: bool = false,
+
+    fn step(self: *Flow, id: usize, len: usize, events: u16, buf: []u8) !void {
+        if (events & p.POLLOUT != 0) {
+            const part = buf[0..@min(buf.len, len - self.sent)];
+            for (part, self.sent..) |*byte, index| byte.* = pattern(id, index);
+            const n = api.write(self.fd, part);
+            if (n > 0) self.sent += @intCast(n) else if (n != again) return error.SendFailed;
+            if (self.sent == len) try finish(self.fd);
+        }
+        if (events & (p.POLLIN | p.POLLHUP) == 0) return;
+        const n = api.read(self.fd, buf);
+        if (n == again) return;
+        if (n < 0) return error.ReceiveFailed;
+        if (n == 0) {
+            if (self.received != len or self.sent != len) return error.ShortEcho;
+            self.done = true;
+            return;
+        }
+        if (self.received + @as(usize, @intCast(n)) > self.sent) return error.ExcessEcho;
+        for (buf[0..@intCast(n)], self.received..) |byte, index| {
+            if (byte != pattern(id, index)) {
+                cater.io.eprint("tcp: stream {d} mismatch at byte {d}\n", .{ id, index });
+                return error.CorruptEcho;
+            }
+        }
+        self.received += @intCast(n);
+    }
+};
+
+fn benchmark(peer: *const p.SockAddrIn, len: usize, count: usize) !void {
+    var storage: [native.tcp_capacity]Flow = @splat(.{});
+    const flows = storage[0..count];
+    defer for (flows) |flow| {
+        if (flow.fd >= 0) _ = api.close(flow.fd);
+    };
+    for (flows) |*flow| {
+        flow.fd = try connect(peer);
+        var addr: p.SockAddrIn = undefined;
+        if (api.getsockname(flow.fd, &addr) < 0) return error.LocalAddress;
+        flow.local = addr.portValue();
+    }
+    var events: [native.tcp_capacity]p.PollFd = undefined;
+    var buf: [4096]u8 = undefined;
+    const start = try nowUs();
+    var active = count;
+    while (active != 0) {
+        for (flows, 0..) |flow, i| {
+            events[i] = .{ .fd = if (flow.done) -1 else flow.fd, .events = p.POLLIN };
+            if (flow.sent < len) events[i].events |= p.POLLOUT;
+        }
+        try wait(events[0..count]);
+        for (flows, 0..) |*flow, i| {
+            if (flow.done) continue;
+            try flow.step(i, len, events[i].revents, &buf);
+            if (flow.done) active -= 1;
+        }
+    }
+    const elapsed = @max(1, (try nowUs()) -| start);
+    const total = count * len;
+    var stats: [native.tcp_capacity]native.TcpStats = undefined;
+    const n = cater.native.tcpStats(&stats);
+    if (n < 0) return error.StatsFailed;
+    var peak: u16 = 0;
+    var retries: u64 = 0;
+    for (flows) |flow| {
+        for (stats[0..@intCast(n)]) |stat| {
+            if (stat.endpoint.local_port != flow.local or stat.endpoint.remote_address != peer.addressValue() or
+                stat.endpoint.remote_port != peer.portValue()) continue;
+            peak = @max(peak, stat.peak_flight);
+            retries += stat.retransmits;
+            break;
+        } else return error.MissingFlow;
+    }
+    cater.io.print("tcp: {d} streams, {d} sent, {d} verified, {d} us, {d} KiB/s each way, peak={d} retransmits={d}\n", .{
+        count, total, total, elapsed, total * 1_000_000 / elapsed / 1024, peak, retries,
+    });
+}
+
+/// Send a file or stdin, or time concurrent transfers against an echo server.
+pub fn main(args: []const [:0]const u8) u8 {
+    const bench = args.len > 1 and std.mem.eql(u8, args[1], "--bench");
+    if (if (bench) args.len < 5 or args.len > 6 else args.len < 3 or args.len > 4) return usage();
+    const index: usize = if (bench) 2 else 1;
+    const host = args[index];
+    const port = std.fmt.parseInt(u16, args[index + 1], 10) catch return usage();
+    const len = if (bench) std.fmt.parseInt(u32, args[4], 10) catch return usage() else 0;
+    const streams = if (args.len == 6) std.fmt.parseInt(u8, args[5], 10) catch return usage() else 1;
+    if (port == 0 or (bench and len == 0) or streams == 0 or streams > native.tcp_capacity) return usage();
+    const ip = cater.ipv4.parse(host) orelse cater.native.resolve(host) catch |err| {
+        cater.io.eprint("tcp: {s}: {s}\n", .{ host, @errorName(err) });
+        return 1;
+    };
+    const peer = p.SockAddrIn.init(ip, port);
+    const result = if (bench) benchmark(&peer, len, streams) else transfer(&peer, if (args.len == 4) args[3] else null);
+    result catch |err| {
+        cater.io.eprint("tcp: {s}\n", .{@errorName(err)});
+        return 1;
+    };
+    return 0;
+}

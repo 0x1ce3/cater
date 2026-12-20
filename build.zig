@@ -186,6 +186,7 @@ fn buildInitrd(
         "nslookup",
         "httpget",
         "echod",
+        "tcp",
         "udp",
         "udpechod",
         "lspci",
