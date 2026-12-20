@@ -153,32 +153,42 @@ pub fn readv(fd: i32, vectors: []const posix.IoVec) i64 {
     return syscall3(posix.Sys.readv, @bitCast(@as(i64, fd)), @intFromPtr(vectors.ptr), vectors.len);
 }
 
-/// Send a UDP datagram with optional address override and vector payload.
+/// Send to a connected peer with per-operation flags.
+pub fn send(fd: i32, bytes: []const u8, flags: u32) i64 {
+    return sendto(fd, bytes, flags, null);
+}
+
+/// Receive from a connected peer without requesting an address.
+pub fn recv(fd: i32, bytes: []u8, flags: u32) i64 {
+    return recvfrom(fd, bytes, flags, null);
+}
+
+/// Gather a stream prefix or a single addressed UDP packet.
 pub fn sendmsg(fd: i32, message: *const posix.MsgHdr, flags: u32) i64 {
     return syscall3(posix.Sys.sendmsg, @bitCast(@as(i64, fd)), @intFromPtr(message), flags);
 }
 
-/// Receive one UDP datagram. A short buffer sets MSG_TRUNC in msg_flags.
+/// Scatter a stream prefix or a UDP packet. Only UDP reports MSG_TRUNC.
 pub fn recvmsg(fd: i32, message: *posix.MsgHdr, flags: u32) i64 {
     return syscall3(posix.Sys.recvmsg, @bitCast(@as(i64, fd)), @intFromPtr(message), flags);
 }
 
-/// Send independent UDP messages. Retry only the suffix after a short count.
+/// Send a batch. Check the final stream byte count before retrying.
 pub fn sendmmsg(fd: i32, messages: []posix.MMsgHdr, flags: u32) i64 {
     return syscall4(posix.Sys.sendmmsg, @bitCast(@as(i64, fd)), @intFromPtr(messages.ptr), messages.len, flags);
 }
 
-/// Receive several UDP messages against one relative timeout.
+/// Receive several messages against one relative timeout.
 pub fn recvmmsg(fd: i32, messages: []posix.MMsgHdr, flags: u32, timeout: ?*const posix.Timespec) i64 {
     return syscall6(posix.Sys.recvmmsg, @bitCast(@as(i64, fd)), @intFromPtr(messages.ptr), messages.len, flags, @intFromPtr(timeout), 0);
 }
 
-/// Sends one complete UDP packet to the specified or default peer.
+/// Send UDP to an optional peer or TCP with a null destination.
 pub fn sendto(fd: i32, bytes: []const u8, flags: u32, peer: ?*const posix.SockAddrIn) i64 {
     return syscall6(posix.Sys.sendto, @bitCast(@as(i64, fd)), @intFromPtr(bytes.ptr), bytes.len, flags, @intFromPtr(peer), if (peer == null) 0 else @sizeOf(posix.SockAddrIn));
 }
 
-/// Receives one UDP packet, optionally copying its source address.
+/// Receive bytes and optionally copy the UDP source address.
 pub fn recvfrom(fd: i32, bytes: []u8, flags: u32, source: ?*posix.SockAddrIn) i64 {
     var len: u32 = @sizeOf(posix.SockAddrIn);
     return syscall6(posix.Sys.recvfrom, @bitCast(@as(i64, fd)), @intFromPtr(bytes.ptr), bytes.len, flags, @intFromPtr(source), if (source == null) 0 else @intFromPtr(&len));

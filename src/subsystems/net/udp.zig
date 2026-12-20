@@ -132,6 +132,7 @@ pub const Endpoint = struct {
 pub const Table = struct {
     slots: [native.udp_capacity]?*Endpoint = @splat(null),
     cursor: u16 = 49152,
+    notify: ?*const fn (*const anyopaque) void = null,
 
     fn find(self: *const Table, port: u16) ?*Endpoint {
         for (self.slots) |slot| {
@@ -199,13 +200,18 @@ pub const Table = struct {
         if (!dest.eql(peer) or !std.mem.eql(u8, &sent, &header)) return;
         ep.last_tx = null;
         ep.refused = true;
+        if (self.notify) |wake| wake(ep);
     }
 
     /// Delivers a validated local datagram to its port, if bound.
     pub fn deliver(self: *const Table, dest: Address, source: Address, bytes: []const u8) void {
         const ep = self.find(dest.port) orelse return;
         if (ep.local.ip != 0 and ep.local.ip != dest.ip) return;
+        const count = ep.count;
         ep.push(source, bytes);
+        if (ep.count != count) {
+            if (self.notify) |wake| wake(ep);
+        }
     }
 };
 
@@ -309,4 +315,33 @@ test "UDP drop counter saturates and shutdown stops queue growth" {
     ep.push(addr, "discard");
     try t.expectEqual(65535, ep.drops);
     try t.expectEqual(1, ep.count);
+}
+
+test "only accepted UDP packets and matching errors signal the bound endpoint" {
+    const Trace = struct {
+        ep: Endpoint,
+        wakes: usize = 0,
+        fn notify(key: *const anyopaque) void {
+            const ep: *Endpoint = @ptrCast(@alignCast(@constCast(key)));
+            const trace: *@This() = @fieldParentPtr("ep", ep);
+            trace.wakes += 1;
+        }
+    };
+    const local = Address{ .ip = 1, .port = 3221 };
+    const peer = Address{ .ip = 2, .port = 9 };
+    var trace = Trace{ .ep = .{ .local = local } };
+    try trace.ep.setPeer(peer);
+    var ports = Table{ .notify = Trace.notify };
+    ports.slots[0] = &trace.ep;
+    ports.deliver(local, local, "filtered");
+    try std.testing.expectEqual(0, trace.wakes);
+    ports.deliver(local, peer, "");
+    try std.testing.expectEqual(1, trace.wakes);
+    trace.ep.last_tx = @splat(42);
+    ports.refuse(local, local.port, @splat(42));
+    ports.refuse(peer, local.port, @splat(0));
+    try std.testing.expectEqual(1, trace.wakes);
+    ports.refuse(peer, local.port, @splat(42));
+    ports.refuse(peer, local.port, @splat(42));
+    try std.testing.expectEqual(2, trace.wakes);
 }

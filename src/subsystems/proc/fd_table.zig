@@ -8,6 +8,7 @@
 //! Concurrency invariant: protected by a Rank-3 `IrqSpinLock` (`.object_handle`);
 //! every `FileObject.release()` executes strictly outside the table lock.
 
+const io_wait = @import("../../ke/sync/io_wait.zig");
 const std = @import("std");
 const spinlock = @import("../../ke/sync/spinlock.zig");
 const vfs = @import("../vfs/mod.zig");
@@ -97,7 +98,10 @@ pub const FdTable = struct {
             };
         }
 
-        if (replaced) |old| old.release();
+        if (replaced) |old| {
+            io_wait.notify(self);
+            old.release();
+        }
         return target_fd;
     }
 
@@ -153,6 +157,7 @@ pub const FdTable = struct {
             to_release = self.slots[fd].file orelse return error.BadFd;
             self.slots[fd] = .{};
         }
+        io_wait.notify(self);
         to_release.?.release();
     }
 
@@ -174,6 +179,7 @@ pub const FdTable = struct {
             }
         }
 
+        if (count > 0) io_wait.notify(self);
         for (to_release[0..count]) |maybe_f| {
             if (maybe_f) |f| f.release();
         }
@@ -209,6 +215,7 @@ pub const FdTable = struct {
                 slot.* = .{};
             }
         }
+        io_wait.notify(self);
         for (snapshot) |maybe_f| {
             if (maybe_f) |f| f.release();
         }

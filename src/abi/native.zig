@@ -17,6 +17,8 @@ pub const Sys = struct {
     pub const vmo_map: u64 = syscall_base + 0x02;
     pub const vmo_read: u64 = syscall_base + 0x03;
     pub const vmo_write: u64 = syscall_base + 0x04;
+    /// Read the calling thread's I/O wait counters.
+    pub const io_stats: u64 = syscall_base + 0x05;
     pub const channel_create: u64 = syscall_base + 0x10;
     pub const channel_send: u64 = syscall_base + 0x11;
     pub const channel_recv: u64 = syscall_base + 0x12;
@@ -65,6 +67,15 @@ pub const Rights = struct {
 
 /// Flags controlling `channel_recv` blocking behavior.
 pub const CHANNEL_RECV_NONBLOCK: u64 = 1 << 0;
+
+/// Per-thread readiness scans and actual event sleeps since thread creation.
+pub const IoStats = extern struct {
+    scans: u64 = 0,
+    sleeps: u64 = 0,
+    notifications: u64 = 0,
+    timeouts: u64 = 0,
+    avoided_sleeps: u64 = 0,
+};
 
 /// System telemetry snapshot populated by `Sys.sys_info`.
 pub const SysInfo = extern struct {
@@ -207,6 +218,7 @@ comptime {
     std.debug.assert(@sizeOf(TcpStats) == 72);
     std.debug.assert(@sizeOf(NetInfo) == 40);
     std.debug.assert(@sizeOf(NetConfig) == 48);
+    std.debug.assert(@sizeOf(IoStats) == 40);
     std.debug.assert(@sizeOf(SysInfo) == 48);
     std.debug.assert(@sizeOf(ChannelSendMsg) == 32);
     std.debug.assert(@sizeOf(ChannelRecvMsg) == 48);

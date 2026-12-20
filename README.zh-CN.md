@@ -10,7 +10,7 @@ Cater 是用 Zig 0.17.1 编写的 64 位操作系统内核，目前运行在 QEM
 
 - 内核默认在四个硬件线程上进行**抢占式调度**。用户程序可以使用 Linux RISC-V 系统调用子集，也可以通过 Cater 原生接口使用能力句柄、共享内存和通道 IPC。
 - **根文件系统** `/` 来自只读启动归档，`/tmp` 使用内存，`/dev` 提供控制台等设备，`/data` 挂载独立的 FAT32 数据盘。
-- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cat`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`tcp`、`udp`、`udpechod`、`lspci` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm` 和 `sysinfo`。
+- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cat`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm` 和 `sysinfo`。
 - **伙伴分配器和 Slab 分配器**分别管理物理页和内核堆。进程拥有独立的页表，支持写时复制、W^X 和保持 `SUM=0` 的用户内存拷贝。
 - **Limine** 提供启动信息。内核通过设备树发现串口、PLIC、PCIe 主桥和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、16 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、17 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 26 组用户态测试，验证文件持久化和网络收发
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 29 组用户态测试，验证文件持久化和网络收发
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -124,6 +124,18 @@ python -c "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); 
 ```
 
 在 Cater 中运行 `udp 10.0.2.2 53536 Cater 2000`。客户端接受 IPv4 地址或域名、端口、消息和可选的接收超时（毫秒），将回复原样写入标准输出。两个命令均支持最长 1472 字节的报文。`netstat` 可查看已连接的 UDP 对端和丢包数。
+
+### 同时提供 TCP 和 UDP 回显
+
+在宿主机上同时打开两个回环端口转发。
+
+```sh
+zig build run -Decho-port=53536 -Dudp-port=53537
+```
+
+在 Cater 里运行 `muxd`，再用上面的 TCP 和 UDP 客户端分别测试。服务默认监听 TCP 2222 和 UDP 2223，最多同时处理 8 条 TCP 连接。每条连接单独保留尚未发完的数据，慢速客户端不会阻塞其他连接。
+
+在 Cater 里按 `q` 或关闭输入管道即可停止接收新连接。已有连接可以继续收发，空闲 30 秒后超时。退出时会显示连接数、数据报数量和[等待统计](docs/userspace-and-syscalls.md#descriptor-flags-and-readiness)。可用 `muxd TCP端口 UDP端口` 指定其他虚拟机端口，内置的 QEMU 转发目标固定为 2222 和 2223。
 
 ## 保存文件
 

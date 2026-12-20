@@ -333,6 +333,31 @@ fn eventClients(io: Io) !void {
     try checkEcho(io, idle, "last");
 }
 
+fn finishUpload(io: Io, stream: Io.net.Stream, data: []const u8) !void {
+    try sendAll(io, stream, data);
+    try stream.shutdown(io, .send);
+}
+
+// Withhold all reads from the large stream until two UDP peers and another
+// TCP stream complete. The writer may still be stalled when draining begins.
+fn mixedClients(io: Io) !void {
+    const address: Io.net.IpAddress = .{ .ip4 = .loopback(53536) };
+    const slow = try address.connect(io, .{ .mode = .stream, .protocol = .tcp });
+    defer slow.close(io);
+    var payload: [131075]u8 = undefined;
+    for (&payload, 0..) |*byte, i| byte.* = @truncate(i * 59 + i / 4096);
+    try sendAll(io, slow, payload[0..16384]);
+    var writer = try io.concurrent(finishUpload, .{ io, slow, payload[16384..] });
+    defer _ = writer.cancel(io) catch {};
+    const fast = try address.connect(io, .{ .mode = .stream, .protocol = .tcp });
+    defer fast.close(io);
+    try finishUpload(io, fast, "quick\\x00peer");
+    try testUdpService(io);
+    try checkEcho(io, fast, "quick\\x00peer");
+    try checkEcho(io, slow, &payload);
+    try writer.await(io);
+}
+
 fn serveUdp(io: Io, socket: Io.net.Socket) void {
     var buf: [1472]u8 = undefined;
     while (true) {
@@ -453,6 +478,12 @@ fn replyTcp(io: Io, stream: Io.net.Stream) !void {
     // The guest signals readiness over its existing outbound test channel.
     if (mem.eql(u8, request[0..count], "UDP-SERVER")) {
         try testUdpService(io);
+        try sendAll(io, stream, "OK");
+        try stream.shutdown(io, .send);
+        return;
+    }
+    if (mem.eql(u8, request[0..count], "MUX")) {
+        try mixedClients(io);
         try sendAll(io, stream, "OK");
         try stream.shutdown(io, .send);
         return;
@@ -608,27 +639,32 @@ fn runTestBoot(
 
     const found_marker = mem.indexOf(u8, captured.items, expect_marker) != null;
     const storage_ok = mem.indexOf(u8, captured.items, storage_marker) != null;
-    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/26] VirtIO Ethernet, ARP and ICMP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 10/26] DHCP, UDP and DNS") != null and
-        mem.indexOf(u8, captured.items, "[PASS 11/26] TCP streams") != null and
-        mem.indexOf(u8, captured.items, "[PASS 12/26] POSIX socket descriptors") != null and
-        mem.indexOf(u8, captured.items, "[PASS 13/26] UDP sockets") != null and
-        mem.indexOf(u8, captured.items, "[PASS 14/26] Parallel TCP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 15/26] TCP capacity") != null and
+    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/29] VirtIO Ethernet, ARP and ICMP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 10/29] DHCP, UDP and DNS") != null and
+        mem.indexOf(u8, captured.items, "[PASS 11/29] TCP streams") != null and
+        mem.indexOf(u8, captured.items, "[PASS 12/29] POSIX socket descriptors") != null and
+        mem.indexOf(u8, captured.items, "[PASS 13/29] UDP sockets") != null and
+        mem.indexOf(u8, captured.items, "[PASS 14/29] Parallel TCP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 15/29] TCP capacity") != null and
         mem.indexOf(u8, captured.items, "Recv-Q Send-Q Local address") != null and
         mem.indexOf(u8, captured.items, "us retransmits=") != null and
         mem.indexOf(u8, captured.items, "ESTABLISHED") != null and
-        mem.indexOf(u8, captured.items, "[PASS 16/26] TCP listeners") != null and
-        mem.indexOf(u8, captured.items, "[PASS 17/26] Echo server") != null and
-        mem.indexOf(u8, captured.items, "[PASS 18/26] Descriptor readiness") != null and
-        mem.indexOf(u8, captured.items, "[PASS 19/26] Nonblocking sockets") != null and
-        mem.indexOf(u8, captured.items, "[PASS 20/26] Event-driven echo") != null and
-        mem.indexOf(u8, captured.items, "[PASS 21/26] Connected UDP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 22/26] UDP messages") != null and
-        mem.indexOf(u8, captured.items, "[PASS 23/26] UDP echo service") != null and
-        mem.indexOf(u8, captured.items, "[PASS 24/26] DNS TCP fallback and UDP client") != null and
-        mem.indexOf(u8, captured.items, "[PASS 25/26] UDP batches") != null and
-        mem.indexOf(u8, captured.items, "[PASS 26/26] TCP transfers") != null and
+        mem.indexOf(u8, captured.items, "[PASS 16/29] TCP listeners") != null and
+        mem.indexOf(u8, captured.items, "[PASS 17/29] Echo server") != null and
+        mem.indexOf(u8, captured.items, "[PASS 18/29] Descriptor readiness") != null and
+        mem.indexOf(u8, captured.items, "[PASS 19/29] Nonblocking sockets") != null and
+        mem.indexOf(u8, captured.items, "[PASS 20/29] Event-driven echo") != null and
+        mem.indexOf(u8, captured.items, "[PASS 21/29] Connected UDP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 22/29] UDP messages") != null and
+        mem.indexOf(u8, captured.items, "[PASS 23/29] UDP echo service") != null and
+        mem.indexOf(u8, captured.items, "[PASS 24/29] DNS TCP fallback and UDP client") != null and
+        mem.indexOf(u8, captured.items, "[PASS 25/29] UDP batches") != null and
+        mem.indexOf(u8, captured.items, "[PASS 26/29] TCP transfers") != null and
+        mem.indexOf(u8, captured.items, "[PASS 27/29] Event waits") != null and
+        mem.indexOf(u8, captured.items, "idle 120 ms, 64 fds, scans=2 sleeps=1 signals=0 timeouts=1") != null and
+        mem.indexOf(u8, captured.items, "[PASS 28/29] Stream messages") != null and
+        mem.indexOf(u8, captured.items, "[PASS 29/29] Mixed echo") != null and
+        mem.indexOf(u8, captured.items, "muxd: streams=2 datagrams=3 sleeps=") != null and
         mem.indexOf(u8, captured.items, "tcp: 4 streams, 262156 sent, 262156 verified,") != null and
         multipleSegments(captured.items) and
         mem.indexOf(u8, captured.items, "CONNECTED") != null and

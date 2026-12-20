@@ -1,10 +1,10 @@
 # Cater Kernel roadmap
 
-Cater runs on RISC-V 64 under QEMU `virt`. The current milestone is **M25**. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
+Cater runs on RISC-V 64 under QEMU `virt`. The current milestone is **M26**. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
 
 | Status | Meaning | Current scope |
 | --- | --- | --- |
-| Complete | The milestone passed the required local checks. | M1–M25 |
+| Complete | The milestone passed the required local checks. | M1–M26 |
 | Implemented, awaiting verification | Code exists and a named acceptance check remains open. | None |
 | In progress | Part of a larger feature works. The remaining scope is listed below. | Networking, storage, PCI and Linux compatibility |
 | Planned | Work has yet to start. Unnumbered items have no committed order. | [Backlog](#open-work) |
@@ -26,11 +26,12 @@ flowchart LR
     listeners --> readiness["✓ M23<br/>Nonblocking I/O"]
     readiness --> peers["✓ M24<br/>UDP services and DNS"]
     peers --> transport["✓ M25<br/>TCP reliability and throughput"]
-    transport -.-> events["Proposed<br/>Event-driven socket I/O"]
+    transport --> events["✓ M26<br/>Event-driven I/O and TCP messages"]
+    events -.-> files["Proposed<br/>Persistent file operations"]
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
     classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
-    class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport complete
-    class events planned
+    class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events complete
+    class files planned
 ```
 
 ## Completed milestones
@@ -68,6 +69,7 @@ flowchart LR
 - [x] **M23 — Nonblocking I/O.** [`fcntl` and `ppoll`](userspace-and-syscalls.md#descriptor-flags-and-readiness) cover descriptor flags and readiness. TCP and UDP support `SOCK_NONBLOCK`, including asynchronous TCP opens with `SO_ERROR`. [`echod`](vfs-and-drivers.md#tcp-servers) serves multiple clients from one event loop and retains its optional `--fork` mode.
 - [x] **M24 — UDP services and DNS.** [Connected UDP](userspace-and-syscalls.md#connected-udp) supports peer selection, source filtering, disconnect, shutdown, error reporting and shared state across aliases. [Vector and batch I/O](userspace-and-syscalls.md#vectors-and-batches) preserves packet boundaries. The [UDP client and server](../README.md#udp-client-and-server) use the SDK. `netstat` shows peers and drops. The resolver retries matching truncated DNS responses over TCP.
 - [x] **M25 — TCP reliability and throughput.** The [TCP transport](vfs-and-drivers.md#tcp-client) pipelines segments, buffers out-of-order data and FIN, adapts the retransmission timer and recovers from loss with congestion and flow control. [`netstat -t`](userspace-and-syscalls.md#network-diagnostics) shows per-connection counters. [`tcp` and the host echo peer](../README.md#tcp-transfers) support binary files, pipes and verified concurrent transfers. Forked servers also exercise [SMP stack reuse](concurrency-and-smp.md#3-preemptive-kernel-thread-scheduler-srckesched).
+- [x] **M26 — Event-driven I/O and TCP messages.** [I/O waits](concurrency-and-smp.md#io-waits-and-deadlines) cover sockets, pipes and UART input, including descriptor replacement, final close, shutdown and deadlines. The SDK supports [stream messages](userspace-and-syscalls.md#stream-messages) and per-thread wait counters. [`muxd`](../README.md#mixed-tcp-and-udp-server) serves TCP and UDP with pipe or console control.
 
 ## Current capabilities
 
@@ -78,7 +80,8 @@ flowchart LR
 | [TCP transfers](../README.md#tcp-transfers) | Run `zig build tcp-echo` on the host and `tcp --bench 10.0.2.2 53538 262147 4` in Cater. | Up to 16 streams, subject to available slots. Cumulative ACKs, no SACK, window scaling or timestamps. |
 | [TCP server](vfs-and-drivers.md#tcp-servers) | [Forward a host port](../README.md#tcp-echo-server), then run `echod 2222 1` in Cater. | Eight TCP bindings. Each listener queues 1–16 pending connections, including incomplete handshakes. `echod` serves eight clients at a time. |
 | [Socket descriptors](userspace-and-syscalls.md#ipv4-stream-sockets) | Use `SOCK_STREAM` with `AF_INET`. Run `zig build test-qemu` to exercise `dup`, `fork`, `execve`, `CLOEXEC` and half-close. | Blocking and nonblocking IPv4 clients and servers. Handshakes, queued connections and closing streams count toward the 16 slots. |
-| [Descriptor readiness](userspace-and-syscalls.md#descriptor-flags-and-readiness) | Use `poll` or `ppoll` on sockets, pipes, files and the console. Run `echod 2222 3` to try the event loop. | Up to 64 entries. The kernel sleeps between scans and uses the scheduler tick for wakeups. No signal masks. |
+| [Descriptor readiness](userspace-and-syscalls.md#descriptor-flags-and-readiness) | Use `poll` or `ppoll` on sockets, pipes, files and the console. Run `muxd` to mix TCP, UDP and stdin. | Up to 64 entries. Matching events and the original deadline trigger a rescan. Timeout precision depends on the scheduler tick. No signal masks. |
+| [Stream messages](userspace-and-syscalls.md#stream-messages) | Use `send`, `recv`, `sendmsg`, `recvmsg`, `sendmmsg` and `recvmmsg`. | Up to 64 messages and 64 vectors per message. TCP sends accept at most 4096 bytes per entry. Retry a short suffix before later entries. No ancillary data. |
 | [Network diagnostics](userspace-and-syscalls.md#network-diagnostics) | Run `netstat` for endpoints, TCP state and queue sizes. Use `netstat -t` for flow timing, windows and loss, and `netinfo` for DHCP and device counters. | Each call snapshots the primary interface across processes. Per-flow TCP statistics end at teardown. |
 | [UDP sockets](vfs-and-drivers.md#udp-sockets) | Try [`udp` and `udpechod`](../README.md#udp-client-and-server) or use `SOCK_DGRAM` with `AF_INET`. | IPv4 unicast, 16 ports, four queued packets per port and 1472 bytes per datagram. Up to 64 messages per batch and 64 vectors per message. No ancillary data. |
 | [Storage](vfs-and-drivers.md#verification) | Run `mkdir /data/demo`, `echo hello > /data/demo/greeting` and `cat /data/demo/greeting` after reboot. | FAT32 supports files and directories. An interrupted metadata update can require offline repair. |
@@ -87,7 +90,7 @@ flowchart LR
 
 ## Open work
 
-**Proposed next milestone — Event-driven socket I/O.** Replace periodic readiness scans and socket sleeps with race-free wakeups for network I/O, pipes and the console. Cover descriptor aliases, close, timeout and cancellation, stream message I/O, the SDK and a mixed-workload server. Measure idle wakeups and verify backpressure under concurrent QEMU clients.
+**Proposed next milestone — Persistent file operations.** Extend the existing FAT32 and VFS work with rename and replacement, file-backed mappings, explicit writeback and remount checks. Cover open descriptors, errors, shell commands and recovery after interrupted writes. This proposal is unnumbered until implementation starts.
 
 - [ ] **Sockets.** Add ancillary data support and define control-message truncation behavior.
 - [ ] **Network expansion.** Add IPv6, multicast, broadcast and support for multiple interfaces.
@@ -100,9 +103,9 @@ flowchart LR
 
 | Check | Evidence |
 | --- | --- |
-| Formatting and build | `zig build fmt-check` and `zig build` produce a bootable image with sixteen user programs. |
-| Host tests | `zig build test` covers the ABI, memory, storage, packet handling, lease transitions, DNS parsing, TCP loss, congestion control, RTT estimation, reassembly, passive opens, listener backlog limits, deferred FIN, nonblocking ARP resolution, connection isolation, socket timeouts, poll masks and deadlines, IPv4 socket layout, UDP peer filtering, queue limits, ICMP error matching, message layouts and HTTP request parsing. |
-| QEMU | `zig build test-qemu` runs eight kernel and twenty-six user suites on each of two four-hart boots. The second boot reads the first boot's data and uses a different DHCP subnet. Both verify DNS over UDP and TCP and exchange TCP streams and UDP datagrams with loopback clients and servers. |
+| Formatting and build | `zig build fmt-check` and `zig build` produce a bootable image with seventeen user programs. |
+| Host tests | `zig build test` covers the ABI, memory, storage, packet handling, lease transitions, DNS parsing, TCP loss, congestion control, RTT estimation, reassembly, passive opens, listener backlog limits, deferred FIN, nonblocking ARP resolution, connection isolation, socket timeouts, notification filtering, poll masks and deadlines, IPv4 socket layout, UDP peer filtering, queue limits, ICMP error matching, message layouts and HTTP request parsing. |
+| QEMU | `zig build test-qemu` runs eight kernel and twenty-nine user suites on each of two four-hart boots. The second boot reads the first boot's data and uses a different DHCP subnet. Both verify DNS over UDP and TCP and exchange TCP streams and UDP datagrams with loopback clients and servers. |
 | PCI and optimization | Repeat with `-Dvirtio-pci=true`, `-Doptimize=safe` and both together to cover direct and bridged PCI NICs and optimized kernel stacks. |
 
 The [Actions history](https://github.com/0x1ce3/cater/actions/workflows/ci.yml) records remote results per commit. The [Ubuntu runner repair](https://github.com/0x1ce3/cater/actions/runs/50580752408) verified the explicit RISC-V emulator and Bochs ROM dependencies on the M16 baseline. [M17 CI](https://github.com/0x1ce3/cater/actions/runs/50582012325) passed the Windows and Linux host tests and the QEMU job.
@@ -130,7 +133,11 @@ The [Actions history](https://github.com/0x1ce3/cater/actions/workflows/ci.yml) 
 | MMIO safe | 4178 | 4060 |
 | PCI safe | 4485 | 4782 |
 
-A separate PCI shell run verified the [pipe and file examples](../README.md#tcp-transfers), four streams totaling 1048588 bytes each way, rejection of 17 streams and detection of a byte mismatch at offset 23. Thirty-two inbound connections in groups of four each exchanged 262147 bytes with `echod --fork`. `netstat` confirmed cleanup. The persistent data disk checksum was unchanged. Hosted CI for M25 awaits its push.
+A separate PCI shell run verified the [pipe and file examples](../README.md#tcp-transfers), four streams totaling 1048588 bytes each way, rejection of 17 streams and detection of a byte mismatch at offset 23. Thirty-two inbound connections in groups of four each exchanged 262147 bytes with `echod --fork`. `netstat` confirmed cleanup. The persistent data disk checksum was unchanged. [M25 CI](https://github.com/0x1ce3/cater/actions/runs/50594524626) passed the Windows and Linux host checks and the QEMU job.
+
+**M26 local verification.** Formatting, the 17-program image, all 70 host tests and a Linux cross-compile check of the QEMU runner passed. The four QEMU configurations each completed both boots with 8 kernel and 29 user suites. All eight [idle measurements](vfs-and-drivers.md#network-tests) over 64 entries and 120 ms recorded two scans, one sleep, one timeout and zero notification wakeups, including traffic on an unrelated pipe. These are per-thread I/O counts. Protocol timers and the scheduler tick remain active.
+
+On every boot the host delayed reads on a 131075-byte stream until another TCP stream and three datagrams from two UDP peers completed. Both echoes matched, and pipe input stopped `muxd`. A separate interactive PCI run rejected port zero, echoed TCP and binary UDP, woke the server from the UART, continued an existing connection after `q` and confirmed no remaining sockets in `netstat`. The persistent data disk checksum was unchanged. Hosted CI for M26 awaits its push.
 
 **M25 watch item.** An earlier optimized bridged PCI boot faulted during a context switch in the forked echo test. The exit path now keeps interrupts masked until the final switch and invalidates shared stack translations before reuse. The precise trigger remains unconfirmed. Suite 17 now runs four rounds per boot. The fault did not recur in the final matrix, a second pair of optimized PCI boots or the separate 32-connection run.
 

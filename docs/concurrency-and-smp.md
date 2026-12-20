@@ -17,7 +17,7 @@ Deadlocks are prevented by enforcing a total order across lock classes. Code hol
 | **1** | Sleepable `Mutex` | Thread context only; `spinlock_depth == 0`, interrupts enabled. |
 | **2** | VMAR / AddressSpace lock | Protects virtual region `Treap` and page table updates. |
 | **3** | Object / `HandleTable` lock | `IrqSpinLock` protecting handle slot table and object state. |
-| **4** | IPC `Channel` lock | `IrqSpinLock` protecting paired message queues and peer link. |
+| **4** | IPC `Channel`, I/O subscriptions and rings | Separate `IrqSpinLock` instances protect the channel, waiter list and device or pipe buffers. Release a ring lock before notifying subscribers. |
 | **5** | Memory Allocator (Slab / Buddy PMM) | `IrqSpinLock` protecting slab caches and buddy free lists. |
 | **6** | Scheduler `RunQueue` lock | `IrqSpinLock` protecting per-CPU ready queue and thread state transitions. |
 | **7** | Console / Log output lock | Leaf `IrqSpinLock`; bypassed via lock-free emergency write on panic. |
@@ -26,6 +26,17 @@ Deadlocks are prevented by enforcing a total order across lock classes. Code hol
 - **`IrqSpinLock`**: Fair FIFO ticket spinlock that saves and disables local CPU interrupts before spinning, increments `PerCpu.spinlock_depth`, and restores the saved interrupt state on unlock. Prevents single-CPU IRQ-reentry deadlocks and ensures spinlock holders are never preempted.
 - **`WaitQueue`**: Intrusive `std.DoublyLinkedList` of blocked `Thread` control blocks.
 - **`Mutex`**: Sleepable mutual exclusion lock asserting `spinlock_depth == 0` and interrupts enabled; contended waiters sleep on an internal `WaitQueue` and are awakened deterministically on `unlock()`.
+
+### I/O waits and deadlines
+
+The [I/O waiter](../src/ke/sync/io_wait.zig) links one stack node per call under a rank-4 IRQ lock. Its keys are object addresses used only for equality. A `ppoll` scan registers the descriptor table and at most two keys per entry before sampling state. Closing or replacing a file wakes the table subscribers. Each new scan looks up the current file again. Reusing an address may force an extra scan, but the subscriber never follows a stale pointer.
+
+1. A provider publishes state before signaling. Registering first ensures an earlier change is visible in the predicate and a later change sets the notification bit. A transport wait registers under the interface mutex and releases it before parking.
+2. A latched event skips the sleep. Otherwise the [scheduler](../src/ke/sched/scheduler.zig) takes the home run queue at rank 6 while holding the subscription lock, marks the thread `waiting_io` and links a finite deadline into the sleep list. It releases the outer lock with interrupts still disabled before switching.
+3. The timer and notifier both take the home queue. Only the winner removes a finite timer and moves the thread to the ready list. A late notification cannot wake an ordinary mutex or pipe wait. An infinite wait has no timer node.
+4. The caller unregisters before the stack frame expires and rechecks the predicate against the original absolute deadline. This also handles a peer consuming the input first. No subscription survives an immediate return, timeout or copy fault.
+
+Notifications search the active registrations and coalesce repeated signals. The list is bounded by the number of waiting threads and each descriptor scan is bounded by the 64-entry ABI. The 100 Hz scheduler tick still limits timeout precision. The network timer still advances protocol retries and reclaims closed endpoints.
 
 ## 3. Preemptive Kernel Thread Scheduler (`src/ke/sched/`)
 

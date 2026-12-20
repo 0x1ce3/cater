@@ -84,100 +84,6 @@ fn serveForked(server: i32, limit: u32) u8 {
     return @intFromBool(failed);
 }
 
-fn nowMs() i64 {
-    var ts: posix.Timespec = .{};
-    if (api.clockGettime(posix.CLOCK_MONOTONIC, &ts) < 0) return 0;
-    return ts.tv_sec * 1000 + @divTrunc(ts.tv_nsec, 1_000_000);
-}
-
-const Client = struct {
-    fd: i32 = -1,
-    expires: i64 = 0,
-    buffer: [2048]u8 = undefined,
-    sent: usize = 0,
-    used: usize = 0,
-
-    fn interest(self: *const Client) posix.PollFd {
-        // Apply backpressure independently. Never overwrite an unsent suffix.
-        return .{ .fd = self.fd, .events = if (self.used != 0) posix.POLLOUT else posix.POLLIN };
-    }
-
-    fn service(self: *Client, events: u16, now: i64) !bool {
-        if (events & (posix.POLLERR | posix.POLLNVAL) != 0) return error.SocketError;
-        if (events == 0) return if (now >= self.expires) error.IdleTimeout else true;
-        if (self.used == 0) {
-            const n = api.read(self.fd, &self.buffer);
-            if (n == posix.negErrno(.EAGAIN)) return true;
-            if (n < 0) return error.ReadFailed;
-            if (n == 0) {
-                if (api.shutdown(self.fd, posix.SHUT_WR) < 0) return error.ShutdownFailed;
-                return false;
-            }
-            self.used = @intCast(n);
-        } else {
-            const n = api.write(self.fd, self.buffer[self.sent..self.used]);
-            if (n == posix.negErrno(.EAGAIN)) return true;
-            if (n <= 0) return error.WriteFailed;
-            self.sent += @intCast(n);
-            if (self.sent == self.used) {
-                self.sent = 0;
-                self.used = 0;
-            }
-        }
-        self.expires = now + 30_000;
-        return true;
-    }
-};
-
-fn serveEvents(server: i32, limit: u32) u8 {
-    var clients: [8]Client = @splat(.{});
-    var fds: [clients.len + 1]posix.PollFd = undefined;
-    var served: usize = 0;
-    var failed = false;
-    while (true) {
-        const now = nowMs();
-        var timeout: i32 = -1;
-        var slot: ?*Client = null;
-        for (&clients, fds[1..]) |*client, *item| {
-            item.* = client.interest();
-            if (client.fd < 0) {
-                slot = client;
-                continue;
-            }
-            const remaining: i32 = @intCast(@max(0, client.expires - now));
-            timeout = if (timeout < 0) remaining else @min(timeout, remaining);
-        }
-        const accepting = limit == 0 or served < limit;
-        if (!accepting and timeout < 0) break;
-        fds[0] = .{ .fd = if (accepting and slot != null) server else -1, .events = posix.POLLIN };
-        const n = api.poll(&fds, timeout);
-        if (n < 0) return fail("ppoll", n);
-        const stamp = nowMs();
-        for (&clients, fds[1..]) |*client, item| {
-            if (item.fd < 0) continue;
-            const keep = client.service(item.revents, stamp) catch |err| blk: {
-                cater.io.eprint("echod: {s}\n", .{@errorName(err)});
-                failed = true;
-                break :blk false;
-            };
-            if (!keep) {
-                _ = api.close(client.fd);
-                client.* = .{};
-            }
-        }
-        if (fds[0].revents & (posix.POLLERR | posix.POLLHUP | posix.POLLNVAL) != 0) return fail("listener", fds[0].revents);
-        if (fds[0].revents & posix.POLLIN != 0) {
-            const fd = api.accept4(server, null, posix.SOCK_NONBLOCK | posix.SOCK_CLOEXEC);
-            if (fd == posix.negErrno(.EAGAIN)) continue;
-            if (fd < 0) return fail("accept", fd);
-            slot.?.* = .{ .fd = @intCast(fd), .expires = stamp + 30_000 };
-            served += 1;
-            if (served == limit) _ = api.close(server);
-        }
-    }
-    return @intFromBool(failed);
-}
-
 /// Serves in the foreground until the optional connection count is reached.
 pub fn main(args: []const [:0]const u8) u8 {
     const forked = args.len > 1 and std.mem.eql(u8, args[1], "--fork");
@@ -196,5 +102,5 @@ pub fn main(args: []const [:0]const u8) u8 {
     if (listening < 0) return fail("listen", listening);
     if (forked and api.setReceiveTimeout(server, 500_000) < 0) return 1;
     cater.io.print("echod: listening on 0.0.0.0:{d} ({s})\n", .{ port, if (forked) "fork" else "ppoll" });
-    return if (forked) serveForked(server, limit) else serveEvents(server, limit);
+    return if (forked) serveForked(server, limit) else @import("echo_loop.zig").serve(server, limit, null);
 }

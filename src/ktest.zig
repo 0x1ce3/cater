@@ -143,6 +143,23 @@ fn smpWorkerEntry(worker_idx: usize) void {
 }
 
 fn testPreemptiveThreadsAndMutex() void {
+    // Force a notification between observation and park, including a
+    // duplicate and an unrelated key. Cancellation must unlink the stack node.
+    const io_wait = @import("ke/sync/io_wait.zig");
+    const stats = &scheduler.currentThread().io_stats;
+    const before = stats.avoided_sleeps;
+    var keys: [1]usize = undefined;
+    var waiter = io_wait.Waiter{ .keys = &keys };
+    waiter.watch(&keys);
+    io_wait.notify(&waiter);
+    if (waiter.notified) @panic("unrelated I/O notification");
+    io_wait.notify(&keys);
+    io_wait.notify(&keys);
+    waiter.wait(std.math.maxInt(u64));
+    waiter.cancel();
+    io_wait.notify(&keys);
+    if (stats.avoided_sleeps != before + 1) @panic("lost pre-park notification");
+
     const total = percpu.totalCount();
     const worker_count: u32 = 8;
     for (0..worker_count) |i| {

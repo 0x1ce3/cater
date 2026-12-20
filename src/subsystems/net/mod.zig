@@ -2,6 +2,7 @@
 //! The IRQ top half only acknowledges and signals a rank-4 wait queue.
 //! Thread context serializes protocol state and DMA rings under a mutex.
 
+const io_wait = @import("../../ke/sync/io_wait.zig");
 const std = @import("std");
 const native = @import("../../abi/native.zig");
 const posix = @import("../../abi/posix.zig");
@@ -59,8 +60,27 @@ const Interface = struct {
         }
     }
 
+    // Subscribe under the predicate lock. No spinlock crosses the mutex
+    // release or reacquisition, and a notification in between stays latched.
+    fn waitUntil(self: *Interface, key: *const anyopaque, deadline: u64) void {
+        var keys: [1]usize = undefined;
+        var waiter = io_wait.Waiter{ .keys = &keys };
+        waiter.watch(key);
+        self.lock.unlock();
+        waiter.wait(deadline);
+        waiter.cancel();
+        self.lock.lock();
+    }
+
+    fn fail(self: *Interface) void {
+        if (!self.failed) {
+            self.failed = true;
+            self.stack.wakeAll();
+        }
+    }
+
     fn transmit(self: *Interface, len: usize) net.Error!void {
-        errdefer self.failed = true;
+        errdefer self.fail();
         try self.device.send(self.tx[0..len]);
         self.sent +%= 1;
     }
@@ -69,7 +89,7 @@ const Interface = struct {
         self.lock.lock();
         defer self.lock.unlock();
         if (self.failed) return error.IoError;
-        errdefer self.failed = true;
+        errdefer self.fail();
         // Bound each pass so other CPUs can still query or use the interface.
         for (0..16) |_| {
             const n = try self.device.receive(&self.rx) orelse return false;
@@ -200,7 +220,7 @@ const Interface = struct {
         self.waitForWork();
         _ = scheduler.spawn("net-timer", protocolTimer, arg, 0) catch {
             self.lock.lock();
-            self.failed = true;
+            self.fail();
             self.lock.unlock();
             log.err(.net, "Cannot start network timer", .{});
             return;
@@ -222,7 +242,7 @@ pub fn start(device: net.Device, allocator: std.mem.Allocator, controller: @impo
     iface.* = .{
         .device = device,
         .allocator = allocator,
-        .stack = .{ .mac = device.mac, .allocate_flow = Interface.incoming, .client_state = .{ .xid = std.mem.readInt(u32, device.mac[2..6], .big) } },
+        .stack = .{ .mac = device.mac, .ports = .{ .notify = io_wait.notify }, .allocate_flow = Interface.incoming, .client_state = .{ .xid = std.mem.readInt(u32, device.mac[2..6], .big) } },
     };
     _ = try scheduler.spawn("net-rx", Interface.worker, @intFromPtr(iface), 0);
     primary.store(iface, .release);
@@ -308,9 +328,7 @@ fn exchange(target: u32, port: u16, buffer: []u8, size: usize) ExchangeError!u64
     defer iface.stack.finish();
     try iface.transmit(len);
     while (true) {
-        iface.lock.unlock();
-        scheduler.sleepMs(1);
-        iface.lock.lock();
+        iface.waitUntil(&iface.stack.pending, start_us +| timeout_us);
         if (iface.failed) return error.IoError;
         const probe = iface.stack.pending.?;
         if (probe.invalidated) return error.WouldBlock;
@@ -343,6 +361,7 @@ pub const Datagram = struct {
         const stack = &iface.stack;
         const ep = try stack.ports.bind(iface.allocator, address, stack.address, stack.nativePort());
         self.endpoint = ep;
+        io_wait.notify(self);
         return ep;
     }
 
@@ -362,6 +381,7 @@ pub const Datagram = struct {
     pub fn connect(self: *Datagram, target: ?udp.Address) !void {
         const iface = try lockInterface();
         defer iface.lock.unlock();
+        defer if (self.endpoint) |ep| io_wait.notify(ep);
         if (target) |peer| {
             if (iface.stack.address == 0) return error.WouldBlock;
             try iface.stack.validatePeer(peer);
@@ -387,6 +407,7 @@ pub const Datagram = struct {
         if (ep.peer == null) return error.NotConnected;
         if (how != posix.SHUT_WR) ep.read_closed = true;
         if (how != posix.SHUT_RD) ep.write_closed = true;
+        io_wait.notify(ep);
     }
 
     /// Reserve an error until SO_ERROR finishes copying it to the caller.
@@ -404,7 +425,10 @@ pub const Datagram = struct {
         const iface = lockInterface() catch return;
         defer iface.lock.unlock();
         const ep = self.endpoint orelse return;
-        if (!success and ep.reporting) ep.refused = true;
+        if (!success and ep.reporting) {
+            ep.refused = true;
+            io_wait.notify(ep);
+        }
         ep.reporting = false;
     }
 
@@ -417,9 +441,13 @@ pub const Datagram = struct {
 
     /// A zero-length packet is readable. A cold route needs an ARP reply
     /// or an expired retry interval before a nonblocking send can retry.
-    pub fn poll(self: *Datagram) u16 {
+    pub fn poll(self: *Datagram, waiter: ?*io_wait.Waiter) u16 {
         const iface = lockInterface() catch return posix.POLLERR;
         defer iface.lock.unlock();
+        if (waiter) |w| {
+            w.watch(self);
+            if (self.endpoint) |ep| w.watch(ep) else w.watch(&iface.stack);
+        }
         const ep = self.endpoint orelse return if (iface.stack.address != 0) posix.POLLOUT else 0;
         var ready: u16 = if (ep.peek() != null and !ep.reading) posix.POLLIN else 0;
         if (ep.refused) ready |= posix.POLLERR;
@@ -439,7 +467,9 @@ pub const Datagram = struct {
         if (ep.takeRefusal()) return error.ConnectionRefused;
         const peer = try ep.destination(override);
         const start_us = time.uptimeUs();
+        const resolving = ep.resolving;
         const tx = try iface.stack.beginDatagram(ep, peer, bytes, dont_wait, start_us, &iface.tx);
+        if (resolving != null and ep.resolving == null) io_wait.notify(ep);
         const arp_len = switch (tx) {
             .packet => |len| return iface.transmit(len),
             .arp => |len| len,
@@ -453,9 +483,7 @@ pub const Datagram = struct {
         while (iface.stack.pending.?.sent_us == null) {
             if (iface.stack.pending.?.invalidated) return error.WouldBlock;
             if (time.uptimeUs() -| start_us >= timeout_us) return error.TimedOut;
-            iface.lock.unlock();
-            scheduler.sleepMs(1);
-            iface.lock.lock();
+            iface.waitUntil(&iface.stack.pending, start_us +| timeout_us);
             if (iface.failed) return error.IoError;
         }
     }
@@ -468,15 +496,16 @@ pub const Datagram = struct {
         const ep = try self.bound(iface);
         if (ep.reading) return error.WouldBlock;
         ep.reading = true;
-        defer ep.reading = false;
+        defer {
+            ep.reading = false;
+            if (ep.peek() != null) io_wait.notify(ep);
+        }
         const start_us = time.uptimeUs();
         while (ep.peek() == null) {
             if (ep.takeRefusal()) return error.ConnectionRefused;
             if (ep.read_closed) return 0;
             if (dont_wait or (wait_us != 0 and time.uptimeUs() -| start_us >= wait_us)) return error.WouldBlock;
-            iface.lock.unlock();
-            scheduler.sleepMs(1);
-            iface.lock.lock();
+            iface.waitUntil(ep, if (wait_us == 0) std.math.maxInt(u64) else start_us +| wait_us);
             if (iface.failed) return error.IoError;
         }
         const packet = ep.peek().?;
@@ -551,10 +580,12 @@ pub const TcpStream = struct {
         self.iface.lock.lock();
         defer self.iface.lock.unlock();
         self.error_reported = false;
+        io_wait.notify(&self.flow);
     }
 
     /// Observe only transitions that can make a nonblocking operation progress.
-    pub fn poll(self: *TcpStream) u16 {
+    pub fn poll(self: *TcpStream, waiter: ?*io_wait.Waiter) u16 {
+        if (waiter) |w| w.watch(&self.flow);
         self.iface.lock.lock();
         defer self.iface.lock.unlock();
         const c = &self.flow.client;
@@ -574,9 +605,7 @@ pub const TcpStream = struct {
 
     fn pause(self: *TcpStream, deadline: u64) StreamError!void {
         if (time.uptimeUs() >= deadline) return error.TimedOut;
-        self.iface.lock.unlock();
-        scheduler.sleepMs(1);
-        self.iface.lock.lock();
+        self.iface.waitUntil(&self.flow, deadline);
         try self.check();
     }
 
@@ -599,14 +628,24 @@ pub const TcpStream = struct {
         if (self.writing) return if (dont_wait) error.WouldBlock else error.Busy;
         if (!self.flow.client.connected and bytes == null) return error.NotConnected;
         if (self.flow.client.sent_fin or self.flow.client.fin_pending) return if (bytes == null) 0 else error.PeerClosed;
+        // A synchronous send that keeps the interface mutex never exposes
+        // the writer reservation. In particular, repeated EAGAIN calls must
+        // not wake readers or pollers waiting on this same flow.
+        var signal_release = bytes == null or wait_ack;
         self.writing = true;
-        defer self.writing = false;
+        defer {
+            self.writing = false;
+            if (signal_release) io_wait.notify(&self.flow);
+        }
         var count: usize = 0;
         if (bytes) |data| {
             if (data.len == 0) return 0;
             if (dont_wait and self.flow.client.writable() == 0) return error.WouldBlock;
             const wait_window = time.uptimeUs() + stream_timeout_us;
-            while (self.flow.client.writable() == 0) try self.pause(wait_window);
+            while (self.flow.client.writable() == 0) {
+                signal_release = true;
+                try self.pause(wait_window);
+            }
             // Bound mutex hold time even for a peer advertising a tiny MSS.
             for (0..8) |_| {
                 const n = @min(data.len - count, self.flow.client.writable());
@@ -640,11 +679,17 @@ pub const TcpStream = struct {
         try self.check();
         if (!self.flow.client.connected) return error.NotConnected;
         try iface.sendTcp(&self.flow, self.flow.client.shutdownRead(iface.tx[34..]));
+        io_wait.notify(&self.flow);
     }
 
     /// The retained handle pins the stream. RX can append while deliver
     /// copies the reserved prefix without the mutex. Faults leave it unread.
     pub fn read(self: *TcpStream, capacity: usize, socket_timeout: ?u64, dont_wait: bool, context: anytype, comptime deliver: anytype) !usize {
+        return self.readMode(capacity, socket_timeout, dont_wait, false, context, deliver);
+    }
+
+    /// A peek borrows the same stable prefix without granting receive credit.
+    pub fn readMode(self: *TcpStream, capacity: usize, socket_timeout: ?u64, dont_wait: bool, peek: bool, context: anytype, comptime deliver: anytype) !usize {
         const iface = self.iface;
         iface.lock.lock();
         defer iface.lock.unlock();
@@ -652,7 +697,10 @@ pub const TcpStream = struct {
         if (capacity == 0) return 0;
         if (self.reading) return if (dont_wait) error.WouldBlock else error.Busy;
         self.reading = true;
-        defer self.reading = false;
+        defer {
+            self.reading = false;
+            if (self.flow.client.buffered != 0) io_wait.notify(&self.flow);
+        }
         const wait_us = socket_timeout orelse stream_timeout_us;
         const deadline = if (wait_us == 0) std.math.maxInt(u64) else time.uptimeUs() +| wait_us;
         while (self.flow.client.buffered == 0) {
@@ -673,7 +721,7 @@ pub const TcpStream = struct {
             try deliver(context, data[0..count]);
         }
         // SHUT_RD may have discarded the logical queue during usercopy.
-        if (self.flow.client.read_shutdown) return count;
+        if (peek or self.flow.client.read_shutdown) return count;
         const size = self.flow.client.consume(count, iface.tx[34..]);
         // Bytes already reached userspace. A failed window update is visible
         // on the next operation via the interface's permanent failure flag.
@@ -715,7 +763,8 @@ pub fn isListening(binding: *TcpListener) bool {
 }
 
 /// A listener becomes readable only when accept can take a live connection.
-pub fn pollBinding(binding: *TcpListener) u16 {
+pub fn pollBinding(binding: *TcpListener, waiter: ?*io_wait.Waiter) u16 {
+    if (waiter) |w| w.watch(binding);
     const iface = primary.load(.acquire) orelse return posix.POLLERR;
     iface.lock.lock();
     defer iface.lock.unlock();
@@ -749,9 +798,7 @@ pub fn tcpAccept(binding: *TcpListener, wait_us: u64, dont_wait: bool) !*TcpStre
             return stream;
         }
         if (dont_wait or (wait_us != 0 and time.uptimeUs() -| start_us >= wait_us)) return error.WouldBlock;
-        iface.lock.unlock();
-        scheduler.sleepMs(1);
-        iface.lock.lock();
+        iface.waitUntil(binding, if (wait_us == 0) std.math.maxInt(u64) else start_us +| wait_us);
     }
 }
 

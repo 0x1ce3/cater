@@ -156,6 +156,7 @@ pub const Stack = struct {
     neighbor: ?Neighbor = null,
     pending: ?Probe = null,
     ports: udp.Table = .{},
+
     sequence: u16 = 0,
     flows: [tcp_capacity]?*TcpFlow = @splat(null),
     bindings: [native.listener_capacity]?*TcpListener = @splat(null),
@@ -163,6 +164,21 @@ pub const Stack = struct {
     tcp_port: u16 = 49152,
     recent: [2 * tcp_capacity]?tcp.TimeWait = @splat(null),
     recent_index: usize = 0,
+
+    // Share the port table's optional hook so packet logic stays independent
+    // of the scheduler. Keys identify only the affected endpoint or probe.
+    fn changed(self: *const Stack, key: *const anyopaque) void {
+        if (self.ports.notify) |wake| wake(key);
+    }
+
+    /// Route changes and device errors can affect every waiting operation.
+    pub fn wakeAll(self: *const Stack) void {
+        self.changed(self);
+        self.changed(&self.pending);
+        for (self.ports.slots) |slot| if (slot) |ep| self.changed(ep);
+        for (self.flows) |slot| if (slot) |flow| self.changed(flow);
+        for (self.bindings) |slot| if (slot) |server| self.changed(server);
+    }
 
     fn onLink(self: *const Stack, ip: u32) bool {
         return (ip ^ self.address) & self.mask == 0;
@@ -251,6 +267,7 @@ pub const Stack = struct {
             if (flow.client.failed == null) flow.client.failed = error.WouldBlock;
         }
         self.recent = @splat(null);
+        self.wakeAll();
     }
 
     fn dhcpFrame(self: *const Stack, out: *Frame) usize {
@@ -264,6 +281,13 @@ pub const Stack = struct {
 
     /// Advances DHCP retries and removes expired routes before discovery.
     pub fn tick(self: *Stack, now: u64, out: *Frame) usize {
+        for (self.ports.slots) |slot| {
+            const ep = slot orelse continue;
+            if (ep.resolving != null and now >= ep.retry_us) {
+                ep.resolving = null;
+                self.changed(ep);
+            }
+        }
         const send = self.client_state.tick(now);
         self.applyLease();
         return if (send) self.dhcpFrame(out) else 0;
@@ -271,6 +295,7 @@ pub const Stack = struct {
 
     fn sendProbe(self: *Stack, dst: Mac, now: u64, out: *Frame) usize {
         self.pending.?.sent_us = now;
+        self.changed(&self.pending);
         const probe = self.pending.?;
         if (probe.port != 0) {
             @memcpy(out[42..][0..probe.size], self.payload[0..probe.size]);
@@ -482,6 +507,7 @@ pub const Stack = struct {
     pub fn tickTcp(self: *Stack, flow: *TcpFlow, now: u64, out: *Frame) usize {
         const stream = &flow.client;
         if (stream.failed != null) return 0;
+        defer if (stream.failed != null) self.changed(flow);
         if (flow.mac == null) {
             if (now < stream.deadline) return 0;
             if (stream.retries != 0) {
@@ -626,6 +652,7 @@ pub const Stack = struct {
                     if (ep.resolving == ip and !ep.dropped.load(.acquire) and now < ep.retry_us) {
                         self.neighbor = .{ .ip = ip, .mac = src, .learned_us = now };
                         ep.resolving = null;
+                        self.changed(ep);
                     }
                 }
                 var first: ?*TcpFlow = null;
@@ -669,11 +696,16 @@ pub const Stack = struct {
                 const stream = &flow.client;
                 if (flow.mac == null or flow.source != dest or stream.target != sender or
                     stream.local != get16(body[2..]) or stream.port != get16(body)) continue;
-                const was_connected = stream.connected;
+                const connected = stream.connected;
+                const previous = stream.progress();
                 const size = stream.receive(body, now, out[34..]);
-                if (!was_connected and stream.connected) {
-                    if (flow.listener) |server| server.enqueue(flow);
+                if (!connected and stream.connected) {
+                    if (flow.listener) |server| {
+                        server.enqueue(flow);
+                        self.changed(server);
+                    }
                 }
+                if (!mem.eql(u32, &previous, &stream.progress())) self.changed(flow);
                 return self.wrapTcp(flow, size, out);
             }
             for (&self.recent) |*entry| {
@@ -706,6 +738,7 @@ pub const Stack = struct {
             @memcpy(self.payload[0..bytes.len], bytes);
             self.pending.?.size = bytes.len;
             self.pending.?.rtt_us = now -| probe.sent_us.?;
+            self.changed(&self.pending);
             return 0;
         }
         if (!local or ip[9] != 1) return 0;
@@ -741,6 +774,7 @@ pub const Stack = struct {
         if (probe.invalidated or probe.port != 0 or probe.rtt_us != null or sender != probe.target or get16(icmp[4..]) != echo_id or
             get16(icmp[6..]) != self.sequence or mem.readInt(u64, icmp[8..16], .big) != sent) return 0;
         self.pending.?.rtt_us = now -| sent;
+        self.changed(&self.pending);
         return 0;
     }
 };

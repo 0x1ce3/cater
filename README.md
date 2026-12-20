@@ -10,7 +10,7 @@ Cater is a 64-bit operating system kernel written in Zig 0.17.1. It runs on RISC
 
 - The **preemptive scheduler** runs across four harts by default. User programs can use a subset of the Linux RISC-V syscall ABI or the native Cater API for capability handles, shared memory and channel IPC.
 - The **virtual filesystem** provides a read-only boot archive at `/`, temporary storage at `/tmp`, devices at `/dev` and a separate FAT32 disk at `/data`.
-- The **userspace** image includes `init`, `sh`, `ls`, `cat`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `tcp`, `udp`, `udpechod`, `lspci` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm` and `sysinfo`.
+- The **userspace** image includes `init`, `sh`, `ls`, `cat`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm` and `sysinfo`.
 - A **buddy allocator** manages physical frames and a slab allocator backs the kernel heap. Each process has its own page tables with copy-on-write support, W^X mappings and user copies that keep `SUM=0`.
 - **Limine** supplies boot information. The kernel discovers the UART, PLIC, PCIe host and VirtIO-MMIO devices through the device tree and uses Flanterm for framebuffer output. The HAL isolates CPU-specific code.
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 16 U-mode ELF apps, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 17 U-mode ELF apps, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 26 userspace suites twice on 4 harts to check storage and networking
+# 4. Run 8 kernel and 29 userspace suites twice on 4 harts to check storage and networking
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -124,6 +124,18 @@ python -c "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); 
 ```
 
 Run `udp 10.0.2.2 53536 Cater 2000` in the guest. The client accepts an IPv4 address or hostname, a port, a message and an optional receive timeout in milliseconds. It writes the reply bytes directly to stdout. Both tools preserve datagrams up to 1472 bytes. `netstat` shows each connected UDP peer and its drop count.
+
+### Mixed TCP and UDP server
+
+Start QEMU with both loopback forwards enabled.
+
+```sh
+zig build run -Decho-port=53536 -Dudp-port=53537
+```
+
+Run `muxd` in Cater. Try the [TCP](#tcp-echo-server) and [UDP](#udp-client-and-server) clients above against the same guest. The service listens on TCP 2222 and UDP 2223 and accepts up to eight streams. Each stream keeps its own pending output so a slow reader leaves the other clients free to make progress.
+
+Press `q` in Cater or close the service's input pipe to stop accepting clients. Active streams can finish and close, with a 30-second idle limit. On exit, `muxd` reports connections, datagrams and [wait counters](docs/userspace-and-syscalls.md#descriptor-flags-and-readiness). Use `muxd tcp-port udp-port` to select other guest ports. The built-in QEMU forwards always target 2222 and 2223.
 
 ## Saving files
 

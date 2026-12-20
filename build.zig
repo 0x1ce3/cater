@@ -192,6 +192,7 @@ fn buildInitrd(
         "nslookup",
         "httpget",
         "echod",
+        "muxd",
         "tcp",
         "udp",
         "udpechod",

@@ -4,6 +4,7 @@
 //! a 4 KiB circular buffer and paired `WaitQueue`s. Uses a Rank-4 `IrqSpinLock`
 //! (`.ipc_channel`, strictly `< .scheduler_rq`) for SMP lost-wakeup-free blocking.
 
+const io_wait = @import("../../ke/sync/io_wait.zig");
 const std = @import("std");
 const mem = std.mem;
 const ring_buffer = @import("../../lib/ring_buffer.zig");
@@ -105,9 +106,10 @@ fn pipeNonblocking(v: *Vnode) *std.atomic.Value(bool) {
     return &PipeEndNode.fromVnode(v).nonblocking;
 }
 
-fn pipePoll(v: *Vnode) u16 {
+fn pipePoll(v: *Vnode, waiter: ?*io_wait.Waiter) u16 {
     const end = PipeEndNode.fromVnode(v);
     const shared = end.shared;
+    if (waiter) |w| w.watch(shared);
     const guard = shared.lock.lock();
     defer shared.lock.unlock(guard);
     if (end.is_write_end) {
@@ -128,6 +130,7 @@ fn pipeRead(v: *Vnode, _: u64, buf: []u8) VfsError!usize {
     while (true) {
         const guard = shared.lock.lock();
         if (!shared.ring.isEmpty()) {
+            const full = shared.ring.isFull();
             var count: usize = 0;
             while (count < buf.len) {
                 if (shared.ring.pop()) |b| {
@@ -139,6 +142,7 @@ fn pipeRead(v: *Vnode, _: u64, buf: []u8) VfsError!usize {
             }
             _ = shared.write_waiters.wakeAll();
             shared.lock.unlock(guard);
+            if (full) io_wait.notify(shared);
             return count;
         }
 
@@ -175,12 +179,14 @@ fn pipeWrite(v: *Vnode, _: u64, data: []const u8) VfsError!usize {
             return if (written != 0) written else error.WouldBlock;
         }
         if (!shared.ring.isFull()) {
+            const empty = shared.ring.isEmpty();
             while (written < data.len and !shared.ring.isFull()) {
                 shared.ring.push(data[written]) catch break;
                 written += 1;
             }
             _ = shared.read_waiters.wakeAll();
             shared.lock.unlock(guard);
+            if (empty) io_wait.notify(shared);
             // Return once any bytes are pushed when matching POSIX short-write behavior if full next,
             // or continue until full payload is delivered for small pipe writes.
             continue;
@@ -209,6 +215,7 @@ fn pipeDestroy(v: *Vnode) void {
     const shared = end.shared;
     const alloc = shared.allocator;
 
+    const key = @intFromPtr(shared);
     var free_shared = false;
     {
         const guard = shared.lock.lock();
@@ -227,6 +234,7 @@ fn pipeDestroy(v: *Vnode) void {
         shared.lock.unlock(guard);
     }
 
+    io_wait.notifyKey(key);
     alloc.destroy(end);
     if (free_shared) {
         alloc.destroy(shared);

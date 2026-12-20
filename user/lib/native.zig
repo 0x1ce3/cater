@@ -9,6 +9,11 @@ const posix_wrap = @import("posix.zig");
 
 pub const native = abi.native;
 
+/// Snapshot readiness scans, actual sleeps and their wake causes for this thread.
+pub fn ioStats(stats: *native.IoStats) i64 {
+    return posix_wrap.syscall1(native.Sys.io_stats, @intFromPtr(stats));
+}
+
 /// Queries live kernel telemetry (`SysInfo`).
 pub fn sysInfo(info: *native.SysInfo) i64 {
     return posix_wrap.syscall1(native.Sys.sys_info, @intFromPtr(info));
