@@ -40,12 +40,18 @@ pub const Sys = struct {
     pub const bind: u64 = 200;
     /// Connect a socket to a remote address.
     pub const connect: u64 = 203;
-    /// Query the local address of a datagram socket.
+    /// Query the local address of a socket.
     pub const getsockname: u64 = 204;
+    /// Query the remote address of a connected stream.
+    pub const getpeername: u64 = 205;
     /// Send one datagram to a specified address.
     pub const sendto: u64 = 206;
     /// Receive one datagram and optionally report its source.
     pub const recvfrom: u64 = 207;
+    /// Set a socket option.
+    pub const setsockopt: u64 = 208;
+    /// Read a socket option.
+    pub const getsockopt: u64 = 209;
     /// Disable one or both directions of a connected socket.
     pub const shutdown: u64 = 210;
     pub const brk: u64 = 214;
@@ -88,6 +94,7 @@ pub const Errno = enum(u16) {
     ENOTSOCK = 88,
     EDESTADDRREQ = 89,
     EMSGSIZE = 90,
+    ENOPROTOOPT = 92,
     EPROTONOSUPPORT = 93,
     ESOCKTNOSUPPORT = 94,
     EOPNOTSUPP = 95,
@@ -153,6 +160,31 @@ pub const SHUT_RD: u32 = 0;
 pub const SHUT_WR: u32 = 1;
 /// Stop reading and writing.
 pub const SHUT_RDWR: u32 = 2;
+
+/// Generic socket option level.
+pub const SOL_SOCKET: u32 = 1;
+/// Read the underlying socket type.
+pub const SO_TYPE: u32 = 3;
+/// Linux 64-bit receive timeout expressed as a timeval.
+pub const SO_RCVTIMEO: u32 = 20;
+
+/// Linux 64-bit timeval. Zero disables the receive deadline.
+pub const Timeval = extern struct {
+    tv_sec: i64 = 0,
+    tv_usec: i64 = 0,
+
+    /// Rejects non-normalized and overflowing intervals before conversion.
+    pub fn toMicros(self: Timeval) error{InvalidArgument}!u64 {
+        if (self.tv_sec < 0 or self.tv_usec < 0 or self.tv_usec >= 1_000_000) return error.InvalidArgument;
+        const sec = std.math.mul(u64, @intCast(self.tv_sec), 1_000_000) catch return error.InvalidArgument;
+        return std.math.add(u64, sec, @intCast(self.tv_usec)) catch return error.InvalidArgument;
+    }
+
+    /// Returns a normalized interval in seconds and microseconds.
+    pub fn fromMicros(us: u64) Timeval {
+        return .{ .tv_sec = @intCast(us / 1_000_000), .tv_usec = @intCast(us % 1_000_000) };
+    }
+};
 
 /// Linux sockaddr_in. The family is native endian, the port and address
 /// are stored in wire order independently of host endianness.
@@ -284,6 +316,7 @@ pub const Dirent64Header = extern struct {
 };
 
 comptime {
+    std.debug.assert(@sizeOf(Timeval) == 16);
     std.debug.assert(@sizeOf(SockAddrIn) == 16);
     std.debug.assert(@offsetOf(SockAddrIn, "sin_port") == 2);
     std.debug.assert(@offsetOf(SockAddrIn, "sin_addr") == 4);
@@ -305,7 +338,20 @@ test "Linux IPv4 sockaddr layout and RISC-V socket numbers" {
     try t.expectEqual(200, Sys.bind);
     try t.expectEqual(203, Sys.connect);
     try t.expectEqual(204, Sys.getsockname);
+    try t.expectEqual(205, Sys.getpeername);
     try t.expectEqual(206, Sys.sendto);
     try t.expectEqual(207, Sys.recvfrom);
+    try t.expectEqual(208, Sys.setsockopt);
+    try t.expectEqual(209, Sys.getsockopt);
     try t.expectEqual(210, Sys.shutdown);
+}
+
+test "socket timeouts reject invalid and overflowing timeval inputs" {
+    const t = std.testing;
+    for ([_]u64{ 0, 1, 999999, 1000001, std.math.maxInt(u64) }) |us| {
+        try t.expectEqual(us, try Timeval.fromMicros(us).toMicros());
+    }
+    for ([_]Timeval{ .{ .tv_sec = -1 }, .{ .tv_usec = -1 }, .{ .tv_usec = 1000000 }, .{ .tv_sec = std.math.maxInt(i64) } }) |v| {
+        try t.expectError(error.InvalidArgument, v.toMicros());
+    }
 }

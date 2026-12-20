@@ -40,6 +40,8 @@ pub const Sys = struct {
     pub const tcp_read: u64 = syscall_base + 0x56;
     /// Half-close the write side and wait for acknowledgment.
     pub const tcp_shutdown: u64 = syscall_base + 0x57;
+    /// Copy an interface-wide snapshot of TCP connections and UDP bindings.
+    pub const net_endpoints: u64 = syscall_base + 0x58;
     /// Copies one read-only PCI inventory entry by enumeration index.
     pub const pci_info: u64 = syscall_base + 0x60;
     pub const debug_poweroff: u64 = syscall_base + 0xFF;
@@ -104,6 +106,44 @@ pub const NetInfo = extern struct {
     interrupts: u64 = 0,
 };
 
+/// Maximum simultaneous TCP opens, including handshakes and closing streams.
+pub const tcp_capacity = 16;
+/// Maximum bound UDP endpoints on the primary interface.
+pub const udp_capacity = 16;
+
+/// One snapshot can hold every registered TCP and UDP endpoint.
+pub const endpoint_capacity = tcp_capacity + udp_capacity;
+
+/// Observable transport states. A closing stream can still own buffered bytes.
+pub const EndpointState = enum(u8) {
+    resolving,
+    syn_sent,
+    established,
+    close_wait,
+    fin_wait_1,
+    fin_wait_2,
+    closing,
+    closed,
+    failed,
+    udp_bound,
+};
+
+/// Pointer-free diagnostic record. Addresses and ports use host byte order.
+/// Byte counts exclude TCP control flags. UDP queues also count empty packets.
+pub const EndpointInfo = extern struct {
+    local_address: u32,
+    remote_address: u32 = 0,
+    local_port: u16,
+    remote_port: u16 = 0,
+    rx_bytes: u16 = 0,
+    tx_bytes: u16 = 0,
+    peer_window: u16 = 0,
+    rx_packets: u16 = 0,
+    state: EndpointState,
+    retries: u8 = 0,
+    _reserved: u16 = 0,
+};
+
 /// Maximum unfragmented UDP payload on an Ethernet link with MTU 1500.
 pub const udp_max_payload = 1472;
 
@@ -134,6 +174,7 @@ pub const ChannelRecvMsg = extern struct {
 
 comptime {
     std.debug.assert(@sizeOf(PciInfo) == 16);
+    std.debug.assert(@sizeOf(EndpointInfo) == 24);
     std.debug.assert(@sizeOf(NetInfo) == 40);
     std.debug.assert(@sizeOf(NetConfig) == 48);
     std.debug.assert(@sizeOf(SysInfo) == 48);

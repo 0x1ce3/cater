@@ -181,11 +181,10 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
         };
     }
     if (nic) |device| {
-        if (subsystems.net.start(device, mm_slab.allocator())) |_| {
-            plic.primary.enable(@intCast(percpu.current().arch_id), device.irq, 1);
-        } else |err| {
+        const hart_id: u32 = @intCast(percpu.current().arch_id);
+        subsystems.net.start(device, mm_slab.allocator(), plic.primary.asController(), hart_id) catch |err| {
             log.warn(.net, "Network unavailable ({s})", .{@errorName(err)});
-        }
+        };
     }
     personalities.init();
 

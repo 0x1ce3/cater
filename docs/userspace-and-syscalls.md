@@ -93,7 +93,9 @@ High Address (user_stack_top)
 | `uname` | `160` | Report `Cater 0.2.0 riscv64` system identification |
 | `getpid` / `getppid` / `gettid` | `172` / `173` / `178` | Process and thread identifiers |
 | `socket` | `198` | Create a blocking IPv4 stream or datagram socket |
-| `bind` / `getsockname` | `200` / `204` | Bind or query a local UDP endpoint |
+| `bind` | `200` | Bind an IPv4 datagram socket |
+| `getsockname` / `getpeername` | `204` / `205` | Query a local IPv4 endpoint or connected TCP peer |
+| `setsockopt` / `getsockopt` | `208` / `209` | Set or query the receive timeout and query the socket type |
 | `connect` / `shutdown` | `203` / `210` | Connect a TCP stream or close one or both directions |
 | `sendto` / `recvfrom` | `206` / `207` | Send or receive one IPv4 datagram |
 | `brk` / `munmap` / `mmap` | `214` / `215` / `222` | Dynamic heap, anonymous & file-backed W^X mappings |
@@ -110,7 +112,20 @@ The [POSIX SDK](../user/lib/posix.zig) exposes a blocking TCP client. The syscal
 
 `dup`, `dup3` and `fork` share one open file description. Close-on-exec belongs to each descriptor individually. The final file reference releases the [TCP stream](vfs-and-drivers.md#tcp-client). `fstat` reports `S_IFSOCK`. Seeking returns `ESPIPE` and file-backed `mmap` returns `ENODEV`.
 
-Several sockets can be unconnected at once. A native stream and a connected socket compete for a single TCP slot (`EBUSY`). Repeating `connect` on a connected socket returns `EISCONN`. A second attempt during an active open returns `EALREADY`. An unconnected read or shutdown returns `ENOTCONN`, and an unconnected write returns `EPIPE`. `connect` and `shutdown` distinguish a closed descriptor (`EBADF`) from an open file of another kind (`ENOTSOCK`).
+The interface supports up to 16 concurrent TCP clients across native handles and POSIX descriptors. Unconnected sockets use no slots. A full table returns `ENOBUFS` and the same descriptor can retry after a slot becomes available. Repeating `connect` on a connected socket returns `EISCONN`. A second attempt during an active open returns `EALREADY`. An unconnected read or shutdown returns `ENOTCONN`, and an unconnected write returns `EPIPE`. `connect` and `shutdown` distinguish a closed descriptor (`EBADF`) from an open file of another kind (`ENOTSOCK`).
+
+### Socket addresses and options
+
+`getsockname` returns the local address and port of a TCP or UDP socket. Both fields are zero before a TCP open. `getpeername` returns the remote TCP endpoint or `ENOTCONN` for an unconnected socket. Both syscalls accept a `SockAddrIn` buffer and a pointer to its 32-bit capacity. A short buffer receives a prefix and the returned length is still 16.
+
+The [socket options](https://man7.org/linux/man-pages/man7/socket.7.html) use `SOL_SOCKET`. `getsockopt` returns the actual number of bytes copied. Unknown options and attempts to set `SO_TYPE` return `ENOPROTOOPT`.
+
+| Option | Value | Behavior |
+| --- | --- | --- |
+| `SO_TYPE` | 32-bit integer | Read-only `SOCK_STREAM` or `SOCK_DGRAM` |
+| `SO_RCVTIMEO` | 16-byte `Timeval` | Seconds and microseconds as signed 64-bit integers. Defaults to eight seconds for TCP and one second for UDP. Zero disables the receive deadline. |
+
+`setReceiveTimeout(fd, us)` accepts microseconds. Each receive samples the shared socket setting at entry, including reads through duplicated or inherited descriptors. An idle read returns `EAGAIN` on expiry and can be retried. The transport has separate handshake and retransmission deadlines. A terminal TCP timeout returns `ETIMEDOUT`.
 
 ### IPv4 datagram sockets
 
@@ -118,7 +133,7 @@ Use `socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP)` to open a UDP sock
 
 - `bind` accepts `INADDR_ANY` or the current interface address. A zero port requests an ephemeral port. `getsockname` returns the local address and port, both zero before binding. The first send or receive automatically binds an unbound socket. The binding and receive queue survive `dup` and `fork` until the final file reference is released.
 - [`sendto`](https://man7.org/linux/man-pages/man2/sendto.2.html) takes a destination `SockAddrIn` and flags of zero. A successful call sends one complete datagram of 0 to 1472 bytes. Larger messages return `EMSGSIZE`. An ARP miss may wait up to one second for the next hop. Sending never waits for the peer's application to respond.
-- [`recvfrom`](https://man7.org/linux/man-pages/man2/recvfrom.2.html) returns one packet, including a possible empty packet. A short buffer receives a prefix and discards the tail. `MSG_TRUNC` returns the original packet length. `MSG_PEEK` leaves the packet queued. `MSG_DONTWAIT` returns `EAGAIN` immediately for an empty queue. Otherwise the receive waits up to one second before returning `EAGAIN`. A nonempty `read` buffer receives one datagram without source metadata.
+- [`recvfrom`](https://man7.org/linux/man-pages/man2/recvfrom.2.html) returns one packet, including a possible empty packet. A short buffer receives a prefix and discards the tail. `MSG_TRUNC` returns the original packet length. `MSG_PEEK` leaves the packet queued. `MSG_DONTWAIT` returns `EAGAIN` immediately for an empty queue. Otherwise the [receive timeout](#socket-addresses-and-options) applies. A nonempty `read` buffer receives one datagram without source metadata.
 - The raw receive syscall accepts a null source pointer. If supplied, the source address uses the same layout as TCP. Pass its capacity through a 32-bit length pointer. The kernel writes at most that many address bytes and returns the full length of 16 through the pointer. A copy fault leaves the packet available for retry.
 
 The [port table](vfs-and-drivers.md#udp-sockets) rejects conflicting bindings and DHCP port 68 with `EADDRINUSE`, foreign addresses with `EADDRNOTAVAIL` and a full table with `ENOBUFS`. A repeated bind on the same socket returns `EINVAL`. UDP `connect`, multicast, broadcast and socket-wide nonblocking mode remain unsupported. Supply a destination with each send. A nonempty `write` without a peer returns `EDESTADDRREQ`.
@@ -143,6 +158,7 @@ The [port table](vfs-and-drivers.md#udp-sockets) rejects conflicting bindings an
 | `tcp_write` | `0xCA7E_0055` | Write a prefix from `a1` of up to `a2` bytes to handle `a0` and return the acknowledged count. |
 | `tcp_read` | `0xCA7E_0056` | Read from handle `a0` into `a1` with capacity `a2`. A nonempty read returns zero on orderly EOF. |
 | `tcp_shutdown` | `0xCA7E_0057` | Finish writes on handle `a0` and wait for acknowledgment. Reads remain available. |
+| `net_endpoints` | `0xCA7E_0058` | Copy up to `a1` interface endpoints to the array at `a0` and return the number of records copied. |
 | `pci_info` | `0xCA7E_0060` | Copy one 16-byte `PciInfo` entry at index `a0` to user address `a1` |
 | `debug_poweroff` | `0xCA7E_00FF` | Controlled QEMU/platform shutdown via SiFive Test Finisher |
 
@@ -156,10 +172,14 @@ A zero lease duration means DHCP is still negotiating. A zero DNS address means 
 
 Both dispatchers and handlers with large scratch buffers use separate stack frames. This keeps unrelated 4 KiB buffers out of the common syscall path and leaves room for nested IRQs on each 16 KiB kernel stack. CI runs the QEMU suites in debug and safe builds to exercise both code layouts.
 
+### Network diagnostics
+
+[`netstat`](../user/apps/netstat.zig) calls `netEndpoints` to list TCP connections and UDP bindings across processes. The kernel snapshots up to 32 [`EndpointInfo`](../src/abi/native.zig) records under the interface mutex and releases it before copying the occupied prefix to user memory. Each 24-byte record contains numeric addresses and ports in host byte order, queue byte counts, peer window, queued UDP packet count, state and retry count. No packet contents, kernel pointers or process handles are exported. The TCP send queue excludes SYN and FIN. UDP packet counts include zero-length datagrams.
+
 ### TCP stream handles
 
 The [TCP client](vfs-and-drivers.md#tcp-client) accepts a numeric IPv4 address and a nonzero port in host byte order. `tcpConnect` returns a generation-checked handle with read, write, duplicate and transfer rights. Use `handleClose` on every exit path. A duplicate with only read rights can drain bytes but cannot write or call `tcpShutdown`. One reader and one writer may operate concurrently.
 
 `tcpWrite` can accept fewer bytes than requested. `tcpWriteAll` loops over the unsent suffix. `tcpRead` returns available contiguous bytes and advances the stream only after usercopy succeeds. A faulting copy returns `-EFAULT` and leaves those bytes available. `tcpShutdown` finishes the local write direction and a subsequent write returns `-EPIPE`. Closing the last reference schedules cleanup even when a process exits without an explicit shutdown.
 
-A refused open returns `-ECONNREFUSED`. A reset after connection returns `-ECONNRESET`. The caller sees `-EBUSY` if the stream slot or requested direction is in use. A lease change invalidates the connection with `-EAGAIN`. Waits for incoming data or window space time out after eight seconds. An unacknowledged write timeout ends the connection so callers cannot accidentally continue with an ambiguous byte count.
+A refused open returns `-ECONNREFUSED`. A reset after connection returns `-ECONNRESET`. A full table returns `-ENOBUFS`. A second reader or writer on an already busy direction sees `-EBUSY`. A lease change invalidates the connection with `-EAGAIN`. Waits for incoming data or window space time out after eight seconds. An unacknowledged write timeout ends the connection so callers cannot accidentally continue with an ambiguous byte count.

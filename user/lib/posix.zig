@@ -80,10 +80,33 @@ pub fn bind(fd: i32, local: *const posix.SockAddrIn) i64 {
     return syscall3(posix.Sys.bind, @bitCast(@as(i64, fd)), @intFromPtr(local), @sizeOf(posix.SockAddrIn));
 }
 
-/// Returns the local UDP endpoint, including an automatically assigned port.
+/// Returns the local IPv4 endpoint, including an automatically assigned port.
 pub fn getsockname(fd: i32, local: *posix.SockAddrIn) i64 {
     var len: u32 = @sizeOf(posix.SockAddrIn);
     return syscall3(posix.Sys.getsockname, @bitCast(@as(i64, fd)), @intFromPtr(local), @intFromPtr(&len));
+}
+
+/// Returns the remote IPv4 endpoint of a connected stream.
+pub fn getpeername(fd: i32, peer: *posix.SockAddrIn) i64 {
+    var len: u32 = @sizeOf(posix.SockAddrIn);
+    return syscall3(posix.Sys.getpeername, @bitCast(@as(i64, fd)), @intFromPtr(peer), @intFromPtr(&len));
+}
+
+/// Sets a binary socket option.
+pub fn setsockopt(fd: i32, level: u32, name: u32, value: []const u8) i64 {
+    return syscall6(posix.Sys.setsockopt, @bitCast(@as(i64, fd)), level, name, @intFromPtr(value.ptr), value.len, 0);
+}
+
+/// Reads a binary socket option with a caller-provided capacity.
+pub fn getsockopt(fd: i32, level: u32, name: u32, value: []u8, len: *u32) i64 {
+    if (len.* > value.len) return posix.negErrno(.EINVAL);
+    return syscall6(posix.Sys.getsockopt, @bitCast(@as(i64, fd)), level, name, @intFromPtr(value.ptr), @intFromPtr(len), 0);
+}
+
+/// Configures the receive deadline shared by all aliases of this socket.
+pub fn setReceiveTimeout(fd: i32, us: u64) i64 {
+    const timeout = posix.Timeval.fromMicros(us);
+    return setsockopt(fd, posix.SOL_SOCKET, posix.SO_RCVTIMEO, @import("std").mem.asBytes(&timeout));
 }
 
 /// Sends one complete UDP packet to the specified peer.

@@ -124,6 +124,11 @@ pub fn netConfig(config: *native.NetConfig) i64 {
     return posix_wrap.syscall1(native.Sys.net_config, @intFromPtr(config));
 }
 
+/// Lists TCP connections and bound UDP sockets in one kernel snapshot.
+pub fn netEndpoints(records: []native.EndpointInfo) i64 {
+    return posix_wrap.syscall2(native.Sys.net_endpoints, @intFromPtr(records.ptr), records.len);
+}
+
 /// Sends one UDP request and copies a matching reply, returning its byte count.
 pub fn udpExchange(address: u32, port: u16, request: []const u8, response: []u8) i64 {
     return posix_wrap.syscall6(native.Sys.udp_exchange, address, port, @intFromPtr(request.ptr), request.len, @intFromPtr(response.ptr), response.len);

@@ -59,6 +59,7 @@ pub fn main(args: []const [:0]const u8) u8 {
     var received = false;
     while (true) {
         const n = api.read(fd, &buf);
+        if (n == posix.negErrno(.EAGAIN)) return failure(posix.negErrno(.ETIMEDOUT));
         if (n < 0) return failure(n);
         if (n == 0) break;
         received = true;
@@ -99,6 +100,7 @@ fn failure(rc: i64) u8 {
         neg(.ECONNRESET) => "connection reset",
         neg(.ETIMEDOUT) => "request timed out",
         neg(.EBUSY) => "TCP client busy",
+        neg(.ENOBUFS) => "TCP connection table full",
         neg(.EAGAIN) => "waiting for DHCP",
         neg(.ENODEV) => "no network device",
         neg(.EINVAL) => "invalid destination",

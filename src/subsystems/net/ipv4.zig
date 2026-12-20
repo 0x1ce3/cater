@@ -8,7 +8,8 @@ const net = @import("../../drivers/net/device.zig");
 const dhcp = @import("dhcp.zig");
 const tcp = @import("tcp.zig");
 const udp = @import("udp.zig");
-const max_payload = @import("../../abi/native.zig").udp_max_payload;
+const native = @import("../../abi/native.zig");
+const max_payload = native.udp_max_payload;
 const Frame = net.Frame;
 const Mac = net.Mac;
 const broadcast: Mac = @splat(0xff);
@@ -66,8 +67,29 @@ const Probe = struct {
     send_only: bool = false,
 };
 
-/// One ICMP or UDP exchange and one TCP client share next-hop resolution.
-/// Incoming requests are answered independently of a local probe.
+/// Per-connection IPv4 routing state. The caller owns this storage until
+/// detachTcp, including during ARP resolution and deferred close.
+pub const TcpFlow = struct {
+    client: tcp.Client,
+    source: u32 = 0,
+    hop: u32 = 0,
+    mac: ?Mac = null,
+
+    fn state(self: *const TcpFlow) native.EndpointState {
+        const c = &self.client;
+        if (c.failed != null) return .failed;
+        if (!c.connected) return if (c.outstanding()) .syn_sent else .resolving;
+        if (c.complete()) return .closed;
+        if (c.sent_fin and c.peer_fin) return .closing;
+        if (c.sent_fin) return if (c.outstanding()) .fin_wait_1 else .fin_wait_2;
+        return if (c.peer_fin) .close_wait else .established;
+    }
+};
+
+const tcp_capacity = native.tcp_capacity;
+
+/// One pending probe and independent TCP clients share the interface.
+/// Each table entry is pinned until the interface owner detaches it.
 pub const Stack = struct {
     mac: Mac,
     address: u32 = 0,
@@ -79,10 +101,9 @@ pub const Stack = struct {
     pending: ?Probe = null,
     ports: udp.Table = .{},
     sequence: u16 = 0,
-    stream: ?*tcp.Client = null,
-    tcp_hop: u32 = 0,
-    tcp_mac: ?Mac = null,
-    recent: [8]?tcp.TimeWait = @splat(null),
+    flows: [tcp_capacity]?*TcpFlow = @splat(null),
+    tcp_port: u16 = 49152,
+    recent: [2 * tcp_capacity]?tcp.TimeWait = @splat(null),
     recent_index: usize = 0,
 
     fn onLink(self: *const Stack, ip: u32) bool {
@@ -160,7 +181,10 @@ pub const Stack = struct {
         self.mask = mask;
         self.neighbor = null;
         if (self.pending) |*probe| probe.invalidated = true;
-        if (self.stream) |client_state| client_state.failed = error.WouldBlock;
+        for (self.flows) |entry| {
+            const flow = entry orelse continue;
+            if (flow.client.failed == null) flow.client.failed = error.WouldBlock;
+        }
         self.recent = @splat(null);
     }
 
@@ -240,7 +264,7 @@ pub const Stack = struct {
     }
 
     fn beginProbe(self: *Stack, target: u32, port: u16, local: u16, data: []const u8, now: u64, out: *Frame) error{ Busy, InvalidAddress }!usize {
-        if (self.pending != null or (self.stream != null and self.tcp_mac == null)) return error.Busy;
+        if (self.pending != null) return error.Busy;
         const hop = try self.route(target);
         self.sequence +%= 1;
         self.pending = .{
@@ -273,47 +297,62 @@ pub const Stack = struct {
         return @max(60, end);
     }
 
-    /// Wraps a TCP segment already written to the interface's transmit buffer.
-    pub fn wrapTcp(self: *const Stack, size: usize, out: *Frame) usize {
+    /// Wraps a segment using the route pinned by this open.
+    pub fn wrapTcp(self: *const Stack, flow: *const TcpFlow, size: usize, out: *Frame) usize {
         if (size == 0) return 0;
-        return self.tcpFrame(self.tcp_mac.?, self.stream.?.target, size, out);
+        std.debug.assert(flow.source == self.address);
+        return self.tcpFrame(flow.mac.?, flow.client.target, size, out);
     }
 
-    fn sendSyn(self: *Stack, mac: Mac, now: u64, out: *Frame) usize {
-        self.tcp_mac = mac;
-        const stream = self.stream.?;
+    fn sendSyn(self: *Stack, flow: *TcpFlow, now: u64, out: *Frame) usize {
+        const stream = &flow.client;
         const iss = @as(u32, @truncate(now)) +% (@as(u32, stream.local) << 16);
-        return self.wrapTcp(stream.open(iss, now, out[34..]), out);
+        return self.wrapTcp(flow, stream.open(iss, now, out[34..]), out);
     }
 
-    /// Attaches caller-owned state until detachTcp. Only one ARP lookup may
-    /// be in progress, but a connected stream does not occupy the UDP slot.
-    pub fn beginTcp(self: *Stack, stream: *tcp.Client, now: u64, out: *Frame) error{ Busy, InvalidAddress }!usize {
-        if (self.stream != null or (self.pending != null and self.pending.?.sent_us == null)) return error.Busy;
-        if (stream.port == 0) return error.InvalidAddress;
-        self.tcp_hop = try self.route(stream.target);
-        // Fresh local ports keep late segments separate across successive opens.
-        next_port: while (true) {
-            self.sequence +%= 1;
-            stream.local = 49152 + self.sequence % 16384;
+    fn freeTcpPort(self: *Stack, now: u64) u16 {
+        // Active and recently closed endpoints occupy only a small fraction
+        // of the ephemeral range. TCP must never advance the ICMP sequence.
+        next: while (true) {
+            const port = self.tcp_port;
+            self.tcp_port = if (port == 65535) 49152 else port + 1;
+            for (self.flows) |entry| {
+                const flow = entry orelse continue;
+                if (flow.client.local == port) continue :next;
+            }
             for (self.recent) |entry| {
                 const old = entry orelse continue;
-                if (old.local == stream.local and now < old.expires) continue :next_port;
+                if (old.local == port and now < old.expires) continue :next;
             }
-            break;
+            return port;
         }
-        self.stream = stream;
-        self.tcp_mac = null;
-        if (self.cachedMac(self.tcp_hop, now)) |mac| return self.sendSyn(mac, now, out);
-        stream.deadline = now + 1_000_000;
-        return self.arp(self.tcp_hop, null, out);
     }
 
-    /// Advances ARP and TCP retransmission deadlines independently of user I/O.
-    pub fn tickTcp(self: *Stack, now: u64, out: *Frame) usize {
-        const stream = self.stream orelse return 0;
+    /// Registers the tuple before the first transmission. A failed open must
+    /// detach only its own entry, even if another caller opened while it slept.
+    pub fn beginTcp(self: *Stack, flow: *TcpFlow, now: u64, out: *Frame) error{ NoBufferSpace, InvalidAddress }!usize {
+        const stream = &flow.client;
+        if (stream.port == 0) return error.InvalidAddress;
+        const hop = try self.route(stream.target);
+        for (&self.flows) |*slot| {
+            if (slot.* != null) continue;
+            stream.local = self.freeTcpPort(now);
+            flow.source = self.address;
+            flow.hop = hop;
+            flow.mac = self.cachedMac(hop, now);
+            slot.* = flow;
+            if (flow.mac != null) return self.sendSyn(flow, now, out);
+            stream.deadline = now + 1_000_000;
+            return self.arp(hop, null, out);
+        }
+        return error.NoBufferSpace;
+    }
+
+    /// Advances just this flow's resolution and retransmission deadlines.
+    pub fn tickTcp(self: *Stack, flow: *TcpFlow, now: u64, out: *Frame) usize {
+        const stream = &flow.client;
         if (stream.failed != null) return 0;
-        if (self.tcp_mac == null) {
+        if (flow.mac == null) {
             if (now < stream.deadline) return 0;
             if (stream.retries != 0) {
                 stream.failed = error.TimedOut;
@@ -321,20 +360,70 @@ pub const Stack = struct {
             }
             stream.retries = 1;
             stream.deadline = now + 1_000_000;
-            return self.arp(self.tcp_hop, null, out);
+            return self.arp(flow.hop, null, out);
         }
-        return self.wrapTcp(stream.tick(now, out[34..]), out);
+        // A single ARP response can resolve multiple pending opens. Each
+        // additional SYN gets its own transmit buffer on the next timer pass.
+        if (!stream.connected and !stream.outstanding()) return self.sendSyn(flow, now, out);
+        return self.wrapTcp(flow, stream.tick(now, out[34..]), out);
     }
 
-    /// Keeps a bounded history of completed four-tuples for duplicate FINs.
-    pub fn detachTcp(self: *Stack, now: u64) void {
-        const stream = self.stream.?;
-        if (stream.complete()) {
-            self.recent[self.recent_index] = stream.timeWait(now);
-            self.recent_index = (self.recent_index + 1) % self.recent.len;
-        } else self.neighbor = null;
-        self.stream = null;
-        self.tcp_mac = null;
+    /// Reclaims only the matching slot and preserves final ACKs separately.
+    pub fn detachTcp(self: *Stack, flow: *TcpFlow, now: u64) void {
+        for (&self.flows) |*slot| {
+            if (slot.* != flow) continue;
+            if (flow.client.complete()) {
+                self.recent[self.recent_index] = flow.client.timeWait(now);
+                self.recent_index = (self.recent_index + 1) % self.recent.len;
+            }
+            slot.* = null;
+            return;
+        }
+        unreachable;
+    }
+
+    /// Counts registered streams, including handshakes and deferred close.
+    pub fn tcpCount(self: *const Stack) usize {
+        var count: usize = 0;
+        for (self.flows) |entry| count += @intFromBool(entry != null);
+        return count;
+    }
+
+    /// Copies live transport metadata under the caller's interface mutex.
+    /// The returned prefix is independent of subsequent port or slot reuse.
+    pub fn endpoints(self: *const Stack, records: []native.EndpointInfo) usize {
+        var count: usize = 0;
+        for (self.flows) |slot| {
+            const flow = slot orelse continue;
+            if (count == records.len) return count;
+            const c = &flow.client;
+            records[count] = .{
+                .local_address = flow.source,
+                .local_port = c.local,
+                .remote_address = c.target,
+                .remote_port = c.port,
+                .rx_bytes = @intCast(c.buffered),
+                .tx_bytes = if (c.connected and !c.sent_fin) @intCast(c.snd -% c.una) else 0,
+                .state = flow.state(),
+                .retries = c.retries,
+                .peer_window = c.peer_window,
+            };
+            count += 1;
+        }
+        for (self.ports.slots) |slot| {
+            const ep = slot orelse continue;
+            if (ep.dropped.load(.acquire)) continue;
+            if (count == records.len) return count;
+            records[count] = .{
+                .local_address = ep.local.ip,
+                .local_port = ep.local.port,
+                .state = .udp_bound,
+                .rx_bytes = ep.queuedBytes(),
+                .rx_packets = @intCast(ep.count),
+            };
+            count += 1;
+        }
+        return count;
     }
 
     /// Returns the completed round-trip time in microseconds, excluding ARP.
@@ -367,16 +456,22 @@ pub const Stack = struct {
                 if (!self.onLink(ip) or !self.unicast(ip)) return 0;
                 if (op == 1) return self.arp(ip, src, out);
                 if (op != 2 or !ours or !mem.eql(u8, data[32..38], &self.mac)) return 0;
-                if (self.stream) |stream| {
-                    if (self.tcp_mac == null and stream.failed == null and ip == self.tcp_hop) {
+                var first: ?*TcpFlow = null;
+                for (self.flows) |entry| {
+                    const flow = entry orelse continue;
+                    if (flow.mac != null or flow.client.failed != null or flow.hop != ip) continue;
+                    flow.mac = src;
+                    if (first == null) first = flow;
+                }
+                if (self.pending) |probe| {
+                    if (!probe.invalidated and probe.sent_us == null and probe.hop == ip) {
                         self.neighbor = .{ .ip = ip, .mac = src, .learned_us = now };
-                        return self.sendSyn(src, now, out);
+                        return self.sendProbe(src, now, out);
                     }
                 }
-                const probe = self.pending orelse return 0;
-                if (probe.invalidated or probe.sent_us != null or probe.hop != ip) return 0;
+                const flow = first orelse return 0;
                 self.neighbor = .{ .ip = ip, .mac = src, .learned_us = now };
-                return self.sendProbe(src, now, out);
+                return self.sendSyn(flow, now, out);
             },
             0x0800 => if (ours or mem.eql(u8, data[0..6], &broadcast)) return self.ipPacket(src, ours, data[14..], now, out),
             else => {},
@@ -397,10 +492,12 @@ pub const Stack = struct {
         const body = ip[20..total];
         if (local and ip[9] == 6) {
             if (body.len < 20 or transportChecksum(sender, dest, 6, body) != 0) return 0;
-            if (self.stream) |stream| {
-                if (self.tcp_mac != null and sender == stream.target and get16(body[2..]) == stream.local) {
-                    return self.wrapTcp(stream.receive(body, now, out[34..]), out);
-                }
+            for (self.flows) |entry| {
+                const flow = entry orelse continue;
+                const stream = &flow.client;
+                if (flow.mac == null or flow.source != dest or stream.target != sender or
+                    stream.local != get16(body[2..]) or stream.port != get16(body)) continue;
+                return self.wrapTcp(flow, stream.receive(body, now, out[34..]), out);
             }
             for (&self.recent) |*entry| {
                 if (entry.*) |*old| {
@@ -621,17 +718,17 @@ test "TCP checks endpoints, retransmits after ARP and acknowledges duplicate FIN
     var tx: Frame = undefined;
     var rx: Frame = undefined;
     var buffers: tcp.Buffers = undefined;
-    var stream = tcp.Client{ .target = b.address, .port = 80, .local = 0, .buffers = &buffers };
-    try testing.expectEqual(60, try a.beginTcp(&stream, 0, &tx));
-    try testing.expectError(error.Busy, a.begin(b.address, 1, &tx));
-    try testing.expectEqual(60, a.tickTcp(1_000_000, &tx));
+    var flow = TcpFlow{ .client = .{ .target = b.address, .port = 80, .local = 0, .buffers = &buffers } };
+    const stream = &flow.client;
+    try testing.expectEqual(60, try a.beginTcp(&flow, 0, &tx));
+    try testing.expectEqual(60, a.tickTcp(&flow, 1_000_000, &tx));
     try testing.expectEqual(60, b.receive(tx[0..60], 1_000_001, &rx));
     try testing.expectEqual(60, a.receive(rx[0..60], 1_000_002, &tx));
     try testing.expectEqual(6, tx[23]);
     try testing.expectEqual(2, tx[47]);
     try testing.expectEqual(0, transportChecksum(a.address, b.address, 6, tx[34..58]));
     const initial = tx[0..60].*;
-    try testing.expectEqual(60, a.tickTcp(2_000_002, &tx));
+    try testing.expectEqual(60, a.tickTcp(&flow, 2_000_002, &tx));
     try testing.expectEqualSlices(u8, &initial, tx[0..60]);
 
     const port = stream.local;
@@ -645,17 +742,17 @@ test "TCP checks endpoints, retransmits after ARP and acknowledges duplicate FIN
     try testing.expectEqual(60, a.receive(rx[0..60], 2_000_005, &tx));
     try testing.expect(stream.connected);
     try testing.expectEqual(536, stream.writable());
-    try testing.expectEqual(60, a.wrapTcp(stream.write("xyz", 2_000_006, tx[34..]), &tx));
+    try testing.expectEqual(60, a.wrapTcp(&flow, stream.write("xyz", 2_000_006, tx[34..]), &tx));
     try testing.expectEqual(0, transportChecksum(a.address, b.address, 6, tx[34..57]));
     _ = peerTcp(&rx, &b, &a, port, 301, stream.snd, 0x10, "");
     _ = a.receive(rx[0..60], 2_000_007, &tx);
     try testing.expect(!stream.outstanding());
-    _ = a.wrapTcp(stream.shutdown(2_000_008, tx[34..]), &tx);
+    _ = a.wrapTcp(&flow, stream.shutdown(2_000_008, tx[34..]), &tx);
     const len = peerTcp(&rx, &b, &a, port, 301, stream.snd, 0x11, "bye");
     try testing.expectEqual(60, a.receive(rx[0..len], 2_000_009, &tx));
     try testing.expect(stream.complete());
     try testing.expectEqualStrings("bye", buffers.recv[0..stream.buffered]);
-    a.detachTcp(2_000_010);
+    a.detachTcp(&flow, 2_000_010);
     try testing.expectEqual(60, a.receive(rx[0..len], 2_000_011, &tx));
     try testing.expectEqual(305, get32(tx[42..]));
     try testing.expectEqual(0, a.receive(rx[0..len], 122_000_011, &tx));
@@ -665,19 +762,20 @@ test "TCP route changes and ARP timeout unblock the connecting caller" {
     var a = client;
     var tx: Frame = undefined;
     var buffers: tcp.Buffers = undefined;
-    var stream = tcp.Client{ .target = 0xc0000212, .port = 80, .local = 0, .buffers = &buffers };
-    _ = try a.beginTcp(&stream, 0, &tx);
+    var flow = TcpFlow{ .client = .{ .target = 0xc0000212, .port = 80, .local = 0, .buffers = &buffers } };
+    const stream = &flow.client;
+    _ = try a.beginTcp(&flow, 0, &tx);
     try testing.expectEqual(a.gateway, get32(tx[38..]));
-    _ = a.tickTcp(1_000_000, &tx);
-    _ = a.tickTcp(2_000_000, &tx);
+    _ = a.tickTcp(&flow, 1_000_000, &tx);
+    _ = a.tickTcp(&flow, 2_000_000, &tx);
     try testing.expectEqual(error.TimedOut, stream.failed.?);
-    a.detachTcp(2_000_000);
-    stream = .{ .target = 0xc0000212, .port = 80, .local = 0, .buffers = &buffers };
-    _ = try a.beginTcp(&stream, 3_000_000, &tx);
+    a.detachTcp(&flow, 2_000_000);
+    stream.* = .{ .target = 0xc0000212, .port = 80, .local = 0, .buffers = &buffers };
+    _ = try a.beginTcp(&flow, 3_000_000, &tx);
     _ = a.tick(3_000_001, &tx);
     try testing.expectEqual(error.WouldBlock, stream.failed.?);
-    try testing.expectEqual(0, a.tickTcp(5_000_000, &tx));
-    a.detachTcp(5_000_001);
+    try testing.expectEqual(0, a.tickTcp(&flow, 5_000_000, &tx));
+    a.detachTcp(&flow, 5_000_001);
 }
 
 test "UDP socket ARP, checksum and receive routing coexist with native exchanges" {
@@ -722,4 +820,118 @@ test "UDP socket ARP, checksum and receive routing coexist with native exchanges
     try testing.expectEqual(2, a.result().?);
     try testing.expectEqual(2, ep.count);
     a.finish();
+}
+
+test "one ARP reply unblocks ICMP and both TCP opens without sharing sequence state" {
+    var a = client;
+    var b = router;
+    var tx: Frame = undefined;
+    var rx: Frame = undefined;
+    var buffers: [2]tcp.Buffers = undefined;
+    var x = TcpFlow{ .client = .{ .target = b.address, .port = 80, .local = 0, .buffers = &buffers[0] } };
+    var y = TcpFlow{ .client = .{ .target = 0xc0000211, .port = 80, .local = 0, .buffers = &buffers[1] } };
+    _ = try a.begin(b.address, 0, &tx);
+    const sequence = a.sequence;
+    _ = try a.beginTcp(&x, 1, &tx);
+    _ = try a.beginTcp(&y, 2, &tx);
+    try testing.expectEqual(sequence, a.sequence);
+    try testing.expect(x.client.local != y.client.local);
+    _ = b.receive(tx[0..60], 3, &rx);
+    try testing.expectEqual(60, a.receive(rx[0..60], 4, &tx));
+    try testing.expectEqual(1, tx[23]);
+    _ = b.receive(tx[0..60], 5, &rx);
+    _ = a.receive(rx[0..60], 6, &tx);
+    try testing.expectEqual(2, a.result().?);
+    a.finish();
+    for ([_]*TcpFlow{ &x, &y }) |flow| {
+        try testing.expectEqual(60, a.tickTcp(flow, 7, &tx));
+        try testing.expectEqual(2, tx[47]);
+        try testing.expectEqual(flow.client.local, get16(tx[34..]));
+        try testing.expectEqual(flow.client.target, get32(tx[30..]));
+        try testing.expectEqual(0, a.tickTcp(flow, 8, &tx));
+    }
+    _ = a.tick(9, &tx);
+    try testing.expectEqual(error.WouldBlock, x.client.failed.?);
+    try testing.expectEqual(error.WouldBlock, y.client.failed.?);
+}
+
+test "TCP isolates endpoints, receive windows, retransmissions and timeout cleanup" {
+    var a = client;
+    const b = router;
+    var tx: Frame = undefined;
+    var rx: Frame = undefined;
+    var buffers: [2]tcp.Buffers = undefined;
+    var x = TcpFlow{ .client = .{ .target = b.address, .port = 80, .local = 0, .buffers = &buffers[0] } };
+    var y = TcpFlow{ .client = .{ .target = b.address, .port = 80, .local = 0, .buffers = &buffers[1] } };
+    a.neighbor = .{ .ip = b.address, .mac = b.mac, .learned_us = 0 };
+    for ([_]*TcpFlow{ &x, &y }) |flow| {
+        _ = try a.beginTcp(flow, 1, &tx);
+        const stream = &flow.client;
+        _ = peerTcp(&rx, &b, &a, stream.local, 100, stream.snd, 0x12, "");
+        _ = a.receive(rx[0..60], 2, &tx);
+        try testing.expect(stream.connected);
+    }
+    var other = b;
+    other.address += 1;
+    _ = peerTcp(&rx, &other, &a, x.client.local, 101, x.client.snd, 0x14, "");
+    _ = a.receive(rx[0..60], 3, &tx);
+    _ = peerTcp(&rx, &b, &a, x.client.local, 101, x.client.snd, 0x14, "");
+    put16(rx[34..], 81);
+    put16(rx[50..], 0);
+    _ = b.tcpFrame(a.mac, a.address, 20, &rx);
+    _ = a.receive(rx[0..60], 4, &tx);
+    try testing.expect(x.client.failed == null);
+    _ = x.client.write("stalled", 10, tx[34..]);
+    for (0..4) |_| {
+        const len = peerTcp(&rx, &b, &a, x.client.local, x.client.rcv, x.client.una, 0x10, &(@as([1024]u8, @splat(0x41))));
+        _ = a.receive(rx[0..len], 11, &tx);
+    }
+    try testing.expectEqual(0, get16(tx[48..]));
+    try testing.expectEqual(4096, x.client.buffered);
+    try testing.expectEqual(0, y.client.buffered);
+    _ = a.tickTcp(&x, 1_000_010, &tx);
+    try testing.expectEqualStrings("stalled", tx[54..61]);
+    var rows: [2]native.EndpointInfo = undefined;
+    try testing.expectEqual(1, a.endpoints(rows[0..1]));
+    try testing.expectEqual(2, a.endpoints(&rows));
+    try testing.expectEqual(.established, rows[0].state);
+    try testing.expectEqual(4096, rows[0].rx_bytes);
+    try testing.expectEqual(7, rows[0].tx_bytes);
+    try testing.expectEqual(1, rows[0].retries);
+    try testing.expectEqual(0, rows[1].rx_bytes);
+    try testing.expectEqual(0, rows[1].retries);
+    _ = a.tickTcp(&x, 3_000_010, &tx);
+    _ = a.tickTcp(&x, 7_000_010, &tx);
+    try testing.expectEqual(error.TimedOut, x.client.failed.?);
+    a.detachTcp(&x, 7_000_011);
+    try testing.expectEqual(1, a.tcpCount());
+    _ = peerTcp(&rx, &b, &a, y.client.local, 101, y.client.snd, 0x10, "live");
+    try testing.expectEqual(60, a.receive(rx[0..60], 7_000_012, &tx));
+    try testing.expectEqualStrings("live", buffers[1].recv[0..y.client.buffered]);
+    try testing.expect(y.client.writable() > 0);
+}
+
+test "TCP table skips occupied and recently closed ports and wraps without collisions" {
+    var a = client;
+    var tx: Frame = undefined;
+    var buffers: [tcp_capacity + 1]tcp.Buffers = undefined;
+    var flows: [tcp_capacity + 1]TcpFlow = undefined;
+    a.tcp_port = 65535;
+    for (&flows, &buffers) |*flow, *buf| {
+        flow.* = .{ .client = .{ .target = router.address, .port = 80, .local = 0, .buffers = buf } };
+    }
+    for (flows[0..tcp_capacity]) |*flow| _ = try a.beginTcp(flow, 1, &tx);
+    const extra = &flows[tcp_capacity];
+    try testing.expectEqual(65535, flows[0].client.local);
+    try testing.expectEqual(49152, flows[1].client.local);
+    try testing.expectError(error.NoBufferSpace, a.beginTcp(extra, 2, &tx));
+    flows[0].client.sent_fin = true;
+    flows[0].client.peer_fin = true;
+    a.detachTcp(&flows[0], 3);
+    a.tcp_port = 65535;
+    _ = try a.beginTcp(extra, 4, &tx);
+    try testing.expectEqual(49152 + tcp_capacity - 1, extra.client.local);
+    try testing.expectEqual(tcp_capacity, a.tcpCount());
+    for (flows[1..]) |*flow| a.detachTcp(flow, 5);
+    try testing.expectEqual(0, a.tcpCount());
 }

@@ -13,11 +13,13 @@ const IrqSpinLock = @import("../../ke/sync/spinlock.zig").IrqSpinLock;
 const WaitQueue = @import("../../ke/sync/wait_queue.zig").WaitQueue;
 const Stack = @import("ipv4.zig").Stack;
 const tcp = @import("tcp.zig");
+const TcpFlow = @import("ipv4.zig").TcpFlow;
 const udp = @import("udp.zig");
 const ObjectHeader = @import("../../ob/object.zig").ObjectHeader;
 
 var primary = std.atomic.Value(?*Interface).init(null);
-const timeout_us = 1_000_000;
+/// Default datagram and probe timeout in microseconds.
+pub const timeout_us = 1_000_000;
 
 const Interface = struct {
     device: net.Device,
@@ -32,8 +34,15 @@ const Interface = struct {
 
     event_lock: IrqSpinLock = IrqSpinLock.init(.ipc_channel),
     waiters: WaitQueue = .{},
-    pending: bool = true,
+    pending: bool = false,
     interrupts: std.atomic.Value(u64) = .init(0),
+
+    fn signal(self: *Interface) void {
+        const guard = self.event_lock.lock();
+        self.pending = true;
+        _ = self.waiters.wakeOne();
+        self.event_lock.unlock(guard);
+    }
 
     fn waitForWork(self: *Interface) void {
         while (true) {
@@ -68,40 +77,49 @@ const Interface = struct {
         return true;
     }
 
-    fn sendTcp(self: *Interface, size: usize) net.Error!void {
-        if (size != 0) try self.transmit(self.stack.wrapTcp(size, &self.tx));
+    fn sendTcp(self: *Interface, flow: *const TcpFlow, size: usize) net.Error!void {
+        if (size != 0) try self.transmit(self.stack.wrapTcp(flow, size, &self.tx));
     }
 
     // Final handle release can happen under a spinlock. Only this thread or
     // a new connect, under the interface mutex, may retire the backing store.
     fn serviceTcp(self: *Interface, now: u64) net.Error!void {
-        const client = self.stack.stream orelse return;
-        const stream: *TcpStream = @fieldParentPtr("client", client);
+        for (&self.stack.flows) |*slot| {
+            const flow = slot.* orelse continue;
+            try self.serviceFlow(flow, now);
+        }
+    }
+
+    fn serviceFlow(self: *Interface, flow: *TcpFlow, now: u64) net.Error!void {
+        const client = &flow.client;
+        const stream: *TcpStream = @fieldParentPtr("flow", flow);
         if (stream.dropped.load(.acquire)) {
             if (!self.failed and client.failed == null and !client.complete()) {
                 if (stream.retire_at == 0) stream.retire_at = now + stream_timeout_us;
                 if (now >= stream.retire_at or client.buffered != 0) {
-                    try self.sendTcp(client.abort(self.tx[34..]));
+                    try self.sendTcp(flow, client.abort(self.tx[34..]));
                 } else if (!client.sent_fin and !client.outstanding()) {
-                    try self.sendTcp(client.shutdown(now, self.tx[34..]));
+                    try self.sendTcp(flow, client.shutdown(now, self.tx[34..]));
                 }
             }
             if (self.failed or client.failed != null or client.complete()) {
-                self.stack.detachTcp(now);
+                self.stack.detachTcp(flow, now);
                 self.allocator.destroy(stream);
                 return;
             }
         }
         if (self.failed) return;
-        const len = self.stack.tickTcp(now, &self.tx);
+        const len = self.stack.tickTcp(flow, now, &self.tx);
         if (len != 0) try self.transmit(len);
     }
 
     fn protocolTimer(arg: usize) void {
         const self: *Interface = @ptrFromInt(arg);
+        var next_check = time.uptimeUs() + timeout_us;
         while (true) {
             self.lock.lock();
-            const len = self.stack.tick(time.uptimeUs(), &self.tx);
+            const now = time.uptimeUs();
+            const len = self.stack.tick(now, &self.tx);
             if (!self.failed and len > 0) self.transmit(len) catch {
                 log.err(.net, "DHCP transmission failed", .{});
             };
@@ -110,8 +128,17 @@ const Interface = struct {
             };
             // Keep servicing deferred frees after a device failure.
             self.stack.ports.reap(self.allocator);
-            const stop = self.failed and self.stack.stream == null and self.stack.ports.empty();
+            const stop = self.failed and self.stack.tcpCount() == 0 and self.stack.ports.empty();
+            // A missed initial RX notification can leave a level-triggered
+            // device asserted through multiple DHCP retries. Re-arm it and
+            // request one ring drain without inflating the IRQ statistics.
+            const check_rx = !self.failed and self.stack.address == 0 and now >= next_check;
+            if (check_rx) {
+                self.device.acknowledge();
+                next_check = now + timeout_us;
+            }
             self.lock.unlock();
+            if (check_rx) self.signal();
             if (stop) return;
             scheduler.sleepMs(250);
         }
@@ -119,6 +146,9 @@ const Interface = struct {
 
     fn worker(arg: usize) void {
         const self: *Interface = @ptrFromInt(arg);
+        // An AP may run this worker immediately after spawn. Do not start
+        // DHCP until the BSP has published the interface and enabled its IRQ.
+        self.waitForWork();
         _ = scheduler.spawn("net-timer", protocolTimer, arg, 0) catch {
             self.lock.lock();
             self.failed = true;
@@ -127,17 +157,17 @@ const Interface = struct {
             return;
         };
         while (true) {
-            self.waitForWork();
             while (self.drain() catch {
                 log.err(.net, "Stopped processing packets after a device failure", .{});
                 return;
             }) scheduler.yield();
+            self.waitForWork();
         }
     }
 };
 
-/// Publishes the interface before the BSP enables the IRQ. DHCP runs in thread context.
-pub fn start(device: net.Device, allocator: std.mem.Allocator) !void {
+/// Publish the interface, arm its interrupt and only then start DHCP.
+pub fn start(device: net.Device, allocator: std.mem.Allocator, controller: @import("../../drivers/irq/controller.zig").IrqController, hart_id: u32) !void {
     const iface = try allocator.create(Interface);
     errdefer allocator.destroy(iface);
     iface.* = .{
@@ -147,6 +177,8 @@ pub fn start(device: net.Device, allocator: std.mem.Allocator) !void {
     };
     _ = try scheduler.spawn("net-rx", Interface.worker, @intFromPtr(iface), 0);
     primary.store(iface, .release);
+    controller.enableIrq(hart_id, device.irq, 1);
+    iface.signal();
     log.info(.net, "eth0 up, requesting an IPv4 lease", .{});
 }
 
@@ -156,10 +188,7 @@ pub fn handleIrq(irq: u32) bool {
     if (irq != iface.device.irq) return false;
     iface.device.acknowledge();
     _ = iface.interrupts.fetchAdd(1, .monotonic);
-    const guard = iface.event_lock.lock();
-    iface.pending = true;
-    _ = iface.waiters.wakeOne();
-    iface.event_lock.unlock(guard);
+    iface.signal();
     return true;
 }
 
@@ -183,6 +212,14 @@ pub fn snapshot() error{ NoDevice, IoError }!native.NetConfig {
             .interrupts = iface.interrupts.load(.monotonic),
         },
     };
+}
+
+/// Takes a coherent transport snapshot without exposing a live queue.
+pub fn endpoints(records: []native.EndpointInfo) error{NoDevice}!usize {
+    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    iface.lock.lock();
+    defer iface.lock.unlock();
+    return iface.stack.endpoints(records);
 }
 
 const ExchangeError = error{ NoDevice, IoError, Busy, InvalidAddress, InvalidSize, TimedOut, WouldBlock };
@@ -297,7 +334,7 @@ pub const Datagram = struct {
 
     /// Reserves exactly one packet. Failed payload or source address copies
     /// leave it in place. An in-flight reader pins the head against overflow.
-    pub fn receive(self: *Datagram, peek: bool, dont_wait: bool, context: anytype, comptime deliver: anytype) !usize {
+    pub fn receive(self: *Datagram, peek: bool, dont_wait: bool, wait_us: u64, context: anytype, comptime deliver: anytype) !usize {
         const iface = try lockInterface();
         defer iface.lock.unlock();
         const ep = try self.bound(iface);
@@ -306,7 +343,7 @@ pub const Datagram = struct {
         defer ep.reading = false;
         const start_us = time.uptimeUs();
         while (ep.peek() == null) {
-            if (dont_wait or time.uptimeUs() -| start_us >= timeout_us) return error.WouldBlock;
+            if (dont_wait or (wait_us != 0 and time.uptimeUs() -| start_us >= wait_us)) return error.WouldBlock;
             iface.lock.unlock();
             scheduler.sleepMs(1);
             iface.lock.lock();
@@ -329,15 +366,16 @@ pub const Datagram = struct {
     }
 };
 
-const stream_timeout_us = 8_000_000;
-const StreamError = tcp.Failure || error{ NoDevice, InvalidAddress, Busy, IoError, OutOfMemory, PeerClosed };
+/// Default TCP read timeout, also used for bounded transport waits.
+pub const stream_timeout_us = 8_000_000;
+const StreamError = tcp.Failure || error{ NoDevice, InvalidAddress, Busy, NoBufferSpace, IoError, OutOfMemory, PeerClosed };
 
 /// One retained capability identifies one active connection. Protocol state
 /// and the reader/writer reservations live under the interface mutex.
 pub const TcpStream = struct {
     header: ObjectHeader,
     iface: *Interface,
-    client: tcp.Client,
+    flow: TcpFlow,
     buffers: tcp.Buffers,
     reading: bool,
     writing: bool,
@@ -352,7 +390,7 @@ pub const TcpStream = struct {
 
     fn check(self: *const TcpStream) StreamError!void {
         if (self.iface.failed) return error.IoError;
-        if (self.client.failed) |err| return err;
+        if (self.flow.client.failed) |err| return err;
     }
 
     fn pause(self: *TcpStream, deadline: u64) StreamError!void {
@@ -371,26 +409,26 @@ pub const TcpStream = struct {
         defer iface.lock.unlock();
         try self.check();
         if (self.writing) return error.Busy;
-        if (self.client.sent_fin) return if (bytes == null) 0 else error.PeerClosed;
+        if (self.flow.client.sent_fin) return if (bytes == null) 0 else error.PeerClosed;
         self.writing = true;
         defer self.writing = false;
         var count: usize = 0;
         if (bytes) |data| {
             if (data.len == 0) return 0;
             const wait_window = time.uptimeUs() + stream_timeout_us;
-            while (self.client.writable() == 0) try self.pause(wait_window);
-            count = @min(data.len, self.client.writable());
-            try iface.sendTcp(self.client.write(data[0..count], time.uptimeUs(), iface.tx[34..]));
+            while (self.flow.client.writable() == 0) try self.pause(wait_window);
+            count = @min(data.len, self.flow.client.writable());
+            try iface.sendTcp(&self.flow, self.flow.client.write(data[0..count], time.uptimeUs(), iface.tx[34..]));
         } else {
-            try iface.sendTcp(self.client.shutdown(time.uptimeUs(), iface.tx[34..]));
+            try iface.sendTcp(&self.flow, self.flow.client.shutdown(time.uptimeUs(), iface.tx[34..]));
         }
         const deadline = time.uptimeUs() + stream_timeout_us;
-        while (self.client.outstanding()) {
+        while (self.flow.client.outstanding()) {
             self.pause(deadline) catch |err| {
                 // Do not let a retry by userspace duplicate unconfirmed bytes.
-                if (err == error.TimedOut and self.client.failed == null) {
-                    try iface.sendTcp(self.client.abort(iface.tx[34..]));
-                    self.client.failed = error.TimedOut;
+                if (err == error.TimedOut and self.flow.client.failed == null) {
+                    try iface.sendTcp(&self.flow, self.flow.client.abort(iface.tx[34..]));
+                    self.flow.client.failed = error.TimedOut;
                 }
                 return err;
             };
@@ -404,12 +442,12 @@ pub const TcpStream = struct {
         iface.lock.lock();
         defer iface.lock.unlock();
         try self.check();
-        try iface.sendTcp(self.client.shutdownRead(iface.tx[34..]));
+        try iface.sendTcp(&self.flow, self.flow.client.shutdownRead(iface.tx[34..]));
     }
 
     /// The retained handle pins the stream. RX can append while deliver
     /// copies the reserved prefix without the mutex. Faults leave it unread.
-    pub fn read(self: *TcpStream, capacity: usize, context: anytype, comptime deliver: anytype) !usize {
+    pub fn read(self: *TcpStream, capacity: usize, socket_timeout: ?u64, context: anytype, comptime deliver: anytype) !usize {
         const iface = self.iface;
         iface.lock.lock();
         defer iface.lock.unlock();
@@ -418,23 +456,29 @@ pub const TcpStream = struct {
         if (self.reading) return error.Busy;
         self.reading = true;
         defer self.reading = false;
-        const deadline = time.uptimeUs() + stream_timeout_us;
-        while (self.client.buffered == 0) {
-            if (self.client.peer_fin or self.client.read_shutdown) return 0;
-            try self.pause(deadline);
+        const wait_us = socket_timeout orelse stream_timeout_us;
+        const deadline = if (wait_us == 0) std.math.maxInt(u64) else time.uptimeUs() +| wait_us;
+        while (self.flow.client.buffered == 0) {
+            if (self.flow.client.peer_fin or self.flow.client.read_shutdown) return 0;
+            self.pause(deadline) catch |err| {
+                // An idle POSIX read is retryable. A failed transport keeps
+                // its terminal error, including a retransmission timeout.
+                if (err == error.TimedOut and socket_timeout != null and self.flow.client.failed == null) return error.WouldBlock;
+                return err;
+            };
         }
-        const count = @min(capacity, self.client.buffered);
+        const count = @min(capacity, self.flow.client.buffered);
         {
             iface.lock.unlock();
             defer iface.lock.lock();
             try deliver(context, self.buffers.recv[0..count]);
         }
         // SHUT_RD may have discarded the logical queue during usercopy.
-        if (self.client.read_shutdown) return count;
-        const size = self.client.consume(count, iface.tx[34..]);
+        if (self.flow.client.read_shutdown) return count;
+        const size = self.flow.client.consume(count, iface.tx[34..]);
         // Bytes already reached userspace. A failed window update is visible
         // on the next operation via the interface's permanent failure flag.
-        if (!iface.failed) iface.sendTcp(size) catch {};
+        if (!iface.failed) iface.sendTcp(&self.flow, size) catch {};
         return count;
     }
 };
@@ -447,20 +491,20 @@ pub fn tcpConnect(target: u32, port: u16) StreamError!*TcpStream {
     if (iface.failed) return error.IoError;
     if (iface.stack.address == 0) return error.WouldBlock;
     try iface.serviceTcp(time.uptimeUs());
-    if (iface.stack.stream != null) return error.Busy;
+    if (iface.stack.tcpCount() == native.tcp_capacity) return error.NoBufferSpace;
     const stream = try iface.allocator.create(TcpStream);
     errdefer iface.allocator.destroy(stream);
     stream.iface = iface;
-    stream.client = .{ .target = target, .port = port, .local = 0, .buffers = &stream.buffers };
+    stream.flow = .{ .client = .{ .target = target, .port = port, .local = 0, .buffers = &stream.buffers } };
     stream.reading = false;
     stream.writing = false;
     stream.retire_at = 0;
     stream.dropped = .init(false);
-    const len = try iface.stack.beginTcp(&stream.client, time.uptimeUs(), &iface.tx);
-    errdefer iface.stack.detachTcp(time.uptimeUs());
+    const len = try iface.stack.beginTcp(&stream.flow, time.uptimeUs(), &iface.tx);
+    errdefer iface.stack.detachTcp(&stream.flow, time.uptimeUs());
     try iface.transmit(len);
     const deadline = time.uptimeUs() + stream_timeout_us + 2_000_000;
-    while (!stream.client.connected) try stream.pause(deadline);
+    while (!stream.flow.client.connected) try stream.pause(deadline);
     stream.header = ObjectHeader.init(.tcp_stream, &.{ .destroy = TcpStream.destroy });
     return stream;
 }
