@@ -75,6 +75,18 @@ pub fn fcntl(fd: i32, command: u32, arg: u32) i64 {
     return syscall3(posix.Sys.fcntl, @bitCast(@as(i64, fd)), command, arg);
 }
 
+/// Open a signal descriptor with fd -1, or replace an existing filter.
+pub fn signalfd(fd: i32, mask: *const u64, flags: u32) i64 {
+    return syscall4(posix.Sys.signalfd4, @bitCast(@as(i64, fd)), @intFromPtr(mask), @sizeOf(u64), flags);
+}
+
+/// Queue one signal value to a process or a specific member thread.
+pub fn queueSignal(pid: u32, tid: ?u32, sig: u32, value: u64) i64 {
+    const info = posix.SigInfo{ .signo = @bitCast(sig), .code = -1, .value = value };
+    if (tid) |id| return syscall4(posix.Sys.rt_tgsigqueueinfo, pid, id, sig, @intFromPtr(&info));
+    return syscall3(posix.Sys.rt_sigqueueinfo, pid, sig, @intFromPtr(&info));
+}
+
 /// Create a shared counter or semaphore.
 pub fn eventfd(initial: u32, flags: u32) i64 {
     return syscall2(posix.Sys.eventfd2, initial, flags);
@@ -118,6 +130,14 @@ pub fn epollPwait(set: i32, output: []posix.EpollEvent, timeout_ms: i32, mask: ?
 /// Wait with a relative timespec and an optional temporary signal mask.
 pub fn epollPwait2(set: i32, output: []posix.EpollEvent, timeout: ?*const posix.Timespec, mask: ?*const u64) i64 {
     return syscall6(posix.Sys.epoll_pwait2, @bitCast(@as(i64, set)), @intFromPtr(output.ptr), output.len, @intFromPtr(timeout), @intFromPtr(mask), @sizeOf(u64));
+}
+
+/// Wait on Linux read, write and exception sets. Protect the caller's
+/// relative timeout from the raw syscall's remaining-time writeback.
+pub fn pselect(nfds: usize, read_set: ?*posix.FdSet, write_set: ?*posix.FdSet, except_set: ?*posix.FdSet, timeout: ?*const posix.Timespec, mask: ?*const u64) i64 {
+    var remaining = if (timeout) |ts| ts.* else posix.Timespec{};
+    const sig = posix.PselectMask{ .address = @intFromPtr(mask) };
+    return syscall6(posix.Sys.pselect6, nfds, @intFromPtr(read_set), @intFromPtr(write_set), @intFromPtr(except_set), if (timeout != null) @intFromPtr(&remaining) else 0, if (mask != null) @intFromPtr(&sig) else 0);
 }
 
 /// Waits for descriptor readiness. Null means indefinite, zero is a snapshot.

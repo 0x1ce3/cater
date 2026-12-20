@@ -10,7 +10,7 @@ Cater 是用 Zig 0.17.1 编写的 64 位操作系统内核，目前运行在 QEM
 
 - 内核默认在四个硬件线程上进行**抢占式调度**。用户程序可以使用 Linux RISC-V 系统调用子集，也可以通过 Cater 原生接口使用能力句柄、共享内存和通道 IPC。
 - **根文件系统** `/` 来自只读启动归档，`/tmp` 使用内存，`/dev` 提供控制台等设备，`/data` 挂载独立的 FAT32 数据盘。
-- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci`、`threads`、`fdcat`、`events` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
+- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci`、`threads`、`fdcat`、`events`、`timeout` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
 - **伙伴分配器和 Slab 分配器**分别管理物理页和内核堆。进程拥有独立的页表，支持写时复制、W^X 和保持 `SUM=0` 的用户内存拷贝。
 - **Limine** 提供启动信息。内核通过设备树发现串口、PLIC、PCIe 主桥和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、29 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、30 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 62 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 69 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -43,6 +43,8 @@ zig build run
 ```
 
 > `tools/qemu_runner.zig` 会自动探测 Windows（`C:\Program Files\qemu\share\`）和常见 Linux（`/usr/share/qemu-efi-riscv64/`、`/usr/share/qemu/`）的 EDK2 固件路径。如需手动指定，可传入 `-Dfw-code=<路径>` 与 `-Dfw-vars=<路径>`。
+
+默认启动包省略了 Cater 用户程序的调试信息。需要调试某个程序时，用 `zig build -Duser-symbols=timeout` 指定程序名即可。内核的调试设置和运行时安全检查不受影响。
 
 构建和 QEMU 结束后，可以用 `zig build prune -- --dry-run` 预览过期文件，再用 `zig build prune` 清理。`.zig-cache/o` 内的启动镜像、initrd、内核、用户程序和主机工具按文件名各保留至少两份。测试程序按测试入口总数保留最近的若干份。构建清单仍引用的编译产物会额外保留。清理旧程序时只会带走同目录下的配套调试文件和目标文件。清理旧镜像和归档时还会移除对应的生成记录，确保 Zig 能重新构建。已安装镜像、交互数据盘和下载的依赖都会保留。
 
@@ -109,6 +111,19 @@ dynamic-test --epoll-wait
 两个参数依次是采样次数和周期毫秒数，取值范围均为 1–1000，默认采样 5 次、周期 100 毫秒。每行显示经过的周期数、距最近到期时刻的延迟，以及通过两个 eventfd 往返的耗时。时间以微秒为单位。`missed` 统计每次读取中额外合并的到期次数。宿主机负载和控制台输出都会影响结果。
 
 [SDK](docs/userspace-and-syscalls.md#event-descriptors) 还支持单次定时器、事件计数器和 epoll。`echod` 和 `muxd` 的默认事件循环共用这套等待机制。
+
+## 限时运行命令
+
+下面的示例分别演示管道输入、超时终止，以及在两种 musl 环境下验证[信号描述符](docs/userspace-and-syscalls.md#signal-descriptors)和信号转发。
+
+```sh
+echo hello | timeout 2s cat
+timeout -v -k 200ms 100ms busybox sleep 5
+musl-test --signalfd
+dynamic-test --timeout
+```
+
+[`timeout`](user/apps/timeout.zig) 按单调时钟计时，默认单位是秒，支持 `ms`、`s`、`m`、`h` 后缀。时长为零时不限时。超时先发 `TERM`（可用 `-s` 指定），默认再等一秒（可用 `-k` 修改），仍未退出就发 `KILL`。它只管理直接子进程，会转发收到的 `HUP`、`INT` 和 `TERM`。超时返回 124。加 `--preserve-status` 可保留子进程的退出码，信号终止时返回 128 加信号编号。监控出错、无法执行和找不到命令分别返回 125、126 和 127。
 
 ## 本地套接字
 

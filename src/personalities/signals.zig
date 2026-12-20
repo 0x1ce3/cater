@@ -18,26 +18,27 @@ fn valid(sig: u64) bool {
     return sig > 0 and sig <= abi.SIGRTMAX;
 }
 
-/// Marshal the contiguous kill through rt_sigreturn syscall range.
+/// Marshal Linux signal delivery, masks and per-thread queued sends.
 pub fn dispatch(p: *Process, tf: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i64 {
     const space = p.address_space;
     switch (nr) {
-        abi.Sys.kill, abi.Sys.tkill, abi.Sys.tgkill, abi.Sys.rt_sigqueueinfo => {
-            const tid = if (nr == abi.Sys.tgkill) args[1] else args[0];
-            const sig = if (nr == abi.Sys.tgkill) args[2] else args[1];
+        abi.Sys.kill, abi.Sys.tkill, abi.Sys.tgkill, abi.Sys.rt_sigqueueinfo, abi.Sys.rt_tgsigqueueinfo => {
+            const group = nr == abi.Sys.tgkill or nr == abi.Sys.rt_tgsigqueueinfo;
+            const tid = if (group) args[1] else args[0];
+            const sig = if (group) args[2] else args[1];
             if (sig > abi.SIGRTMAX) return neg(.EINVAL);
             if (tid == 0 or tid > std.math.maxInt(i32)) return neg(if (nr == abi.Sys.kill) .EOPNOTSUPP else .EINVAL);
-            if (nr == abi.Sys.tgkill and (args[0] == 0 or args[0] > std.math.maxInt(i32))) return neg(.EINVAL);
+            if (group and (args[0] == 0 or args[0] > std.math.maxInt(i32))) return neg(.EINVAL);
             var event = Event{ .sig = @intCast(sig), .sender = p.pid };
             if (nr == abi.Sys.tgkill or nr == abi.Sys.tkill) event.code = -6;
-            if (nr == abi.Sys.rt_sigqueueinfo) {
-                const info = copy.readUserValue(abi.SigInfo, space, args[2]) catch return neg(.EFAULT);
+            if (nr == abi.Sys.rt_sigqueueinfo or nr == abi.Sys.rt_tgsigqueueinfo) {
+                const info = copy.readUserValue(abi.SigInfo, space, if (group) args[3] else args[2]) catch return neg(.EFAULT);
                 if (info.code != -1) return neg(.EPERM);
                 event.code = -1;
                 event.value = info.value;
             }
             const result = switch (nr) {
-                abi.Sys.tgkill => signal.sendThread(@intCast(args[0]), @intCast(tid), event),
+                abi.Sys.tgkill, abi.Sys.rt_tgsigqueueinfo => signal.sendThread(@intCast(args[0]), @intCast(tid), event),
                 abi.Sys.tkill => signal.sendThread(null, @intCast(tid), event),
                 else => signal.send(@intCast(tid), event),
             };
@@ -145,7 +146,11 @@ pub fn sleep(p: *Process, clock: u64, flags: u64, request: u64, remaining: u64) 
 /// Record only restartable calls with no committed bytes. The actual
 /// handler disposition is selected later, under the process lock.
 pub fn finish(p: *Process, nr: u64, args: [6]u64, result: i64) void {
-    if (nr == abi.Sys.ppoll and result != neg(.EINTR)) {
+    const masked_wait = switch (nr) {
+        abi.Sys.ppoll, abi.Sys.pselect6, abi.Sys.epoll_pwait, abi.Sys.epoll_pwait2 => true,
+        else => false,
+    };
+    if (masked_wait and result != neg(.EINTR)) {
         // A readiness result or error ends the temporary mask immediately.
         // An interrupted wait saves the original mask in its signal frame.
         if (proc.currentTask().signals.restore_mask) |mask| {

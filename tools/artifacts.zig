@@ -3,9 +3,9 @@
 
 /// Freestanding apps installed under /bin.
 pub const user_apps = [_][]const u8{
-    "init", "sh",       "ls",      "cp",      "cmp",      "find",    "cat",    "mmap", "truncate",
-    "echo", "ping",     "netinfo", "netstat", "nslookup", "httpget", "echod",  "muxd", "tcp",
-    "udp",  "udpechod", "lspci",   "utest",   "threads",  "fdcat",   "events",
+    "init", "sh",       "ls",      "cp",      "cmp",      "find",    "cat",    "mmap",    "truncate",
+    "echo", "ping",     "netinfo", "netstat", "nslookup", "httpget", "echod",  "muxd",    "tcp",
+    "udp",  "udpechod", "lspci",   "utest",   "threads",  "fdcat",   "events", "timeout",
 };
 
 /// Host test roots. Zig caches their executables under a common name.
@@ -16,6 +16,7 @@ pub const host_tests = [_][]const u8{
     "tools/suite_report.zig",
     "src/host_tests.zig",
     "user/apps/shell_parser.zig",
+    "user/apps/timeout_args.zig",
     "user/apps/httpget.zig",
     "user/lib/ipv4.zig",
     "user/lib/dns.zig",

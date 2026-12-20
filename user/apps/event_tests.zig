@@ -24,6 +24,20 @@ pub fn run() void {
     cater.io.writeAll(1, passed(61) ++ "Event SDK, epoll and counter transfer, timer state and close-on-exec\n");
     commands();
     cater.io.writeAll(1, passed(62) ++ "Event tools, timer overruns, thread round trips and invalid arguments\n");
+    both("--pselect", "musl pselect passed\n");
+    cater.io.writeAll(1, passed(63) ++ "Linux pselect, select, fd bitsets, masks, hangup, errors and timer waits\n");
+    both("--signalfd", "musl signalfd passed\n");
+    cater.io.writeAll(1, passed(64) ++ "Linux signalfd, blocked masks, records, queue limits, readv and rollback\n");
+    both("--signalfd-life", "musl signal lifetime passed\n");
+    cater.io.writeAll(1, passed(65) ++ "Signal descriptor lifetime, fork, exec, child status and reconfiguration\n");
+    both("--signalfd-threads", "musl signal threads passed\n");
+    cater.io.writeAll(1, passed(66) ++ "Signal descriptor threads, targeted delivery and four competing readers\n");
+    signalSdk();
+    cater.io.writeAll(1, passed(67) ++ "Signal SDK, socket transfer, process and thread payloads and pselect\n");
+    timedCommands();
+    cater.io.writeAll(1, passed(68) ++ "Timed commands, deadlines, escalation, exit codes, environment and pipelines\n");
+    both("--timeout", "musl timeout passed\n");
+    cater.io.writeAll(1, passed(69) ++ "Signal forwarding, blocked masks and ignored child dispositions\n");
 }
 
 const assert = support.assert;
@@ -76,4 +90,74 @@ fn commands() void {
     support.tool(&.{ "/bin/events", "1", "0" }, 2, "usage: events");
     support.tool(&.{ "/bin/events", "1001" }, 2, "usage: events");
     support.tool(&.{ "/bin/events", "bad" }, 2, "usage: events");
+}
+
+fn signalSdk() void {
+    // PID 1 rejects default-fatal signals. Keep that protection under test
+    // and exercise ordinary process delivery in an independent receiver.
+    assert(api.queueSignal(1, null, p.SIGUSR1, 45) == p.negErrno(.EPERM), "suite67: init protection");
+    const receiver = api.fork();
+    assert(receiver >= 0, "suite67: receiver fork");
+    if (receiver == 0) {
+        receiveSignalFile();
+        api.exitGroup(0);
+    }
+    var status: i32 = -1;
+    assert(api.wait4(@intCast(receiver), &status, 0) == receiver and status == 0, "suite67: receiver");
+}
+
+fn receiveSignalFile() void {
+    var pair: [2]i32 = undefined;
+    assert(local.pair(p.SOCK_SEQPACKET | p.SOCK_CLOEXEC, &pair) == 0, "suite67: pair");
+    defer _ = api.close(pair[0]);
+    defer _ = api.close(pair[1]);
+    const mask = p.signalBit(p.SIGUSR1) | p.signalBit(p.SIGUSR2);
+    var old: u64 = undefined;
+    assert(api.sigprocmask(p.SIG_BLOCK, &mask, &old) == 0, "suite67: block");
+    defer assert(api.sigprocmask(p.SIG_SETMASK, &old, null) == 0, "suite67: restore");
+    const pid = api.fork();
+    assert(pid >= 0, "suite67: fork");
+    if (pid == 0) {
+        const fd: i32 = @intCast(api.signalfd(-1, &mask, p.O_CLOEXEC | p.O_NONBLOCK));
+        if (fd < 0 or local.send(pair[0], "s", &.{fd}, 0) != 1) api.exitGroup(1);
+        api.exitGroup(0);
+    }
+    var status: i32 = -1;
+    assert(api.wait4(@intCast(pid), &status, 0) == pid and status == 0, "suite67: sender");
+    var byte: [1]u8 = undefined;
+    var rights: local.Received = .{};
+    defer rights.close();
+    assert(local.receive(pair[1], &byte, &rights, p.MSG_CMSG_CLOEXEC) == 1 and rights.count == 1, "suite67: transfer");
+    const fd = rights.descriptors[0];
+    const group: u32 = @intCast(api.getpid());
+    var records: [3]p.SignalFdInfo = undefined;
+    assert(events.readSignals(fd, &records) == p.negErrno(.EAGAIN), "suite67: initially empty");
+    assert(api.queueSignal(group, null, p.SIGUSR1, 45) == 0, "suite67: process value");
+    assert(api.queueSignal(group, @intCast(api.gettid()), p.SIGUSR2, 0x600000004) == 0, "suite67: thread value");
+    var set: p.FdSet = .{};
+    set.insert(@intCast(fd));
+    const timeout = p.Timespec{ .tv_sec = 1 };
+    assert(api.pselect(@intCast(fd + 1), &set, null, null, &timeout, &mask) == 1 and set.contains(@intCast(fd)), "suite67: pselect");
+    assert(events.readSignals(fd, &records) == 2, "suite67: two records");
+    assert(records[0].signo == p.SIGUSR2 and records[0].pid == group and records[0].ptr == 0x600000004, "suite67: caller queue first");
+    assert(records[1].signo == p.SIGUSR1 and records[1].code == -1 and records[1].int == 45, "suite67: process queue second");
+    var pending: u64 = 0;
+    assert(api.sigpending(&pending) == 0 and pending & mask == 0, "suite67: drained");
+}
+
+fn timedCommands() void {
+    const timeout = "/bin/timeout";
+    support.captureTool(&.{ timeout, "0", "echo", "ok" }, null, 0, "ok\n", true);
+    support.captureTool(&.{ timeout, "1.5s", "cat" }, "stream input\n", 0, "stream input\n", true);
+    for ([_][*:0]const u8{ "/bin/busybox", "/usr/bin/busybox" }) |path| {
+        support.captureTool(&.{ timeout, "5s", path, "sh", "-c", "exit 23" }, null, 23, "", true);
+        support.captureTool(&.{ path, "sh", "-c", "export PATH=/missing:/bin CHECK=passed; /bin/timeout 5s busybox sh -c 'echo $CHECK'" }, null, 0, "passed\n", true);
+    }
+    support.tool(&.{ timeout, "-v", "30ms", "busybox", "sleep", "2" }, 124, "sending signal 15");
+    support.tool(&.{ timeout, "-v", "-s", "19", "-k", "20ms", "30ms", "busybox", "sleep", "2" }, 124, "sending signal 9");
+    support.tool(&.{ "/bin/busybox", "sh", "-c", "trap \"\" TERM; exec timeout -v -k 20ms 40ms busybox sleep 3" }, 124, "sending signal 9");
+    support.tool(&.{ timeout, "--preserve-status", "-s", "KILL", "30ms", "busybox", "sleep", "2" }, 137, "");
+    support.tool(&.{ timeout, "-s", "0", "2s", "echo" }, 125, "usage: timeout");
+    support.tool(&.{ timeout, "1s", "/etc/motd" }, 126, "cannot run");
+    support.tool(&.{ timeout, "1s", "no-such-command" }, 127, "cannot run");
 }

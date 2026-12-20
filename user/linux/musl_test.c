@@ -18,6 +18,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "probes.h"
 
 #define CHECK(expr) do { \
     if (!(expr)) { \
@@ -30,23 +31,6 @@ static _Thread_local volatile unsigned initialized = 0x31415926;
 static _Thread_local volatile unsigned zeroed;
 static const char image[] = "/bin/musl-test";
 int test_signals(void);
-int test_threads(int (*dso_add)(int));
-int test_futex(void);
-int test_lifecycle(void);
-int test_thread_mappings(void);
-int test_udp_controls(const char *gateway);
-int test_unix_dgram(void);
-int test_unix_life(const char *image);
-int unix_client(const char *closed_fd);
-int test_eventfd(void);
-int test_timerfd(void);
-int test_epoll(void);
-int test_epoll_wait(void);
-int test_unix(void);
-int test_local(void);
-int test_rights(void);
-int test_local_life(const char *image);
-int test_received_exec(const char *keep, const char *drop);
 int after_signal_exec(void);
 
 static int startup(void) {
@@ -214,23 +198,8 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--thread-exec")) return 51;
     if (argc == 2 && !strcmp(argv[1], "--entropy")) return entropy(0);
     if (argc == 2 && !strcmp(argv[1], "--entropy-exec")) return entropy(1);
-    if (argc == 4 && !strcmp(argv[1], "--received-exec")) return test_received_exec(argv[2], argv[3]);
-    if (argc == 2 && !strcmp(argv[1], "--local-life")) return test_local_life("/bin/musl-test");
-    if (argc == 2 && !strcmp(argv[1], "--unix-dgram")) return test_unix_dgram();
-    if (argc == 2 && !strcmp(argv[1], "--unix-life")) return test_unix_life("/bin/musl-test");
-    if (argc == 3 && !strcmp(argv[1], "--unix-client")) return unix_client(argv[2]);
-    if (argc == 2 && !strcmp(argv[1], "--eventfd")) return test_eventfd();
-    if (argc == 2 && !strcmp(argv[1], "--timerfd")) return test_timerfd();
-    if (argc == 2 && !strcmp(argv[1], "--epoll")) return test_epoll();
-    if (argc == 2 && !strcmp(argv[1], "--epoll-wait")) return test_epoll_wait();
-    if (argc == 2 && !strcmp(argv[1], "--unix")) return test_unix();
-    if (argc == 2 && !strcmp(argv[1], "--local")) return test_local();
-    if (argc == 2 && !strcmp(argv[1], "--rights")) return test_rights();
-    if (argc == 3 && !strcmp(argv[1], "--udp")) return test_udp_controls(argv[2]);
-    if (argc == 2 && !strcmp(argv[1], "--thread-mappings")) return test_thread_mappings();
-    if (argc == 2 && !strcmp(argv[1], "--lifecycle")) return test_lifecycle();
-    if (argc == 2 && !strcmp(argv[1], "--futex")) return test_futex();
-    if (argc == 2 && !strcmp(argv[1], "--threads")) return test_threads(NULL);
+    const int result = run_probe(argc, argv, image, NULL);
+    if (result >= 0) return result;
     if (argc == 2 && !strcmp(argv[1], "--signals")) return test_signals();
     if (argc == 2 && !strcmp(argv[1], "--signal-exec")) return after_signal_exec();
     if (argc == 2 && !strcmp(argv[1], "--after-exec")) {

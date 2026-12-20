@@ -1,0 +1,61 @@
+/* Shared Linux integration entry points. Both executables use this table
+ * to exercise the same guest ABI with different runtime linkage. */
+#ifndef CATER_LINUX_PROBES_H
+#define CATER_LINUX_PROBES_H
+
+#include <string.h>
+
+int test_threads(int (*dso_add)(int));
+int test_futex(void);
+int test_lifecycle(void);
+int test_thread_mappings(void);
+int test_udp_controls(const char *gateway);
+int test_unix_dgram(void);
+int test_unix_life(const char *image);
+int unix_client(const char *closed_fd);
+int test_eventfd(void);
+int test_timerfd(void);
+int test_epoll(void);
+int test_epoll_wait(void);
+int test_pselect(void);
+int signal_after_exec(const char *keep, const char *drop);
+int test_signalfd(void);
+int test_signal_life(const char *image);
+int test_signal_threads(void);
+int timeout_receiver(const char *ready_fd);
+int test_timeout(const char *image);
+int test_unix(void);
+int test_local(void);
+int test_rights(void);
+int test_local_life(const char *image);
+int test_received_exec(const char *keep, const char *drop);
+
+static int run_probe(int argc, char **argv, const char *image, int (*dso_add)(int)) {
+    if (argc == 4 && !strcmp(argv[1], "--signal-fd-exec")) return signal_after_exec(argv[2], argv[3]);
+    if (argc == 4 && !strcmp(argv[1], "--received-exec")) return test_received_exec(argv[2], argv[3]);
+    if (argc == 2 && !strcmp(argv[1], "--local-life")) return test_local_life(image);
+    if (argc == 2 && !strcmp(argv[1], "--unix-dgram")) return test_unix_dgram();
+    if (argc == 2 && !strcmp(argv[1], "--unix-life")) return test_unix_life(image);
+    if (argc == 3 && !strcmp(argv[1], "--unix-client")) return unix_client(argv[2]);
+    if (argc == 2 && !strcmp(argv[1], "--eventfd")) return test_eventfd();
+    if (argc == 2 && !strcmp(argv[1], "--timerfd")) return test_timerfd();
+    if (argc == 2 && !strcmp(argv[1], "--epoll")) return test_epoll();
+    if (argc == 2 && !strcmp(argv[1], "--epoll-wait")) return test_epoll_wait();
+    if (argc == 2 && !strcmp(argv[1], "--pselect")) return test_pselect();
+    if (argc == 2 && !strcmp(argv[1], "--signalfd")) return test_signalfd();
+    if (argc == 2 && !strcmp(argv[1], "--signalfd-life")) return test_signal_life(image);
+    if (argc == 2 && !strcmp(argv[1], "--signalfd-threads")) return test_signal_threads();
+    if (argc == 3 && !strcmp(argv[1], "--timeout-receiver")) return timeout_receiver(argv[2]);
+    if (argc == 2 && !strcmp(argv[1], "--timeout")) return test_timeout(image);
+    if (argc == 2 && !strcmp(argv[1], "--unix")) return test_unix();
+    if (argc == 2 && !strcmp(argv[1], "--local")) return test_local();
+    if (argc == 2 && !strcmp(argv[1], "--rights")) return test_rights();
+    if (argc == 3 && !strcmp(argv[1], "--udp")) return test_udp_controls(argv[2]);
+    if (argc == 2 && !strcmp(argv[1], "--thread-mappings")) return test_thread_mappings();
+    if (argc == 2 && !strcmp(argv[1], "--lifecycle")) return test_lifecycle();
+    if (argc == 2 && !strcmp(argv[1], "--futex")) return test_futex();
+    if (argc == 2 && !strcmp(argv[1], "--threads")) return test_threads(dso_add);
+    return -1;
+}
+
+#endif

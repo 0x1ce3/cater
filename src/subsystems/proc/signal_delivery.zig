@@ -20,7 +20,7 @@ const lock = proc.lifecycleLock;
 /// Select exactly one recipient per unblocked process-directed signal.
 /// Thread-directed queues remain attached to their original TID.
 pub fn refreshLocked(p: *Process) void {
-    var remaining = p.signals.queue.pending;
+    var remaining = p.signals.queue.available();
     var node = p.tasks.first;
     var wake = false;
     while (node) |n| : (node = n.next) {
@@ -36,7 +36,7 @@ pub fn refreshLocked(p: *Process) void {
     }
     if (wake) {
         _ = p.child_exit_wq.wakeAll();
-        io_wait.notify(&p.signals);
+        io_wait.notifyEvents(&p.signals, 0);
     }
 }
 
@@ -49,15 +49,15 @@ fn postLocked(p: *Process, target: ?*proc.Task, event: signals.Event) error{Woul
     while (node) |n| : (node = n.next) {
         const task = proc.Task.fromNode(n);
         if (task.exiting) continue;
-        if (sig == abi.SIGCONT or sig == abi.SIGKILL) task.signals.queue.pending &= ~signals.stop_mask;
-        if (flag & signals.stop_mask != 0) task.signals.queue.pending &= ~bit(abi.SIGCONT);
+        if (sig == abi.SIGCONT or sig == abi.SIGKILL) task.signals.queue.cancelStandard(signals.stop_mask);
+        if (flag & signals.stop_mask != 0) task.signals.queue.cancelStandard(bit(abi.SIGCONT));
         if ((target == null or target == task) and task.signals.mask & flag == 0) blocked = false;
     }
     if (!p.signals.ignores(sig) or blocked) {
         const queue = if (target) |task| &task.signals.queue else &p.signals.queue;
         try queue.post(event);
         // A timed waiter can collect a blocked signal synchronously.
-        io_wait.notify(&p.signals);
+        io_wait.notifyEvents(&p.signals, abi.POLLIN);
     }
     refreshLocked(p);
 }
@@ -114,7 +114,7 @@ pub fn pending(p: *Process) u64 {
     const guard = lock().lock();
     defer lock().unlock(guard);
     const local = &proc.currentTask().signals;
-    return (p.signals.queue.pending | local.queue.pending) & local.mask;
+    return (p.signals.queue.available() | local.queue.available()) & local.mask;
 }
 
 /// Only the current thread changes its mask.

@@ -14,6 +14,18 @@ pub const Event = struct {
     sender: u64 = 0,
     value: u64 = 0,
 
+    /// Convert queued values and child status without exposing unused bytes.
+    pub fn descriptor(self: Event) abi.SignalFdInfo {
+        var record = abi.SignalFdInfo{ .signo = self.sig, .code = self.code, .pid = @truncate(self.sender) };
+        if (self.code == -1) {
+            record.int = @bitCast(@as(u32, @truncate(self.value)));
+            record.ptr = self.value;
+        } else if (self.sig == abi.SIGCHLD and self.code > 0) {
+            record.status = @bitCast(@as(u32, @truncate(self.value)));
+        }
+        return record;
+    }
+
     /// Marshal a process ID, fault address or child status into siginfo_t.
     pub fn info(self: Event) abi.SigInfo {
         return .{ .signo = @intCast(self.sig), .code = self.code, .sender = self.sender, .value = self.value };
@@ -35,13 +47,52 @@ pub fn defaultIgnored(sig: u32) bool {
 /// coalesce and real-time signals share a bounded FIFO within each queue.
 pub const Queue = struct {
     pending: u64 = 0,
+    held: u64 = 0,
+    invalidated: u64 = 0,
     standard: [abi.SIGRTMIN - 1]Event = undefined,
     queued: [32]Event = undefined,
     count: usize = 0,
 
+    /// Synchronous readers reserve one record per signal number. Its
+    /// position stays occupied until usercopy succeeds or rolls back.
+    pub fn available(self: *const Queue) u64 {
+        return self.pending & ~self.held;
+    }
+
+    /// Cancel standard signals, including records held across a user copy.
+    pub fn cancelStandard(self: *Queue, mask: u64) void {
+        std.debug.assert(mask & ~(bit(abi.SIGRTMIN) - 1) == 0);
+        self.pending &= ~mask;
+        self.invalidated |= mask & self.held;
+    }
+
+    /// Hold the oldest eligible record in place without freeing FIFO space.
+    pub fn reserve(self: *Queue, eligible: u64) ?Event {
+        const selected = self.available() & eligible;
+        if (selected == 0) return null;
+        const sig = @as(u32, @ctz(selected)) + 1;
+        self.held |= bit(sig);
+        if (sig < abi.SIGRTMIN) return self.standard[sig - 1];
+        for (self.queued[0..self.count]) |event| if (event.sig == sig) return event;
+        unreachable;
+    }
+
+    /// A concurrent discard can be followed by a new post of the same
+    /// number. Never consume that replacement on behalf of an old copy.
+    pub fn finish(self: *Queue, sig: u32, success: bool) void {
+        const flag = bit(sig);
+        std.debug.assert(self.held & flag != 0);
+        self.held &= ~flag;
+        if (success and self.invalidated & flag == 0) {
+            _ = self.take(flag) orelse unreachable;
+        }
+        self.invalidated &= ~flag;
+    }
+
     /// Remove all instances after an ignore, stop or continue transition.
     pub fn discard(self: *Queue, sig: u32) void {
         self.pending &= ~bit(sig);
+        self.invalidated |= bit(sig) & self.held;
         if (sig < abi.SIGRTMIN) return;
         var keep: usize = 0;
         for (self.queued[0..self.count]) |event| {
@@ -69,7 +120,7 @@ pub const Queue = struct {
 
     /// Take the oldest instance of the highest-priority eligible signal.
     pub fn take(self: *Queue, eligible: u64) ?Event {
-        const selected = self.pending & eligible;
+        const selected = self.available() & eligible;
         if (selected == 0) return null;
         const sig: u32 = if (selected & bit(abi.SIGKILL) != 0) abi.SIGKILL else @as(u32, @ctz(selected)) + 1;
         self.pending &= ~bit(sig);
@@ -109,7 +160,7 @@ pub const Local = struct {
     pub fn select(self: *Local, remaining: *u64) bool {
         self.selected = remaining.* & ~self.mask;
         remaining.* &= ~self.selected;
-        return self.selected != 0 or self.queue.pending & ~self.mask != 0;
+        return self.selected != 0 or self.queue.available() & ~self.mask != 0;
     }
 };
 
@@ -170,9 +221,9 @@ pub const State = struct {
     pub fn cancelOpposite(self: *State, sig: u32) void {
         if (sig == abi.SIGCONT or sig == abi.SIGKILL) {
             self.stopped = false;
-            self.queue.pending &= ~stop_mask;
+            self.queue.cancelStandard(stop_mask);
         }
-        if (bit(sig) & stop_mask != 0) self.queue.pending &= ~bit(abi.SIGCONT);
+        if (bit(sig) & stop_mask != 0) self.queue.cancelStandard(bit(abi.SIGCONT));
     }
 
     /// Take a signal for asynchronous delivery, giving SIGKILL priority.
@@ -191,6 +242,54 @@ pub const State = struct {
         return previous;
     }
 };
+
+test "signal read reservations survive faults and cannot consume replacements" {
+    const t = std.testing;
+    var q = Queue{};
+    const flag = bit(abi.SIGUSR1);
+    try q.post(.{ .sig = abi.SIGUSR1, .sender = 7 });
+    try t.expectEqual(7, q.reserve(flag).?.sender);
+    try t.expect(q.take(flag) == null and q.reserve(flag) == null);
+    q.finish(abi.SIGUSR1, false);
+    try t.expectEqual(7, q.reserve(flag).?.sender);
+    q.discard(abi.SIGUSR1);
+    try q.post(.{ .sig = abi.SIGUSR1, .sender = 12 });
+    q.finish(abi.SIGUSR1, true);
+    try t.expectEqual(12, q.take(flag).?.sender);
+    try t.expect(q.take(flag) == null);
+}
+
+test "real-time read reservations preserve order and enforce the queue bound" {
+    const t = std.testing;
+    var q = Queue{};
+    const rt = abi.SIGRTMIN + 4;
+    for (0..q.queued.len) |i| try q.post(.{ .sig = rt, .value = i });
+    try t.expectEqual(0, q.reserve(bit(rt)).?.value);
+    try t.expectError(error.WouldBlock, q.post(.{ .sig = rt }));
+    q.finish(rt, false);
+    try t.expectEqual(0, q.reserve(bit(rt)).?.value);
+    q.finish(rt, true);
+    try q.post(.{ .sig = rt, .value = 41 });
+    try t.expectEqual(1, q.reserve(bit(rt)).?.value);
+    q.discard(rt);
+    try q.post(.{ .sig = rt, .value = 42 });
+    q.finish(rt, true);
+    try t.expectEqual(42, q.take(bit(rt)).?.value);
+    try t.expectEqual(0, q.count);
+}
+
+test "signalfd reports queued data separately from child status" {
+    const t = std.testing;
+    const data = (Event{ .sig = abi.SIGCHLD, .code = -1, .sender = 8, .value = 0x11223344ffffffff }).descriptor();
+    try t.expectEqual(8, data.pid);
+    try t.expectEqual(-1, data.int);
+    try t.expectEqual(0x11223344ffffffff, data.ptr);
+    try t.expectEqual(0, data.status);
+    const status = (Event{ .sig = abi.SIGCHLD, .code = 1, .sender = 9, .value = 13 }).descriptor();
+    try t.expectEqual(13, status.status);
+    try t.expectEqual(0, status.ptr);
+    try t.expectEqual(0, status.int);
+}
 
 test "standard signals coalesce and real-time signals preserve sender order" {
     const t = std.testing;

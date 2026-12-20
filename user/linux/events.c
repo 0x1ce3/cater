@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -532,5 +533,111 @@ int test_epoll_wait(void) {
     epoll_signal();
     epoll_compete();
     puts("musl epoll wait passed");
+    return 0;
+}
+
+static void select_sets(void) {
+    const int counter = eventfd(3, EFD_NONBLOCK), hi = fcntl(counter, F_DUPFD_CLOEXEC, 63);
+    CHECK(counter >= 0 && hi == 63);
+    fd_set reads, writes, except;
+    FD_ZERO(&reads);
+    FD_SET(counter, &reads);
+    FD_SET(hi, &reads);
+    writes = except = reads;
+    struct timespec ts = { .tv_sec = 2 };
+    CHECK(pselect(FD_SETSIZE, &reads, &writes, &except, &ts, NULL) == 4);
+    CHECK(ts.tv_sec == 2 && ts.tv_nsec == 0);
+    CHECK(FD_ISSET(hi, &reads) && FD_ISSET(hi, &writes) && !FD_ISSET(hi, &except));
+    CHECK(FD_ISSET(counter, &reads) && FD_ISSET(counter, &writes) && !FD_ISSET(counter, &except));
+    struct timeval zero = {0};
+    CHECK(select(counter + 1, &reads, &writes, NULL, &zero) == 2);
+    CHECK(FD_ISSET(counter, &reads) && !FD_ISSET(hi, &reads));
+    eventfd_t value;
+    CHECK(!eventfd_read(hi, &value) && value == 3);
+    CHECK(!select(counter + 1, &reads, NULL, NULL, &zero));
+    CHECK(!FD_ISSET(counter, &reads));
+    CHECK(!close(hi));
+    FD_SET(hi, &reads);
+    CHECK(pselect(hi + 1, &reads, NULL, NULL, &ts, NULL) < 0 && errno == EBADF);
+    CHECK(FD_ISSET(hi, &reads));
+    FD_ZERO(&reads);
+    FD_SET(65, &reads);
+    CHECK(pselect(66, &reads, NULL, NULL, &ts, NULL) < 0 && errno == EBADF);
+    CHECK(!close(counter));
+
+    int pipefd[2];
+    CHECK(!pipe(pipefd));
+    CHECK(!close(pipefd[1]));
+    FD_ZERO(&reads);
+    FD_SET(pipefd[0], &reads);
+    writes = except = reads;
+    CHECK(pselect(pipefd[0] + 1, &reads, &writes, &except, &ts, NULL) == 1);
+    CHECK(FD_ISSET(pipefd[0], &reads) && !FD_ISSET(pipefd[0], &except) && !FD_ISSET(pipefd[0], &writes));
+    CHECK(!close(pipefd[0]));
+    CHECK(!pipe(pipefd));
+    CHECK(!close(pipefd[0]));
+    FD_ZERO(&writes);
+    FD_SET(pipefd[1], &writes);
+    reads = except = writes;
+    CHECK(pselect(pipefd[1] + 1, &reads, &writes, &except, &ts, NULL) == 2);
+    CHECK(FD_ISSET(pipefd[1], &reads) && FD_ISSET(pipefd[1], &writes) && !FD_ISSET(pipefd[1], &except));
+    CHECK(!close(pipefd[1]));
+}
+
+static void select_timer(void) {
+    int fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
+    CHECK(fd >= 0);
+    arm(fd, 13000000, 0);
+    fd_set set;
+    FD_ZERO(&set);
+    FD_SET(fd, &set);
+    struct timespec wait = { .tv_sec = 2 };
+    CHECK(syscall(SYS_pselect6, fd + 1, &set, 0, 0, &wait, 0) == 1);
+    CHECK(FD_ISSET(fd, &set) && wait.tv_sec < 2 && wait.tv_nsec >= 0);
+    uint64_t ticks;
+    CHECK(read(fd, &ticks, 8) == 8 && ticks == 1);
+    CHECK(!close(fd));
+    wait = (struct timespec){ .tv_nsec = 1000000 };
+    CHECK(syscall(SYS_pselect6, 0, 1, 1, 1, &wait, 0) == 0 && !wait.tv_sec && !wait.tv_nsec);
+    wait.tv_nsec = 1000000000;
+    CHECK(syscall(SYS_pselect6, 0, 0, 0, 0, &wait, 0) < 0 && errno == EINVAL);
+    CHECK(syscall(SYS_pselect6, -1, 0, 0, 0, 0, 0) < 0 && errno == EINVAL);
+    CHECK(syscall(SYS_pselect6, 1, 1, 0, 0, 0, 0) < 0 && errno == EFAULT);
+    CHECK(syscall(SYS_pselect6, 0, 0, 0, 0, 1, 0) < 0 && errno == EFAULT);
+    CHECK(syscall(SYS_pselect6, 0, 0, 0, 0, 0, 1) < 0 && errno == EFAULT);
+    long mask[2] = {1, 4};
+    CHECK(syscall(SYS_pselect6, 0, 0, 0, 0, 0, mask) < 0 && errno == EINVAL);
+    mask[1] = 8;
+    CHECK(syscall(SYS_pselect6, 0, 0, 0, 0, 0, mask) < 0 && errno == EFAULT);
+}
+
+static void select_signal(void) {
+    sigset_t mask, old, current;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGUSR1);
+    struct sigaction sa = { .sa_handler = handle_signal }, saved;
+    CHECK(!sigaction(SIGUSR1, &sa, &saved));
+    CHECK(!sigprocmask(SIG_BLOCK, &mask, &old));
+    const struct timespec zero = {0}, second = { .tv_sec = 1 };
+    CHECK(pselect(0, NULL, NULL, NULL, &zero, &old) == 0);
+    CHECK(!sigprocmask(SIG_SETMASK, NULL, &current) && sigismember(&current, SIGUSR1) == 1);
+    fd_set bad;
+    FD_ZERO(&bad);
+    FD_SET(63, &bad);
+    CHECK(pselect(64, &bad, NULL, NULL, &second, &old) < 0 && errno == EBADF);
+    CHECK(!sigprocmask(SIG_SETMASK, NULL, &current) && sigismember(&current, SIGUSR1) == 1);
+    caught = 0;
+    CHECK(!kill(getpid(), SIGUSR1) && !caught);
+    CHECK(pselect(0, NULL, NULL, NULL, &second, &old) == -1 && errno == EINTR);
+    CHECK(caught == SIGUSR1);
+    CHECK(!sigprocmask(SIG_SETMASK, NULL, &current) && sigismember(&current, SIGUSR1) == 1);
+    CHECK(!sigprocmask(SIG_SETMASK, &old, NULL) && !sigaction(SIGUSR1, &saved, NULL));
+}
+
+int test_pselect(void) {
+    select_sets();
+    select_timer();
+    select_signal();
+    puts("musl pselect passed");
     return 0;
 }

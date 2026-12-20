@@ -18,6 +18,14 @@ pub fn read(fd: i32, value: *u64) i64 {
     return if (n < 0) n else if (n == 8) 0 else p.negErrno(.EIO);
 }
 
+/// Consume pending signal records. Return a record count or negative errno.
+pub fn readSignals(fd: i32, records: []p.SignalFdInfo) i64 {
+    const rc = api.read(fd, std.mem.sliceAsBytes(records));
+    if (rc < 0) return rc;
+    const stride = @sizeOf(p.SignalFdInfo);
+    return if (@rem(rc, stride) == 0) @divTrunc(rc, stride) else p.negErrno(.EIO);
+}
+
 /// Cache level-triggered registrations by slot for a fixed-size loop.
 /// Each nonnegative descriptor must occur in at most one slot.
 pub fn WaitSet(comptime capacity: usize) type {

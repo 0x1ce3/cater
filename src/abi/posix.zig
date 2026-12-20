@@ -46,8 +46,12 @@ pub const Sys = struct {
     pub const pread64: u64 = 67;
     /// Transfer a regular file directly to an output descriptor.
     pub const sendfile: u64 = 71;
+    /// Wait for read, write and exception sets with an optional signal mask.
+    pub const pselect6: u64 = 72;
     /// Wait for a set of descriptors with a timespec timeout.
     pub const ppoll: u64 = 73;
+    /// Open or reconfigure a descriptor for queued signals.
+    pub const signalfd4: u64 = 74;
     pub const fstatat: u64 = 79;
     pub const fstat: u64 = 80;
     /// Persist file data and metadata.
@@ -155,6 +159,8 @@ pub const Sys = struct {
     pub const msync: u64 = 227;
     /// Query page residency without faulting the input range.
     pub const mincore: u64 = 232;
+    /// Queue a signal and payload to a particular thread group member.
+    pub const rt_tgsigqueueinfo: u64 = 240;
     /// Accept a connection with per-descriptor flags.
     pub const accept4: u64 = 242;
     /// Receive several messages with an optional deadline.
@@ -710,6 +716,46 @@ pub const SigInfo = extern struct {
     _reserved: [96]u8 = @splat(0),
 };
 
+/// Linux signalfd_siginfo. Use explicit padding so every output byte is
+/// initialized, even for sources that carry only a signal number and PID.
+pub const SignalFdInfo = extern struct {
+    signo: u32,
+    err: i32 = 0,
+    code: i32 = 0,
+    pid: u32 = 0,
+    uid: u32 = 0,
+    fd: i32 = 0,
+    tid: u32 = 0,
+    band: u32 = 0,
+    overrun: u32 = 0,
+    trapno: u32 = 0,
+    status: i32 = 0,
+    int: i32 = 0,
+    ptr: u64 = 0,
+    utime: u64 = 0,
+    stime: u64 = 0,
+    addr: u64 = 0,
+    addr_lsb: u16 = 0,
+    _pad: u16 = 0,
+    syscall: i32 = 0,
+    call_addr: u64 = 0,
+    arch: u32 = 0,
+    _reserved: [28]u8 = @splat(0),
+};
+
+test "signal descriptors preserve Linux RISC-V 64 record alignment" {
+    const t = std.testing;
+    try t.expectEqual(74, Sys.signalfd4);
+    try t.expectEqual(240, Sys.rt_tgsigqueueinfo);
+    try t.expectEqual(128, @sizeOf(SignalFdInfo));
+    try t.expectEqual(12, @offsetOf(SignalFdInfo, "pid"));
+    try t.expectEqual(40, @offsetOf(SignalFdInfo, "status"));
+    try t.expectEqual(44, @offsetOf(SignalFdInfo, "int"));
+    try t.expectEqual(48, @offsetOf(SignalFdInfo, "ptr"));
+    try t.expectEqual(88, @offsetOf(SignalFdInfo, "call_addr"));
+    try t.expectEqual(100, @offsetOf(SignalFdInfo, "_reserved"));
+}
+
 /// Bit for a validated Linux signal number (1..64).
 pub fn signalBit(sig: u32) u64 {
     return @as(u64, 1) << @intCast(sig - 1);
@@ -833,6 +879,8 @@ pub const FD_CLOEXEC: u32 = 1;
 
 /// Data, EOF or an accepted connection is available.
 pub const POLLIN: u16 = 0x001;
+/// Priority data available for the exception set.
+pub const POLLPRI: u16 = 0x002;
 /// A write can make progress.
 pub const POLLOUT: u16 = 0x004;
 /// An asynchronous error is pending.
@@ -843,6 +891,48 @@ pub const POLLHUP: u16 = 0x010;
 pub const POLLNVAL: u16 = 0x020;
 /// The stream's read direction has reached shutdown.
 pub const POLLRDHUP: u16 = 0x2000;
+
+/// RISC-V 64 Linux fd_set. The syscall transfers only complete words
+/// covering the requested descriptor range. Callers own all three sets.
+pub const FdSet = extern struct {
+    /// Number of descriptor bits in the libc ABI.
+    pub const capacity = 1024;
+    words: [capacity / 64]u64 = @splat(0),
+
+    /// Request one nonnegative descriptor below capacity.
+    pub fn insert(self: *FdSet, fd: usize) void {
+        self.words[fd / 64] |= @as(u64, 1) << @truncate(fd);
+    }
+
+    /// Remove one descriptor.
+    pub fn remove(self: *FdSet, fd: usize) void {
+        self.words[fd / 64] &= ~(@as(u64, 1) << @truncate(fd));
+    }
+
+    /// Test a returned or requested bit.
+    pub fn contains(self: *const FdSet, fd: usize) bool {
+        return self.words[fd / 64] & (@as(u64, 1) << @truncate(fd)) != 0;
+    }
+};
+
+/// Sixth pselect6 argument. The kernel signal set is one 64-bit word.
+pub const PselectMask = extern struct {
+    address: u64,
+    size: u64 = @sizeOf(u64),
+};
+
+test "pselect6 sets use native words including the top bit" {
+    const t = std.testing;
+    try t.expectEqual(72, Sys.pselect6);
+    try t.expectEqual(16, @sizeOf(PselectMask));
+    try t.expectEqual(128, @sizeOf(FdSet));
+    var set = FdSet{};
+    for ([_]usize{ 0, 63, 64, 1023 }) |fd| set.insert(fd);
+    try t.expectEqual(0x8000000000000001, set.words[0]);
+    try t.expect(set.contains(64) and set.contains(1023));
+    set.remove(63);
+    try t.expect(set.contains(0) and !set.contains(63));
+}
 
 /// Linux pollfd. Negative descriptors are ignored and only revents is output.
 pub const PollFd = extern struct {

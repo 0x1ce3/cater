@@ -221,7 +221,13 @@ fn buildInitrd(
         "--inline", "etc/motd=Welcome to Cater Kernel\n",
     });
 
+    // DWARF for every executable would fill the boot partition even when
+    // the loadable segments fit easily. Leave one program intact on request.
+    const symbols = b.option([]const u8, "user-symbols", "Keep debug information for a named Cater app in the initrd");
+    var matched = false;
     for (artifacts.user_apps) |app_name| {
+        const keep_symbols = if (symbols) |name| std.mem.eql(u8, name, app_name) else false;
+        matched = matched or keep_symbols;
         const app_mod = b.createModule(.{
             .root_source_file = b.path(b.fmt("user/apps/{s}.zig", .{app_name})),
             .target = user_target,
@@ -238,6 +244,7 @@ fn buildInitrd(
 
         const entry_mod = b.createModule(.{
             .root_source_file = b.path("user/lib/entry.zig"),
+            .strip = !keep_symbols,
             .target = user_target,
             .optimize = optimize,
             .code_model = .medany,
@@ -264,6 +271,11 @@ fn buildInitrd(
         run_mktar.addPrefixedArtifactArg(b.fmt("bin/{s}=", .{app_name}), app_exe);
     }
 
+    if (symbols != null and !matched) {
+        const failure = b.addFail(b.fmt("unknown Cater app '{s}' for -Duser-symbols", .{symbols.?}));
+        run_mktar.step.dependOn(&failure.step);
+    }
+
     // These programs are Linux ABI clients independent of Cater's SDK.
     const linux = b.resolveTargetQuery(.{ .cpu_arch = .riscv64, .os_tag = .linux, .abi = .musl });
     const warnings: []const []const u8 = &.{ "-Wall", "-Wextra", "-Werror" };
@@ -277,7 +289,12 @@ fn buildInitrd(
             .strip = true,
         }),
     });
-    probe.root_module.addCSourceFiles(.{ .files = &.{ "user/linux/musl_test.c", "user/linux/signals.c", "user/linux/threads.c", "user/linux/futex.c", "user/linux/lifecycle.c", "user/linux/udp_controls.c", "user/linux/local.c", "user/linux/named.c", "user/linux/events.c" }, .flags = warnings });
+    const shared_probes = [_][]const u8{
+        "user/linux/threads.c",      "user/linux/futex.c",        "user/linux/lifecycle.c",
+        "user/linux/udp_controls.c", "user/linux/local.c",        "user/linux/named.c",
+        "user/linux/events.c",       "user/linux/signal_files.c",
+    };
+    probe.root_module.addCSourceFiles(.{ .files = &([_][]const u8{ "user/linux/musl_test.c", "user/linux/signals.c" } ++ shared_probes), .flags = warnings });
     run_mktar.addArg("--file");
     run_mktar.addPrefixedArtifactArg("bin/musl-test=", probe);
 
@@ -288,7 +305,7 @@ fn buildInitrd(
     });
     dynamic.pie = true;
     dynamic.each_lib_rpath = false;
-    dynamic.root_module.addCSourceFiles(.{ .files = &.{ "user/linux/dynamic_test.c", "user/linux/threads.c", "user/linux/futex.c", "user/linux/lifecycle.c", "user/linux/udp_controls.c", "user/linux/local.c", "user/linux/named.c", "user/linux/events.c" }, .flags = warnings });
+    dynamic.root_module.addCSourceFiles(.{ .files = &([_][]const u8{"user/linux/dynamic_test.c"} ++ shared_probes), .flags = warnings });
     for ([_][]const u8{ "counter", "plugin" }, 0..) |name, i| {
         const so = b.addLibrary(.{
             .name = name,

@@ -1,4 +1,4 @@
-//! Layer 4 Linux event and timer descriptors. Retain one open description
+//! Layer 4 Linux counters, timers, signal descriptors and poll sets. Retain one open description
 //! for each operation. All record transfers use the kernel usercopy path
 //! outside descriptor table and event source locks.
 
@@ -8,6 +8,7 @@ const copy = @import("../mm/usercopy.zig");
 const heap = @import("../mm/slab.zig");
 const Process = @import("../subsystems/proc/process.zig").Process;
 const FileObject = @import("../subsystems/vfs/file_object.zig").FileObject;
+const SignalFile = @import("../subsystems/proc/signal_file.zig").SignalFile;
 const EventPoll = @import("../subsystems/vfs/event_poll.zig").EventPoll;
 const time = @import("../ke/time.zig");
 const scheduler = @import("../ke/sched/scheduler.zig");
@@ -17,15 +18,36 @@ const common = @import("posix_common.zig");
 const neg = abi.negErrno;
 const mapError = common.mapError;
 
-/// Dispatch Linux counter, timer and polling operations.
+/// Dispatch Linux counter, timer, signal and polling operations.
 pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
     return switch (nr) {
+        abi.Sys.signalfd4 => signalFd(proc, args) catch |err| mapError(err),
         abi.Sys.epoll_create1 => create(proc, nr, 0, args[0]) catch |err| mapError(err),
         abi.Sys.epoll_ctl, abi.Sys.epoll_pwait, abi.Sys.epoll_pwait2 => epoll(proc, nr, args) catch |err| mapError(err),
         abi.Sys.eventfd2, abi.Sys.timerfd_create => create(proc, nr, args[0], args[1]) catch |err| mapError(err),
         abi.Sys.timerfd_gettime, abi.Sys.timerfd_settime => timer(proc, nr, args) catch |err| mapError(err),
         else => unreachable,
     };
+}
+
+fn signalFd(proc: *Process, args: [6]u64) !i64 {
+    if (args[2] != @sizeOf(u64) or args[3] & ~@as(u64, abi.O_CLOEXEC | abi.O_NONBLOCK) != 0)
+        return error.InvalidArgument;
+    const mask = try copy.readUserValue(u64, proc.address_space, args[1]);
+    if (args[0] == std.math.maxInt(u64) or args[0] == std.math.maxInt(u32)) {
+        const fd = try proc.fd_table.reserveFd();
+        errdefer proc.fd_table.finishReservation(fd, null, false);
+        const file = try SignalFile.create(heap.allocator(), mask, @intCast(args[3]));
+        defer file.release();
+        proc.fd_table.finishReservation(fd, file, args[3] & abi.O_CLOEXEC != 0);
+        return fd;
+    }
+    const fd = common.castFd(args[0]) orelse return error.BadFd;
+    const file = try proc.fd_table.getRetained(fd);
+    defer file.release();
+    const source = SignalFile.fromFile(file) orelse return error.InvalidArgument;
+    source.replace(mask);
+    return fd;
 }
 
 fn create(proc: *Process, nr: u64, initial: u64, flags: u64) !i64 {
@@ -112,42 +134,72 @@ fn timer(proc: *Process, nr: u64, args: [6]u64) !i64 {
     return 0;
 }
 
+// Keep a single cursor across consecutive records. No staging buffer or
+// vector-sized kernel allocation is needed for a large readv.
 const Transfer = struct {
     proc: *Process,
     vectors: []const abi.IoVec,
+    offset: usize = 0,
 
-    fn record(self: Transfer, comptime writing: bool, value: *u64) !void {
-        const bytes = std.mem.asBytes(value);
+    fn record(self: *Transfer, comptime writing: bool, bytes: []u8) !void {
         var used: usize = 0;
-        for (self.vectors) |vec| {
-            const n = @min(bytes.len - used, vec.iov_len);
-            if (n == 0) continue;
-            if (writing) {
-                try copy.copyFromUser(self.proc.address_space, bytes[used..][0..n], vec.iov_base);
-            } else try copy.copyToUser(self.proc.address_space, vec.iov_base, bytes[used..][0..n]);
-            used += n;
+        while (self.vectors.len != 0) {
+            const vec = self.vectors[0];
+            const n = @min(bytes.len - used, vec.iov_len - self.offset);
+            if (n != 0) {
+                const address = vec.iov_base +| self.offset;
+                if (writing) {
+                    try copy.copyFromUser(self.proc.address_space, bytes[used..][0..n], address);
+                } else try copy.copyToUser(self.proc.address_space, address, bytes[used..][0..n]);
+                used += n;
+                self.offset += n;
+            }
+            if (self.offset == vec.iov_len) {
+                self.vectors = self.vectors[1..];
+                self.offset = 0;
+            }
             if (used == bytes.len) return;
         }
         return error.InvalidArgument;
     }
 
-    fn deliver(self: Transfer, data: u64) !void {
+    fn deliver(self: *Transfer, data: anytype) !void {
         var value = data;
-        try self.record(false, &value);
+        try self.record(false, std.mem.asBytes(&value));
+    }
+
+    fn signals(self: *Transfer, source: *SignalFile, size: usize) i64 {
+        const stride = @sizeOf(abi.SignalFdInfo);
+        if (size < stride) return neg(.EINVAL);
+        // A stream of new arrivals must not keep a single syscall running
+        // forever. This bound covers both full pending queues in one read.
+        const maximum = @min(128, size / stride);
+        var n: usize = 0;
+        while (n < maximum) : (n += 1) {
+            source.read(self.proc, n == 0, self, deliver) catch |err| {
+                if (n == 0) return mapError(err);
+                break;
+            };
+        }
+        return @intCast(n * stride);
     }
 };
 
-/// Exchange exactly one 64-bit counter across a scalar or vector buffer.
+/// Exchange counter or signal records across a scalar or vector buffer.
 pub fn transfer(proc: *Process, file: *FileObject, writing: bool, vectors: []const abi.IoVec) i64 {
-    const source = EventFile.fromFile(file) orelse return neg(.EINVAL);
     var size: usize = 0;
     for (vectors) |vec| size +|= vec.iov_len;
+    var io = Transfer{ .proc = proc, .vectors = vectors };
+    if (SignalFile.fromFile(file)) |source| {
+        if (writing) return neg(.EBADF);
+        return io.signals(source, size);
+    }
+    const source = EventFile.fromFile(file) orelse return neg(.EINVAL);
     if (size < 8 or (writing and size != 8)) return neg(.EINVAL);
-    const io = Transfer{ .proc = proc, .vectors = vectors };
     if (writing) {
         var value: u64 = undefined;
-        io.record(true, &value) catch |err| return mapError(err);
+        io.record(true, std.mem.asBytes(&value)) catch |err| return mapError(err);
         source.write(value) catch |err| return mapError(err);
-    } else source.read(io, Transfer.deliver) catch |err| return mapError(err);
+    } else source.read(&io, Transfer.deliver) catch |err| return mapError(err);
     return 8;
 }

@@ -73,7 +73,7 @@ High Address (user_stack_top)
 
 ### Static Linux programs
 
-[Try the shell commands](../README.md#static-linux-programs) with the ordinary boot image. Two static Linux executables share the initrd with [two dynamic programs](#dynamic-linux-programs) and 25 Cater programs. Both enter through their own Linux startup code and use the standard Linux syscall numbers.
+[Try the shell commands](../README.md#static-linux-programs) with the ordinary boot image. Two static Linux executables share the initrd with [two dynamic programs](#dynamic-linux-programs) and 26 Cater programs. Both enter through their own Linux startup code and use the standard Linux syscall numbers.
 
 | Executable | Source and build | Exercised behavior |
 | --- | --- | --- |
@@ -96,7 +96,7 @@ The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `A
 - musl and `ls` use `ioctl(TIOCGWINSZ)` for terminal detection. The serial console reports 80 columns and 24 rows. Pipes, other devices and unknown requests return `ENOTTY`. A bad descriptor returns `EBADF`.
 - `cat` and `cp` probed `sendfile` and fell back to `read` and `write` before the syscall was available. Each call can move up to 4096 bytes from a regular file. A supplied signed offset advances independently of the descriptor. With a null offset, duplicates and fork share the input position. Only bytes accepted by the destination advance it. Callers loop on short results. A nonregular source, a self-copy, an append destination or a negative offset returns `EINVAL`. An invalid offset pointer gives `EFAULT` before output.
 
-Suites 36–62 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
+Suites 36–69 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
 
 ### Dynamic Linux programs
 
@@ -178,7 +178,8 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `lseek` / `read` / `write` / `readv` / `writev` | `62` / `63` / `64` / `65` / `66` | File, pipe, socket and console I/O. Seek by byte on regular files or by entry on directories. |
 | `pread64` | `67` | Read up to one page at a supplied offset without changing the file position |
 | `sendfile` | `71` | Copy a regular file to an output descriptor with an optional input offset |
-| `ppoll` | `73` | Wait for descriptor readiness with an optional timeout |
+| `pselect6` / `ppoll` | `72` / `73` | Wait on descriptor sets or a poll array with a temporary signal mask |
+| `signalfd4` | `74` | Open or update a [signal descriptor](#signal-descriptors) |
 | `fstatat` / `fstat` | `79` / `80` | Populate 128-byte Linux generic `Stat` |
 | `timerfd_create` / `timerfd_settime` / `timerfd_gettime` | `85` / `86` / `87` | Open, arm, disarm or query a pollable timer |
 | `exit` / `exit_group` | `93` / `94` | Terminate one task or the entire thread group |
@@ -211,6 +212,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `brk` / `munmap` / `mmap` | `214` / `215` / `222` | Dynamic heap, anonymous & file-backed W^X mappings |
 | `mprotect` | `226` | Change a [private mapping](#file-mappings-and-writeback) under W^X |
 | `clone` / `execve` / `wait4` | `220` / `221` / `260` | CoW `fork`, thread creation, ELF image replacement and SMP-safe reaping |
+| `rt_tgsigqueueinfo` | `240` | Queue a signal value for a specified thread of a process |
 | `epoll_pwait2` | `441` | Wait with a relative timespec and an optional signal mask |
 
 ### Directory descriptors
@@ -279,6 +281,22 @@ Each `PollFd` occupies eight bytes. Set `fd` and `events` before calling `ppoll(
 A null timeout waits indefinitely. A zero `Timespec` takes one snapshot. Positive timeouts use the monotonic clock and round up to microseconds. The SDK's `poll` accepts a negative millisecond count for an indefinite wait. Up to 64 entries are allowed. An optional eight-byte signal mask replaces the blocked set for the wait. On interruption the signal frame restores the original mask when the handler returns. The kernel [subscribes before sampling](concurrency-and-smp.md#io-waits-and-deadlines) and rescans on a matching event or deadline. Each scan reacquires the current file for each descriptor. No driver lock or descriptor reference spans the sleep. A readiness result can become stale if an alias consumes the data first.
 
 Use `cater.native.ioStats(&stats)` around a call to measure the current thread. The 40-byte `IoStats` record has five cumulative `u64` fields. `scans` counts descriptor passes. `sleeps` counts actual I/O parks, including transport waits. `notifications` and `timeouts` count the winning wakeups. `avoided_sleeps` counts a notification or deadline observed just before parking. Other scheduling, timer interrupts and ordinary blocking pipe reads do not contribute. The [mixed echo server](../user/apps/muxd.zig) prints the sleep and wake totals at exit.
+
+The [`pselect6` syscall](https://man7.org/linux/man-pages/man2/select.2.html) accepts an exclusive upper bound and separate read, write and exception sets. The SDK's `pselect` and musl's `select` use the same [wait path](../src/personalities/multiplex.zig) as `ppoll`. The kernel accepts bounds up to 1024 and copies only the necessary 64-bit words. Each selected fd below the bound must be open and below 64 or the call fails with `EBADF`. Empty sets work as timed waits. Readiness counts bits across all sets, so the same fd can count twice. Hangup wakes readers and errors wake both readers and writers. The exception set reports priority data.
+
+The sixth argument points to a mask pointer and an eight-byte mask length. A null mask keeps the caller's current mask. The raw syscall attempts to write back the remaining relative time. The SDK preserves the supplied timespec. Interrupted waits restore the original mask on the signal return path, including when a handler runs.
+
+### Signal descriptors
+
+Block the required signals in each relevant thread before creating a [`signalfd`](https://man7.org/linux/man-pages/man2/signalfd.2.html). A process-directed signal can otherwise reach an unblocked thread. Use `cater.posix.signalfd(-1, &mask, flags)` to create a descriptor. Creation accepts `O_NONBLOCK` and `O_CLOEXEC`. Supplying an existing descriptor replaces its filter across duplicates without changing those flags. The filter excludes `SIGKILL` and `SIGSTOP`.
+
+- `read` and `readv` return whole 128-byte records, up to 128 per call. Only the first record can block. An empty nonblocking read returns `EAGAIN`, a short buffer returns `EINVAL` and writes fail with `EBADF`. A copy fault preserves the undelivered signal. A completed prefix still counts. [`readSignals`](../user/lib/events.zig) returns a record count or a negative errno.
+- Each read checks the current thread's pending queue, then the shared process queue. A duplicate, an inherited descriptor and a descriptor received through `SCM_RIGHTS` all use the reader's queues. An inherited epoll registration stays scoped to the process that added it. Register the descriptor in a new set in the child.
+- [`queueSignal`](../user/lib/posix.zig) uses `rt_sigqueueinfo` or [`rt_tgsigqueueinfo`](https://man7.org/linux/man-pages/man2/rt_sigqueueinfo.2.html) for a process or a particular TID. Cater accepts `SI_QUEUE` and supplies the sender PID. Records expose the integer and pointer representations of the value, or the status for child transitions. Standard signals coalesce. Each queue holds 32 real-time records.
+
+[Timed commands](../README.md#timed-commands) combine a blocked `SIGCHLD`, a signal descriptor, a monotonic timer and `pselect`. The supervisor checks child status before waiting and again before processing an expired timer. The child restores the caller's signal mask and `SIGCHLD` disposition before [PATH lookup and exec](../user/lib/command.zig). A Cater app can receive the initial environment as an optional second argument to `main`.
+
+Suites 63–69 run [musl probes](../user/linux/signal_files.c) for set conversion, record delivery, competing readers, lifetime, thread selection and signal forwarding. They also exercise SDK descriptor transfer, command output, timeout escalation and exit codes. Run `musl-test` or `dynamic-test` with `--pselect`, `--signalfd`, `--signalfd-life`, `--signalfd-threads` or `--timeout` to repeat individual Linux checks.
 
 ### Event descriptors
 

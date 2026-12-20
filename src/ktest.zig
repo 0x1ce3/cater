@@ -584,6 +584,10 @@ fn exerciseSources(allocator: std.mem.Allocator) !void {
     if (c.read(c, faultDuringRead) != error.BadUserPointer) return error.BadRollback;
     try c.read(@as(u64, 12), checkRecord);
     if (c.read(@as(u64, 0), checkRecord) != error.WouldBlock) return error.BadCounter;
+    const SignalFile = @import("subsystems/proc/signal_file.zig").SignalFile;
+    const signal = try SignalFile.create(allocator, posix_abi.unmaskable, posix_abi.O_NONBLOCK);
+    defer signal.release();
+    if (SignalFile.fromFile(signal).?.mask.load(.acquire) != 0) return error.UncatchableSignal;
     const timer = try EventFile.timer(allocator, posix_abi.O_NONBLOCK);
     defer timer.release();
     const t = EventFile.fromFile(timer).?;
@@ -594,11 +598,11 @@ fn exerciseSources(allocator: std.mem.Allocator) !void {
 }
 
 noinline fn testEventSources() !void {
-    for (0..5) |index| {
+    for (0..7) |index| {
         var failure = FaultAllocator{ .remaining = index };
         if (exerciseSources(failure.allocator())) |_| {
-            if (index != 4) return error.UnexpectedAllocation;
-        } else |err| if (err != error.OutOfMemory or index == 4) return err;
+            if (index != 6) return error.UnexpectedAllocation;
+        } else |err| if (err != error.OutOfMemory or index == 6) return err;
         if (failure.live != 0 or failure.bytes != 0) return error.UnbalancedAllocations;
     }
 }

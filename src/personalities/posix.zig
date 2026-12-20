@@ -5,7 +5,6 @@
 //! `subsystems.proc`). Never dereferences raw user pointers: all user memory
 //! transfers pass through permanent `SUM=0` `mm.usercopy`.
 
-const io_wait = @import("../ke/sync/io_wait.zig");
 const std = @import("std");
 const mem = std.mem;
 const hal = @import("../hal/hal.zig");
@@ -43,9 +42,9 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.fcntl => sysFcntl(proc, args[0], args[1], args[2]),
         posix.Sys.ioctl => sysIoctl(proc, args[0], args[1], args[2]),
         posix.Sys.sendfile => sysSendfile(proc, args[0], args[1], args[2], args[3]),
-        posix.Sys.kill...posix.Sys.rt_sigreturn => signals.dispatch(proc, frame, nr, args),
-        posix.Sys.ppoll => sysPpoll(proc, args),
-        posix.Sys.epoll_create1, posix.Sys.epoll_ctl, posix.Sys.epoll_pwait, posix.Sys.epoll_pwait2, posix.Sys.eventfd2, posix.Sys.timerfd_create, posix.Sys.timerfd_settime, posix.Sys.timerfd_gettime => @import("events.zig").dispatch(proc, nr, args),
+        posix.Sys.kill...posix.Sys.rt_sigreturn, posix.Sys.rt_tgsigqueueinfo => signals.dispatch(proc, frame, nr, args),
+        posix.Sys.ppoll, posix.Sys.pselect6 => @import("multiplex.zig").dispatch(proc, nr, args),
+        posix.Sys.signalfd4, posix.Sys.epoll_create1, posix.Sys.epoll_ctl, posix.Sys.epoll_pwait, posix.Sys.epoll_pwait2, posix.Sys.eventfd2, posix.Sys.timerfd_create, posix.Sys.timerfd_settime, posix.Sys.timerfd_gettime => @import("events.zig").dispatch(proc, nr, args),
         posix.Sys.socket,
         posix.Sys.socketpair,
         posix.Sys.getsockname,
@@ -166,47 +165,6 @@ fn sysFcntl(proc: *Process, raw: u64, cmd: u64, arg: u64) i64 {
     const bit = mode orelse return negErrno(.EOPNOTSUPP);
     bit.store(arg & posix.O_NONBLOCK != 0, .monotonic);
     return 0;
-}
-
-fn pollOne(proc: *Process, entry: posix.PollFd, waiter: ?*io_wait.Waiter) u16 {
-    if (entry.fd < 0) return 0;
-    const file = proc.fd_table.getRetained(@intCast(entry.fd)) catch return posix.POLLNVAL;
-    defer file.release();
-    const node = file.vnode;
-    const ready = if (node.ops.poll) |snapshot| snapshot(node, waiter) else posix.POLLIN | posix.POLLOUT;
-    return entry.result(ready);
-}
-
-// Snapshot descriptors once. Each socket can add a role and transport key.
-// Reacquire descriptions on each wake so close and replacement are visible.
-noinline fn sysPpoll(proc: *Process, args: [6]u64) i64 {
-    if (args[1] > fd_table_mod.max_fds) return negErrno(.EINVAL);
-    const space = proc.address_space;
-    common.waitMask(proc, args[3], args[4]) catch |err| return mapError(err);
-    const deadline = common.waitDeadline(proc, args[2]) catch |err| return mapError(err);
-    var storage: [fd_table_mod.max_fds]posix.PollFd = undefined;
-    const entries = storage[0..args[1]];
-    if (entries.len != 0) mm_usercopy.copyFromUser(space, mem.sliceAsBytes(entries), args[0]) catch |err| return mapError(err);
-    var keys: [2 * fd_table_mod.max_fds + 2]usize = undefined;
-    var count: i64 = 0;
-    while (true) {
-        var waiter = io_wait.Waiter{ .keys = &keys };
-        defer waiter.cancel();
-        const can_wait = time.uptimeUs() < deadline;
-        if (can_wait and entries.len != 0) waiter.watch(&proc.fd_table);
-        scheduler.currentThread().io_stats.scans +|= 1;
-        for (entries) |*entry| {
-            entry.revents = pollOne(proc, entry.*, if (can_wait) &waiter else null);
-            count += @intFromBool(entry.revents != 0);
-        }
-        if (count != 0 or !can_wait) break;
-        waiter.waitInterruptible(deadline) catch return negErrno(.EINTR);
-    }
-    for (entries, 0..) |*entry, i| {
-        const out = args[0] + i * @sizeOf(posix.PollFd) + @offsetOf(posix.PollFd, "revents");
-        mm_usercopy.writeUserValue(u16, space, out, &entry.revents) catch |err| return mapError(err);
-    }
-    return count;
 }
 
 noinline fn sysGetcwd(proc: *Process, buf_va: u64, size: u64) i64 {

@@ -74,9 +74,10 @@ pub fn main(_: []const [:0]const u8) u8 {
                 1,
                 "Built-ins: help, cd [dir], pwd, mkdir dir, rmdir dir, rm file\n" ++
                     "           mv [-n] old new, sync path, sysinfo, clear, poweroff, exit\n" ++
-                    "Commands:  ls, cat, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
+                    "Commands:  ls, cat, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, timeout, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
                     "UDP:       udp [--info] [--ttl 1-255] [--tos 0-255] host port message [timeout-ms]\n" ++
-                    "Events:    events [samples [period-ms]], musl-test or dynamic-test --eventfd|--timerfd|--epoll|--epoll-wait\n" ++
+                    "Events:    events [samples [period-ms]], timeout [-v] [-k grace] duration command [args...]\n" ++
+                    "Probes:    musl-test or dynamic-test --eventfd|--timerfd|--epoll|--epoll-wait|--pselect|--signalfd\n" ++
                     "Linux:     musl-test [--signals|--entropy|--threads|--futex|--lifecycle], busybox sh -c 'command', busybox echo|cat|ls|cp [args]\n" ++
                     "Dynamic:   dynamic-test [--threads|--futex|--lifecycle], /usr/bin/busybox sh -c 'command'\n" ++
                     "Usage:     cmd1 | cmd2, cmd > file, cmd >> file\n" ++
@@ -257,26 +258,12 @@ fn execCommandOrDie(args: []const [:0]const u8, output: ?Output) noreturn {
     if (output) |target| {
         if (!installOutput(target)) cater.posix.exitGroup(1);
     }
-    var path_buf: [128]u8 = undefined;
-    const exec_path: [*:0]const u8 = if (mem.indexOfScalar(u8, args[0], '/') != null)
-        args[0].ptr
-    else blk: {
-        const prefix = "/bin/";
-        if (prefix.len + args[0].len + 1 > path_buf.len) {
-            cater.io.eprint("sh: command name too long\n", .{});
-            cater.posix.exitGroup(127);
-        }
-        @memcpy(path_buf[0..prefix.len], prefix);
-        @memcpy(path_buf[prefix.len .. prefix.len + args[0].len], args[0]);
-        path_buf[prefix.len + args[0].len] = 0;
-        break :blk @ptrCast(&path_buf);
-    };
-
-    var argv_ptrs: [parser.max_args + 1]?[*:0]const u8 = @splat(null);
-    for (args, 0..) |a, i| argv_ptrs[i] = a.ptr;
-    const envp = [_:null]?[*:0]const u8{ "PATH=/bin", null };
-
-    _ = cater.posix.execve(exec_path, @ptrCast(&argv_ptrs), &envp);
+    const envp = [_:null]?[*:0]const u8{"PATH=/bin"};
+    const result = cater.command.exec(args, &envp);
+    if (result == posix.negErrno(.ENAMETOOLONG)) {
+        cater.io.eprint("sh: command name too long\n", .{});
+        cater.posix.exitGroup(127);
+    }
     cater.io.eprint("sh: command not found: {s}\n", .{args[0]});
     cater.posix.exitGroup(127);
 }
