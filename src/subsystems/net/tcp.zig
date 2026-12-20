@@ -181,7 +181,8 @@ pub const Client = struct {
     recovery: ?u32 = null,
     sample_start: ?u64 = null,
     sample_end: u32 = 0,
-    ambiguous: bool = false,
+    ambiguous_until: ?u32 = null,
+    timeout_end: ?u32 = null,
     srtt: u64 = 0,
     variation: u64 = 0,
     rto: u64 = initial_rto,
@@ -230,7 +231,7 @@ pub const Client = struct {
         if (self.sent_fin) return self.emit(self.una, fin | ack, out);
         // An ACK for retransmitted data cannot identify which send it timed.
         self.sample_start = null;
-        self.ambiguous = true;
+        self.ambiguous_until = self.snd;
         const n = @min(self.snd -% self.una, self.peer_mss, @max(self.peer_window, 1));
         const offset = self.emit(self.una, psh | ack, out);
         const start = self.una % send_capacity;
@@ -291,7 +292,7 @@ pub const Client = struct {
         const offset = self.emit(self.snd, psh | ack, out);
         @memcpy(out[offset..][0..bytes.len], bytes);
         self.snd +%= @intCast(bytes.len);
-        if (self.sample_start == null and !self.ambiguous) {
+        if (self.sample_start == null and self.ambiguous_until == null) {
             self.sample_start = now;
             self.sample_end = self.snd;
         }
@@ -308,7 +309,6 @@ pub const Client = struct {
         }
         self.fin_pending = false;
         self.sent_fin = true;
-        self.una = self.snd;
         self.snd +%= 1;
         self.arm(now);
         return self.emit(self.una, fin | ack, out);
@@ -368,7 +368,10 @@ pub const Client = struct {
             if (self.retries == 0) self.loss();
             self.cwnd = self.peer_mss;
             self.recovery = null;
+            self.timeout_end = self.snd;
             self.duplicates = 0;
+        } else if (self.connected and !self.sent_fin) {
+            self.probes +|= 1;
         }
         self.retries +|= 1;
         self.rto = @min(self.rto * 2, max_rto);
@@ -421,7 +424,7 @@ pub const Client = struct {
             self.peer_window -|= @intCast(advance);
         }
         if (advance == 0) {
-            if (!self.outstanding() or self.sent_fin or seg.data.len != 0 or seg.flags & fin != 0 or
+            if (!self.outstanding() or self.sent_fin or self.timeout_end != null or seg.data.len != 0 or seg.flags & fin != 0 or
                 seg.window == 0 or seg.window != old_window or seg.seq != self.rcv) return false;
             self.duplicates +|= 1;
             if (self.recovery != null) {
@@ -438,7 +441,9 @@ pub const Client = struct {
         self.duplicates = 0;
         self.una = seg.next;
         self.sample(now);
-        if (!self.outstanding()) self.ambiguous = false;
+        if (self.ambiguous_until) |end| {
+            if (!before(self.una, end)) self.ambiguous_until = null;
+        }
         self.arm(now);
         if (self.sent_fin) return false;
         self.acked +|= advance;
@@ -451,6 +456,12 @@ pub const Client = struct {
             self.recovery = null;
             self.cwnd = self.threshold;
         } else self.grow(advance);
+        if (self.timeout_end) |end| {
+            // Several consecutive drops may generate no duplicate ACKs.
+            // Clock one repair per partial ACK through the original flight.
+            if (before(self.una, end)) return self.peer_window != 0;
+            self.timeout_end = null;
+        }
         return false;
     }
 
@@ -550,11 +561,11 @@ pub const Client = struct {
             if (seg.flags & ack == 0) return 0;
             if (seg.flags & syn != 0 or before(self.snd, seg.next)) return self.emit(self.snd, ack, out);
             const space = receive_window - self.buffered;
-            if (seg.seq == self.rcv or seg.seq -% self.rcv < space) {
-                fast = self.acknowledge(seg, now);
-            } else if (!before(seg.seq, self.rcv) or self.rcv -% seg.seq > seg.data.len) {
+            const span = seg.data.len + @as(usize, @intFromBool(seg.flags & fin != 0));
+            const overlaps = before(seg.seq, self.rcv) and self.rcv -% seg.seq < span;
+            if (seg.seq != self.rcv and seg.seq -% self.rcv >= space and !(overlaps and space != 0))
                 return self.emit(self.snd, ack, out);
-            }
+            fast = self.acknowledge(seg, now);
         }
         if (reply) self.reassemble(if (seg.flags & syn != 0) seg.seq +% 1 else seg.seq, seg);
         if (fast) return self.retransmit(out);
@@ -952,4 +963,39 @@ test "partial recovery retransmits the second hole and grows by one MSS per wind
         _ = c.receive(rx[0..20], 71 + i * 2, &tx);
         try t.expectEqual((2 + i) * max_segment, c.cwnd);
     }
+}
+
+test "a burst lost in full needs only one timer expiry and RTT sampling resumes under load" {
+    var buffers: Buffers = undefined;
+    var c = testClient(&buffers);
+    var tx: [1480]u8 = undefined;
+    var rx: [1480]u8 = undefined;
+    try handshake(&c, &rx, &tx);
+    _ = header(&rx, c.port, c.local, c.rcv, c.una, ack, 65535);
+    _ = c.receive(rx[0..20], 11, &tx);
+    const base = c.una;
+    for (0..4) |i| {
+        @memset(rx[20..], @intCast(i));
+        _ = c.write(rx[20..], 20 + i, &tx);
+    }
+    try t.expectEqual(1480, c.tick(1_000_020, &tx));
+    for (0..4) |i| {
+        const seq = base +% @as(u32, @intCast(i * max_segment));
+        try t.expectEqual(seq, get32(tx[4..]));
+        try t.expect(mem.allEqual(u8, tx[20..], @intCast(i)));
+        put32(rx[8..], seq +% max_segment);
+        const n = c.receive(rx[0..20], 1_000_030 + i, &tx);
+        if (i == 2) {
+            var later: [1480]u8 = undefined;
+            _ = c.write("more", 1_000_032, &later);
+        }
+        try t.expectEqual(if (i == 3) @as(usize, 0) else 1480, n);
+    }
+    try t.expect(c.outstanding() and c.srtt == 0 and c.timeout_end == null);
+    try t.expectEqual(4, c.retransmits);
+    _ = c.write("clean", 1_000_040, &tx);
+    put32(rx[8..], c.snd);
+    _ = c.receive(rx[0..20], 1_100_040, &tx);
+    try t.expectEqual(100_000, c.srtt);
+    try t.expectEqual(4 * max_segment + 9, c.acked);
 }
