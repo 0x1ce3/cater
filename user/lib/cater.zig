@@ -14,6 +14,8 @@ pub const Thread = @import("thread.zig").Thread;
 pub const native = @import("native.zig");
 /// Dotted-decimal IPv4 parsing and formatting.
 pub const ipv4 = @import("ipv4.zig");
+/// UDP per-packet send settings and decoded receive metadata.
+pub const udp = @import("udp.zig");
 /// Checked directory iteration and depth-first traversal.
 pub const directory = @import("directory.zig");
 /// Console and file I/O helpers.
