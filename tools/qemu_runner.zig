@@ -35,6 +35,15 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
 
+    if (args.len == 2 and mem.eql(u8, args[1], "--tcp-echo")) {
+        const address: Io.net.IpAddress = .{ .ip4 = .loopback(53538) };
+        var server = try address.listen(io, .{ .reuse_address = true });
+        defer server.deinit(io);
+        std.debug.print("TCP echo listening on 127.0.0.1:53538\n", .{});
+        serveTcp(io, &server, .echo);
+        return error.EchoServerStopped;
+    }
+
     var image_path: ?[]const u8 = null;
     var vars_out_path: []const u8 = "zig-out/firmware/edk2-riscv64-vars.fd";
     var fw_code_override: ?[]const u8 = null;
@@ -219,7 +228,7 @@ pub fn main(init: std.process.Init) !void {
         return err;
     };
     defer server.deinit(io);
-    var tcp = try io.concurrent(serveTcp, .{ io, &server });
+    var tcp = try io.concurrent(serveTcp, .{ io, &server, TcpMode.fixture });
     defer tcp.cancel(io);
 
     if (!pci) try argv.appendSlice(arena, &.{ "-global", "virtio-mmio.force-legacy=true" });
@@ -238,27 +247,30 @@ pub fn main(init: std.process.Init) !void {
     try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, .second);
 }
 
-fn serveTcp(io: Io, server: *Io.net.Server) void {
+const TcpMode = enum { fixture, echo };
+
+fn serveTcp(io: Io, server: *Io.net.Server, mode: TcpMode) void {
     var clients: Io.Group = .init;
     defer clients.cancel(io);
     while (true) {
         const stream = server.accept(io) catch |err| {
-            if (err != error.Canceled) std.debug.print("TCP fixture accept: {s}\n", .{@errorName(err)});
+            if (err != error.Canceled) std.debug.print("TCP server accept: {s}\n", .{@errorName(err)});
             return;
         };
         // A blocked client must not prevent accept or a different reply.
-        clients.concurrent(io, serveClient, .{ io, stream }) catch |err| {
+        clients.concurrent(io, serveClient, .{ io, stream, mode }) catch |err| {
             stream.close(io);
-            std.debug.print("TCP fixture worker: {s}\n", .{@errorName(err)});
+            std.debug.print("TCP server worker: {s}\n", .{@errorName(err)});
             return;
         };
     }
 }
 
-fn serveClient(io: Io, stream: Io.net.Stream) void {
+fn serveClient(io: Io, stream: Io.net.Stream, mode: TcpMode) void {
     defer stream.close(io);
-    replyTcp(io, stream) catch |err| {
-        if (err != error.Canceled) std.debug.print("TCP fixture exchange: {s}\n", .{@errorName(err)});
+    const result = if (mode == .echo) echoTcp(io, stream, &.{}) else replyTcp(io, stream);
+    result catch |err| {
+        if (err != error.Canceled) std.debug.print("TCP server exchange: {s}\n", .{@errorName(err)});
     };
 }
 
@@ -369,6 +381,18 @@ fn replyDnsTcp(io: Io, stream: Io.net.Stream, request: []const u8) !void {
     try stream.shutdown(io, .send);
 }
 
+fn echoTcp(io: Io, stream: Io.net.Stream, prefix: []const u8) !void {
+    if (prefix.len != 0) try sendAll(io, stream, prefix);
+    var buffer: [8192]u8 = undefined;
+    while (true) {
+        var parts = [_][]u8{&buffer};
+        const n = try stream.read(io, &parts);
+        if (n == 0) break;
+        try sendAll(io, stream, buffer[0..n]);
+    }
+    try stream.shutdown(io, .send);
+}
+
 fn replyTcp(io: Io, stream: Io.net.Stream) !void {
     var request: [5013]u8 = undefined;
     var count: usize = 0;
@@ -382,13 +406,7 @@ fn replyTcp(io: Io, stream: Io.net.Stream) !void {
         // The first read can split the tag or contain a full block. Echo
         // every byte as it arrives, so streams can progress in both directions.
         if (count >= 4 and (mem.eql(u8, request[0..4], "CTCP") or mem.eql(u8, request[0..4], "\x00\x11\x22\x33"))) {
-            while (count > 0) {
-                try sendAll(io, stream, request[0..count]);
-                parts[0] = &request;
-                count = try stream.read(io, &parts);
-            }
-            try stream.shutdown(io, .send);
-            return;
+            return echoTcp(io, stream, request[0..count]);
         }
         if (count == 30 and mem.readInt(u16, request[0..2], .big) == 28 and mem.eql(u8, request[4..count], dns_large))
             return replyDnsTcp(io, stream, request[2..count]);

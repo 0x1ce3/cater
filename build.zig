@@ -54,6 +54,12 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
+    // An opt-in loopback peer for interactive transfers and measurements.
+    const echo_step = b.step("tcp-echo", "Serve TCP echo on host loopback port 53538");
+    const echo = b.addRunArtifact(qemu_runner_exe);
+    echo.addArg("--tcp-echo");
+    echo_step.dependOn(&echo.step);
+
     // Build deterministic USTAR initrd archive (`/boot/initrd.tar`) containing cross-compiled U-mode apps.
     const user_target = resolveUserTarget(b, arch);
     const abi_mod = b.createModule(.{
