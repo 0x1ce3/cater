@@ -30,7 +30,7 @@ POSIX file descriptors and native handles can refer to the same open `FileObject
 
 ## 3. Deterministic USTAR Initrd Pipeline
 
-1. `build.zig` cross-compiles all standalone userspace applications under `user/apps/{init,sh,ls,cat,echo,ping,netinfo,lspci,utest}.zig` for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.
+1. `build.zig` cross-compiles all standalone userspace applications under `user/apps/{init,sh,ls,cat,echo,ping,netinfo,nslookup,lspci,utest}.zig` for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.
 2. `tools/mktar.zig` packs `/bin/*`, `/etc/motd`, and mountpoint directories (`bin`, `etc`, `tmp`, `dev`, `data`) into `zig-out/img/initrd.tar` using Zig 0.17.1's `std.tar.Writer` with `mtime = 0`.
 3. `tools/mkimage.zig --initrd` places `initrd.tar` at `/boot/initrd.tar` inside the 64 MiB GPT+FAT32 UEFI image alongside `/boot/cater.elf`, `/limine.conf`, and `/EFI/BOOT/BOOTRISCV64.EFI`.
 4. Limine v11 loads `/boot/initrd.tar` via `LimineModuleRequest` (`src/boot/limine.zig`), exposing it cleanly through `BootInfo.modules`. `mm/kernel_space.zig` maps all boot modules in HHDM before `vfs.initFromBootInfo` mounts `tarfs`.
@@ -82,7 +82,7 @@ Cluster exhaustion returns `ENOSPC`. Device errors return `EIO` and disable furt
 
 ## 6. Networking
 
-The QEMU launcher attaches `virtio-net-device` or `virtio-net-pci` to a [user-mode network](https://www.qemu.org/docs/master/system/devices/net.html#using-the-user-mode-network-stack). It needs no TAP interface, bridge or host port forwarding. Cater uses the fixed address `10.0.2.15/24`, MAC `52:54:00:ca:7e:15` and gateway `10.0.2.2`. The kernel reads the MAC from the device. The guest can still boot without a NIC.
+The QEMU launcher attaches `virtio-net-device` or `virtio-net-pci` to a [user-mode network](https://www.qemu.org/docs/master/system/devices/net.html#using-the-user-mode-network-stack). It needs no TAP interface, bridge or host port forwarding. The kernel reads the MAC from the device and negotiates an IPv4 lease in the background. The default QEMU setup supplies `10.0.2.15/24`, gateway `10.0.2.2` and resolver `10.0.2.3`. The guest can still boot without a NIC.
 
 ### Device and interrupt ownership
 
@@ -92,14 +92,18 @@ The NIC owns two eight-entry split queues in pinned memory. Four receive buffers
 
 ### Packet handling
 
-- `netinfo` shows IPv4 configuration, MAC address, completed RX and TX frames and interrupt count.
-- `ping` sends one echo request to the gateway by default. `ping 10.0.2.2` specifies it explicitly. The service allows one active probe, resolves the on-link destination or gateway with ARP and caches one next hop for 60 seconds. The one-second timeout covers ARP and ICMP. The reported RTT starts with ICMP transmission.
-- The worker independently answers ARP and IPv4 echo requests addressed to the guest. It checks lengths, addresses, IPv4 and ICMP checksums and matches replies by source, identifier, sequence and echoed timestamp. It drops IPv4 options and fragments. The IP MTU is 1500 bytes.
-- This milestone supports one IPv4 interface. DHCP, DNS, TCP, UDP, IPv6 and general-purpose sockets remain future work. Test the virtual gateway first. QEMU user-mode networking limits external ICMP traffic.
+- The [DHCP client](../src/subsystems/net/dhcp.zig) sends DISCOVER and REQUEST from UDP port 68. It checks transaction ID, hardware address, server identifier, option bounds, mask and router before installing an ACK. A timer thread handles retries, unicast renewal, broadcast rebinding and expiry. A NAK or expiry removes the route and starts discovery again. See [RFC 2131](https://www.rfc-editor.org/rfc/rfc2131.html) and [RFC 2132](https://www.rfc-editor.org/rfc/rfc2132.html).
+- `netinfo` reports MAC, address, prefix, gateway, DNS server, remaining lease time and RX/TX/IRQ counters. Until the first valid lease the interface has no usable IPv4 address.
+- `ping` defaults to the virtual gateway. It also accepts a dotted address or hostname. The service resolves the on-link destination or gateway with ARP and caches one next hop for 60 seconds. The timeout includes ARP. The reported RTT starts at ICMP transmission. External ICMP replies depend on host networking.
+- The receive worker independently answers ARP and IPv4 echo requests. It checks lengths, addresses and checksums and drops fragments and IPv4 options. Echo replies must match the source, identifier, sequence and timestamp.
+- [UDP](https://www.rfc-editor.org/rfc/rfc768.html) uses a 1500-byte IP MTU, leaving 1472 bytes per datagram. Transmit checksums include the IPv4 pseudo-header. Incoming nonzero checksums are validated. The [native API](userspace-and-syscalls.md) matches both ports and the remote address. One ICMP or UDP request can be pending at a time. DHCP uses a separate state machine.
+- `nslookup` and `ping` use the [userspace resolver](../user/lib/dns.zig) to request an IN A record. It verifies the transaction, question and answer owner, follows bounded compression pointers and accepts up to eight CNAME hops in the same response. Truncated replies report an error. See [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035.html) and the [open work](roadmap.md#open-work).
 
 ### Network tests
 
-`zig build test` exercises packet exchange, address parsing, cache expiry, stale replies, malformed frames and odd-length payloads. `zig build test-qemu` selects MMIO v1 for the first boot and v2 for the second. On each boot `/bin/utest` requires ten gateway replies, checks the RX/TX and IRQ counters and verifies the user memory boundary. This crosses both ring boundaries without contacting an external host. The launcher checks the network result alongside the storage and full-suite markers.
+`zig build test` covers malformed frames, checksums, wrong endpoints, stale responses, DHCP transitions and DNS parsing. `zig build test-qemu` uses MMIO v1 then v2, or direct then bridged PCI with `-Dvirtio-pci=true`. The two boots must obtain `10.0.2.15/24` and `10.42.1.42/16` respectively. Each checks ten gateway echoes, ring wraparound, interrupts and invalid user pointers.
+
+The test runner binds UDP `127.0.0.1:53535` for the duration of the two boots. Run these tests sequentially on a host. The guest queries `cater.test` through the virtual gateway and must receive `192.0.2.17`. This exercises DNS over the actual VirtIO path without a public resolver. Interactive lookups use port 53 on the DHCP-provided server.
 
 ## 7. PCIe and VirtIO-PCI
 

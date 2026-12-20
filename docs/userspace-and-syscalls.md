@@ -109,11 +109,17 @@ High Address (user_stack_top)
 | `process_spawn` | `0xCA7E_0040` | Zero-copy native process spawn from VFS without intermediate `fork` |
 | `net_info` | `0xCA7E_0050` | Copy a 40-byte `NetInfo` snapshot to the user address in `a0` |
 | `net_ping` | `0xCA7E_0051` | Send one ICMP echo to the IPv4 address in `a0` and return the round-trip time in microseconds |
+| `net_config` | `0xCA7E_0052` | Copy a 48-byte `NetConfig` containing the original `NetInfo`, DNS server and remaining lease seconds to `a0` |
+| `udp_exchange` | `0xCA7E_0053` | Send one UDP datagram and return the number of bytes copied from the first matching response |
 | `pci_info` | `0xCA7E_0060` | Copy one 16-byte `PciInfo` entry at index `a0` to user address `a1` |
 | `debug_poweroff` | `0xCA7E_00FF` | Controlled QEMU/platform shutdown via SiFive Test Finisher |
 
 `pci_info` returns 1 for an entry, 0 at the end of the boot inventory and `-EFAULT` for an invalid output buffer when an entry exists. The read-only record contains the bus, slot, function, vendor and device IDs, class, subclass, programming interface, revision, header type and routed INTx IRQ. A zero IRQ means no route was found. The ABI exposes no configuration writes, BAR addresses or DMA mappings.
 
 IPv4 addresses are unsigned 32-bit integers with the first octet in bits 31–24. For example, `10.0.2.2` is `0x0a000202`. The kernel copies the interface snapshot through `usercopy`. The ping call accepts one remote unicast address and returns a signed result. A negative result reports `ENODEV` for a missing interface, `EINVAL` for an invalid target, `EBUSY` for a concurrent probe, `ETIMEDOUT` for an unanswered request or `EIO` for a failed device.
+
+A zero lease duration means DHCP is still negotiating. A zero DNS address means the lease supplied no resolver. The original `net_info` ABI remains 40 bytes. Both ICMP and UDP share one pending exchange. They return `-EAGAIN` when the address is unavailable or the route changes, and `-EBUSY` when the slot is occupied.
+
+`udp_exchange` takes a remote IPv4 address in `a0`, a nonzero port in `a1`, the request pointer and length in `a2` and `a3`, and the response pointer and capacity in `a4` and `a5`. Address and port are numeric values in host byte order. The kernel copies the request before transmission and copies the reply after releasing the network mutex. Invalid user memory returns `-EFAULT`. Requests above 1472 bytes and insufficient reply capacity return `-EINVAL` without partial delivery. The one-second timeout includes ARP. The userspace SDK exposes `udpExchange`, `lookup` and `resolve`.
 
 Both dispatchers and handlers with large scratch buffers use separate stack frames. This keeps unrelated 4 KiB buffers out of the common syscall path and leaves room for nested IRQs on each 16 KiB kernel stack. CI runs the QEMU suites in debug and safe builds to exercise both code layouts.

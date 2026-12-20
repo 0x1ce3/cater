@@ -16,7 +16,7 @@ Four foundational invariants govern every module in the tree:
 ```text
 +-------------------------------------------------------------------------+
 | Userspace (user/apps/*, user/lib/* -> imports ONLY src/abi/ cater_abi)  |
-|   - /bin/init, sh, ls, cat, echo, ping, netinfo, lspci, utest           |
+|   - /bin/init, sh, ls, cat, echo, ping, netinfo, nslookup, lspci, utest |
 +-------------------------------------------------------------------------+
 | Layer 4: Dual ABI Personalities (src/personalities/)                    |
 |   - posix_linux  (<  0xCA7E_0000: Linux riscv64 asm-generic syscalls)   |
@@ -25,7 +25,7 @@ Four foundational invariants govern every module in the tree:
 | Layer 3: Subsystems and drivers (src/subsystems, src/drivers)           |
 |   - proc: Process lifecycle, FdTable, W^X ELF64 loader, CoW fork/exec   |
 |   - vfs:  FileObject, tarfs, ramfs, devfs, FAT32, pipe, mount           |
-|   - net:  Ethernet, ARP, IPv4, ICMP echo                                |
+|   - net:  Ethernet, ARP, IPv4, ICMP echo, UDP and DHCP                  |
 |   - drivers: FDT, PLIC, NS16550A, Flanterm, SiFive, VirtIO-MMIO/PCI     |
 +-------------------------------------------------------------------------+
 | Layer 2: Object, Memory & IPC Core (src/ob, src/mm, src/ipc)            |
@@ -56,29 +56,6 @@ Cater separates kernel mechanisms, services and system call interfaces.
 - **Subsystems (L3)** implement file and process operations. Drivers discover hardware through the device tree.
 - **System calls (L4)** translate Linux and Cater ABI requests into operations on these shared resources.
 
-## 4. Phased Roadmap
+## 4. Roadmap
 
-### Phase 1 — Kernel Core Foundation (Completed — M1–M6)
-- **M1**: Repository hygiene, formatting & CI gates, pinned dependencies (`limine`, `flanterm`, `dtc`), pure-Zig GPT+FAT32 UEFI image generator, and complete engineering docs.
-- **M2**: Limine `riscv64` higher-half boot adapter -> `BootInfo`, dual-sink logging (Serial + Flanterm framebuffer), and `FullPanic` frame-pointer unwinder with `std.elf` `.symtab` symbol resolution.
-- **M3**: Comptime Dual-Layer HAL, `riscv64` CSRs & SBI v2.0, freestanding `libfdt` wrapper, runtime discovery of NS16550A/PLIC/SiFive-Test, S-mode trap vector, and 100 Hz SBI timer ticks.
-- **M4**: Typed `PhysAddr`/`VirtAddr`, `PageFrame` database + intrusive Buddy PMM, Slab kernel heap (`std.mem.Allocator`), `riscv64` Sv48/Sv39 page table switcher with strict W^X kernel remapping, and `VmObject`/`VmAddressRegion`.
-- **M5**: 4-hart SMP wake-up via Limine MP, Per-CPU `tp` (`x4`) binding, SBI IPIs, 7-rank lock primitives (`IrqSpinLock`, `WaitQueue`, `Mutex`), guard-paged kernel threads, and per-CPU preemptive scheduler.
-- **M6**: `ObjectHeader`, `Rights`, generation-tagged `HandleTable`, bidirectional `Channel` IPC with handle transfer, executive/personality boundary stubs, and automated 4-hart SMP QEMU integration self-tests.
-
-### Phase 2 — Userspace, VFS & Dual Personalities (Completed — M7–M12)
-- **M7**: Shared `src/abi/` (`cater_abi`), kernel-stack-top `288(sp)` `tp` reload & `SIE` masking in `trap_entry.S`, per-process Sv48/Sv39 user page-table roots, CoW `mm/address_space.zig`, and permanent `SUM=0` HHDM `mm/usercopy.zig`.
-- **M8**: Pure-Zig USTAR Initrd builder (`tools/mktar.zig`), Limine `LimineModuleRequest`, PLIC IRQ 10 + NS16550A RX interrupt console ring, and VFS (`FileObject` + `tarfs`/`ramfs`/`devfs`/`pipe`).
-- **M9**: `subsystems/proc/` (`FdTable`, W^X ELF64 loader + Linux psABI stack, `Process` lifecycle, CoW `forkCow`, `execveFromVfs`, `wait4`, SMP `on_cpu` safe reaping, and U-mode fault containment).
-- **M10**: Dual coexisting syscall personalities (`posix_linux` upstream `riscv64` syscalls + `cater_native` `0xCA7E_0000+` capability/VMO/Channel/spawn syscalls).
-- **M11**: Standalone `user/` SDK (`user/linker.ld`, `crt0.S`, `entry.zig`, `posix`/`native`/`io`), PID 1 `/bin/init`, interactive `/bin/sh` with pipelines & `sysinfo`, `/bin/{ls,cat,echo}`, and automated 7-suite U-mode `/bin/utest`.
-- **M12**: Phase 2 engineering specifications (`docs/userspace-and-syscalls.md`, `docs/vfs-and-drivers.md`) and full documentation sync.
-
-### Phase 3 — Storage, Networking and Architecture Ports (In progress)
-
-- [x] **M13 — Persistent storage.** The kernel discovers VirtIO-MMIO block devices and mounts the writable FAT32 volume at `/data`. The shell supports `>`, `>>` and `rm`.
-- [x] **M14 — Directories and long names.** FAT32 directories grow on demand. The shell supports `mkdir`, `rmdir` and quoted UTF-8 paths. The [storage tests](vfs-and-drivers.md#verification) verify nested paths and file contents across two boots.
-- [x] **M15 — IPv4 networking.** The [VirtIO Ethernet driver](vfs-and-drivers.md#6-networking) supports MMIO v1 and v2. Cater resolves addresses with ARP and sends and answers ICMP echo requests. Use `netinfo` and `ping` in the shell.
-- [x] **M16 — PCIe and VirtIO-PCI.** The kernel [enumerates PCI functions](vfs-and-drivers.md#7-pcie-and-virtio-pci), follows configured bridges and routes INTx through the PLIC. The block and network drivers share their queues across PCI and MMIO. Run `lspci` to inspect the detected devices.
-- [ ] Extend filesystem support and bring up musl and BusyBox.
-- [ ] Add x86_64 and aarch64 HAL implementations that reuse the Limine `BootInfo` contract and the shared kernel layers.
+See the [Cater Kernel roadmap](roadmap.md) for completed milestones, available features, verification status and planned work.
