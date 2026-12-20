@@ -10,6 +10,9 @@ const mm_vmo = @import("../../mm/vmo.zig");
 
 /// Unified errors returned by VFS node and mount operations.
 pub const VfsError = error{
+    IoError,
+    NoSpace,
+    Busy,
     NotFound,
     AlreadyExists,
     NotADirectory,
@@ -67,6 +70,8 @@ pub const NodeStat = struct {
 pub const VnodeOps = struct {
     read: ?*const fn (node: *Vnode, offset: u64, buf: []u8) VfsError!usize = null,
     write: ?*const fn (node: *Vnode, offset: u64, data: []const u8) VfsError!usize = null,
+    /// Atomically append the complete buffer and return the new cursor.
+    append: ?*const fn (node: *Vnode, data: []const u8) VfsError!u64 = null,
     lookup: ?*const fn (dir: *Vnode, name: []const u8) VfsError!*Vnode = null,
     readdir: ?*const fn (dir: *Vnode, index: usize) VfsError!?DirEntry = null,
     create: ?*const fn (dir: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode = null,

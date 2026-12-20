@@ -1,7 +1,7 @@
 //! Automated U-Mode Integration Self-Test Suite (`/bin/utest`).
 //!
 //! Runs as PID 1 in hardware RISC-V U-mode (`SPP=0`, `SUM=0`) during
-//! `zig build test-qemu`, verifying 7 end-to-end userspace suites across both
+//! `zig build test-qemu`, verifying 8 end-to-end userspace suites across both
 //! `posix_linux` and `cater_native` personalities before powering off QEMU.
 
 const std = @import("std");
@@ -24,8 +24,9 @@ pub fn main(_: []const [:0]const u8) u8 {
     suite5ExecvePipeAndPsAbi();
     suite6UmodeFaultContainment();
     suite7CaterNativeCapabilities();
+    suite8Storage();
 
-    cater.io.writeAll(1, "[UTEST] === All 7 U-Mode Integration Suites Passed ===\n");
+    cater.io.writeAll(1, "[UTEST] === All 8 U-Mode Integration Suites Passed ===\n");
     cater.io.writeAll(1, "[KTEST] ALL TESTS PASSED\n");
     cater.native.debugPoweroff(0);
 }
@@ -59,7 +60,7 @@ fn suite1PrivilegeAndUsercopy() void {
         "suite1: read into .rodata did not return -EFAULT",
     );
 
-    cater.io.writeAll(1, "[UTEST] [PASS 1/7] U-mode PID 1, uname & SUM=0 usercopy -EFAULT guards\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 1/8] U-mode PID 1, uname & SUM=0 usercopy -EFAULT guards\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -108,7 +109,7 @@ fn suite2DynamicMemoryAndWx() void {
     );
     assert(rwx_rc == posix.negErrno(.EACCES), "suite2: RWX mmap was not rejected");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 2/7] Dynamic memory (brk, mmap, munmap) & W^X enforcement\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 2/8] Dynamic memory (brk, mmap, munmap) & W^X enforcement\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -178,7 +179,7 @@ fn suite3VfsAndMmapFile() void {
     assert(cater.posix.read(pfds[0], &pbuf) == 0, "suite3: pipe EOF expected");
     _ = cater.posix.close(pfds[0]);
 
-    cater.io.writeAll(1, "[UTEST] [PASS 3/7] VFS (tarfs, file mmap, ramfs, devfs & pipe2)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 3/8] VFS (tarfs, file mmap, ramfs, devfs & pipe2)\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -216,7 +217,7 @@ fn suite4CowForkAndWait4() void {
     assert(cell.* == 0xCAFE_BABE_1234_5678, "suite4: child CoW write leaked into parent page");
     assert(cater.posix.munmap(page_va, 4096) == 0, "suite4: munmap failed");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 4/7] Copy-on-Write fork, U-mode CoW page break & wait4\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 4/8] Copy-on-Write fork, U-mode CoW page break & wait4\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -254,7 +255,7 @@ fn suite5ExecvePipeAndPsAbi() void {
     assert(wstatus == 0, "suite5: /bin/echo exited non-zero");
     assert(mem.eql(u8, out_buf[0..total], "cater-umode-exec-ok\n"), "suite5: piped execve output mismatch");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 5/7] execve(/bin/echo), psABI argv & pipe2/dup3 stdout capture\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 5/8] execve(/bin/echo), psABI argv & pipe2/dup3 stdout capture\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -275,7 +276,7 @@ fn suite6UmodeFaultContainment() void {
     assert(reaped == pid, "suite6: wait4 failed");
     assert((wstatus & 0x7F) == posix.SIGSEGV, "suite6: expected SIGSEGV termination status");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 6/7] U-mode fault containment (child SIGSEGV isolated cleanly)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 6/8] U-mode fault containment (child SIGSEGV isolated cleanly)\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -364,5 +365,60 @@ fn suite7CaterNativeCapabilities() void {
     assert(sp_pid > 0, "suite7: processSpawn failed");
     assert(cater.posix.wait4(@intCast(sp_pid), &wstatus, 0) == sp_pid and wstatus == 0, "suite7: spawned child reap failed");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 7/7] Cater Native ABI (sys_info, VMO, file_as_vmo, Channel cap transfer & spawn)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 7/8] Cater Native ABI (sys_info, VMO, file_as_vmo, Channel cap transfer & spawn)\n");
+}
+
+// The runner requires different markers on two fresh boots of the same disk.
+// Reopening the file in the original kernel would also exercise its caches.
+fn suite8Storage() void {
+    const path = "/data/check.bin";
+    const api = cater.posix;
+    var expected: [1031]u8 = @splat(0);
+    for (expected[0..700], 0..) |*ch, i| ch.* = @truncate(i * 17);
+    @memcpy(expected[1025..], "Cater!");
+
+    const existing = api.open(path, posix.O_RDONLY, 0);
+    const first = existing == posix.negErrno(.ENOENT);
+    if (first) {
+        const fd: i32 = @intCast(api.open(path, posix.O_CREAT | posix.O_RDWR, 0o644));
+        assert(fd >= 0, "suite8: create failed");
+        assert(api.write(fd, expected[0..700]) == 700, "suite8: spanning write failed");
+        assert(api.lseek(fd, 1025, posix.SEEK_SET) == 1025, "suite8: seek failed");
+        assert(api.write(fd, "Cater") == 5, "suite8: extending write failed");
+        assert(api.close(fd) == 0, "suite8: close failed");
+        const append_fd: i32 = @intCast(api.open("/data/CHECK.BIN", posix.O_WRONLY | posix.O_APPEND, 0));
+        assert(append_fd >= 0 and api.write(append_fd, "!") == 1, "suite8: append failed");
+        assert(api.close(append_fd) == 0, "suite8: close after append failed");
+
+        const tmp = "/data/temp.bin";
+        const tmp_fd: i32 = @intCast(api.open(tmp, posix.O_CREAT | posix.O_RDWR, 0o644));
+        assert(tmp_fd >= 0 and api.write(tmp_fd, &expected) == expected.len, "suite8: second file failed");
+        assert(api.unlink(tmp, 0) == posix.negErrno(.EBUSY), "suite8: unlinked an open file");
+        _ = api.close(tmp_fd);
+        const empty: i32 = @intCast(api.open(tmp, posix.O_RDWR | posix.O_TRUNC, 0));
+        assert(empty >= 0 and api.lseek(empty, 0, posix.SEEK_END) == 0, "suite8: truncation failed");
+        assert(api.lseek(empty, 100_000_000, posix.SEEK_SET) == 100_000_000, "suite8: large seek failed");
+        assert(api.write(empty, "x") == posix.negErrno(.ENOSPC), "suite8: expected ENOSPC");
+        _ = api.close(empty);
+        assert(api.unlink(tmp, 0) == 0, "suite8: unlink failed");
+    }
+    assert(api.open("/data/temp.bin", posix.O_RDONLY, 0) == posix.negErrno(.ENOENT), "suite8: deleted entry still visible");
+    const fd: i32 = @intCast(if (first) api.open(path, posix.O_RDONLY, 0) else existing);
+    assert(fd >= 0, "suite8: reopen failed");
+    var st: posix.Stat = .{};
+    assert(api.fstat(fd, &st) == 0 and st.st_size == expected.len, "suite8: size mismatch");
+    var buf: [expected.len]u8 = undefined;
+    assert(api.read(fd, &buf) == buf.len and mem.eql(u8, &buf, &expected), "suite8: content mismatch");
+    assert(api.read(fd, &buf) == 0 and api.close(fd) == 0, "suite8: EOF or close failed");
+
+    const dir: i32 = @intCast(api.open("/data", posix.O_RDONLY | posix.O_DIRECTORY, 0));
+    const n = api.getdents64(dir, &buf);
+    assert(n > 0 and mem.indexOf(u8, buf[0..@intCast(n)], "check.bin") != null, "suite8: directory entry missing");
+    _ = api.close(dir);
+
+    if (first) {
+        cater.io.writeAll(1, "[UTEST] [PASS 8/8] FAT32 saved\n");
+    } else {
+        cater.io.writeAll(1, "[UTEST] [PASS 8/8] FAT32 restored\n");
+    }
 }

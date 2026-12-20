@@ -75,6 +75,7 @@ fn verifyArchContract(comptime Impl: type) void {
         expectFn(Impl.Cpu.saveAndDisableIrq, &.{}, usize);
         expectFn(Impl.Cpu.restoreIrq, &.{usize}, void);
         expectFn(Impl.Cpu.memoryBarrier, &.{}, void);
+        expectFn(Impl.Cpu.ioBarrier, &.{}, void);
         expectFn(Impl.Cpu.syncInstructionCache, &.{}, void);
     }
 

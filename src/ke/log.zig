@@ -49,6 +49,7 @@ pub const Scope = enum {
     sched,
     ob,
     ipc,
+    block,
     vfs,
     proc,
     syscall,

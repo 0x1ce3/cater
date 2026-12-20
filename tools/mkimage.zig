@@ -173,8 +173,30 @@ pub fn buildImage(allocator: mem.Allocator, inputs: ImageInputs) ![]u8 {
         try fat.writeFile(kernel_boot_dir, "initrd.tar", "INITRD  TAR", initrd);
     }
 
-    fat.finalizeHeaders();
+    fat.finalizeHeaders(false);
     return image;
+}
+
+/// Creates an unpartitioned FAT32 data disk without replacing any existing file.
+/// The root spans eight clusters. Free space hints stay unknown across writes.
+pub fn createDataDisk(io: Io, allocator: mem.Allocator, path: []const u8) !void {
+    var image = try Io.Dir.cwd().createFileAtomic(io, path, .{ .make_path = true, .replace = false });
+    defer image.deinit(io);
+
+    const root_clusters = 8;
+    const prefix = try allocator.alloc(u8, (fat_data_start_sector + root_clusters) * sector_size);
+    defer allocator.free(prefix);
+    @memset(prefix, 0);
+    var fat = Fat32Builder.init(prefix);
+    for (0..root_clusters) |i| {
+        const cluster = try fat.allocCluster();
+        if (i > 0) fat.setFatEntry(cluster - 1, cluster);
+    }
+    fat.finalizeHeaders(true);
+    try image.file.setLength(io, part_sectors * sector_size);
+    try image.file.writePositionalAll(io, prefix, 0);
+    try image.file.sync(io);
+    try image.link(io);
 }
 
 /// Writes a protective MBR (LBA 0) spanning the entire GPT disk.
@@ -431,7 +453,7 @@ const Fat32Builder = struct {
         writeShortDirEntry(dir_buf[slot * 32 ..][0..32], short_name, attr, first_cluster, file_size);
     }
 
-    fn finalizeHeaders(self: *Fat32Builder) void {
+    fn finalizeHeaders(self: *Fat32Builder, data_volume: bool) void {
         // Boot sector (BPB) at sector 0 and backup at sector 6.
         const bpb = self.part[0..sector_size];
         bpb[0] = 0xEB;
@@ -448,7 +470,7 @@ const Fat32Builder = struct {
         mem.writeInt(u16, bpb[22..24], 0, .little);
         mem.writeInt(u16, bpb[24..26], 63, .little);
         mem.writeInt(u16, bpb[26..28], 255, .little);
-        mem.writeInt(u32, bpb[28..32], @intCast(part_start_lba), .little);
+        mem.writeInt(u32, bpb[28..32], if (data_volume) 0 else part_start_lba, .little);
         mem.writeInt(u32, bpb[32..36], part_sectors, .little);
         mem.writeInt(u32, bpb[36..40], fat_size_sectors, .little);
         mem.writeInt(u16, bpb[40..42], 0, .little);
@@ -458,8 +480,8 @@ const Fat32Builder = struct {
         mem.writeInt(u16, bpb[50..52], 6, .little); // Backup boot sector
         bpb[64] = 0x80;
         bpb[66] = 0x29;
-        mem.writeInt(u32, bpb[67..71], 0xCA7E_5001, .little);
-        @memcpy(bpb[71..82], "CATER EFI  ");
+        mem.writeInt(u32, bpb[67..71], if (data_volume) 0xCA7E_5002 else 0xCA7E_5001, .little);
+        @memcpy(bpb[71..82], if (data_volume) "CATER DATA " else "CATER EFI  ");
         @memcpy(bpb[82..90], "FAT32   ");
         bpb[510] = 0x55;
         bpb[511] = 0xAA;
@@ -469,8 +491,8 @@ const Fat32Builder = struct {
         mem.writeInt(u32, fsi[0..4], 0x4161_5252, .little);
         mem.writeInt(u32, fsi[484..488], 0x6141_7272, .little);
         const used_clusters = self.next_cluster - 2;
-        mem.writeInt(u32, fsi[488..492], fat_total_clusters - used_clusters, .little);
-        mem.writeInt(u32, fsi[492..496], self.next_cluster, .little);
+        mem.writeInt(u32, fsi[488..492], if (data_volume) 0xffff_ffff else fat_total_clusters - used_clusters, .little);
+        mem.writeInt(u32, fsi[492..496], if (data_volume) 0xffff_ffff else self.next_cluster, .little);
         mem.writeInt(u32, fsi[508..512], 0xAA55_0000, .little);
 
         @memcpy(self.part[6 * sector_size .. 7 * sector_size], bpb);

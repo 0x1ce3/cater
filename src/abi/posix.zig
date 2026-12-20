@@ -56,6 +56,7 @@ pub const Errno = enum(u16) {
     ENOMEM = 12,
     EACCES = 13,
     EFAULT = 14,
+    EBUSY = 16,
     EEXIST = 17,
     ENOTDIR = 20,
     EISDIR = 21,
