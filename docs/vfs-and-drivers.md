@@ -30,7 +30,7 @@ POSIX file descriptors and native handles can refer to the same open `FileObject
 
 ## 3. Deterministic USTAR Initrd Pipeline
 
-1. `build.zig` cross-compiles all standalone userspace applications under `user/apps/{init,sh,ls,cat,echo,ping,netinfo,nslookup,lspci,utest}.zig` for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.
+1. `build.zig` cross-compiles all standalone userspace applications under `user/apps/{init,sh,ls,cat,echo,ping,netinfo,nslookup,httpget,lspci,utest}.zig` for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.
 2. `tools/mktar.zig` packs `/bin/*`, `/etc/motd`, and mountpoint directories (`bin`, `etc`, `tmp`, `dev`, `data`) into `zig-out/img/initrd.tar` using Zig 0.17.1's `std.tar.Writer` with `mtime = 0`.
 3. `tools/mkimage.zig --initrd` places `initrd.tar` at `/boot/initrd.tar` inside the 64 MiB GPT+FAT32 UEFI image alongside `/boot/cater.elf`, `/limine.conf`, and `/EFI/BOOT/BOOTRISCV64.EFI`.
 4. Limine v11 loads `/boot/initrd.tar` via `LimineModuleRequest` (`src/boot/limine.zig`), exposing it cleanly through `BootInfo.modules`. `mm/kernel_space.zig` maps all boot modules in HHDM before `vfs.initFromBootInfo` mounts `tarfs`.
@@ -99,11 +99,23 @@ The NIC owns two eight-entry split queues in pinned memory. Four receive buffers
 - [UDP](https://www.rfc-editor.org/rfc/rfc768.html) uses a 1500-byte IP MTU, leaving 1472 bytes per datagram. Transmit checksums include the IPv4 pseudo-header. Incoming nonzero checksums are validated. The [native API](userspace-and-syscalls.md) matches both ports and the remote address. One ICMP or UDP request can be pending at a time. DHCP uses a separate state machine.
 - `nslookup` and `ping` use the [userspace resolver](../user/lib/dns.zig) to request an IN A record. It verifies the transaction, question and answer owner, follows bounded compression pointers and accepts up to eight CNAME hops in the same response. Truncated replies report an error. See [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035.html) and the [open work](roadmap.md#open-work).
 
+### TCP client
+
+The [TCP state machine](../src/subsystems/net/tcp.zig) implements active IPv4 opens for one stream at a time. The interface resolves the next hop with ARP and caches its MAC for the stream. After resolution, UDP and ICMP can use their own exchange slot. Incoming TCP segments must match the addresses, ports, header bounds and pseudo-header checksum. A changed DHCP route invalidates pending traffic.
+
+The SYN advertises an MSS of 1460 bytes. One segment can be outstanding. The sender respects the peer's MSS and window, tracks partial acknowledgments and retransmits only the remaining bytes. The initial retransmission interval is one second. Two retries with exponential backoff give a nominal seven-second timeout. The receiver buffers up to 4096 contiguous bytes, acknowledges the next expected sequence number and discards gaps for retransmission. Reading releases window space. See [TCP](https://www.rfc-editor.org/rfc/rfc9293.html) and the [retransmission timer](https://www.rfc-editor.org/rfc/rfc6298.html) for protocol background.
+
+The network mutex protects transitions. Callers release it during waits and usercopy. A retained [native handle](userspace-and-syscalls.md#tcp-stream-handles) pins the receive buffer during a read. Its final release publishes an atomic flag so even a non-sleepable context can drop a reference. The network timer or the next connect performs cleanup under the mutex. An unread stream is reset on abandonment. Clean shutdown handles either FIN order. Up to eight recent connections retain final ACK information for 120 seconds to answer duplicate FINs.
+
+This is a bounded client for QEMU. It lacks passive opens, concurrent streams, adaptive retransmission timers, congestion-window growth, out-of-order buffering and a general socket API. `httpget` prints a raw HTTP/1.0 response over a single connection. It does not implement TLS, redirect following or content decoding.
+
 ### Network tests
 
 `zig build test` covers malformed frames, checksums, wrong endpoints, stale responses, DHCP transitions and DNS parsing. `zig build test-qemu` uses MMIO v1 then v2, or direct then bridged PCI with `-Dvirtio-pci=true`. The two boots must obtain `10.0.2.15/24` and `10.42.1.42/16` respectively. Each checks ten gateway echoes, ring wraparound, interrupts and invalid user pointers.
 
-The test runner binds UDP `127.0.0.1:53535` for the duration of the two boots. Run these tests sequentially on a host. The guest queries `cater.test` through the virtual gateway and must receive `192.0.2.17`. This exercises DNS over the actual VirtIO path without a public resolver. Interactive lookups use port 53 on the DHCP-provided server.
+The test runner binds both UDP and TCP on `127.0.0.1:53535` for the duration of the two boots. Run these tests sequentially on a host. The guest queries `cater.test` through the virtual gateway and must receive `192.0.2.17`. This exercises DNS over the actual VirtIO path without a public resolver. Interactive lookups use port 53 on the DHCP-provided server.
+
+The TCP fixture verifies a 3001-byte request, waits for EOF and sends two copies back. The guest checks all 6002 bytes across receive-window updates, including a failed usercopy retry. Additional connections exercise last-handle cleanup, peer-first FIN and slot reuse. Host tests cover dropped SYN and data acknowledgments, retransmission deadlines, reset handling, malformed segments, sequence wraparound, checksum rejection, route changes and duplicate FINs.
 
 ## 7. PCIe and VirtIO-PCI
 

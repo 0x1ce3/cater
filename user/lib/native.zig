@@ -152,3 +152,34 @@ pub fn lookup(host: []const u8, server: u32, port: u16) !u32 {
     if (n < 0) return error.NetworkUnavailable;
     return dns.answer(packet, reply[0..@intCast(n)]);
 }
+
+/// Connects to a remote IPv4 TCP endpoint. Release the handle with handleClose.
+pub fn tcpConnect(address: u32, port: u16) i64 {
+    return posix_wrap.syscall2(native.Sys.tcp_connect, address, port);
+}
+
+/// Returns the acknowledged prefix length or a negative errno.
+pub fn tcpWrite(handle: u32, bytes: []const u8) i64 {
+    return posix_wrap.syscall3(native.Sys.tcp_write, handle, @intFromPtr(bytes.ptr), bytes.len);
+}
+
+/// Sends the whole buffer, handling peer MSS and window limits.
+pub fn tcpWriteAll(handle: u32, bytes: []const u8) i64 {
+    var sent: usize = 0;
+    while (sent < bytes.len) {
+        const n = tcpWrite(handle, bytes[sent..]);
+        if (n <= 0) return if (n == 0) abi.posix.negErrno(.EPIPE) else n;
+        sent += @intCast(n);
+    }
+    return @intCast(sent);
+}
+
+/// Receives up to buffer.len bytes. Zero on a nonempty request means EOF.
+pub fn tcpRead(handle: u32, buffer: []u8) i64 {
+    return posix_wrap.syscall3(native.Sys.tcp_read, handle, @intFromPtr(buffer.ptr), buffer.len);
+}
+
+/// Ends writes while allowing the peer's remaining bytes to be read.
+pub fn tcpShutdown(handle: u32) i64 {
+    return posix_wrap.syscall1(native.Sys.tcp_shutdown, handle);
+}

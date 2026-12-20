@@ -16,7 +16,8 @@ Four foundational invariants govern every module in the tree:
 ```text
 +-------------------------------------------------------------------------+
 | Userspace (user/apps/*, user/lib/* -> imports ONLY src/abi/ cater_abi)  |
-|   - /bin/init, sh, ls, cat, echo, ping, netinfo, nslookup, lspci, utest |
+|   - /bin/init, sh, ls, cat, echo, lspci, utest                         |
+|   - /bin/ping, netinfo, nslookup, httpget                              |
 +-------------------------------------------------------------------------+
 | Layer 4: Dual ABI Personalities (src/personalities/)                    |
 |   - posix_linux  (<  0xCA7E_0000: Linux riscv64 asm-generic syscalls)   |
@@ -25,7 +26,7 @@ Four foundational invariants govern every module in the tree:
 | Layer 3: Subsystems and drivers (src/subsystems, src/drivers)           |
 |   - proc: Process lifecycle, FdTable, W^X ELF64 loader, CoW fork/exec   |
 |   - vfs:  FileObject, tarfs, ramfs, devfs, FAT32, pipe, mount           |
-|   - net:  Ethernet, ARP, IPv4, ICMP echo, UDP and DHCP                  |
+|   - net:  Ethernet, ARP, IPv4, ICMP, UDP, DHCP and TCP                  |
 |   - drivers: FDT, PLIC, NS16550A, Flanterm, SiFive, VirtIO-MMIO/PCI     |
 +-------------------------------------------------------------------------+
 | Layer 2: Object, Memory & IPC Core (src/ob, src/mm, src/ipc)            |

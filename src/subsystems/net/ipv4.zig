@@ -1,4 +1,4 @@
-//! Layer 3 Ethernet, ARP, ICMP, DHCP and UDP for one IPv4 interface.
+//! Layer 3 Ethernet, ARP, ICMP, DHCP, UDP and TCP for one IPv4 interface.
 //! The owner serializes calls. Pending datagrams are copied into the stack.
 //! IP integers use the first octet as the MSB.
 
@@ -6,6 +6,7 @@ const std = @import("std");
 const mem = std.mem;
 const net = @import("../../drivers/net/device.zig");
 const dhcp = @import("dhcp.zig");
+const tcp = @import("tcp.zig");
 const max_payload = @import("../../abi/native.zig").udp_max_payload;
 const Frame = net.Frame;
 const Mac = net.Mac;
@@ -34,8 +35,12 @@ fn checksum(data: []const u8) u16 {
 }
 
 fn udpChecksum(src: u32, dst: u32, datagram: []const u8) u16 {
-    const pseudo = (src >> 16) + (src & 0xffff) + (dst >> 16) + (dst & 0xffff) + 17 + @as(u32, @intCast(datagram.len));
-    return checksumWith(datagram, pseudo);
+    return transportChecksum(src, dst, 17, datagram);
+}
+
+fn transportChecksum(src: u32, dst: u32, proto: u8, packet: []const u8) u16 {
+    const pseudo = (src >> 16) + (src & 0xffff) + (dst >> 16) + (dst & 0xffff) + proto + @as(u32, @intCast(packet.len));
+    return checksumWith(packet, pseudo);
 }
 
 fn checksumWith(data: []const u8, initial: u32) u16 {
@@ -59,7 +64,7 @@ const Probe = struct {
     invalidated: bool = false,
 };
 
-/// One pending ICMP or UDP exchange and a single expiring next-hop entry.
+/// One ICMP or UDP exchange and one TCP client share next-hop resolution.
 /// Incoming requests are answered independently of a local probe.
 pub const Stack = struct {
     mac: Mac,
@@ -71,6 +76,11 @@ pub const Stack = struct {
     neighbor: ?Neighbor = null,
     pending: ?Probe = null,
     sequence: u16 = 0,
+    stream: ?*tcp.Client = null,
+    tcp_hop: u32 = 0,
+    tcp_mac: ?Mac = null,
+    recent: [8]?tcp.TimeWait = @splat(null),
+    recent_index: usize = 0,
 
     fn onLink(self: *const Stack, ip: u32) bool {
         return (ip ^ self.address) & self.mask == 0;
@@ -147,6 +157,8 @@ pub const Stack = struct {
         self.mask = mask;
         self.neighbor = null;
         if (self.pending) |*probe| probe.invalidated = true;
+        if (self.stream) |client_state| client_state.failed = error.WouldBlock;
+        self.recent = @splat(null);
     }
 
     fn dhcpFrame(self: *const Stack, out: *Frame) usize {
@@ -197,10 +209,8 @@ pub const Stack = struct {
     }
 
     fn beginProbe(self: *Stack, target: u32, port: u16, data: []const u8, now: u64, out: *Frame) error{ Busy, InvalidAddress }!usize {
-        if (self.pending != null) return error.Busy;
-        if (self.address == 0 or !self.unicast(target)) return error.InvalidAddress;
-        const hop = if (self.onLink(target)) target else self.gateway;
-        if (hop == 0) return error.InvalidAddress;
+        if (self.pending != null or (self.stream != null and self.tcp_mac == null)) return error.Busy;
+        const hop = try self.route(target);
         self.sequence +%= 1;
         self.pending = .{ .target = target, .hop = hop, .port = port, .local = 49152 + self.sequence % 16384, .size = data.len };
         @memcpy(self.payload[0..data.len], data);
@@ -208,6 +218,89 @@ pub const Stack = struct {
             if (peer.ip == hop and now -| peer.learned_us < cache_us) return self.sendProbe(peer.mac, now, out);
         }
         return self.arp(hop, null, out);
+    }
+
+    fn route(self: *const Stack, target: u32) error{InvalidAddress}!u32 {
+        if (self.address == 0 or !self.unicast(target)) return error.InvalidAddress;
+        const hop = if (self.onLink(target)) target else self.gateway;
+        if (hop == 0) return error.InvalidAddress;
+        return hop;
+    }
+
+    fn tcpFrame(self: *const Stack, mac: Mac, target: u32, size: usize, out: *Frame) usize {
+        if (size == 0) return 0;
+        self.header(mac, self.address, target, 6, size, out);
+        const packet = out[34..][0..size];
+        put16(packet[16..], transportChecksum(self.address, target, 6, packet));
+        const end = 34 + size;
+        if (end < 60) @memset(out[end..60], 0);
+        return @max(60, end);
+    }
+
+    /// Wraps a TCP segment already written to the interface's transmit buffer.
+    pub fn wrapTcp(self: *const Stack, size: usize, out: *Frame) usize {
+        if (size == 0) return 0;
+        return self.tcpFrame(self.tcp_mac.?, self.stream.?.target, size, out);
+    }
+
+    fn sendSyn(self: *Stack, mac: Mac, now: u64, out: *Frame) usize {
+        self.tcp_mac = mac;
+        const stream = self.stream.?;
+        const iss = @as(u32, @truncate(now)) +% (@as(u32, stream.local) << 16);
+        return self.wrapTcp(stream.open(iss, now, out[34..]), out);
+    }
+
+    /// Attaches caller-owned state until detachTcp. Only one ARP lookup may
+    /// be in progress, but a connected stream does not occupy the UDP slot.
+    pub fn beginTcp(self: *Stack, stream: *tcp.Client, now: u64, out: *Frame) error{ Busy, InvalidAddress }!usize {
+        if (self.stream != null or (self.pending != null and self.pending.?.sent_us == null)) return error.Busy;
+        if (stream.port == 0) return error.InvalidAddress;
+        self.tcp_hop = try self.route(stream.target);
+        // Fresh local ports keep late segments separate across successive opens.
+        next_port: while (true) {
+            self.sequence +%= 1;
+            stream.local = 49152 + self.sequence % 16384;
+            for (self.recent) |entry| {
+                const old = entry orelse continue;
+                if (old.local == stream.local and now < old.expires) continue :next_port;
+            }
+            break;
+        }
+        self.stream = stream;
+        self.tcp_mac = null;
+        if (self.neighbor) |peer| {
+            if (peer.ip == self.tcp_hop and now -| peer.learned_us < cache_us) return self.sendSyn(peer.mac, now, out);
+        }
+        stream.deadline = now + 1_000_000;
+        return self.arp(self.tcp_hop, null, out);
+    }
+
+    /// Advances ARP and TCP retransmission deadlines independently of user I/O.
+    pub fn tickTcp(self: *Stack, now: u64, out: *Frame) usize {
+        const stream = self.stream orelse return 0;
+        if (stream.failed != null) return 0;
+        if (self.tcp_mac == null) {
+            if (now < stream.deadline) return 0;
+            if (stream.retries != 0) {
+                stream.failed = error.TimedOut;
+                return 0;
+            }
+            stream.retries = 1;
+            stream.deadline = now + 1_000_000;
+            return self.arp(self.tcp_hop, null, out);
+        }
+        return self.wrapTcp(stream.tick(now, out[34..]), out);
+    }
+
+    /// Keeps a bounded history of completed four-tuples for duplicate FINs.
+    pub fn detachTcp(self: *Stack, now: u64) void {
+        const stream = self.stream.?;
+        if (stream.complete()) {
+            self.recent[self.recent_index] = stream.timeWait(now);
+            self.recent_index = (self.recent_index + 1) % self.recent.len;
+        } else self.neighbor = null;
+        self.stream = null;
+        self.tcp_mac = null;
     }
 
     /// Returns the completed round-trip time in microseconds, excluding ARP.
@@ -238,6 +331,12 @@ pub const Stack = struct {
                 if (!self.onLink(ip) or !self.unicast(ip)) return 0;
                 if (op == 1) return self.arp(ip, src, out);
                 if (op != 2 or !ours or !mem.eql(u8, data[32..38], &self.mac)) return 0;
+                if (self.stream) |stream| {
+                    if (self.tcp_mac == null and stream.failed == null and ip == self.tcp_hop) {
+                        self.neighbor = .{ .ip = ip, .mac = src, .learned_us = now };
+                        return self.sendSyn(src, now, out);
+                    }
+                }
                 const probe = self.pending orelse return 0;
                 if (probe.invalidated or probe.sent_us != null or probe.hop != ip) return 0;
                 self.neighbor = .{ .ip = ip, .mac = src, .learned_us = now };
@@ -260,6 +359,21 @@ pub const Stack = struct {
         if (!self.unicast(sender)) return 0;
         const local = ours and self.address != 0 and dest == self.address;
         const body = ip[20..total];
+        if (local and ip[9] == 6) {
+            if (body.len < 20 or transportChecksum(sender, dest, 6, body) != 0) return 0;
+            if (self.stream) |stream| {
+                if (self.tcp_mac != null and sender == stream.target and get16(body[2..]) == stream.local) {
+                    return self.wrapTcp(stream.receive(body, now, out[34..]), out);
+                }
+            }
+            for (&self.recent) |*entry| {
+                if (entry.*) |*old| {
+                    const size = old.reply(sender, body, now, out[34..]);
+                    if (size != 0) return self.tcpFrame(src, sender, size, out);
+                }
+            }
+            return 0;
+        }
         if (ip[9] == 17) {
             if (get16(body[4..]) != body.len or (get16(body[6..]) != 0 and udpChecksum(sender, dest, body) != 0)) return 0;
             const port = get16(body);
@@ -444,4 +558,83 @@ test "DHCP invalidates stale routes without releasing another caller's slot" {
     try testing.expectError(error.Busy, a.begin(router.address, 2, &x));
     a.finish();
     try testing.expectError(error.InvalidAddress, a.begin(router.address, 3, &x));
+}
+
+fn peerTcp(out: *Frame, src: *const Stack, dst: *const Stack, local: u16, seq: u32, next: u32, flags: u8, data: []const u8) usize {
+    const packet = out[34..];
+    @memset(packet[0..20], 0);
+    put16(packet, 80);
+    put16(packet[2..], local);
+    put32(packet[4..], seq);
+    put32(packet[8..], next);
+    packet[12] = 0x50;
+    packet[13] = flags;
+    put16(packet[14..], 4096);
+    @memcpy(packet[20..][0..data.len], data);
+    return src.tcpFrame(dst.mac, dst.address, 20 + data.len, out);
+}
+
+test "TCP checks endpoints, retransmits after ARP and acknowledges duplicate FIN after detach" {
+    var a = client;
+    var b = router;
+    var tx: Frame = undefined;
+    var rx: Frame = undefined;
+    var buffers: tcp.Buffers = undefined;
+    var stream = tcp.Client{ .target = b.address, .port = 80, .local = 0, .buffers = &buffers };
+    try testing.expectEqual(60, try a.beginTcp(&stream, 0, &tx));
+    try testing.expectError(error.Busy, a.begin(b.address, 1, &tx));
+    try testing.expectEqual(60, a.tickTcp(1_000_000, &tx));
+    try testing.expectEqual(60, b.receive(tx[0..60], 1_000_001, &rx));
+    try testing.expectEqual(60, a.receive(rx[0..60], 1_000_002, &tx));
+    try testing.expectEqual(6, tx[23]);
+    try testing.expectEqual(2, tx[47]);
+    try testing.expectEqual(0, transportChecksum(a.address, b.address, 6, tx[34..58]));
+    const initial = tx[0..60].*;
+    try testing.expectEqual(60, a.tickTcp(2_000_002, &tx));
+    try testing.expectEqualSlices(u8, &initial, tx[0..60]);
+
+    const port = stream.local;
+    _ = peerTcp(&rx, &b, &a, port + 1, 300, stream.snd, 0x12, "");
+    _ = a.receive(rx[0..60], 2_000_003, &tx);
+    _ = peerTcp(&rx, &b, &a, port, 300, stream.snd, 0x12, "");
+    rx[50] ^= 1;
+    _ = a.receive(rx[0..60], 2_000_004, &tx);
+    try testing.expect(!stream.connected);
+    rx[50] ^= 1;
+    try testing.expectEqual(60, a.receive(rx[0..60], 2_000_005, &tx));
+    try testing.expect(stream.connected);
+    try testing.expectEqual(536, stream.writable());
+    try testing.expectEqual(60, a.wrapTcp(stream.write("xyz", 2_000_006, tx[34..]), &tx));
+    try testing.expectEqual(0, transportChecksum(a.address, b.address, 6, tx[34..57]));
+    _ = peerTcp(&rx, &b, &a, port, 301, stream.snd, 0x10, "");
+    _ = a.receive(rx[0..60], 2_000_007, &tx);
+    try testing.expect(!stream.outstanding());
+    _ = a.wrapTcp(stream.shutdown(2_000_008, tx[34..]), &tx);
+    const len = peerTcp(&rx, &b, &a, port, 301, stream.snd, 0x11, "bye");
+    try testing.expectEqual(60, a.receive(rx[0..len], 2_000_009, &tx));
+    try testing.expect(stream.complete());
+    try testing.expectEqualStrings("bye", buffers.recv[0..stream.buffered]);
+    a.detachTcp(2_000_010);
+    try testing.expectEqual(60, a.receive(rx[0..len], 2_000_011, &tx));
+    try testing.expectEqual(305, get32(tx[42..]));
+    try testing.expectEqual(0, a.receive(rx[0..len], 122_000_011, &tx));
+}
+
+test "TCP route changes and ARP timeout unblock the connecting caller" {
+    var a = client;
+    var tx: Frame = undefined;
+    var buffers: tcp.Buffers = undefined;
+    var stream = tcp.Client{ .target = 0xc0000212, .port = 80, .local = 0, .buffers = &buffers };
+    _ = try a.beginTcp(&stream, 0, &tx);
+    try testing.expectEqual(a.gateway, get32(tx[38..]));
+    _ = a.tickTcp(1_000_000, &tx);
+    _ = a.tickTcp(2_000_000, &tx);
+    try testing.expectEqual(error.TimedOut, stream.failed.?);
+    a.detachTcp(2_000_000);
+    stream = .{ .target = 0xc0000212, .port = 80, .local = 0, .buffers = &buffers };
+    _ = try a.beginTcp(&stream, 3_000_000, &tx);
+    _ = a.tick(3_000_001, &tx);
+    try testing.expectEqual(error.WouldBlock, stream.failed.?);
+    try testing.expectEqual(0, a.tickTcp(5_000_000, &tx));
+    a.detachTcp(5_000_001);
 }

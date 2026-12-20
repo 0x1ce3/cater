@@ -40,6 +40,8 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
         native.Sys.net_info => netInfo(proc, args[0], false),
         native.Sys.net_config => netInfo(proc, args[0], true),
         native.Sys.udp_exchange => udpExchange(proc, args),
+        native.Sys.tcp_connect => tcpConnect(proc, args[0], args[1]),
+        native.Sys.tcp_write, native.Sys.tcp_read, native.Sys.tcp_shutdown => tcpIo(proc, nr, args),
         native.Sys.net_ping => netPing(args[0]),
         native.Sys.sys_info => sysInfo(proc, args[0]),
         native.Sys.vmo_create => sysVmoCreate(proc, args[0]),
@@ -66,6 +68,8 @@ fn mapNativeError(err: anyerror) i64 {
         error.OutOfMemory, error.TableFull, error.OutOfVirtualSpace, error.ProcessTableFull => negErrno(.ENOMEM),
         error.NoDevice => negErrno(.ENODEV),
         error.IoError => negErrno(.EIO),
+        error.ConnectionRefused => negErrno(.ECONNREFUSED),
+        error.ConnectionReset => negErrno(.ECONNRESET),
         error.TimedOut => negErrno(.ETIMEDOUT),
         error.Busy => negErrno(.EBUSY),
         error.WouldBlock => negErrno(.EAGAIN),
@@ -110,6 +114,55 @@ noinline fn udpExchange(proc: *Process, args: [6]u64) i64 {
     if (size > args[5]) return negErrno(.EINVAL);
     if (size != 0) mm_usercopy.copyToUser(proc.address_space, args[4], data[0..size]) catch |err| return mapNativeError(err);
     return @intCast(size);
+}
+
+fn tcpConnect(proc: *Process, address: u64, port_value: u64) i64 {
+    const ip = std.math.cast(u32, address) orelse return negErrno(.EINVAL);
+    const port = std.math.cast(u16, port_value) orelse return negErrno(.EINVAL);
+    if (port == 0) return negErrno(.EINVAL);
+    const stream = net.tcpConnect(ip, port) catch |err| return mapNativeError(err);
+    const handle = proc.handle_table.adopt(&stream.header, .{
+        .read = true,
+        .write = true,
+        .duplicate = true,
+        .transfer = true,
+    }) catch |err| {
+        stream.header.release();
+        return mapNativeError(err);
+    };
+    return @intCast(handle.toU32());
+}
+
+const ReadDestination = struct {
+    proc: *Process,
+    address: u64,
+
+    fn deliver(self: ReadDestination, bytes: []const u8) !void {
+        try mm_usercopy.copyToUser(self.proc.address_space, self.address, bytes);
+    }
+};
+
+noinline fn tcpIo(proc: *Process, nr: u64, args: [6]u64) i64 {
+    const raw = std.math.cast(u32, args[0]) orelse return negErrno(.EBADF);
+    const read = nr == native.Sys.tcp_read;
+    const hdr = proc.handle_table.lookupRetained(Handle.fromU32(raw), .tcp_stream, .{
+        .read = read,
+        .write = !read,
+    }) catch |err| return mapNativeError(err);
+    defer hdr.release();
+    const stream = hdr.downcast(net.TcpStream, .tcp_stream) orelse return negErrno(.EBADF);
+    if (read) {
+        const dest = ReadDestination{ .proc = proc, .address = args[1] };
+        return @intCast(stream.read(args[2], dest, ReadDestination.deliver) catch |err| return mapNativeError(err));
+    }
+    if (nr == native.Sys.tcp_shutdown) {
+        _ = stream.write(null) catch |err| return mapNativeError(err);
+        return 0;
+    }
+    var bounce: [1460]u8 = undefined;
+    const data = bounce[0..@min(args[2], bounce.len)];
+    if (data.len != 0) mm_usercopy.copyFromUser(proc.address_space, data, args[1]) catch |err| return mapNativeError(err);
+    return @intCast(stream.write(data) catch |err| return mapNativeError(err));
 }
 
 fn netPing(target: u64) i64 {

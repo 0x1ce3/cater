@@ -179,8 +179,8 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
-    // SLIRP maps the guest gateway to host loopback. Serve a private test
-    // zone without contacting or depending on an external resolver.
+    // SLIRP maps the guest gateway to host loopback. Both fixtures stay
+    // local and share a port number across the two transport protocols.
     const address: Io.net.IpAddress = .{ .ip4 = .loopback(53535) };
     const socket = address.bind(io, .{ .mode = .dgram, .protocol = .udp }) catch |err| {
         std.debug.print("Cannot bind the DNS test server to 127.0.0.1:53535 ({s})\n", .{@errorName(err)});
@@ -189,6 +189,14 @@ pub fn main(init: std.process.Init) !void {
     defer socket.close(io);
     var dns = try io.concurrent(serveDns, .{ io, socket });
     defer dns.cancel(io);
+
+    var server = address.listen(io, .{ .reuse_address = true }) catch |err| {
+        std.debug.print("Cannot listen on TCP 127.0.0.1:53535 ({s})\n", .{@errorName(err)});
+        return err;
+    };
+    defer server.deinit(io);
+    var tcp = try io.concurrent(serveTcp, .{ io, &server });
+    defer tcp.cancel(io);
 
     if (!pci) try argv.appendSlice(arena, &.{ "-global", "virtio-mmio.force-legacy=true" });
     try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, .first);
@@ -204,6 +212,52 @@ pub fn main(init: std.process.Init) !void {
         });
     } else argv.items[argv.items.len - 1] = "virtio-mmio.force-legacy=false";
     try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, .second);
+}
+
+fn serveTcp(io: Io, server: *Io.net.Server) void {
+    while (true) {
+        const stream = server.accept(io) catch |err| {
+            if (err != error.Canceled) std.debug.print("TCP fixture accept: {s}\n", .{@errorName(err)});
+            return;
+        };
+        defer stream.close(io);
+        replyTcp(io, stream) catch |err| {
+            if (err == error.Canceled) return;
+            std.debug.print("TCP fixture exchange: {s}\n", .{@errorName(err)});
+        };
+    }
+}
+
+fn replyTcp(io: Io, stream: Io.net.Stream) !void {
+    var request: [3002]u8 = undefined;
+    var count: usize = 0;
+    var buffer: [512]u8 = undefined;
+    var writer = stream.writer(io, &buffer);
+    while (count < request.len) {
+        var parts = [_][]u8{request[count..]};
+        const n = try stream.read(io, &parts);
+        if (n == 0) break;
+        count += n;
+        if (count == 4 and mem.eql(u8, request[0..4], "NEXT")) {
+            // This connection closes in the opposite order.
+            try writer.interface.writeAll("done");
+            try writer.interface.flush();
+            try stream.shutdown(io, .send);
+            if (try stream.read(io, &parts) != 0) return error.ExpectedEof;
+            return;
+        }
+    }
+    if (mem.eql(u8, request[0..count], "DROP")) {
+        try stream.shutdown(io, .send);
+        return;
+    }
+    // The peer must half-close first. Two copies exceed its receive window.
+    if (count != 3001) return error.InvalidRequest;
+    for (request[0..count], 0..) |byte, i| if (byte != i % 251) return error.BadPayload;
+    try writer.interface.writeAll(request[0..count]);
+    try writer.interface.writeAll(request[0..count]);
+    try writer.interface.flush();
+    try stream.shutdown(io, .send);
 }
 
 fn serveDns(io: Io, socket: Io.net.Socket) void {
@@ -303,8 +357,9 @@ fn runTestBoot(
 
     const found_marker = mem.indexOf(u8, captured.items, expect_marker) != null;
     const storage_ok = mem.indexOf(u8, captured.items, storage_marker) != null;
-    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/10] VirtIO Ethernet, ARP and ICMP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 10/10] DHCP, UDP and DNS") != null and
+    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/11] VirtIO Ethernet, ARP and ICMP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 10/11] DHCP, UDP and DNS") != null and
+        mem.indexOf(u8, captured.items, "[PASS 11/11] TCP streams") != null and
         mem.indexOf(u8, captured.items, lease_marker) != null;
     const disk = try std.fmt.allocPrint(arena, "VirtIO block device ({s},", .{transport});
     const nic = try std.fmt.allocPrint(arena, "VirtIO Ethernet ({s},", .{transport});
