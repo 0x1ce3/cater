@@ -136,6 +136,45 @@ fn clusters(bytes: u64) u32 {
     return @intCast((bytes + sector_size - 1) / sector_size);
 }
 
+/// Shared geometry contract for mounting and read-only host inspection.
+pub const Geometry = struct {
+    reserved: u32,
+    total: u32,
+    fat_size: u32,
+    data_start: u32,
+    fs_info: u16,
+    backup: u16,
+
+    /// Reject incompatible layouts before computing any FAT or data address.
+    pub fn read(disk: block.Device) Error!Geometry {
+        var boot: Sector = undefined;
+        try disk.read(0, &boot);
+        const reserved = mem.readInt(u16, boot[14..16], .little);
+        const total = mem.readInt(u32, boot[32..36], .little);
+        const fat_size = mem.readInt(u32, boot[36..40], .little);
+        if (!mem.eql(u8, boot[71..82], "CATER DATA ") or !mem.eql(u8, boot[82..90], "FAT32   ") or
+            !mem.eql(u8, boot[510..], "\x55\xaa") or mem.readInt(u16, boot[11..13], .little) != sector_size or
+            boot[13] != 1 or reserved != 32 or boot[16] != 2 or mem.readInt(u32, boot[17..21], .little) != 0 or
+            mem.readInt(u16, boot[22..24], .little) != 0 or mem.readInt(u32, boot[28..32], .little) != 0 or
+            mem.readInt(u32, boot[40..44], .little) != 0 or mem.readInt(u32, boot[44..48], .little) != 2 or
+            total != disk.sectors or fat_size == 0 or fat_size > max_fat_sectors) return error.NotSupported;
+        const data_start = reserved + 2 * fat_size;
+        if (total < data_start + 65_525 or total - data_start + 2 > fat_size * 128) return error.IoError;
+
+        const fs_info = mem.readInt(u16, boot[48..50], .little);
+        const backup = mem.readInt(u16, boot[50..52], .little);
+        if ((fs_info != 0 and fs_info != 1) or (backup != 0 and backup != 6)) return error.NotSupported;
+        return .{
+            .reserved = reserved,
+            .total = total,
+            .fat_size = fat_size,
+            .data_start = data_start,
+            .fs_info = fs_info,
+            .backup = backup,
+        };
+    }
+};
+
 /// In-memory metadata for one exclusively owned, write-through volume.
 pub const Volume = struct {
     allocator: mem.Allocator,
@@ -155,23 +194,11 @@ pub const Volume = struct {
 
     /// Loads the supported FAT32 geometry and rejects unrelated or corrupt disks.
     pub fn mount(allocator: mem.Allocator, disk: block.Device) Error!*Volume {
-        var boot: Sector = undefined;
-        try disk.read(0, &boot);
-        const reserved = mem.readInt(u16, boot[14..16], .little);
-        const total = mem.readInt(u32, boot[32..36], .little);
-        const fat_size = mem.readInt(u32, boot[36..40], .little);
-        if (!mem.eql(u8, boot[71..82], "CATER DATA ") or !mem.eql(u8, boot[82..90], "FAT32   ") or
-            !mem.eql(u8, boot[510..], "\x55\xaa") or mem.readInt(u16, boot[11..13], .little) != sector_size or
-            boot[13] != 1 or reserved != 32 or boot[16] != 2 or mem.readInt(u32, boot[17..21], .little) != 0 or
-            mem.readInt(u16, boot[22..24], .little) != 0 or mem.readInt(u32, boot[28..32], .little) != 0 or
-            mem.readInt(u32, boot[40..44], .little) != 0 or mem.readInt(u32, boot[44..48], .little) != 2 or
-            total != disk.sectors or fat_size == 0 or fat_size > max_fat_sectors) return error.NotSupported;
-        const data_start = reserved + 2 * fat_size;
-        if (total < data_start + 65_525 or total - data_start + 2 > fat_size * 128) return error.IoError;
-
-        const fs_info = mem.readInt(u16, boot[48..50], .little);
-        const backup = mem.readInt(u16, boot[50..52], .little);
-        if ((fs_info != 0 and fs_info != 1) or (backup != 0 and backup != 6)) return error.NotSupported;
+        const geometry = try Geometry.read(disk);
+        const fat_size = geometry.fat_size;
+        const reserved = geometry.reserved;
+        const data_start = geometry.data_start;
+        const total = geometry.total;
         const recovery = try journal.recover(disk, fat_size);
         const self = try allocator.create(Volume);
         errdefer allocator.destroy(self);
