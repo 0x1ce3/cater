@@ -67,11 +67,11 @@ Cater is a **64-bit, multi-architecture operating system kernel** written in **Z
 
 | Command | Purpose |
 | :--- | :--- |
-| `zig build` | Compile `cater.elf`, all 11 U-mode ELF apps, `initrd.tar`, and GPT+FAT32 UEFI disk image (`zig-out/img/cater-riscv64.img`). |
+| `zig build` | Compile `cater.elf`, all 12 U-mode ELF apps, `initrd.tar`, and GPT+FAT32 UEFI disk image (`zig-out/img/cater-riscv64.img`). |
 | `zig build fmt` | Format all Zig files in place (`build.zig`, `src/`, `tools/`, `user/`). |
 | `zig build fmt-check` | Verify zero formatting diffs (CI & pre-commit gate). |
-| `zig build test` | Run native host unit tests (`tools/mkimage.zig`, `tools/mktar.zig`, `src/abi/*`, `src/lib/*`, Buddy PMM, Slab, `HandleTable`, VFS path normalization, FAT32, IPv4, UDP, DHCP, DNS, TCP, IPv4 socket addresses, UDP port allocation and receive queues, HTTP request parsing and PCI resources). |
-| `zig build test-qemu` | Boot 4-hart QEMU twice on a temporary data disk. Verify 8 kernel suites, 13 user suites, persistent storage, VirtIO-MMIO v1/v2, two DHCP subnets, DNS, native TCP streams and POSIX TCP and UDP sockets on host loopback port 53535 and clean `sifive_test` exits. |
+| `zig build test` | Run native host unit tests (`tools/mkimage.zig`, `tools/mktar.zig`, `src/abi/*`, `src/lib/*`, Buddy PMM, Slab, `HandleTable`, VFS path normalization, FAT32, IPv4, UDP, DHCP, DNS, TCP, IPv4 socket addresses, UDP port allocation and receive queues, TCP flow isolation, socket timeouts, HTTP request parsing and PCI resources). |
+| `zig build test-qemu` | Boot 4-hart QEMU twice on a temporary data disk. Verify 8 kernel suites, 15 user suites, persistent storage, VirtIO-MMIO v1/v2, two DHCP subnets, DNS, 16 concurrent TCP clients, `netstat` and POSIX TCP and UDP sockets on host loopback port 53535 and clean `sifive_test` exits. |
 | `zig build test-qemu -Dvirtio-pci=true` | Run both boots with modern VirtIO-PCI disks and direct then bridged PCI Ethernet. Check the userspace PCI inventory. |
 | `zig build run` | Launch interactive QEMU (`-machine virt,acpi=off -smp 4`) booting PID 1 `/bin/init` -> `/bin/sh` with `bochs-display` Flanterm output and interrupt-driven stdio serial. |
 | `zig build setup-hooks` | Point Git `core.hooksPath` to `scripts/git-hooks` so `pre-commit` checks formatting automatically. |
@@ -79,6 +79,7 @@ Cater is a **64-bit, multi-architecture operating system kernel** written in **Z
 ## 4. Git Development Workflow
 
 - **Maintain [docs/roadmap.md](docs/roadmap.md) after every task.** Update it in the same branch before merging any feature, fix, documentation change or milestone. Record the implemented scope, verification performed, pending checks and remaining limitations. Mark a milestone complete only after the applicable gates pass. Keep partially implemented and planned work separate, and link related documentation instead of duplicating the roadmap.
+- Plan milestones around a usable feature. Where practical, include the related SDK, user commands, error handling and end-to-end tests in the same milestone.
 - Develop every feature or documentation milestone on a dedicated branch created from `main` (e.g., `docs/...`, `feat/...`, `fix/...`, `refactor/...`).
 - Keep commits atomic and follow **Conventional Commits** in English:
   - `feat(mm): implement intrusive buddy physical frame allocator`

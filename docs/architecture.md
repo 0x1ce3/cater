@@ -17,7 +17,7 @@ Four foundational invariants govern every module in the tree:
 +-------------------------------------------------------------------------+
 | Userspace (user/apps/*, user/lib/* -> imports ONLY src/abi/ cater_abi)  |
 |   - /bin/init, sh, ls, cat, echo, lspci, utest                         |
-|   - /bin/ping, netinfo, nslookup, httpget                              |
+|   - /bin/ping, netinfo, netstat, nslookup, httpget                     |
 +-------------------------------------------------------------------------+
 | Layer 4: Dual ABI Personalities (src/personalities/)                    |
 |   - posix_linux  (<  0xCA7E_0000: Linux riscv64 asm-generic syscalls)   |

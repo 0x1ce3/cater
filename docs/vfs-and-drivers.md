@@ -30,7 +30,7 @@ POSIX file descriptors and native handles can refer to the same open `FileObject
 
 ## 3. Deterministic USTAR Initrd Pipeline
 
-1. `build.zig` cross-compiles all standalone userspace applications under `user/apps/{init,sh,ls,cat,echo,ping,netinfo,nslookup,httpget,lspci,utest}.zig` for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.
+1. `build.zig` cross-compiles all standalone userspace applications under `user/apps/{init,sh,ls,cat,echo,ping,netinfo,netstat,nslookup,httpget,lspci,utest}.zig` for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.
 2. `tools/mktar.zig` packs `/bin/*`, `/etc/motd`, and mountpoint directories (`bin`, `etc`, `tmp`, `dev`, `data`) into `zig-out/img/initrd.tar` using Zig 0.17.1's `std.tar.Writer` with `mtime = 0`.
 3. `tools/mkimage.zig --initrd` places `initrd.tar` at `/boot/initrd.tar` inside the 64 MiB GPT+FAT32 UEFI image alongside `/boot/cater.elf`, `/limine.conf`, and `/EFI/BOOT/BOOTRISCV64.EFI`.
 4. Limine v11 loads `/boot/initrd.tar` via `LimineModuleRequest` (`src/boot/limine.zig`), exposing it cleanly through `BootInfo.modules`. `mm/kernel_space.zig` maps all boot modules in HHDM before `vfs.initFromBootInfo` mounts `tarfs`.
@@ -90,6 +90,8 @@ The QEMU launcher attaches `virtio-net-device` or `virtio-net-pci` to a [user-mo
 
 The NIC owns two eight-entry split queues in pinned memory. Four receive buffers stay posted. The PLIC handler acknowledges completions and signals a rank-4 wait queue. A worker copies received frames, returns descriptors and handles up to 16 packets per pass. A rank-1 mutex serializes protocol state and DMA submission. TX uses one synchronous request at a time with a 100 ms timeout. Invalid completions or TX timeouts disable transfers and leave DMA memory pinned.
 
+The BSP publishes the interface and enables its interrupt before waking the worker to start DHCP. Until an IPv4 address is assigned, the protocol timer acknowledges any pending device notification once per second and asks the worker to check its receive ring. This can recover a queued DHCP reply after a missed wakeup. Only the hardware interrupt path increments the IRQ counter. Once configured, reception relies on interrupts.
+
 ### Packet handling
 
 - The [DHCP client](../src/subsystems/net/dhcp.zig) sends DISCOVER and REQUEST from UDP port 68. It checks transaction ID, hardware address, server identifier, option bounds, mask and router before installing an ACK. A timer thread handles retries, unicast renewal, broadcast rebinding and expiry. A NAK or expiry removes the route and starts discovery again. See [RFC 2131](https://www.rfc-editor.org/rfc/rfc2131.html) and [RFC 2132](https://www.rfc-editor.org/rfc/rfc2132.html).
@@ -109,15 +111,17 @@ A cached next hop allows socket sends during a native exchange. A cache miss use
 
 ### TCP client
 
-The [TCP state machine](../src/subsystems/net/tcp.zig) implements active IPv4 opens for one stream at a time. The interface resolves the next hop with ARP and caches its MAC for the stream. After resolution, UDP and ICMP can use their own exchange slot. Incoming TCP segments must match the addresses, ports, header bounds and pseudo-header checksum. A changed DHCP route invalidates pending traffic.
+The [IPv4 stack](../src/subsystems/net/ipv4.zig) registers up to 16 TCP clients, including handshakes and deferred closes. Each entry pins its local address, next hop and MAC alongside a separate [TCP state machine](../src/subsystems/net/tcp.zig). Incoming segments must match both IPv4 addresses and both ports and pass header and checksum validation. A lease change invalidates affected streams. A failed open detaches only its own entry.
 
-The SYN advertises an MSS of 1460 bytes. One segment can be outstanding. The sender respects the peer's MSS and window, tracks partial acknowledgments and retransmits only the remaining bytes. The initial retransmission interval is one second. Two retries with exponential backoff give a nominal seven-second timeout. The receiver buffers up to 4096 contiguous bytes, acknowledges the next expected sequence number and discards gaps for retransmission. Reading releases window space. See [TCP](https://www.rfc-editor.org/rfc/rfc9293.html) and the [retransmission timer](https://www.rfc-editor.org/rfc/rfc6298.html) for protocol background.
+TCP source ports rotate through 49152–65535 and skip active ports and unexpired close records. Port allocation leaves ICMP sequence numbers untouched. A single ARP response can resolve multiple handshakes and a native probe. The receive worker emits one immediate frame and the timer starts any remaining resolved handshakes. Each timer pass services every flow independently, including timeouts and final reference cleanup.
 
-The network mutex protects transitions. Callers release it during waits and usercopy. A retained [native handle](userspace-and-syscalls.md#tcp-stream-handles) or [socket file](userspace-and-syscalls.md#ipv4-stream-sockets) pins the receive buffer during a read. Its final release publishes an atomic flag so even a non-sleepable context can drop a reference. The network timer or the next connect performs cleanup under the mutex. An unread stream is reset on abandonment. Clean shutdown handles either FIN order. Up to eight recent connections retain final ACK information for 120 seconds to answer duplicate FINs.
+The SYN advertises an MSS of 1460 bytes. Each connection can have one outstanding segment. The sender respects the peer's MSS and window, tracks partial acknowledgments and retransmits only the remaining bytes. The initial retransmission interval is one second. Two retries with exponential backoff give a nominal seven-second timeout. The receiver buffers up to 4096 contiguous bytes, acknowledges the next expected sequence number and discards gaps for retransmission. Reading releases window space. See [TCP](https://www.rfc-editor.org/rfc/rfc9293.html) and the [retransmission timer](https://www.rfc-editor.org/rfc/rfc6298.html) for protocol background.
+
+The network mutex protects transitions. Callers release it during waits and usercopy. A retained [native handle](userspace-and-syscalls.md#tcp-stream-handles) or [socket file](userspace-and-syscalls.md#ipv4-stream-sockets) pins the receive buffer during a read. Its final release publishes an atomic flag so even a non-sleepable context can drop a reference. The network timer or the next connect performs cleanup under the mutex. An unread stream is reset on abandonment. Clean shutdown handles either FIN order. Up to 32 recent connections retain final ACK information for 120 seconds to answer duplicate FINs.
 
 An anonymous [socket vnode](../src/subsystems/net/socket.zig) owns a stream after a successful `connect`. The socket spinlock protects the connection attempt and publication of the stream pointer. The caller drops it before waiting on the network. The VFS file reference keeps the stream alive across descriptor duplication, process inheritance and blocking calls. A read reserves a prefix until usercopy succeeds. A concurrent `SHUT_RD` clears the logical queue and acknowledges future data without overwriting that prefix.
 
-This client lacks passive opens, concurrent streams, adaptive retransmission timers, congestion-window growth and out-of-order buffering. `httpget` uses a blocking socket and prints a raw HTTP/1.0 response over a single connection. It does not implement TLS, redirect following or content decoding.
+Run [`netstat`](userspace-and-syscalls.md#network-diagnostics) to inspect TCP state, queued bytes and bound UDP ports. The client lacks passive opens, adaptive retransmission timers, congestion-window growth and out-of-order buffering. `httpget` uses a blocking socket and prints a raw HTTP/1.0 response over a single connection. It does not implement TLS, redirect following or content decoding.
 
 ### Network tests
 
@@ -130,6 +134,10 @@ The TCP fixture verifies a 3001-byte request, waits for EOF and sends two copies
 The twelfth user suite opens a socket and forks. The child sends `FORK`, replaces its image and sends `EXEC` through a surviving duplicate. The server checks that 2048 payload bytes arrive before `DONE` despite a short `writev`. It waits for FIN before replying. The parent retries a read across an unmapped page, verifies the full reply and reuses the released descriptor for a second connection. This also exercises descriptor exhaustion, close-on-exec and independent shutdown of both directions.
 
 The thirteenth suite sends two DNS questions before reading either reply. It verifies separate queues, the source address and port, truncation, peeking, retry after copy faults, native query coexistence and port reuse across `dup` and `close`. The same fixture echoes empty and 1472-byte datagrams. The suite also fills the port table and retries a failed bind after freeing one entry.
+
+The fourteenth suite races opens from two processes, then runs native TCP, POSIX TCP, UDP and ICMP together. One peer sends 6144 bytes to a 4096-byte receive window. The guest lets less than one full segment of space remain, runs `netstat` and checks that a different socket can time out and recover. It then verifies every byte of the stalled transfer. A deterministic host test fills the window completely and checks retransmission and timeout isolation.
+
+The fifteenth suite fills all 16 TCP slots to the same server, checks unique source ports, rejects a seventeenth connection through both ABIs and retries after releasing a middle slot. Each connection must return its own tag. The guest waits for deferred cleanup and verifies an empty endpoint snapshot.
 
 ## 7. PCIe and VirtIO-PCI
 
