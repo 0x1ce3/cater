@@ -17,6 +17,7 @@ const percpu = @import("ke/percpu.zig");
 const scheduler = @import("ke/sched/scheduler.zig");
 const fdt = @import("drivers/bus/fdt.zig");
 const ns16550a = @import("drivers/serial/ns16550a.zig");
+const pci = @import("drivers/bus/pci.zig");
 const virtio = @import("drivers/bus/virtio_mmio.zig");
 const block = @import("drivers/block/device.zig");
 const virtio_net = @import("drivers/net/virtio_net.zig");
@@ -123,6 +124,10 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     var data_disk: ?block.Device = null;
     var nic: ?ethernet.Device = null;
     if (device_tree) |dt| {
+        if (pci.Host.discover(dt)) |host| {
+            var bus = host;
+            while (bus.next()) |_| {}
+        }
         var slots = virtio.Iterator{ .tree = dt };
         while (slots.next()) |regs| {
             if (regs.id == 1 and nic == null and plic.primary.initialized) nic = virtio_net.probe(regs, mm_slab.allocator());
