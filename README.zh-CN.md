@@ -35,7 +35,7 @@ zig build test
 # 3. 编译内核 ELF、24 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 39 组用户态测试，验证文件持久化和网络收发
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 40 组用户态测试，验证文件持久化和网络收发
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -67,15 +67,26 @@ busybox sh -c "trap 'echo caught' USR1; kill -USR1 $$; /bin/echo hello Cater | /
 
 镜像包含一个[用 musl 编译的 C 程序](user/linux/musl_test.c)和固定版本的 RISC-V 64 BusyBox 1.37.0。Zig 会自动构建测试程序并提取 BusyBox，无需安装 Docker 或额外的交叉编译器。直接输入 `cp`、`cat` 和 `ls` 仍会运行 Cater 自带的命令。已验证的功能和限制见 [Linux 用户态兼容性说明](docs/userspace-and-syscalls.md#static-linux-programs)。
 
+## 随机数
+
+QEMU 默认提供 VirtIO 随机数设备。进入 Cater 后执行以下命令，第一条验证 `fork` 和 `exec` 前后的启动随机数据，第二条另取 16 字节，以十六进制显示。
+
+```sh
+musl-test --entropy
+busybox head -c 16 /dev/urandom | busybox od -An -tx1
+```
+
+在宿主机运行 `zig build test-qemu -Dvirtio-rng=false` 可验证没有该设备时的启动流程。此时内核会省略 `AT_RANDOM` 和两个随机数设备文件。支持的参数和错误处理见[随机数与进程启动](docs/userspace-and-syscalls.md#entropy-and-startup-data)。
+
 ## PCIe 设备
 
-默认启动时，两个磁盘和网卡使用 VirtIO-MMIO。要改用 VirtIO-PCI，在宿主机运行以下命令。
+默认启动时，两个磁盘、网卡和随机数设备使用 VirtIO-MMIO。要改用 VirtIO-PCI，在宿主机运行以下命令。
 
 ```sh
 zig build run -Dvirtio-pci=true
 ```
 
-进入 Cater 后执行 `lspci`，可查看主桥、显示控制器、两个 VirtIO 磁盘和网卡的总线地址、设备编号和中断号。两种模式都可以使用 `netinfo` 和 `ping`，并共用同一个 `cater-data.img`。切换模式前请执行 `poweroff` 关机。
+进入 Cater 后执行 `lspci`，可查看主桥、显示控制器、两个 VirtIO 磁盘、网卡和随机数设备的总线地址、设备编号和中断号。两种模式都可以使用 `netinfo` 和 `ping`，并共用同一个 `cater-data.img`。切换模式前请执行 `poweroff` 关机。
 
 执行 `zig build test-qemu -Dvirtio-pci=true` 可在临时数据盘上测试网卡直连和经过 PCIe 桥的两种配置。启动或测试时可加 `-Dqemu=<路径>` 指定 QEMU 可执行文件。详见 [PCIe 驱动说明](docs/vfs-and-drivers.md#7-pcie-and-virtio-pci)。
 

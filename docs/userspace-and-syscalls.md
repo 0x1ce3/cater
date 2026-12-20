@@ -86,7 +86,7 @@ High Address (user_stack_top)
 
 The loader accepts a file-backed executable entry and a complete, readable, mapped program header table. It rejects `PT_INTERP`, W+X, incompatible page offsets, overlapping load pages, out-of-range segments and incomplete tables with `ENOEXEC` before replacing the old address space or closing descriptors. Static PIE uses a fixed load bias of `0x400000`. The runtime locates `PT_TLS` through the program headers and initializes its own TLS and user `tp`.
 
-The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `AT_FLAGS`, `AT_ENTRY`, the real and effective user and group IDs, `AT_CLKTCK`, `AT_SECURE`, `AT_EXECFN` and `AT_NULL`. `AT_EXECFN` names the supplied path even when `argv[0]` is an alias. Each vector can contain up to 32 strings of up to 255 bytes excluding NUL. Oversized vectors and strings fail with `E2BIG`. There is no entropy-backed `AT_RANDOM` yet.
+The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `AT_FLAGS`, `AT_ENTRY`, the real and effective user and group IDs, `AT_CLKTCK`, `AT_SECURE`, `AT_EXECFN` and `AT_NULL`. `AT_EXECFN` names the supplied path even when `argv[0]` is an alias. Each vector can contain up to 32 strings of up to 255 bytes excluding NUL. Oversized vectors and strings fail with `E2BIG`. When a device is available, `AT_RANDOM` points to a fresh 16-byte block on the new stack.
 
 #### System calls used by the fixtures
 
@@ -96,7 +96,18 @@ The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `A
 - musl and `ls` use `ioctl(TIOCGWINSZ)` for terminal detection. The serial console reports 80 columns and 24 rows. Pipes, other devices and unknown requests return `ENOTTY`. A bad descriptor returns `EBADF`.
 - `cat` and `cp` probed `sendfile` and fell back to `read` and `write` before the syscall was available. Each call can move up to 4096 bytes from a regular file. A supplied signed offset advances independently of the descriptor. With a null offset, duplicates and fork share the input position. Only bytes accepted by the destination advance it. Callers loop on short results. A nonregular source, a self-copy, an append destination or a negative offset returns `EINVAL`. An invalid offset pointer gives `EFAULT` before output.
 
-Suites 36–39 run on both boots of `zig build test-qemu`. The C probe also attempts five invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Dynamically linked programs and multithreaded processes remain outside this acceptance scope.
+Suites 36–40 run on both boots of `zig build test-qemu`. The C probe also attempts five invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Dynamically linked programs and multithreaded processes remain outside this acceptance scope.
+
+### Entropy and startup data
+
+The [VirtIO entropy driver](vfs-and-drivers.md#8-virtio-entropy) supplies the bytes for [`getrandom`](https://man7.org/linux/man-pages/man2/getrandom.2.html), two read-only character devices and the [`AT_RANDOM` auxiliary vector entry](https://man7.org/linux/man-pages/man3/getauxval.3.html). A successful exec installs 16 fresh bytes at a 16-byte-aligned stack address. Fork inherits the current stack. The musl probe compares the blocks through a pipe without printing them.
+
+- `cater.posix.getrandom(buf, flags)` returns a byte count or a negative errno. The default blocking mode collects small requests up to 256 bytes across refills. Large requests, interruptions after progress and device reads can return a short count. Callers must check the return value.
+- `GRND_NONBLOCK` returns `EAGAIN` when the device is busy. `GRND_RANDOM` limits a call to 512 bytes. `GRND_INSECURE` still uses the same hardware. Combining the last two flags or passing unknown bits returns `EINVAL`, even for a zero-length request. A valid empty request succeeds without accessing memory.
+- `/dev/random` and `/dev/urandom` share the hardware. Both support `read`, `ppoll` and `O_NONBLOCK`. Each open has independent status flags. Writable opens fail with `EACCES`. A failed transfer reports `EIO` and `POLLERR`. A wait without progress times out after three seconds. A signal can interrupt the wait.
+- With no device, nonempty requests return `ENODEV`. Device nodes and `AT_RANDOM` are absent. Failure of an already attached source during startup fails the exec with `EIO`.
+
+Use [the shell checks](../README.md#entropy) for the normal case. The second test boot limits QEMU to 127 bytes every 10 ms. The runner requires the matching device and guest markers. Run `zig build test-qemu -Dvirtio-rng=false` to exercise the absent-device path.
 
 ### Signal delivery
 
@@ -127,6 +138,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `mkdirat` / `unlinkat` | `34` / `35` | Create or unlink files and empty directories on writable mounts |
 | `truncate` / `ftruncate` | `45` / `46` | Resize a regular file by path or writable descriptor |
 | `renameat2` | `276` | Move an entry within a writable mount |
+| `getrandom` | `278` | Read [entropy](#entropy-and-startup-data) into a writable buffer |
 | `fsync` / `fdatasync` | `82` / `83` | Flush file data and metadata through the block device |
 | `msync` | `227` | Synchronize shared mappings with `MS_SYNC` |
 | `mincore` | `232` | Query page presence in the calling address space |
@@ -215,7 +227,7 @@ The [SDK](../user/lib/posix.zig) exposes [`fcntl`](https://man7.org/linux/man-pa
 | --- | --- |
 | `F_GETFD`, `F_SETFD` | Inspect or set `FD_CLOEXEC` on just this descriptor. |
 | `F_DUPFD`, `F_DUPFD_CLOEXEC` | Allocate the lowest free descriptor at or above the argument. Only the second command sets close-on-exec on the new descriptor. |
-| `F_GETFL`, `F_SETFL` | Read file status flags or change `O_NONBLOCK` on a socket or pipe end. Aliases from `dup` and `fork` see the same mode. The access mode stays fixed. Other mutable flags are unsupported. |
+| `F_GETFL`, `F_SETFL` | Read file status flags or change `O_NONBLOCK` on a socket, pipe end or character device. Aliases from `dup` and `fork` see the same mode. The access mode stays fixed. Other mutable flags are unsupported. |
 
 Each `PollFd` occupies eight bytes. Set `fd` and `events` before calling `ppoll(fds, timeout)`. The result counts entries with nonzero `revents`, including duplicate descriptors. The kernel ignores negative numbers, reports `POLLNVAL` for an invalid nonnegative descriptor and writes only `revents`. `POLLERR` and `POLLHUP` are reported even if omitted from `events`.
 

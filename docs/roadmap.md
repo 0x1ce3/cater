@@ -1,10 +1,10 @@
 # Cater Kernel roadmap
 
-Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M32**. The Linux userspace series is in progress. Each verified merge is published to `main`. Hosted CI runs at module acceptance. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
+Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M33**. The Linux userspace series is in progress. Each verified merge is published to `main`. Hosted CI runs at module acceptance. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
 
 | Status | Meaning | Current scope |
 | --- | --- | --- |
-| Complete | The milestone passed the required local checks. | M1–M32 |
+| Complete | The milestone passed the required local checks. | M1–M33 |
 | Implemented, awaiting verification | Code exists and a named acceptance check remains open. | None |
 | In progress | Part of a larger feature works. The remaining scope is listed below. | Networking, PCI and Linux compatibility |
 | Planned | Work has yet to start. Unnumbered items have no committed order. | [Backlog](#open-work) |
@@ -33,11 +33,12 @@ flowchart LR
     paging --> offline["✓ M30<br/>Offline FAT32 integrity checks"]
     offline --> linux["✓ M31<br/>Static musl and BusyBox programs"]
     linux --> signals["✓ M32<br/>Linux signals and BusyBox shell"]
-    signals -.-> entropy["Proposed M33<br/>VirtIO entropy and Linux startup"]
+    signals --> entropy["✓ M33<br/>VirtIO entropy and Linux startup"]
+    entropy -.-> linking["Proposed M34<br/>Dynamic Linux programs"]
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
     classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
-    class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals complete
-    class entropy planned
+    class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals,entropy complete
+    class linking planned
 ```
 
 ## Completed milestones
@@ -87,6 +88,8 @@ flowchart LR
 
 - [x] **M32 — Linux signals and the BusyBox shell.** [Signal delivery](userspace-and-syscalls.md#signal-delivery) covers handlers, alternate stacks, masks, queued values, interrupted I/O, safe return, stop and continue, child status and automatic reaping. The [BusyBox shell example](../README.md#static-linux-programs) uses a signal trap and external programs in a pipeline.
 
+- [x] **M33 — VirtIO entropy and Linux startup.** The [VirtIO driver](vfs-and-drivers.md#8-virtio-entropy) supports MMIO v1, MMIO v2 and PCI. [Linux entropy calls](userspace-and-syscalls.md#entropy-and-startup-data) include `getrandom`, read-only random devices, nonblocking reads, readiness and a fresh `AT_RANDOM` block on exec.
+
 ## Current capabilities
 
 | Area | Try it now | Current boundary |
@@ -108,14 +111,15 @@ flowchart LR
 | [PCIe](vfs-and-drivers.md#7-pcie-and-virtio-pci) | Start with `zig build run -Dvirtio-pci=true` and run `lspci`. | The firmware assigns BARs and configures bridges. Device interrupts use INTx. |
 | [Userspace](userspace-and-syscalls.md) | Run `ls /bin`, `sysinfo` or `echo hello \| cat`. | The SDK covers a subset of Linux calls and a separate native ABI. |
 | [Static Linux programs](../README.md#static-linux-programs) | Run `musl-test`, then `busybox echo hello Cater \| busybox cat`. | RISC-V 64 static ELF with one user thread. Verified BusyBox applets include `sh -c`, `echo`, `cat`, `ls` and `cp`. Signals target individual positive IDs. Interactive job control remains open. |
+| [Entropy](userspace-and-syscalls.md#entropy-and-startup-data) | Run `musl-test --entropy` or [read 16 bytes through BusyBox](../README.md#entropy). | One host-supplied source, no software pool. A missing device leaves both device files and the startup block absent. |
 
 ## Open work
 
-**Proposed M33 — VirtIO entropy and Linux startup.** Discover an entropy source on MMIO and PCI. Support `getrandom`, device reads and a fresh `AT_RANDOM` block for each exec. Test short reads, invalid flags and pointers, absence of a device and musl startup across both boots and both optimization modes.
+**Proposed M34 — Dynamic Linux programs.** Load the ELF interpreter and support the virtual memory and file operations used by the musl runtime linker. Run a dynamically linked program with a shared library, verify relocation and TLS, reject malformed interpreters and check memory permissions across both boots and both optimization modes.
 
 - [ ] **Sockets.** Add ancillary data support and define control-message truncation behavior.
 - [ ] **Network expansion.** Add IPv6, multicast, broadcast and support for multiple interfaces.
-- [ ] **Userspace compatibility.** Track the remaining [Linux ABI gaps](userspace-and-syscalls.md#system-calls-used-by-the-fixtures). Plan separate checks for runtime linking, threads and futex waits, and an entropy source for process startup. Keep the combined Linux acceptance run and hosted CI pending.
+- [ ] **Userspace compatibility.** Track the remaining [Linux ABI gaps](userspace-and-syscalls.md#system-calls-used-by-the-fixtures). Plan separate checks for runtime linking, threads and futex waits. Keep the combined Linux acceptance run and hosted CI pending.
 - [ ] **PCIe.** Add resource assignment, MSI/MSI-X and hotplug.
 - [ ] **Architecture ports.** Bring up x86_64 and AArch64 with the shared `BootInfo` contract. LoongArch64 is a longer-term HAL target.
 
@@ -188,6 +192,8 @@ An early debug boot hit a kernel stack guard when a timer interrupted a FAT32 jo
 Separate PCI boots on a temporary disk ran `musl-test --signals` and the [README trap example](../README.md#static-linux-programs) through both QEMU stdio and a TCP serial connection. On Windows, sending a whole line in one write to redirected stdio dropped characters. Pacing the input and terminating it with LF produced the expected output on both transports.
 
 The [build cleanup command](../tools/prune.zig) retained the two newest copies per output name. A preview and a real run agreed on 13 obsolete artifacts (742885376 bytes). A repeated preview found zero and the normal build succeeded again. The interactive disk retained its checksum. The [publication rules](../AGENTS.md#4-git-development-workflow) now reserve hosted CI for major module acceptance.
+
+**M33 local verification.** Formatting, the 24-program image, 93 host tests and Linux cross-compilation of all three host tools passed. All four combinations of MMIO or PCI with debug or release-safe builds passed both boots. Two additional runs without entropy passed on MMIO debug and PCI release-safe. Each of 12 boots passed 8 kernel and 40 userspace suites. All 18 offline disk checks passed. The first release-safe compilation encountered a transient Windows read error on Zig's `fnv.zig`. An unchanged retry succeeded. Suite 40 checks flags, invalid destinations, short completions, descriptor aliases, four concurrent readers and fork and exec through musl. Separate PCI shell checks ran the [BusyBox sample](../README.md#entropy) and `musl-test --entropy` with a seven-byte quota every 30 ms. The interactive data disk retained its checksum. Pruning removed nine obsolete images and archives (485452800 bytes).
 
 **M25 watch item.** An earlier optimized bridged PCI boot faulted during a context switch in the forked echo test. The exit path now keeps interrupts masked until the final switch and invalidates shared stack translations before reuse. The precise trigger remains unconfirmed. Suite 17 now runs four rounds per boot. The fault did not recur in the final matrix, a second pair of optimized PCI boots or the separate 32-connection run.
 

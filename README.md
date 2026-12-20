@@ -35,7 +35,7 @@ zig build test
 # 3. Build kernel ELF, 24 U-mode ELF apps, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 39 userspace suites twice on 4 harts to check storage and networking
+# 4. Run 8 kernel and 40 userspace suites twice on 4 harts to check storage and networking
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -67,15 +67,26 @@ busybox sh -c "trap 'echo caught' USR1; kill -USR1 $$; /bin/echo hello Cater | /
 
 The image includes a [musl C program](user/linux/musl_test.c) and the pinned RISC-V 64 BusyBox 1.37.0 musl executable. Zig builds the probe and extracts BusyBox without Docker or a separate cross compiler. Plain `cp`, `cat` and `ls` still select the Cater tools. See [Linux compatibility](docs/userspace-and-syscalls.md#static-linux-programs) for the tested subset, dependency details and limitations.
 
+## Entropy
+
+The default QEMU launch supplies a VirtIO entropy device. Run these commands in the guest to check startup data across fork and exec, then print a separate 16-byte sample.
+
+```sh
+musl-test --entropy
+busybox head -c 16 /dev/urandom | busybox od -An -tx1
+```
+
+Use `zig build test-qemu -Dvirtio-rng=false` to check boot without the device. In that configuration the kernel omits `AT_RANDOM` and both random device files. See [entropy and startup data](docs/userspace-and-syscalls.md#entropy-and-startup-data) for the supported flags and failure cases.
+
 ## PCIe devices
 
-By default, the disks and network adapter use VirtIO-MMIO. To attach all three as modern PCI devices, run the following command on the host.
+By default, the disks, network adapter and entropy source use VirtIO-MMIO. To attach them as modern PCI devices, run the following command on the host.
 
 ```sh
 zig build run -Dvirtio-pci=true
 ```
 
-Run `lspci` in the guest to list the host bridge, display controller, two VirtIO disks and network adapter. `netinfo` and `ping` work in either mode. Both modes reuse the same `cater-data.img`. Shut down with `poweroff` before switching modes.
+Run `lspci` in the guest to list the host bridge, display controller, two VirtIO disks, network adapter and entropy source. `netinfo` and `ping` work in either mode. Both modes reuse the same `cater-data.img`. Shut down with `poweroff` before switching modes.
 
 `zig build test-qemu -Dvirtio-pci=true` tests direct and bridged Ethernet on a temporary disk. To select a specific QEMU binary, add `-Dqemu=<path>` to the run or test command. See the [PCIe driver notes](docs/vfs-and-drivers.md#7-pcie-and-virtio-pci) for supported hardware.
 
