@@ -10,7 +10,7 @@ Cater is a 64-bit operating system kernel written in Zig 0.17.1. It runs on RISC
 
 - The **preemptive scheduler** runs across four harts by default. User programs can use a subset of the Linux RISC-V syscall ABI or the native Cater API for capability handles, shared memory and channel IPC.
 - The **virtual filesystem** provides a read-only boot archive at `/`, temporary storage at `/tmp`, devices at `/dev` and a separate FAT32 disk at `/data`.
-- The **userspace** image includes `init`, `sh`, `ls`, `cat`, `mmap`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
+- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
 - A **buddy allocator** manages physical frames and a slab allocator backs the kernel heap. Each process has its own page tables with copy-on-write support, W^X mappings and user copies that keep `SUM=0`.
 - **Limine** supplies boot information. The kernel discovers the UART, PLIC, PCIe host and VirtIO-MMIO devices through the device tree and uses Flanterm for framebuffer output. The HAL isolates CPU-specific code.
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 18 U-mode ELF apps, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 21 U-mode ELF apps, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 31 userspace suites twice on 4 harts to check storage and networking
+# 4. Run 8 kernel and 33 userspace suites twice on 4 harts to check storage and networking
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -179,9 +179,28 @@ sync "Final note.txt"
 mmap "Final note.txt"
 ```
 
-The final command prints `Cater`. After `poweroff` and another `zig build run`, try `cat "/data/Final note.txt"`. Use a fresh name for another run. `mv -n` refuses an existing destination. Plain `mv` can replace a closed file. Both paths must be on `/data`. Give the exact destination path, including the filename.
+The final command prints `Cater`. After `poweroff` and another `zig build run`, try `cat "/data/Final note.txt"`. Use a fresh name for another run. `mv -n` refuses an existing destination. Plain `mv` can replace a closed file. Both paths must belong to the same writable mount, either `/data` or `/tmp`. Moving an ancestor updates the shell prompt and `pwd`. Give the exact destination path, including the filename.
 
 `mmap file` prints a snapshot. `mmap file byte-offset text` writes within the existing size and waits for `msync`. Offsets count bytes from zero. `sync path` flushes that file or directory. The [recovery log](docs/vfs-and-drivers.md#write-ordering-and-failures) protects individual metadata operations and writes of up to 4096 bytes per transaction. A larger update can leave a completed prefix. Use a temporary file, sync it and rename it to publish a complete replacement.
+
+### Copying and comparing trees
+
+Run this in the guest with a fresh destination. The last command prints `/data/backup/sub/note.txt`. The backup survives a reboot.
+
+```sh
+mkdir /tmp/notes
+mkdir /tmp/notes/sub
+echo hello > /tmp/notes/sub/note.txt
+cp -r /tmp/notes /data/backup
+cmp /tmp/notes/sub/note.txt /data/backup/sub/note.txt
+find /data/backup -name note.txt
+```
+
+- `cp [-rn] source destination` copies binary files between mounts. Use `-r` for a directory and `-n` to reject an existing file. An existing destination directory receives the source basename. Copying a tree into itself fails.
+- `cmp first second` is silent on equality. It reports the first differing byte starting at 1 or the shorter file's length. Exit codes are 0 for equality, 1 for a difference and 2 for an error.
+- `find [path] [-name basename]` defaults to `.` and uses an exact, case-sensitive name. The [walker](user/lib/directory.zig) handles up to 24 directory levels including the starting directory, subject to available descriptors.
+
+`cp` writes each regular file to a temporary name in the destination directory, synchronizes it, closes it and renames it into place. A failed copy can leave earlier files and directories in the tree. An interrupted process or power loss can also leave a temporary file. The tool copies contents and directory structure only.
 
 ## Documentation
 

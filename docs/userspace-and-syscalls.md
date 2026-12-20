@@ -78,17 +78,17 @@ High Address (user_stack_top)
 
 | Syscall | ID (`a7`) | Description |
 | :--- | :---: | :--- |
-| `getcwd` / `chdir` | `17` / `49` | Query or change normalized canonical working directory |
+| `getcwd` / `chdir` / `fchdir` | `17` / `49` / `50` | Query the working directory or change it by path or descriptor |
 | `dup` / `dup3` | `23` / `24` | Duplicate POSIX file descriptors with optional `O_CLOEXEC` |
 | `fcntl` | `25` | Duplicate descriptors, control close-on-exec and change socket or pipe blocking mode |
 | `mkdirat` / `unlinkat` | `34` / `35` | Create or unlink files and empty directories on writable mounts |
-| `renameat2` | `276` | Move an entry within the FAT32 data volume |
+| `renameat2` | `276` | Move an entry within a writable mount |
 | `fsync` / `fdatasync` | `82` / `83` | Flush file data and metadata through the block device |
 | `msync` | `227` | Synchronize shared mappings with `MS_SYNC` |
 | `openat` / `close` | `56` / `57` | Open VFS `FileObject` into `FdTable` / close descriptor |
 | `pipe2` | `59` | Create connected POSIX anonymous pipe pair |
 | `getdents64` | `61` | Read Linux `linux_dirent64` directory entries |
-| `lseek` / `read` / `write` / `readv` / `writev` | `62` / `63` / `64` / `65` / `66` | File, pipe, socket and console I/O. Only regular files support seeking. |
+| `lseek` / `read` / `write` / `readv` / `writev` | `62` / `63` / `64` / `65` / `66` | File, pipe, socket and console I/O. Seek by byte on regular files or by entry on directories. |
 | `ppoll` | `73` | Wait for descriptor readiness with an optional timeout |
 | `fstatat` / `fstat` | `79` / `80` | Populate 128-byte Linux generic `Stat` |
 | `exit` / `exit_group` | `93` / `94` | Terminate process, reparent orphans to PID 1, wake parent |
@@ -109,11 +109,24 @@ High Address (user_stack_top)
 | `brk` / `munmap` / `mmap` | `214` / `215` / `222` | Dynamic heap, anonymous & file-backed W^X mappings |
 | `clone` / `execve` / `wait4` | `220` / `221` / `260` | CoW `fork`, atomic ELF image replacement, and SMP-safe zombie reaping |
 
+### Directory descriptors
+
+Open a directory with `O_RDONLY | O_DIRECTORY`. The [SDK](../user/lib/posix.zig) accepts the resulting descriptor as the base for `openat`, `mkdirat`, `unlinkat`, `fstatat` and either side of `renameat2`. Each absolute path ignores its base. For a relative path, `AT_FDCWD` selects the calling process's working directory. Other bases must be open directories. An invalid descriptor gives `EBADF` and an ordinary file gives `ENOTDIR`.
+
+`fchdir(fd)` pins the directory independently of the descriptor. Closing `fd` leaves the working directory in place. Fork inherits it and exec preserves it. After a directory or ancestor moves, `getcwd` reports the new spelling, and `..` follows the new parent. Each input path fits in 256 bytes including NUL. `getcwd` accepts paths up to 4096 bytes including NUL and returns that byte count. A short caller buffer gives `ERANGE`. Beyond the kernel limit, `getcwd` gives `ENAMETOOLONG` and relative operations remain available.
+
+- `openat` with `O_CREAT | O_EXCL` rejects an existing name with `EEXIST`. An exhausted descriptor table returns `EMFILE` before creation or truncation.
+- `fstatat(fd, "", &st, AT_EMPTY_PATH)` inspects the open object, including a regular file. With `AT_FDCWD` it inspects the working directory. `AT_SYMLINK_NOFOLLOW` is accepted. Cater currently has no symbolic links.
+- `unlinkat` accepts zero for files or `AT_REMOVEDIR` for empty directories. Mount roots are protected. The final mutation component must be a name other than `.` or `..`.
+- `getdents64` returns aligned records. A buffer too small for the next entry gives `EINVAL`. A failed user copy leaves the cursor unchanged. Duplicates and inherited descriptors share one cursor. `lseek(fd, 0, SEEK_SET)` rewinds it. `SEEK_CUR` reports or adjusts an entry index. Changes to the directory can reorder entries between reads.
+
+The [directory iterator](../user/lib/directory.zig) validates record lengths, terminators and names before exposing a borrowed name. [File tools](../README.md#copying-and-comparing-trees) use a bounded walk with a separate iterator in each frame. The kernel only receives individual names below the starting directory.
+
 ### Moving files
 
-The [SDK](../user/lib/posix.zig) implements `rename(old, new)` using `renameat2` with `AT_FDCWD` twice and flags zero. Both bases must be `AT_FDCWD`. `RENAME_NOREPLACE` rejects an existing destination with `EEXIST`. Other flags return `EINVAL`. The [shell examples](../README.md#moving-and-editing-files) use the same calls.
+The [SDK](../user/lib/posix.zig) implements `rename(old, new)` using `renameat2` with `AT_FDCWD` twice and flags zero. `RENAME_NOREPLACE` rejects an existing destination with `EEXIST`. Other flags return `EINVAL`. The [shell examples](../README.md#moving-and-editing-files) use the same calls.
 
-A successful move retains the source inode, offset and any open views. A closed file or empty directory of the same type can be replaced. A busy destination or mount root returns `EBUSY`, a nonempty directory returns `ENOTEMPTY` and moving a directory inside itself returns `EINVAL`. Moving across mounts returns `EXDEV`. Renames currently require FAT32. Working directories are stored as path strings, so use an absolute `cd` to re-enter a directory after moving it or its ancestors.
+A successful move retains the source inode, offset and any open views. A closed file or empty directory of the same type can be replaced. A busy destination or mount root returns `EBUSY`, a nonempty directory returns `ENOTEMPTY` and moving a directory inside itself returns `EINVAL`. Moving across mounts returns `EXDEV`. Both `/tmp` and `/data` support moves. FAT32 rejects an open replacement target. In `/tmp` an open regular file can be replaced and its old descriptors retain their original contents. Both mounts protect directories held open or used as working directories from removal or replacement.
 
 ### File mappings and writeback
 

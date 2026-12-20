@@ -4,8 +4,8 @@
 
 POSIX file descriptors and native handles can refer to the same open `FileObject`.
 
-- **`Vnode` (`src/subsystems/vfs/vnode.zig`)**: Reference-counted filesystem node exposing a polymorphic `VnodeOps` VTable (`read`, `write`, `append`, `lookup`, `readdir`, `create`, `mkdir`, `unlink`, `truncate`, `stat`, `asVmo`, `destroy`).
-- **`FileObject` (`src/subsystems/vfs/file_object.zig`)**: Embeds `ob.ObjectHeader` with `ObjectType.file`, carrying a retained `*Vnode`, open flags, and atomic stream/directory cursors (`offset`, `dir_cursor`). Because `FileObject` is a first-class kernel object:
+- **`Vnode` (`src/subsystems/vfs/vnode.zig`)**: Reference-counted filesystem node exposing a polymorphic `VnodeOps` VTable (`read`, `write`, `append`, `lookup`, `parent`, `rename`, `readdir`, `create`, `mkdir`, `unlink`, `truncate`, `stat`, `asVmo`, `destroy`).
+- **`FileObject` (`src/subsystems/vfs/file_object.zig`)**: Embeds `ob.ObjectHeader` with `ObjectType.file`, carrying a retained `*Vnode`, open flags, an atomic byte offset and a [serialized directory cursor](concurrency-and-smp.md#directory-lifetime-and-iteration). Because `FileObject` is a first-class kernel object:
   - When the filesystem supplies `asVmo`, it exports file contents as a `VmObject` (`FileObject.asVmo()`) for private mappings and Cater Native `file_as_vmo`. The `share` operation supplies common frames for [shared mappings](userspace-and-syscalls.md#file-mappings-and-writeback).
   - It can be placed into a process `HandleTable` and transferred across processes over `Channel` IPC with capability rights.
 - **`FdTable` vs `HandleTable`**:
@@ -16,12 +16,14 @@ POSIX file descriptors and native handles can refer to the same open `FileObject
 
 ## 2. Mount Topology & Filesystems
 
-`src/subsystems/vfs/mount.zig` normalizes relative/absolute paths (resolving `.` and `..` without escaping `/`) and routes lookups by longest matching mount prefix:
+The [component walker](../src/subsystems/vfs/mount.zig) starts at the namespace root, a working directory or a [directory descriptor](userspace-and-syscalls.md#directory-descriptors). Each component must exist before the walker can advance through `..`. For example, `missing/../etc` fails with `ENOENT` and `file/..` fails with `ENOTDIR`. A trailing slash requires a directory.
+
+Boot registers each mounted root and its containing directory. Descending through a mount point selects its root. Ascending from that root returns the containing directory, and `/..` stays at `/`. The boot archive stores immutable names and parent links. RAM directory moves update both under the tree lock. On FAT32 each subdirectory points to its owning record, so opening its parent follows the current record even after a cross-directory move.
 
 | Mountpoint | Implementation | Characteristics |
 | :--- | :--- | :--- |
 | `/` | `tarfs` (`src/subsystems/vfs/tarfs.zig`) | Read-only USTAR archive backed by Limine `BootModule` (`/boot/initrd.tar`). Parsed via freestanding `std.tar.Iterator` over `std.Io.Reader.fixed` with **zero-copy** payload slices directly into HHDM memory (`fixed_reader.seek`). |
-| `/tmp` | `ramfs` (`src/subsystems/vfs/ramfs.zig`) | Writable heap-backed filesystem supporting `create`, `mkdir`, `write`, `truncate`, `readdir`, `unlink`, and `asVmo`. Protected by a Rank-3 `IrqSpinLock` with zero blocking I/O under lock. |
+| `/tmp` | `ramfs` (`src/subsystems/vfs/ramfs.zig`) | Writable heap-backed filesystem supporting `create`, `mkdir`, `write`, `truncate`, `readdir`, `rename`, `unlink` and `asVmo`. Rank-3 locks protect the tree and individual file contents. No blocking I/O occurs under these locks. |
 | `/dev` | `devfs` (`src/subsystems/vfs/devfs.zig`) | Pseudo-devices `/dev/null`, `/dev/zero`, and `/dev/console`. |
 | `/data` | `fatfs` (`src/subsystems/vfs/fatfs.zig`) | Writable FAT32 volume on an optional VirtIO disk. |
 | *(anonymous)* | `pipe` (`src/subsystems/vfs/pipe.zig`) | Connected `(read_file, write_file)` `FileObject` pair backed by a 4 KiB `RingBuffer` and paired `WaitQueue`s under a Rank-4 `IrqSpinLock` (`.ipc_channel < .scheduler_rq`). Delivers immediate EOF when all writers close and `error.BrokenPipe` (`-EPIPE`) when all readers close. |
@@ -30,7 +32,7 @@ POSIX file descriptors and native handles can refer to the same open `FileObject
 
 ## 3. Deterministic USTAR Initrd Pipeline
 
-1. `build.zig` cross-compiles all standalone userspace applications under `user/apps/{init,sh,ls,cat,echo,ping,netinfo,netstat,nslookup,httpget,echod,udp,udpechod,lspci,utest}.zig` for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.
+1. `build.zig` cross-compiles all standalone userspace applications under `user/apps/{init,sh,ls,cp,cmp,find,cat,mmap,echo,ping,netinfo,netstat,nslookup,httpget,echod,muxd,tcp,udp,udpechod,lspci,utest}.zig` for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.
 2. `tools/mktar.zig` packs `/bin/*`, `/etc/motd`, and mountpoint directories (`bin`, `etc`, `tmp`, `dev`, `data`) into `zig-out/img/initrd.tar` using Zig 0.17.1's `std.tar.Writer` with `mtime = 0`.
 3. `tools/mkimage.zig --initrd` places `initrd.tar` at `/boot/initrd.tar` inside the 64 MiB GPT+FAT32 UEFI image alongside `/boot/cater.elf`, `/limine.conf`, and `/EFI/BOOT/BOOTRISCV64.EFI`.
 4. Limine v11 loads `/boot/initrd.tar` via `LimineModuleRequest` (`src/boot/limine.zig`), exposing it cleanly through `BootInfo.modules`. `mm/kernel_space.zig` maps all boot modules in HHDM before `vfs.initFromBootInfo` mounts `tarfs`.
@@ -90,6 +92,8 @@ The [QEMU runner](../tools/qemu_runner.zig) constructs a committed transaction o
 `zig build test` covers fragmented directories, aliases, UTF-16 sequences spanning slots, malformed metadata, allocation failures, partial writes and failed flushes on an in-memory disk. It also tests shell quoting and syntax errors before redirection.
 
 `zig build test-qemu` runs two QEMU processes against the same temporary disk. The first PID 1 writes a three-sector file and a second file in a nested directory. The next PID 1 verifies both payloads, checks the long name in the directory listing, then removes the nested file and its directories. Both boots check that an open file cannot be unlinked through its alias. The launcher requires distinct save and restore markers and successful exits from both processes.
+
+Suite 32 moves a working directory's ancestor from a forked child on both writable mounts. It checks directory aliases, invalid bases, exhausted descriptors, cursor recovery after a failed copy, mount traversal and a working directory longer than a single input path. Suite 33 runs the installed `cp`, `cmp` and `find` binaries. It copies an 8209-byte binary and an empty file, rejects self-copy and a busy replacement, verifies the persisted bytes after replay, then removes the directories. Any leaked staging file prevents the final cleanup.
 
 ## 6. Networking
 
