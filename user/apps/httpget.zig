@@ -1,9 +1,10 @@
-//! Userspace HTTP/1.0 client for plain IPv4 TCP. One handle owns the stream.
+//! Userspace HTTP/1.0 client for plain IPv4 TCP. A close-on-exec socket owns the stream.
 //! Only the request and a bounded response chunk live on the caller's stack.
 
 const std = @import("std");
 const cater = @import("cater");
-const api = cater.native;
+const api = cater.posix;
+const posix = cater.abi.posix;
 const mem = std.mem;
 
 const Url = struct {
@@ -43,40 +44,47 @@ pub fn main(args: []const [:0]const u8) u8 {
     const url = Url.parse(args[1]) orelse return usage();
     var buf: [1024]u8 = undefined;
     const request = std.fmt.bufPrint(&buf, "GET {s} HTTP/1.0\r\nHost: {s}\r\nConnection: close\r\n\r\n", .{ url.path, url.authority }) catch return usage();
-    const ip = cater.ipv4.parse(url.host) orelse api.resolve(url.host) catch |err| {
+    const ip = cater.ipv4.parse(url.host) orelse cater.native.resolve(url.host) catch |err| {
         cater.io.eprint("httpget: {s}: {s}\n", .{ url.host, @errorName(err) });
         return 1;
     };
-    const rc = api.tcpConnect(ip, url.port);
+    const rc = api.socket(posix.AF_INET, posix.SOCK_STREAM | posix.SOCK_CLOEXEC, posix.IPPROTO_TCP);
     if (rc < 0) return failure(rc);
-    const handle: u32 = @intCast(rc);
-    defer _ = api.handleClose(handle);
-    const sent = api.tcpWriteAll(handle, request);
+    const fd: i32 = @intCast(rc);
+    defer _ = api.close(fd);
+    const connected = api.connect(fd, &posix.SockAddrIn.init(ip, url.port));
+    if (connected < 0) return failure(connected);
+    const sent = writeAll(fd, request);
     if (sent < 0) return failure(sent);
     var received = false;
     while (true) {
-        const n = api.tcpRead(handle, &buf);
+        const n = api.read(fd, &buf);
         if (n < 0) return failure(n);
         if (n == 0) break;
         received = true;
-        const chunk = buf[0..@intCast(n)];
-        var written: usize = 0;
-        while (written < chunk.len) {
-            const amount = cater.posix.write(1, chunk[written..]);
-            if (amount <= 0) {
-                cater.io.eprint("httpget: output write failed ({d})\n", .{amount});
-                return 1;
-            }
-            written += @intCast(amount);
+        const written = writeAll(1, buf[0..@intCast(n)]);
+        if (written < 0) {
+            cater.io.eprint("httpget: output write failed ({d})\n", .{written});
+            return 1;
         }
     }
-    const closed = api.tcpShutdown(handle);
+    const closed = api.shutdown(fd, posix.SHUT_WR);
     if (closed < 0) return failure(closed);
     if (!received) {
         cater.io.eprint("httpget: empty response\n", .{});
         return 1;
     }
     return 0;
+}
+
+fn writeAll(fd: i32, bytes: []const u8) i64 {
+    var offset: usize = 0;
+    while (offset < bytes.len) {
+        const n = api.write(fd, bytes[offset..]);
+        if (n <= 0) return if (n == 0) posix.negErrno(.EPIPE) else n;
+        offset += @intCast(n);
+    }
+    return @intCast(offset);
 }
 
 fn usage() u8 {

@@ -70,6 +70,21 @@ pub inline fn syscall6(nr: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5:
         : .{ .memory = true });
 }
 
+/// Creates an IPv4 stream socket. The returned fd uses ordinary close and dup.
+pub fn socket(domain: u32, kind: u32, protocol: u32) i64 {
+    return syscall3(posix.Sys.socket, domain, kind, protocol);
+}
+
+/// Opens a blocking TCP connection to an IPv4 socket address.
+pub fn connect(fd: i32, peer: *const posix.SockAddrIn) i64 {
+    return syscall3(posix.Sys.connect, @bitCast(@as(i64, fd)), @intFromPtr(peer), @sizeOf(posix.SockAddrIn));
+}
+
+/// Shuts down one or both directions across all aliases of a socket.
+pub fn shutdown(fd: i32, how: u32) i64 {
+    return syscall2(posix.Sys.shutdown, @bitCast(@as(i64, fd)), how);
+}
+
 /// Reads up to `buf.len` bytes from file descriptor `fd`.
 pub fn read(fd: i32, buf: []u8) i64 {
     return syscall3(posix.Sys.read, @bitCast(@as(i64, fd)), @intFromPtr(buf.ptr), buf.len);

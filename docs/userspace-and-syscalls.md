@@ -84,7 +84,7 @@ High Address (user_stack_top)
 | `openat` / `close` | `56` / `57` | Open VFS `FileObject` into `FdTable` / close descriptor |
 | `pipe2` | `59` | Create connected POSIX anonymous pipe pair |
 | `getdents64` | `61` | Read Linux `linux_dirent64` directory entries |
-| `lseek` / `read` / `write` / `writev` | `62` / `63` / `64` / `66` | Stream & positioned file, pipe, and console I/O |
+| `lseek` / `read` / `write` / `writev` | `62` / `63` / `64` / `66` | File, pipe, socket and console I/O. Only regular files support seeking. |
 | `fstatat` / `fstat` | `79` / `80` | Populate 128-byte Linux generic `Stat` |
 | `exit` / `exit_group` | `93` / `94` | Terminate process, reparent orphans to PID 1, wake parent |
 | `set_tid_address` | `96` | Return current thread ID |
@@ -92,8 +92,22 @@ High Address (user_stack_top)
 | `sched_yield` | `124` | Voluntarily yield CPU |
 | `uname` | `160` | Report `Cater 0.2.0 riscv64` system identification |
 | `getpid` / `getppid` / `gettid` | `172` / `173` / `178` | Process and thread identifiers |
+| `socket` / `connect` / `shutdown` | `198` / `203` / `210` | Create a blocking IPv4 stream, connect to a peer or close one or both directions |
 | `brk` / `munmap` / `mmap` | `214` / `215` / `222` | Dynamic heap, anonymous & file-backed W^X mappings |
 | `clone` / `execve` / `wait4` | `220` / `221` / `260` | CoW `fork`, atomic ELF image replacement, and SMP-safe zombie reaping |
+
+### IPv4 stream sockets
+
+The [POSIX SDK](../user/lib/posix.zig) exposes a blocking TCP client. The syscall numbers follow the [Linux generic syscall table](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/unistd.h). See [httpget](../user/apps/httpget.zig) for a complete caller.
+
+1. Call [`socket`](https://man7.org/linux/man-pages/man2/socket.2.html) with `AF_INET`, `SOCK_STREAM` and protocol `0` or `IPPROTO_TCP`. Add `SOCK_CLOEXEC` to close this descriptor on a successful `execve`. `SOCK_NONBLOCK` returns `EOPNOTSUPP`.
+2. Build the peer with `SockAddrIn.init(address, port)` and pass its address to [`connect`](https://man7.org/linux/man-pages/man2/connect.2.html). Both constructor inputs use host byte order. The 16-byte [IPv4 address structure](https://man7.org/linux/man-pages/man7/ip.7.html) contains a native-endian family, a big-endian port and address, and eight padding bytes. The raw syscall copies 16 to 128 bytes and decodes the first 16.
+3. Use `read`, `write` and `writev`. Retry short writes from the first unsent byte, even within a vector. A failed receive copy returns `EFAULT` and leaves the bytes queued for retry. A zero-byte result from a nonempty read indicates EOF.
+4. [`shutdown`](https://man7.org/linux/man-pages/man2/shutdown.2.html) affects every descriptor sharing the connection. `SHUT_WR` sends FIN and permits further reads. Later writes fail with `EPIPE`. `SHUT_RD` discards queued input and makes subsequent reads return EOF. `SHUT_RDWR` applies both operations. Close each descriptor with `close`.
+
+`dup`, `dup3` and `fork` share one open file description. Close-on-exec belongs to each descriptor individually. The final file reference releases the [TCP stream](vfs-and-drivers.md#tcp-client). `fstat` reports `S_IFSOCK`. Seeking returns `ESPIPE` and file-backed `mmap` returns `ENODEV`.
+
+Several sockets can be unconnected at once. A native stream and a connected socket compete for a single TCP slot (`EBUSY`). Repeating `connect` on a connected socket returns `EISCONN`. A second attempt during an active open returns `EALREADY`. An unconnected read or shutdown returns `ENOTCONN`, and an unconnected write returns `EPIPE`. `connect` and `shutdown` distinguish a closed descriptor (`EBADF`) from an open file of another kind (`ENOTSOCK`).
 
 ### Cater Native Capability Personality (`a7 >= 0xCA7E_0000`, `src/personalities/native.zig`)
 

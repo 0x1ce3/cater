@@ -22,6 +22,18 @@ pub const UserCopyError = error{
     NameTooLong,
 };
 
+/// Destination for a synchronous stream read. The caller pins the process
+/// and the stream reserves the bytes until deliver succeeds.
+pub const ReadDestination = struct {
+    space: *AddressSpace,
+    address: u64,
+
+    /// Copies the reserved bytes without holding a device lock.
+    pub fn deliver(self: ReadDestination, bytes: []const u8) UserCopyError!void {
+        return copyToUser(self.space, self.address, bytes);
+    }
+};
+
 /// Copies `kernel_dst.len` bytes from user virtual address `user_src` into `kernel_dst`.
 pub fn copyFromUser(as: *AddressSpace, kernel_dst: []u8, user_src: u64) UserCopyError!void {
     if (user_src >= address_space.user_va_max) return error.BadUserPointer;
