@@ -1602,7 +1602,7 @@ fn suite22Messages() void {
     const huge = [_]posix.IoVec{ src[0], .{ .iov_len = native.udp_max_payload } };
     assert(api.writev(fd, &huge) == neg(.EMSGSIZE), "suite22: aggregate size limit");
     msg.msg_controllen = 8;
-    assert(api.sendmsg(fd, &msg, 0) == neg(.EOPNOTSUPP), "suite22: unsupported ancillary data");
+    assert(api.sendmsg(fd, &msg, 0) == neg(.EFAULT), "suite22: invalid ancillary pointer");
     msg = .{ .msg_iovlen = 65 };
     assert(api.sendmsg(fd, &msg, 0) == neg(.EMSGSIZE), "suite22: vector limit");
     assert(api.syscall3(posix.Sys.readv, @intCast(fd), 0, 65) == neg(.EINVAL), "suite22: readv limit");

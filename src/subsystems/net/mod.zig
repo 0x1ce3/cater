@@ -459,7 +459,7 @@ pub const Datagram = struct {
     }
 
     /// A nonblocking ARP miss only sends a probe and leaves the payload with the caller.
-    pub fn send(self: *Datagram, override: ?udp.Address, bytes: []const u8, dont_wait: bool) !void {
+    pub fn send(self: *Datagram, override: ?udp.Address, bytes: []const u8, options: udp.Transmit, dont_wait: bool) !void {
         const iface = try lockInterface();
         defer iface.lock.unlock();
         if (iface.stack.address == 0) return error.WouldBlock;
@@ -469,7 +469,7 @@ pub const Datagram = struct {
         const peer = try ep.destination(override);
         const start_us = time.uptimeUs();
         const resolving = ep.resolving;
-        const tx = try iface.stack.beginDatagram(ep, peer, bytes, dont_wait, start_us, &iface.tx);
+        const tx = try iface.stack.beginDatagram(ep, peer, bytes, options, dont_wait, start_us, &iface.tx);
         if (resolving != null and ep.resolving == null) io_wait.notify(ep);
         const arp_len = switch (tx) {
             .packet => |len| return iface.transmit(len),
@@ -519,7 +519,7 @@ pub const Datagram = struct {
         {
             iface.lock.unlock();
             defer iface.lock.lock();
-            try deliver(context, packet.source, packet.data[0..len]);
+            try deliver(context, packet);
         }
         if (!peek) ep.pop();
         return len;

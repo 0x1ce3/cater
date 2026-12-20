@@ -5,6 +5,7 @@
 
 comptime {
     _ = @import("abi/mod.zig");
+    _ = @import("abi/cmsg.zig");
     _ = @import("drivers/bus/pci_layout.zig");
     _ = @import("drivers/entropy/virtio_rng.zig");
     _ = @import("lib/align.zig");
@@ -17,6 +18,7 @@ comptime {
     _ = @import("subsystems/entropy.zig");
     _ = @import("subsystems/proc/elf_loader.zig");
     _ = @import("subsystems/net/ipv4.zig");
+    _ = @import("subsystems/net/ip_options.zig");
     _ = @import("subsystems/proc/signals.zig");
     _ = @import("subsystems/proc/futex.zig");
     _ = @import("subsystems/vfs/mount.zig");

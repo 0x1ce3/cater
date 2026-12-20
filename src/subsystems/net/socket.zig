@@ -1,11 +1,12 @@
 //! Layer 3 anonymous IPv4 sockets. A VFS reference pins the TCP stream or
 //! UDP binding across dup, fork and blocking I/O. The rank-3 lock guards TCP
-//! publication only. The interface mutex serializes UDP binding and I/O.
+//! publication and UDP options. The interface mutex serializes UDP binding and I/O.
 
 const io_wait = @import("../../ke/sync/io_wait.zig");
 const std = @import("std");
 const net = @import("mod.zig");
 const udp = @import("udp.zig");
+const ip_options = @import("ip_options.zig");
 const vnode = @import("../vfs/vnode.zig");
 const FileObject = @import("../vfs/file_object.zig").FileObject;
 const posix = @import("../../abi/posix.zig");
@@ -22,6 +23,7 @@ pub const Socket = struct {
     binding: ?*net.TcpListener = null,
     stream: ?*net.TcpStream = null,
     datagram: ?net.Datagram = null,
+    ip_options: ip_options.Options = .{},
     receive_timeout: std.atomic.Value(u64),
     nonblocking: std.atomic.Value(bool) = .init(false),
 
@@ -56,6 +58,20 @@ pub const Socket = struct {
     /// Borrows UDP state for the lifetime of the retained file.
     pub fn asDatagram(self: *Socket) ?*net.Datagram {
         return if (self.datagram) |*d| d else null;
+    }
+
+    /// Capture a consistent set of defaults before entering the transport.
+    pub fn ipOptions(self: *Socket) ip_options.Options {
+        const guard = self.lock.lock();
+        defer self.lock.unlock(guard);
+        return self.ip_options;
+    }
+
+    /// Change only one option across all aliases without racing other setters.
+    pub fn setIpOption(self: *Socket, option: ip_options.Option, value: i32) !void {
+        const guard = self.lock.lock();
+        defer self.lock.unlock(guard);
+        try self.ip_options.set(option, value);
     }
 
     /// Serializes changes of role across aliases without holding a spinlock
@@ -232,8 +248,8 @@ pub const Socket = struct {
         @memcpy(buf[0..data.len], data);
     }
 
-    fn copyPacket(buf: []u8, _: udp.Address, data: []const u8) error{}!void {
-        return copy(buf, data[0..@min(buf.len, data.len)]);
+    fn copyPacket(buf: []u8, packet: *const udp.Packet) error{}!void {
+        return copy(buf, packet.data[0..@min(buf.len, packet.len)]);
     }
 
     fn read(node: *Vnode, _: u64, buf: []u8) VfsError!usize {
@@ -248,7 +264,7 @@ pub const Socket = struct {
     fn write(node: *Vnode, _: u64, data: []const u8) VfsError!usize {
         const self: *Socket = @fieldParentPtr("node", node);
         if (self.asDatagram()) |d| {
-            d.send(null, data, self.nonblocking.load(.monotonic)) catch |err| return ioError(err);
+            d.send(null, data, self.ipOptions().tx, self.nonblocking.load(.monotonic)) catch |err| return ioError(err);
             return data.len;
         }
         return self.sendStream(data, self.nonblocking.load(.monotonic)) catch |err| return ioError(err);

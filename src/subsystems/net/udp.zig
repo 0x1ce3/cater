@@ -17,9 +17,30 @@ pub const Address = struct {
     }
 };
 
+/// The current platform exposes a single IPv4 interface.
+pub const interface_index = 1;
+
+/// Per-transmission snapshot, including any one-shot source selection.
+pub const Transmit = struct {
+    source: u32 = 0,
+    ttl: u8 = 64,
+    tos: u8 = 0,
+};
+
+/// Data captured at ingress, before the reader can block, peek or retry.
+pub const Metadata = struct {
+    destination: u32,
+    port: u16 = 0,
+    overflows: u32 = 0,
+    arrival_us: u64,
+    ttl: u8,
+    tos: u8,
+};
+
 /// One complete datagram. A zero length is distinct from an empty queue.
 pub const Packet = struct {
     source: Address,
+    metadata: Metadata,
     len: usize,
     data: [max_payload]u8,
 };
@@ -34,6 +55,7 @@ pub const Endpoint = struct {
     read_closed: bool = false,
     write_closed: bool = false,
     drops: u16 = 0,
+    overflows: u32 = 0,
     // Match a port-unreachable quote against the last transmitted UDP header.
     last_tx: ?[8]u8 = null,
     refused: bool = false,
@@ -87,17 +109,25 @@ pub const Endpoint = struct {
         return !self.write_closed and (self.resolving == null or now >= self.retry_us);
     }
 
-    fn push(self: *Endpoint, source: Address, bytes: []const u8) void {
+    fn push(self: *Endpoint, source: Address, metadata: Metadata, bytes: []const u8) void {
         // Drop a new arrival on overflow. The oldest packet may be in use
         // by a reader copying to userspace without the interface mutex.
         if (self.read_closed or (self.peer != null and !self.peer.?.eql(source)) or
-            self.count == self.packets.len or bytes.len > max_payload)
+            bytes.len > max_payload)
         {
             self.drops +|= 1;
             return;
         }
+        if (self.count == self.packets.len) {
+            self.drops +|= 1;
+            self.overflows +%= 1;
+            return;
+        }
         const packet = &self.packets[(self.first + self.count) % self.packets.len];
         packet.source = source;
+        packet.metadata = metadata;
+        packet.metadata.port = self.local.port;
+        packet.metadata.overflows = self.overflows;
         packet.len = bytes.len;
         @memcpy(packet.data[0..bytes.len], bytes);
         self.count += 1;
@@ -204,16 +234,38 @@ pub const Table = struct {
     }
 
     /// Delivers a validated local datagram to its port, if bound.
-    pub fn deliver(self: *const Table, dest: Address, source: Address, bytes: []const u8) void {
-        const ep = self.find(dest.port) orelse return;
-        if (ep.local.ip != 0 and ep.local.ip != dest.ip) return;
+    pub fn deliver(self: *const Table, port: u16, source: Address, metadata: Metadata, bytes: []const u8) void {
+        const ep = self.find(port) orelse return;
+        if (ep.local.ip != 0 and ep.local.ip != metadata.destination) return;
         const count = ep.count;
-        ep.push(source, bytes);
+        ep.push(source, metadata, bytes);
         if (ep.count != count) {
             if (self.notify) |wake| wake(ep);
         }
     }
 };
+
+fn testMetadata(destination: u32) Metadata {
+    return .{ .destination = destination, .arrival_us = 10, .ttl = 64, .tos = 0 };
+}
+
+test "overflow metadata counts only queue pressure before a packet arrived" {
+    const t = std.testing;
+    const peer = Address{ .ip = 2, .port = 91 };
+    var ep = Endpoint{ .local = .{ .ip = 1, .port = 77 }, .peer = peer };
+    for (0..4) |_| ep.push(peer, testMetadata(1), "");
+    ep.push(.{ .ip = 2, .port = 90 }, testMetadata(1), "filtered");
+    ep.push(peer, testMetadata(1), "full");
+    try t.expectEqual(2, ep.drops);
+    try t.expectEqual(1, ep.overflows);
+    for (0..4) |_| {
+        try t.expectEqual(0, ep.peek().?.metadata.overflows);
+        ep.pop();
+    }
+    ep.push(peer, testMetadata(1), "next");
+    try t.expectEqual(1, ep.peek().?.metadata.overflows);
+    try t.expectEqual(77, ep.peek().?.metadata.port);
+}
 
 test "UDP ports exclude DHCP, pending queries and other binds until final release" {
     const t = std.testing;
@@ -244,15 +296,15 @@ test "UDP queue preserves packet boundaries, empty packets and the head on overf
         ep.release();
         table.reap(t.allocator);
     }
-    table.deliver(.{ .ip = 3, .port = dest.port }, src, "wrong address");
-    table.deliver(src, dest, "wrong port");
+    table.deliver(dest.port, src, testMetadata(3), "wrong address");
+    table.deliver(src.port, dest, testMetadata(src.ip), "wrong port");
     try t.expect(ep.peek() == null);
-    for ([_][]const u8{ "first", "", "third", "fourth", "overflow" }) |msg| table.deliver(dest, src, msg);
+    for ([_][]const u8{ "first", "", "third", "fourth", "overflow" }) |msg| table.deliver(dest.port, src, testMetadata(dest.ip), msg);
     try t.expectEqual(16, ep.queuedBytes());
     try t.expectEqual(src, ep.peek().?.source);
     try t.expectEqualStrings("first", ep.peek().?.data[0..ep.peek().?.len]);
     ep.pop();
-    table.deliver(dest, src, "wrap");
+    table.deliver(dest.port, src, testMetadata(dest.ip), "wrap");
     try t.expectEqual(15, ep.queuedBytes());
     for ([_][]const u8{ "", "third", "fourth", "wrap" }) |msg| {
         const pkt = ep.peek().?;
@@ -283,9 +335,9 @@ test "connected UDP filters both peer fields and protects the borrowed head" {
     try t.expectEqual(@as(u32, 1), ep.localAddress(1).ip);
     try t.expectEqual(other, try ep.destination(other));
     try t.expectEqual(first, try ep.destination(null));
-    ep.push(other, "wrong port");
-    ep.push(.{ .ip = 3, .port = 9 }, "wrong address");
-    ep.push(first, "good");
+    ep.push(other, testMetadata(1), "wrong port");
+    ep.push(.{ .ip = 3, .port = 9 }, testMetadata(1), "wrong address");
+    ep.push(first, testMetadata(1), "good");
     try t.expectEqual(2, ep.drops);
     try t.expectEqual(4, ep.queuedBytes());
     ep.copying = true;
@@ -301,7 +353,7 @@ test "connected UDP filters both peer fields and protects the borrowed head" {
     try ep.setPeer(null);
     try t.expectError(error.DestinationRequired, ep.destination(null));
     try t.expectEqual(local, ep.localAddress(1));
-    ep.push(first, "");
+    ep.push(first, testMetadata(1), "");
     try t.expect(ep.peek() != null);
 }
 
@@ -309,10 +361,10 @@ test "UDP drop counter saturates and shutdown stops queue growth" {
     const t = std.testing;
     const addr = Address{ .ip = 1, .port = 8080 };
     var ep: Endpoint = .{ .local = addr, .drops = 65534 };
-    ep.push(addr, "queued");
+    ep.push(addr, testMetadata(1), "queued");
     ep.read_closed = true;
-    ep.push(addr, "discard");
-    ep.push(addr, "discard");
+    ep.push(addr, testMetadata(1), "discard");
+    ep.push(addr, testMetadata(1), "discard");
     try t.expectEqual(65535, ep.drops);
     try t.expectEqual(1, ep.count);
 }
@@ -333,9 +385,9 @@ test "only accepted UDP packets and matching errors signal the bound endpoint" {
     try trace.ep.setPeer(peer);
     var ports = Table{ .notify = Trace.notify };
     ports.slots[0] = &trace.ep;
-    ports.deliver(local, local, "filtered");
+    ports.deliver(local.port, local, testMetadata(local.ip), "filtered");
     try std.testing.expectEqual(0, trace.wakes);
-    ports.deliver(local, peer, "");
+    ports.deliver(local.port, peer, testMetadata(local.ip), "");
     try std.testing.expectEqual(1, trace.wakes);
     trace.ep.last_tx = @splat(42);
     ports.refuse(local, local.port, @splat(42));
