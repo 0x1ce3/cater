@@ -135,7 +135,7 @@ flowchart LR
 
 The next milestone brings Linux event-driven I/O to the existing descriptor table.
 
-- [ ] **M39 — Linux event descriptors (in progress).** Counter and timer state, the Linux ABI, guarded reads and poll deadlines passed host checks and both four-hart MMIO boots. Both musl programs verified the new APIs in 58 user suites. Kernel fault injection verified cleanup, rearming and concurrent writes during an unlocked read. Integrate `epoll` with descriptor lifetime and add SDK and command coverage. Verify blocking, nonblocking and timed waits, descriptor reuse, simultaneous socket and pipe activity, and shutdown under both musl runtimes.
+- [ ] **M39 — Linux event descriptors (in progress).** Counter and timer state, the Linux ABI, guarded reads and poll deadlines passed host checks and both four-hart MMIO boots. Both musl programs verified the new APIs in 58 user suites. Kernel fault injection verified cleanup, rearming and concurrent writes during an unlocked read. Both PCI boots passed 60 user suites with registered `epoll` interests, nested timers, alias and fd reuse, pipe and socket edges, signal masks and concurrent one-shot delivery. Kernel tests covered failed allocations and replacement during a partial event copy. SDK, server and diagnostic coverage and the complete local matrix remain open.
 - [ ] **Network expansion.** Add IPv6, multicast, broadcast and support for multiple interfaces.
 - [ ] **Userspace compatibility.** Track the remaining [Linux ABI gaps](userspace-and-syscalls.md#system-calls-used-by-the-fixtures). Priority-inheritance futexes, CPU affinity changes, interactive job control and additional C runtimes remain open.
 - [ ] **PCIe.** Add resource assignment, MSI/MSI-X and hotplug.

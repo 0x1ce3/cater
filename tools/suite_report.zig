@@ -66,6 +66,8 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Local socket inventory",
         "Linux eventfd",
         "Linux timerfd",
+        "Linux epoll",
+        "Linux epoll waits",
     };
     return check(output, &titles);
 }

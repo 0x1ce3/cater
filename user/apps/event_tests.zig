@@ -16,4 +16,8 @@ pub fn run() void {
     cater.io.writeAll(1, passed(57) ++ "Linux eventfd, semaphore reads, overflow, fork and rollback\n");
     both("--timerfd", "musl timerfd passed\n");
     cater.io.writeAll(1, passed(58) ++ "Linux timerfd, absolute and relative schedules, overruns and rearm\n");
+    both("--epoll", "musl epoll passed\n");
+    cater.io.writeAll(1, passed(59) ++ "Linux epoll, edge and one-shot delivery, fd reuse and fairness\n");
+    both("--epoll-wait", "musl epoll wait passed\n");
+    cater.io.writeAll(1, passed(60) ++ "Linux epoll waits, nested timers, cross-process wake, signal masks and pthreads\n");
 }

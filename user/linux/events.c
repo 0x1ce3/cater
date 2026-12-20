@@ -209,3 +209,300 @@ int test_timerfd(void) {
     puts("musl timerfd passed");
     return 0;
 }
+
+_Static_assert(sizeof(struct epoll_event) == 16, "RISC-V epoll layout");
+
+static void watch(int set, int op, int fd, uint32_t events, uint64_t data) {
+    struct epoll_event e = { .events = events, .data.u64 = data };
+    CHECK(!epoll_ctl(set, op, fd, &e));
+}
+
+static void only(int set, int ms, uint32_t events, uint64_t data) {
+    struct epoll_event e[2];
+    int n = epoll_wait(set, e, 2, ms);
+    CHECK(n == !!events);
+    if (n) CHECK(e[0].events == events && e[0].data.u64 == data);
+}
+
+static void epoll_errors(void) {
+    struct epoll_event e = { .events = EPOLLIN };
+    CHECK(epoll_create1(O_NONBLOCK) < 0 && errno == EINVAL);
+    int set = epoll_create1(EPOLL_CLOEXEC);
+    CHECK(set >= 0 && fcntl(set, F_GETFD) == FD_CLOEXEC);
+    int fd = eventfd(0, EFD_NONBLOCK), plain = open("/etc/motd", O_RDONLY);
+    CHECK(fd >= 0 && plain >= 0);
+    CHECK(epoll_ctl(set, EPOLL_CTL_ADD, plain, &e) < 0 && errno == EPERM);
+    CHECK(epoll_ctl(set, EPOLL_CTL_ADD, set, &e) < 0 && errno == EINVAL);
+    CHECK(epoll_ctl(set, 45, fd, &e) < 0 && errno == EINVAL);
+    CHECK(epoll_ctl(set, EPOLL_CTL_ADD, -1, &e) < 0 && errno == EBADF);
+    CHECK(epoll_ctl(fd, EPOLL_CTL_ADD, set, &e) < 0 && errno == EINVAL);
+    CHECK(epoll_ctl(set, EPOLL_CTL_MOD, fd, &e) < 0 && errno == ENOENT);
+    CHECK(epoll_ctl(set, EPOLL_CTL_DEL, fd, NULL) < 0 && errno == ENOENT);
+    CHECK(syscall(SYS_epoll_ctl, set, EPOLL_CTL_ADD, fd, 1) < 0 && errno == EFAULT);
+    CHECK(epoll_wait(set, &e, 0, 0) < 0 && errno == EINVAL);
+    CHECK(epoll_wait(fd, &e, 1, 0) < 0 && errno == EINVAL);
+    CHECK(epoll_wait(-1, &e, 1, 0) < 0 && errno == EBADF);
+    CHECK(read(set, &e, sizeof e) < 0 && errno == EINVAL);
+    CHECK(write(set, &e, sizeof e) < 0 && errno == EINVAL);
+    CHECK(syscall(SYS_epoll_pwait, set, &e, 1, 0, &e, 4) < 0 && errno == EINVAL);
+    CHECK(syscall(SYS_epoll_pwait, set, &e, 1, 0, 1, 8) < 0 && errno == EFAULT);
+    struct timespec ts = { .tv_nsec = 1000000000 };
+    CHECK(syscall(SYS_epoll_pwait2, set, &e, 1, &ts, 0, 8) < 0 && errno == EINVAL);
+    ts.tv_nsec = 6000000;
+    struct timespec start, end;
+    CHECK(!clock_gettime(CLOCK_MONOTONIC, &start));
+    CHECK(!syscall(SYS_epoll_pwait2, set, &e, 1, &ts, 0, 8));
+    CHECK(!clock_gettime(CLOCK_MONOTONIC, &end));
+    CHECK((end.tv_sec - start.tv_sec) * 1000000000LL + end.tv_nsec - start.tv_nsec >= ts.tv_nsec);
+    CHECK(!close(fd) && !close(plain) && !close(set));
+}
+
+static void epoll_delivery(void) {
+    const uint64_t tag = 0xabcde01234567890ULL;
+    int set = epoll_create(1), fd = eventfd(2, EFD_SEMAPHORE | EFD_NONBLOCK);
+    CHECK(set >= 0 && fd >= 0);
+    watch(set, EPOLL_CTL_ADD, fd, EPOLLIN | EPOLLONESHOT, tag);
+    struct epoll_event e = { .events = EPOLLIN };
+    CHECK(epoll_ctl(set, EPOLL_CTL_ADD, fd, &e) < 0 && errno == EEXIST);
+    ready(set, POLLIN | POLLOUT, POLLIN, 0);
+    CHECK(syscall(SYS_epoll_pwait, set, 1, 1, 0, 0, 8) < 0 && errno == EFAULT);
+    ready(set, POLLIN, POLLIN, 0);
+    only(set, 0, EPOLLIN, tag);
+    ready(set, POLLIN, 0, 0);
+    only(set, 0, 0, 0);
+    watch(set, EPOLL_CTL_MOD, fd, EPOLLIN | EPOLLET, tag + 1);
+    only(set, 0, EPOLLIN, tag + 1);
+    eventfd_t n;
+    CHECK(!eventfd_read(fd, &n) && n == 1);
+    only(set, 5, 0, 0);
+    CHECK(!eventfd_read(fd, &n) && n == 1);
+    CHECK(!eventfd_write(fd, 7));
+    only(set, 0, EPOLLIN, tag + 1);
+    only(set, 0, 0, 0);
+    CHECK(!eventfd_write(fd, 1));
+    only(set, 0, EPOLLIN, tag + 1);
+    CHECK(!syscall(SYS_epoll_ctl, set, EPOLL_CTL_DEL, fd, 1));
+    only(set, 0, 0, 0);
+    CHECK(!close(fd) && !close(set));
+}
+
+static void epoll_reuse(void) {
+    int set = epoll_create1(0), fd = eventfd(1, 0), alias = dup(fd);
+    CHECK(set >= 0 && fd >= 0 && alias >= 0);
+    watch(set, EPOLL_CTL_ADD, fd, EPOLLIN, 0);
+    watch(set, EPOLL_CTL_ADD, alias, EPOLLIN, 1);
+    CHECK(!close(fd));
+    int replacement = eventfd(5, 0);
+    CHECK(replacement == fd);
+    CHECK(epoll_ctl(set, EPOLL_CTL_DEL, replacement, NULL) < 0 && errno == ENOENT);
+    watch(set, EPOLL_CTL_ADD, replacement, EPOLLIN, 2);
+    struct epoll_event e[4];
+    int seen = 0;
+    for (int i = 0; i < 3; ++i) {
+        CHECK(epoll_wait(set, e, 1, 0) == 1 && e[0].data.u64 < 3);
+        seen |= 1 << e[0].data.u64;
+    }
+    CHECK(seen == 7);
+    CHECK(epoll_wait(set, e, 4, 0) == 3);
+    CHECK(!close(alias));
+    only(set, 0, EPOLLIN, 2);
+    CHECK(!close(replacement));
+    only(set, 0, 0, 0);
+    int p[2];
+    CHECK(!pipe(p));
+    watch(set, EPOLL_CTL_ADD, p[1], EPOLLOUT, 4);
+    only(set, 0, EPOLLOUT, 4);
+    CHECK(!close(p[0]));
+    only(set, 0, EPOLLERR, 4);
+    CHECK(!close(p[1]) && !close(set));
+}
+
+static void epoll_streams(void) {
+    int set = epoll_create1(0), p[2], s[2];
+    CHECK(set >= 0 && !pipe(p) && !socketpair(AF_UNIX, SOCK_STREAM, 0, s));
+    watch(set, EPOLL_CTL_ADD, p[0], EPOLLIN | EPOLLET, 10);
+    watch(set, EPOLL_CTL_ADD, s[0], EPOLLIN | EPOLLET | EPOLLRDHUP, 11);
+    only(set, 0, 0, 0);
+    CHECK(write(p[1], "ab", 2) == 2 && write(s[1], "cd", 2) == 2);
+    struct epoll_event e[2];
+    CHECK(epoll_wait(set, e, 2, 0) == 2);
+    CHECK(e[0].events == EPOLLIN && e[1].events == EPOLLIN && e[0].data.u64 + e[1].data.u64 == 21);
+    char ch;
+    CHECK(read(p[0], &ch, 1) == 1 && ch == 'a');
+    CHECK(recv(s[0], &ch, 1, MSG_PEEK) == 1 && ch == 'c');
+    CHECK(read(s[0], &ch, 1) == 1 && ch == 'c');
+    only(set, 5, 0, 0);
+    CHECK(read(p[0], &ch, 1) == 1 && ch == 'b');
+    CHECK(read(s[0], &ch, 1) == 1 && ch == 'd');
+    CHECK(write(p[1], "e", 1) == 1);
+    only(set, 0, EPOLLIN, 10);
+    CHECK(read(p[0], &ch, 1) == 1 && ch == 'e');
+    CHECK(!close(p[1]));
+    only(set, 0, EPOLLHUP, 10);
+    CHECK(write(s[1], "f", 1) == 1);
+    only(set, 0, EPOLLIN, 11);
+    CHECK(read(s[0], &ch, 1) == 1 && ch == 'f');
+    CHECK(!shutdown(s[1], SHUT_WR));
+    only(set, 0, EPOLLIN | EPOLLRDHUP, 11);
+    CHECK(!close(s[0]) && !close(s[1]) && !close(p[0]) && !close(set));
+}
+
+int test_epoll(void) {
+    epoll_errors();
+    epoll_delivery();
+    epoll_reuse();
+    epoll_streams();
+    puts("musl epoll passed");
+    return 0;
+}
+
+static void epoll_nested(void) {
+    int outer = epoll_create1(0), inner = epoll_create1(0), child = epoll_create1(0);
+    int t = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
+    CHECK(outer >= 0 && inner >= 0 && child >= 0 && t >= 0);
+    watch(inner, EPOLL_CTL_ADD, t, EPOLLIN | EPOLLET, 12);
+    watch(outer, EPOLL_CTL_ADD, inner, EPOLLIN, 13);
+    struct epoll_event e = { .events = EPOLLIN };
+    CHECK(epoll_ctl(inner, EPOLL_CTL_ADD, outer, &e) < 0 && errno == ELOOP);
+    CHECK(epoll_ctl(inner, EPOLL_CTL_ADD, child, &e) < 0 && errno == ELOOP);
+    CHECK(epoll_ctl(child, EPOLL_CTL_ADD, outer, &e) < 0 && errno == ELOOP);
+    only(outer, 0, 0, 0);
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (!pid) {
+        delay(12);
+        arm(t, 12000000, 0);
+        _exit(0);
+    }
+    ready(outer, POLLIN, POLLIN, 2000);
+    only(outer, 0, EPOLLIN, 13);
+    only(inner, 0, EPOLLIN, 12);
+    only(outer, 0, 0, 0);
+    uint64_t ticks;
+    CHECK(read(t, &ticks, 8) == 8 && ticks == 1);
+    wait_ok(pid);
+    arm(t, 12000000, 12000000);
+    const struct timespec timeout = { .tv_sec = 2 };
+    for (int i = 0; i < 3; ++i) {
+        CHECK(syscall(SYS_epoll_pwait2, outer, &e, 1, &timeout, 0, 8) == 1);
+        CHECK(e.events == EPOLLIN && e.data.u64 == 13);
+        only(inner, 0, EPOLLIN, 12);
+        CHECK(read(t, &ticks, 8) == 8 && ticks >= 1);
+    }
+    CHECK(!close(inner) && !close(t));
+    only(outer, 0, 0, 0);
+    watch(child, EPOLL_CTL_ADD, outer, EPOLLIN, 14);
+    CHECK(!close(child) && !close(outer));
+}
+
+static void epoll_wakeup(void) {
+    int set = epoll_create1(0), fd = eventfd(0, EFD_NONBLOCK);
+    CHECK(set >= 0 && fd >= 0);
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (!pid) {
+        delay(10);
+        watch(set, EPOLL_CTL_ADD, fd, EPOLLIN | EPOLLONESHOT, 3);
+        delay(10);
+        CHECK(!eventfd_write(fd, 88));
+        _exit(0);
+    }
+    only(set, 2000, EPOLLIN, 3);
+    wait_ok(pid);
+    only(set, 0, 0, 0);
+    eventfd_t n;
+    CHECK(!eventfd_read(fd, &n) && n == 88);
+    int p[2];
+    CHECK(!pipe(p));
+    watch(set, EPOLL_CTL_ADD, p[0], EPOLLIN, 4);
+    pid = fork();
+    CHECK(pid >= 0);
+    if (!pid) {
+        delay(10);
+        CHECK(write(p[1], "A", 1) == 1);
+        _exit(0);
+    }
+    ready(set, POLLIN, POLLIN, 2000);
+    only(set, 0, EPOLLIN, 4);
+    wait_ok(pid);
+    CHECK(!close(p[0]) && !close(p[1]) && !close(fd) && !close(set));
+}
+
+static volatile sig_atomic_t caught;
+
+static void handle_signal(int sig) {
+    caught = sig;
+}
+
+static void epoll_signal(void) {
+    int set = epoll_create1(0);
+    CHECK(set >= 0);
+    sigset_t block, old, current;
+    sigemptyset(&block);
+    sigaddset(&block, SIGUSR1);
+    struct sigaction sa = { .sa_handler = handle_signal }, saved;
+    CHECK(!sigaction(SIGUSR1, &sa, &saved));
+    CHECK(!sigprocmask(SIG_BLOCK, &block, &old));
+    CHECK(!kill(getpid(), SIGUSR1));
+    CHECK(!caught);
+    struct epoll_event e;
+    CHECK(epoll_pwait(set, &e, 1, 1000, &old) == -1 && errno == EINTR);
+    CHECK(caught == SIGUSR1);
+    CHECK(!sigprocmask(SIG_SETMASK, NULL, &current) && sigismember(&current, SIGUSR1) == 1);
+    CHECK(!sigprocmask(SIG_SETMASK, &old, NULL) && !sigaction(SIGUSR1, &saved, NULL));
+    CHECK(!close(set));
+}
+
+struct wait_arg {
+    int set;
+    pthread_barrier_t *barrier;
+    uint64_t data;
+};
+
+static void *one_waiter(void *opaque) {
+    struct wait_arg *w = opaque;
+    pthread_barrier_wait(w->barrier);
+    struct epoll_event e;
+    CHECK(epoll_wait(w->set, &e, 1, 2000) == 1 && e.events == EPOLLIN);
+    w->data = e.data.u64;
+    return NULL;
+}
+
+static void epoll_compete(void) {
+    enum { total = 4 };
+    int set = epoll_create1(0), fds[total];
+    CHECK(set >= 0);
+    pthread_barrier_t barrier;
+    CHECK(!pthread_barrier_init(&barrier, NULL, total + 1));
+    struct wait_arg args[total];
+    pthread_t threads[total];
+    for (int i = 0; i < total; ++i) {
+        fds[i] = eventfd(0, EFD_NONBLOCK);
+        CHECK(fds[i] >= 0);
+        watch(set, EPOLL_CTL_ADD, fds[i], EPOLLIN | EPOLLONESHOT, i);
+        args[i] = (struct wait_arg){ .set = set, .barrier = &barrier };
+        CHECK(!pthread_create(&threads[i], NULL, one_waiter, &args[i]));
+    }
+    pthread_barrier_wait(&barrier);
+    delay(10);
+    for (int i = 0; i < total; ++i) CHECK(!eventfd_write(fds[i], 1));
+    int seen = 0;
+    for (int i = 0; i < total; ++i) {
+        CHECK(!pthread_join(threads[i], NULL));
+        CHECK(args[i].data < total);
+        seen |= 1 << args[i].data;
+    }
+    CHECK(seen == (1 << total) - 1);
+    only(set, 0, 0, 0);
+    for (int i = 0; i < total; ++i) CHECK(!close(fds[i]));
+    CHECK(!pthread_barrier_destroy(&barrier) && !close(set));
+}
+
+int test_epoll_wait(void) {
+    epoll_nested();
+    epoll_wakeup();
+    epoll_signal();
+    epoll_compete();
+    puts("musl epoll wait passed");
+    return 0;
+}
