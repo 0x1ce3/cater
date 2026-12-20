@@ -1,12 +1,13 @@
 //! Layer 3 FAT32 operations for the data volume created by mkimage.
-//! The caller serializes all access. Mount validates both FATs and all live
-//! chains before any writes. An I/O failure disables the cached volume.
+//! The caller serializes access. Mount recovers an interrupted transaction
+//! before validating both FATs and live chains. I/O failures freeze the cache.
 
 const std = @import("std");
 const mem = std.mem;
 const block = @import("../../drivers/block/device.zig");
 const Sector = block.Sector;
 const vnode = @import("vnode.zig");
+const journal = @import("fat_journal.zig");
 const names = @import("vfat.zig");
 const Error = vnode.VfsError;
 const Entry = names.Entry;
@@ -57,6 +58,7 @@ pub const Directory = struct {
     node: std.DoublyLinkedList.Node = .{},
     first: u32,
     parent_cluster: u32,
+    parent: ?*Directory = null,
     pages: std.ArrayList(*Page) = .empty,
     records: std.ArrayList(*Record) = .empty,
 
@@ -143,7 +145,8 @@ pub const Volume = struct {
     fat: []Sector,
     root: *Directory = undefined,
     directories: std.DoublyLinkedList = .{},
-    dirty: std.bit_set.Static(max_fat_sectors) = .empty,
+    dirty: journal.Dirty = .empty,
+    log: journal.Journal = .{},
     hint: u32 = 2,
     free: u32 = 0,
     failed: bool = false,
@@ -164,6 +167,7 @@ pub const Volume = struct {
         const data_start = reserved + 2 * fat_size;
         if (total < data_start + 65_525 or total - data_start + 2 > fat_size * 128) return error.IoError;
 
+        try journal.recover(disk, fat_size);
         const self = try allocator.create(Volume);
         errdefer allocator.destroy(self);
         self.* = .{
@@ -285,6 +289,7 @@ pub const Volume = struct {
             if (entry[11] == attr_dir) {
                 if (record.size() != 0) return error.IoError;
                 record.subdir = try self.addDirectory(c, if (dir == self.root) 0 else dir.first);
+                record.subdir.?.parent = dir;
             } else {
                 const n = clusters(record.size());
                 for (0..n) |_| c = try self.claim(seen, c);
@@ -314,23 +319,25 @@ pub const Volume = struct {
         self.dirty.set(c / 128);
     }
 
-    fn flushFat(self: *Volume) Error!void {
-        var it = self.dirty.iterator(.{});
-        while (it.next()) |i| {
-            try self.disk.write(self.fat_start + i, &self.fat[i]);
-            try self.disk.write(self.fat_start + self.fat.len + i, &self.fat[i]);
-        }
+    /// Flush all completed updates to stable storage, including the device cache.
+    pub fn sync(self: *Volume) Error!void {
+        if (self.failed) return error.IoError;
+        errdefer self.failed = true;
         try self.disk.flush();
-        self.dirty = .empty;
+    }
+
+    fn commit(self: *Volume) Error!void {
+        try self.log.commit(self.disk, self.fat, &self.dirty);
     }
 
     fn writePage(self: *Volume, page: *Page) Error!void {
-        try self.disk.write(self.data_start + page.cluster - 2, page.bytes());
+        try self.log.stage(self.disk, self.data_start + page.cluster - 2, page.bytes());
     }
 
-    fn flushEntry(self: *Volume, record: *Record) Error!void {
-        try self.writePage(record.parent.pages.items[record.index / per_sector]);
-        try self.disk.flush();
+    fn stageRecord(self: *Volume, record: *Record) Error!void {
+        const first = (record.index - record.long_slots) / per_sector;
+        const last = record.index / per_sector;
+        for (record.parent.pages.items[first .. last + 1]) |page| try self.writePage(page);
     }
 
     fn takeCluster(self: *Volume) u32 {
@@ -368,6 +375,7 @@ pub const Volume = struct {
         if (is_dir) {
             const child = try self.addDirectory(0, if (dir == self.root) 0 else dir.first);
             record.subdir = child;
+            child.parent = dir;
             _ = try child.addPage(self.allocator, 0);
         }
         const extra = if (grow) try dir.addPage(self.allocator, 0) else null;
@@ -389,24 +397,15 @@ pub const Volume = struct {
             fillEntry(child.slot(1), "..         ".*, attr_dir, child.parent_cluster);
             try self.writePage(page);
         }
-        if (grow or is_dir) {
-            // Newly reachable directory clusters must already contain valid data.
-            try self.disk.flush();
-            try self.flushFat();
-        }
-
         for (start..index) |i| encoded.write(dir.slot(i), index - i, key);
         fillEntry(dir.slot(index), key, if (is_dir) attr_dir else attr_file, if (record.subdir) |child| child.first else 0);
-        if (start / per_sector != index / per_sector) {
-            try self.writePage(dir.pages.items[start / per_sector]);
-            try self.disk.flush();
-        }
-        try self.flushEntry(record);
+        try self.stageRecord(record);
+        try self.commit();
         dir.records.appendAssumeCapacity(record);
         return record;
     }
 
-    fn releaseChain(self: *Volume, first: u32) Error!void {
+    fn releaseChain(self: *Volume, first: u32) void {
         if (first == 0) return;
         var c = first;
         while (c < min_eoc) {
@@ -416,7 +415,6 @@ pub const Volume = struct {
             self.hint = @min(self.hint, c);
             c = next_c;
         }
-        try self.flushFat();
     }
 
     /// Truncates a regular file to zero before freeing its old chain.
@@ -428,8 +426,9 @@ pub const Volume = struct {
         const first = firstCluster(entry);
         setFirst(entry, 0);
         mem.writeInt(u32, entry[28..32], 0, .little);
-        try self.flushEntry(record);
-        try self.releaseChain(first);
+        self.releaseChain(first);
+        try self.stageRecord(record);
+        try self.commit();
     }
 
     /// Removes only closed files or empty directories. Retire the short entry
@@ -444,17 +443,100 @@ pub const Volume = struct {
 
         errdefer self.failed = true;
         const first = firstCluster(record.entry());
-        const start = record.index - record.long_slots;
-        for (start..record.index + 1) |i| dir.slot(i)[0] = 0xe5;
-        try self.flushEntry(record);
-        if (start / per_sector != record.index / per_sector) {
-            try self.writePage(dir.pages.items[start / per_sector]);
-            try self.disk.flush();
-        }
-        try self.releaseChain(first);
+        try self.retireSlots(record);
+        self.releaseChain(first);
+        try self.commit();
         if (record.subdir) |child| self.dropDirectory(child);
-        _ = dir.records.orderedRemove(mem.indexOfScalar(*Record, dir.records.items, record).?);
+        detach(record);
         record.destroy(self.allocator);
+    }
+
+    fn retireSlots(self: *Volume, record: *Record) Error!void {
+        for (record.index - record.long_slots..record.index + 1) |i| record.parent.slot(i)[0] = 0xe5;
+        try self.stageRecord(record);
+    }
+
+    fn detach(record: *Record) void {
+        const records = &record.parent.records;
+        _ = records.orderedRemove(mem.indexOfScalar(*Record, records.items, record).?);
+    }
+
+    /// Move the stable source record. Aliases, vnodes and any shared mapping
+    /// still refer to that record. Replacement follows the unlink busy rule.
+    pub fn rename(self: *Volume, from: *Directory, old: []const u8, to: *Directory, name: []const u8, exclusive: bool) Error!void {
+        const src = try self.lookup(from, old);
+        const encoded = try names.Encoded.init(name);
+        const target = to.find(name);
+        if (target != null and exclusive) return error.AlreadyExists;
+        if (target == src and mem.eql(u8, src.name, name)) return;
+        const victim = if (target == src) null else target;
+        if (src.subdir) |child| {
+            var ancestor: ?*Directory = to;
+            while (ancestor) |dir| : (ancestor = dir.parent) {
+                if (dir == child) return error.InvalidPath;
+            }
+        }
+        if (victim) |other| {
+            if (other.subdir) |dir| {
+                if (src.subdir == null) return error.IsADirectory;
+                if (dir.records.items.len != 0) return error.NotEmpty;
+            } else if (src.subdir != null) return error.NotADirectory;
+            if (other.handles.load(.acquire) != 0) return error.Busy;
+        }
+
+        const key = try to.makeKey(name);
+        // Prefer an existing slot run even on a completely full volume.
+        const index = if (victim != null and victim.?.long_slots >= encoded.count)
+            victim.?.index
+        else if (from == to and src.long_slots >= encoded.count)
+            src.index
+        else
+            to.vacantRun(encoded.count + 1) + encoded.count;
+        const grow = index >= to.pages.items.len * per_sector;
+        if (grow and self.free == 0) return error.NoSpace;
+        if (from != to and victim == null) try to.records.ensureUnusedCapacity(self.allocator, 1);
+        const new_name = try self.allocator.dupe(u8, name);
+        var transferred = false;
+        errdefer if (!transferred) self.allocator.free(new_name);
+        const extra = if (grow) try to.addPage(self.allocator, 0) else null;
+        errdefer self.failed = true;
+        if (extra) |page| {
+            page.cluster = self.takeCluster();
+            @memset(page.bytes(), 0);
+            self.link(to.pages.items[to.pages.items.len - 2].cluster, page.cluster);
+        }
+        const saved = src.entry().*;
+        try self.retireSlots(src);
+        if (victim) |other| {
+            self.releaseChain(firstCluster(other.entry()));
+            try self.retireSlots(other);
+        }
+        if (src.subdir) |child| {
+            if (from != to) {
+                child.parent = to;
+                child.parent_cluster = if (to == self.root) 0 else to.first;
+                setFirst(child.slot(1), child.parent_cluster);
+                try self.writePage(child.pages.items[0]);
+            }
+        }
+        for (index - encoded.count..index) |i| encoded.write(to.slot(i), index - i, key);
+        to.slot(index).* = saved;
+        @memcpy(to.slot(index)[0..11], &key);
+        if (victim) |other| {
+            if (other.subdir) |child| self.dropDirectory(child);
+            detach(other);
+            other.destroy(self.allocator);
+        }
+        detach(src);
+        self.allocator.free(src.name);
+        src.name = new_name;
+        transferred = true;
+        src.parent = to;
+        src.index = index;
+        src.long_slots = encoded.count;
+        to.records.appendAssumeCapacity(src);
+        try self.stageRecord(src);
+        try self.commit();
     }
 
     fn extend(self: *Volume, entry: *Entry, count: u32) void {
@@ -507,6 +589,14 @@ pub const Volume = struct {
         const old_size = record.size();
         const extra = clusters(end) -| clusters(old_size);
         if (extra > self.free) return error.NoSpace;
+        if (src.len > 4096) {
+            var written: usize = 0;
+            while (written < src.len) {
+                const n = @min(4096, src.len - written);
+                written += try self.write(record, offset + written, src[written..][0..n]);
+            }
+            return written;
+        }
         errdefer self.failed = true;
         if (extra > 0) self.extend(record.entry(), extra);
         var pos = @min(offset, old_size);
@@ -520,15 +610,17 @@ pub const Volume = struct {
             const payload = @min(stop, @max(pos, offset));
             @memset(sector[pos - base .. payload - base], 0);
             if (payload < stop) @memcpy(sector[payload - base .. stop - base], src[payload - offset .. stop - offset]);
-            try self.disk.write(lba, &sector);
+            if (base < old_size) {
+                try self.log.stage(self.disk, lba, &sector);
+            } else try self.disk.write(lba, &sector);
             c = self.next(c);
             pos = stop;
         }
-        try self.flushFat();
         if (end > old_size) {
             mem.writeInt(u32, record.entry()[28..32], @intCast(end), .little);
-            try self.flushEntry(record);
+            try self.stageRecord(record);
         }
+        try self.commit();
         return src.len;
     }
 };
