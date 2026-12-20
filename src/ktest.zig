@@ -551,7 +551,107 @@ fn testSocketInodes() !void {
     try vfs.unlink(null, second, false);
 }
 
+const EventFile = @import("subsystems/vfs/event_file.zig").EventFile;
+
+fn addDuringRead(source: *EventFile, value: u64) !void {
+    if (value != 3) return error.BadCounter;
+    try source.write(7);
+}
+
+fn faultDuringRead(source: *EventFile, value: u64) !void {
+    if (value != 7) return error.BadCounter;
+    try source.write(5);
+    return error.BadUserPointer;
+}
+
+const expired_spec = posix_abi.ItimerSpec{ .value = .{ .tv_nsec = 1 } };
+
+fn replaceDuringRead(source: *EventFile, value: u64) !void {
+    if (value != 1) return error.BadTimer;
+    _ = try source.setTimer(expired_spec, true);
+}
+
+fn checkRecord(expected: u64, value: u64) !void {
+    if (value != expected) return error.BadRecord;
+}
+
+fn exerciseSources(allocator: std.mem.Allocator) !void {
+    const counter = try EventFile.counter(allocator, 3, posix_abi.O_NONBLOCK);
+    defer counter.release();
+    const c = EventFile.fromFile(counter).?;
+    // Reenter each source during the unlocked copy to simulate another CPU.
+    try c.read(c, addDuringRead);
+    if (c.read(c, faultDuringRead) != error.BadUserPointer) return error.BadRollback;
+    try c.read(@as(u64, 12), checkRecord);
+    if (c.read(@as(u64, 0), checkRecord) != error.WouldBlock) return error.BadCounter;
+    const timer = try EventFile.timer(allocator, posix_abi.O_NONBLOCK);
+    defer timer.release();
+    const t = EventFile.fromFile(timer).?;
+    _ = try t.setTimer(expired_spec, true);
+    try t.read(t, replaceDuringRead);
+    try t.read(@as(u64, 1), checkRecord);
+    if (t.read(@as(u64, 0), checkRecord) != error.WouldBlock) return error.BadTimer;
+}
+
+noinline fn testEventSources() !void {
+    for (0..5) |index| {
+        var failure = FaultAllocator{ .remaining = index };
+        if (exerciseSources(failure.allocator())) |_| {
+            if (index != 4) return error.UnexpectedAllocation;
+        } else |err| if (err != error.OutOfMemory or index == 4) return err;
+        if (failure.live != 0 or failure.bytes != 0) return error.UnbalancedAllocations;
+    }
+}
+
+const EventPoll = @import("subsystems/vfs/event_poll.zig").EventPoll;
+
+const ChangeDuringDelivery = struct {
+    set: *EventPoll,
+    file: *vfs.FileObject,
+
+    fn deliver(self: ChangeDuringDelivery, index: usize, event: posix_abi.EpollEvent) !void {
+        if (event.data != index + 1 or event.events != posix_abi.POLLIN or event.padding != 0) return error.BadEvent;
+        if (index == 1) return error.BadUserPointer;
+        // The pending one-shot commit must not disable a replacement entry.
+        try self.set.control(posix_abi.EPOLL_CTL_MOD, 3, self.file, .{ .events = posix_abi.POLLIN, .data = 3 });
+    }
+};
+
+fn checkEvent(_: void, index: usize, event: posix_abi.EpollEvent) !void {
+    if (event.data != index + 2) return error.StaleEvent;
+}
+
+fn exercisePoll(allocator: std.mem.Allocator) !void {
+    const descriptor = try EventPoll.create(allocator);
+    defer descriptor.release();
+    const set = EventPoll.fromFile(descriptor).?;
+    {
+        const file = try EventFile.counter(allocator, 1, 0);
+        defer file.release();
+        const flags = posix_abi.POLLIN | posix_abi.EPOLLONESHOT;
+        try set.control(posix_abi.EPOLL_CTL_ADD, 3, file, .{ .events = flags, .data = 1 });
+        try set.control(posix_abi.EPOLL_CTL_ADD, 4, file, .{ .events = flags, .data = 2 });
+        const ctx = ChangeDuringDelivery{ .set = set, .file = file };
+        if (try set.scan(null, 2, ctx, ChangeDuringDelivery.deliver) != 1) return error.BadPartialCopy;
+        if (try set.scan(null, 2, {}, checkEvent) != 2) return error.BadRetry;
+        if (file.header.refCount() != 1) return error.FilePinned;
+    }
+    if (try set.scan(null, 1, {}, null) != 0) return error.StaleEvent;
+}
+
+noinline fn testEventPoll() !void {
+    for (0..7) |index| {
+        var failure = FaultAllocator{ .remaining = index };
+        if (exercisePoll(failure.allocator())) |_| {
+            if (index != 6) return error.UnexpectedAllocation;
+        } else |err| if (err != error.OutOfMemory or index == 6) return err;
+        if (failure.live != 0 or failure.bytes != 0) return error.UnbalancedAllocations;
+    }
+}
+
 fn testVfsAndPipes() void {
+    testEventPoll() catch |err| @panic(@errorName(err));
+    testEventSources() catch |err| @panic(@errorName(err));
     testDescriptorPublication() catch |err| @panic(@errorName(err));
     const gpa = mm_slab.allocator();
     if (!vfs.isReady()) @panic("ktest[6]: VFS not ready");

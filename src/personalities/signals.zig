@@ -121,7 +121,7 @@ pub fn dispatch(p: *Process, tf: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i6
 /// Sleep on a monotonic deadline with no device sources. A relative sleep
 /// publishes remaining time only when a signal actually interrupts it.
 pub fn sleep(p: *Process, clock: u64, flags: u64, request: u64, remaining: u64) i64 {
-    if (clock != abi.CLOCK_MONOTONIC and clock != abi.CLOCK_REALTIME) return neg(.EINVAL);
+    if (clock != abi.CLOCK_MONOTONIC and clock != abi.CLOCK_REALTIME and clock != abi.CLOCK_BOOTTIME) return neg(.EINVAL);
     if (flags > 1) return neg(.EINVAL);
     const ts = copy.readUserValue(abi.Timespec, p.address_space, request) catch return neg(.EFAULT);
     const duration = ts.waitMicros() catch return neg(.EINVAL);

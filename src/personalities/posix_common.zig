@@ -28,6 +28,23 @@ pub fn publishPair(proc: *Process, address: u64, files: [2]*FileObject, cloexec:
     return 0;
 }
 
+/// Install the temporary mask shared by Linux multiplexing calls. Trap
+/// return restores the original mask, including on interruption and errors.
+pub fn waitMask(proc: *Process, address: u64, size: u64) !void {
+    if (address == 0) return;
+    if (size != @sizeOf(u64)) return error.InvalidArgument;
+    const set = try mm_usercopy.readUserValue(u64, proc.address_space, address);
+    @import("../subsystems/proc/process.zig").signal.setMask(proc, set, true);
+}
+
+/// Anchor one relative timespec before the first scan to avoid extending
+/// the timeout after a notification that does not satisfy the predicate.
+pub fn waitDeadline(proc: *Process, address: u64) !u64 {
+    if (address == 0) return std.math.maxInt(u64);
+    const ts = try mm_usercopy.readUserValue(posix.Timespec, proc.address_space, address);
+    return @import("../ke/time.zig").uptimeUs() +| try ts.waitMicros();
+}
+
 /// Translate kernel failures to the negative errno used by Linux syscalls.
 pub fn mapError(err: anyerror) i64 {
     return switch (err) {
@@ -67,7 +84,7 @@ pub fn mapError(err: anyerror) i64 {
         error.WouldBlock => negErrno(.EAGAIN),
         error.NoDevice => negErrno(.ENODEV),
         error.PermissionDenied, error.AccessDenied => negErrno(.EACCES),
-        error.InvalidCredentials => negErrno(.EPERM),
+        error.InvalidCredentials, error.NotPollable => negErrno(.EPERM),
         error.DescriptorCycle => negErrno(.ELOOP),
         error.BadFd => negErrno(.EBADF),
         error.TooManyOpenFiles => negErrno(.EMFILE),

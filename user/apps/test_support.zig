@@ -6,7 +6,7 @@ const mem = std.mem;
 const cater = @import("cater");
 
 /// Number of guest suites required before poweroff.
-pub const count = 56;
+pub const count = 62;
 
 /// Generate a consistent progress marker for the host runner.
 pub inline fn passed(comptime n: usize) []const u8 {

@@ -20,6 +20,7 @@ const mm_frame = @import("../mm/frame.zig");
 const time = @import("../ke/time.zig");
 const max_payload = @import("../abi/native.zig").udp_max_payload;
 const sockets = @import("sockets.zig");
+const events = @import("events.zig");
 const local = @import("../subsystems/net/local.zig");
 const controls_local = @import("local_controls.zig");
 const readAddress = sockets.readAddress;
@@ -29,6 +30,8 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
     const fd = castFd(args[0]) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
     defer file.release();
+    if (file.vnode.kind == .anonymous and (nr == posix.Sys.read or nr == posix.Sys.write))
+        return events.transfer(proc, file, nr == posix.Sys.write, &.{.{ .iov_base = args[1], .iov_len = args[2] }});
     return switch (nr) {
         posix.Sys.read => sysRead(proc, file, args[1], args[2]),
         posix.Sys.write => sysWrite(proc, file, args[1], args[2]),
@@ -362,6 +365,7 @@ noinline fn vectorIo(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u6
     if (vectors.len != 0) {
         mm_usercopy.copyFromUser(proc.address_space, mem.sliceAsBytes(vectors), msg.msg_iov) catch |err| return mapError(err);
     } else if (!message) return 0;
+    if (file.vnode.kind == .anonymous) return events.transfer(proc, file, writing, vectors);
     if (socket != null) {
         const flags = if (message) args[2] else 0;
         if (writing) return sendMessage(proc, socket.?, vectors, .{

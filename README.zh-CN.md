@@ -10,7 +10,7 @@ Cater 是用 Zig 0.17.1 编写的 64 位操作系统内核，目前运行在 QEM
 
 - 内核默认在四个硬件线程上进行**抢占式调度**。用户程序可以使用 Linux RISC-V 系统调用子集，也可以通过 Cater 原生接口使用能力句柄、共享内存和通道 IPC。
 - **根文件系统** `/` 来自只读启动归档，`/tmp` 使用内存，`/dev` 提供控制台等设备，`/data` 挂载独立的 FAT32 数据盘。
-- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
+- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci`、`threads`、`fdcat`、`events` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
 - **伙伴分配器和 Slab 分配器**分别管理物理页和内核堆。进程拥有独立的页表，支持写时复制、W^X 和保持 `SUM=0` 的用户内存拷贝。
 - **Limine** 提供启动信息。内核通过设备树发现串口、PLIC、PCIe 主桥和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、28 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、29 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 56 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 62 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -94,6 +94,21 @@ dynamic-test --lifecycle
 [`threads`](user/apps/threads.zig) 使用 [Cater SDK](user/lib/thread.zig) 创建 1 到 16 个工作线程，列出进程 ID、线程 ID、所在 CPU 和亲和性掩码。默认四核配置下，第一条命令最后会输出 `Joined 8 workers on 4 CPUs`。
 
 静态和动态 Linux 测试程序都支持 `--threads`、`--futex` 和 `--lifecycle`。生命周期测试会让子进程尝试写入另一线程刚改为只读的页面，预期先看到该子进程的异常警告，然后输出 `musl lifecycle passed`。如果数据盘可写，还可以运行 `musl-test --thread-mappings`。它会在 `/data` 创建临时文件，检查多个线程并发缺页后的数据回写，再删除文件。具体范围见[线程与 futex 说明](docs/userspace-and-syscalls.md#threads-and-futexes)。
+
+## 事件描述符
+
+在 Cater 中运行 [`events`](user/apps/events.zig)，可以测量定时器唤醒延迟，以及唤醒工作线程并收到回复的往返耗时。
+
+```sh
+events
+events 10 5
+musl-test --epoll
+dynamic-test --epoll-wait
+```
+
+两个参数依次是采样次数和周期毫秒数，取值范围均为 1–1000，默认采样 5 次、周期 100 毫秒。每行显示经过的周期数、距最近到期时刻的延迟，以及通过两个 eventfd 往返的耗时。时间以微秒为单位。`missed` 统计每次读取中额外合并的到期次数。宿主机负载和控制台输出都会影响结果。
+
+[SDK](docs/userspace-and-syscalls.md#event-descriptors) 还支持单次定时器、事件计数器和 epoll。`echod` 和 `muxd` 的默认事件循环共用这套等待机制。
 
 ## 本地套接字
 
@@ -198,7 +213,7 @@ tcp --bench 10.0.2.2 53538 262147 4
 python -c "import socket; s = socket.create_connection(('127.0.0.1', 53536)); s.sendall(b'Cater'); s.shutdown(socket.SHUT_WR); print(s.makefile('rb').read()); s.close()"
 ```
 
-宿主机会输出 `b'Cater'`，Cater 会返回 Shell。[`echod`](docs/vfs-and-drivers.md#tcp-servers) 默认监听 2222 端口。省略连接总数时，服务会持续在前台运行。默认模式用一个进程通过[非阻塞套接字和 `ppoll`](docs/userspace-and-syscalls.md#descriptor-flags-and-readiness) 同时处理最多 8 个客户端，每个客户端的空闲超时为 30 秒。运行 `echod --fork 2222 1` 可用子进程模式重复上述测试。
+宿主机会输出 `b'Cater'`，Cater 会返回 Shell。[`echod`](docs/vfs-and-drivers.md#tcp-servers) 默认监听 2222 端口。省略连接总数时，服务会持续在前台运行。默认模式用一个进程通过[非阻塞套接字和 `epoll`](docs/userspace-and-syscalls.md#event-descriptors) 同时处理最多 8 个客户端，每个客户端的空闲超时为 30 秒。运行 `echod --fork 2222 1` 可用子进程模式重复上述测试。
 
 ### UDP 客户端与服务端
 

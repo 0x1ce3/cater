@@ -506,11 +506,11 @@ pub const Endpoint = struct {
     /// readable bytes, pending accepts, write space and shutdown state.
     pub fn poll(self: *Endpoint, waiter: ?*io_wait.Waiter) u16 {
         if (waiter) |w| {
-            w.watch(self);
+            w.watchFiltered(@intFromPtr(self), ~abi.POLLOUT);
             const sample = lock.lock();
             const peer = self.peer;
             lock.unlock(sample);
-            if (peer) |link| w.watchKey(link.key);
+            if (peer) |link| w.watchFiltered(link.key, abi.POLLOUT);
         }
         const guard = lock.lock();
         defer lock.unlock(guard);
@@ -584,7 +584,7 @@ pub const Endpoint = struct {
                 @memcpy(tail.storage[tail.end..][0..n], bytes[0..n]);
                 tail.end += n;
                 lock.unlock(guard);
-                io_wait.notifyKey(target.key);
+                io_wait.notifyKeyEvents(target.key, abi.POLLIN);
                 return n;
             }
             if (tx.count < queue_depth) {
@@ -593,7 +593,7 @@ pub const Endpoint = struct {
                 lock.unlock(guard);
                 try result;
                 transferred = true;
-                io_wait.notifyKey(target.key);
+                io_wait.notifyKeyEvents(target.key, abi.POLLIN);
                 return n;
             }
             lock.unlock(guard);
@@ -665,7 +665,7 @@ pub const Endpoint = struct {
         }
         rx.reading = false;
         lock.unlock(guard);
-        io_wait.notify(self);
+        io_wait.notifyEvents(self, if (consume) abi.POLLOUT else 0);
         for (released[0..count]) |file| file.release();
         drain();
     }

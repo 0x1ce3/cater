@@ -52,9 +52,17 @@ The [I/O waiter](../src/ke/sync/io_wait.zig) links one stack node per call under
 1. A provider publishes state before signaling. Registering first ensures an earlier change is visible in the predicate and a later change sets the notification bit. A transport wait registers under the interface mutex and releases it before parking.
 2. A latched event skips the sleep. Otherwise the [scheduler](../src/ke/sched/scheduler.zig) takes the home run queue at rank 6 while holding the subscription lock, marks the thread `waiting_io` and links a finite deadline into the sleep list. It releases the outer lock with interrupts still disabled before switching.
 3. The timer and notifier both take the home queue. Only the winner removes a finite timer and moves the thread to the ready list. A late notification cannot wake an ordinary mutex wait. An infinite wait has no timer node.
-4. The caller unregisters before the stack frame expires and rechecks the predicate against the original absolute deadline. This also handles a peer consuming the input first. No subscription survives an immediate return, timeout or copy fault.
+4. The caller unregisters before the stack frame expires and rechecks the predicate against the original absolute deadline. This also handles a peer consuming the input first. The stack registration ends on immediate return, timeout or copy fault.
 
 Notifications search the active registrations and coalesce repeated signals. The list is bounded by the number of waiting threads and each descriptor scan is bounded by the 64-entry ABI. The 100 Hz scheduler tick still limits timeout precision. The network timer still advances protocol retries and reclaims closed endpoints.
+
+### Event descriptors and epoll
+
+The [counter and timer implementation](../src/subsystems/vfs/event_file.zig) reserves a read under its rank-3 source lock. It drops the lock during usercopy. Commit subtracts just the sampled count, preserving concurrent writes. A timer replacement increments the revision, so an old read cannot consume a new schedule. An unexpired timer contributes its absolute deadline to the current waiter. A rearm wakes the waiter to recompute that minimum.
+
+The [epoll registry](../src/subsystems/vfs/event_poll.zig) holds weak links under a separate rank-3 lock. Final file release unlinks every observer before freeing the vnode. A scanner uses [`tryRetain`](../src/ob/object.zig) while that lock protects storage, releases the lock and asks the source for readiness. It checks the registration token again before claiming a delivery. A concurrent modification or deletion invalidates that token. An output fault releases the claim without disarming the watch. No file reference is dropped under the registry lock.
+
+The rank-4 I/O lock protects a hash table of persistent observer links. A scanner subscribes using a temporary stack waiter before sampling the source. It transfers up to two keys to the observer before unregistering the waiter. A concurrent notification invalidates the aggregate scan. Producers record edge directions and wake matching waits without calling into the VFS or allocating. A two-level nesting limit bounds both forwarding and recursive polls. Each set scans at most 64 slots, rotating after each delivered event.
 
 ### Local socket queues and descriptor publication
 

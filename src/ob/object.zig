@@ -63,6 +63,17 @@ pub const ObjectHeader = struct {
         std.debug.assert(prev >= 1);
     }
 
+    /// Promote a weak reference while an external lifetime lock prevents
+    /// storage reclamation. Never read the poisoned magic during final release
+    /// and never resurrect an object whose last owner has already left.
+    pub fn tryRetain(self: *ObjectHeader) bool {
+        var current = self.ref_count.load(.monotonic);
+        while (current != 0 and current != std.math.maxInt(u32)) {
+            current = self.ref_count.cmpxchgWeak(current, current + 1, .acquire, .monotonic) orelse return true;
+        }
+        return false;
+    }
+
     /// Decrements the atomic reference count and invokes `vtable.destroy` when reaching zero.
     pub fn release(self: *ObjectHeader) void {
         std.debug.assert(self.isValid());
@@ -85,3 +96,16 @@ pub const ObjectHeader = struct {
         return @fieldParentPtr("header", self);
     }
 };
+
+test "a weak reference cannot resurrect an object during final release" {
+    const Fixture = struct {
+        fn destroy(_: *ObjectHeader) void {}
+    };
+    var header = ObjectHeader.init(.file, &.{ .destroy = Fixture.destroy });
+    try std.testing.expect(header.tryRetain());
+    header.release();
+    try std.testing.expectEqual(1, header.refCount());
+    header.release();
+    try std.testing.expect(!header.tryRetain());
+    try std.testing.expectEqual(0, header.refCount());
+}

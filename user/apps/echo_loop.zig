@@ -93,6 +93,8 @@ pub fn serve(server: i32, limit: u32, udp: ?i32) u8 {
     var draining = false;
     var clients: [8]Client = @splat(.{});
     var fds: [clients.len + 3]posix.PollFd = undefined;
+    var watches = cater.events.WaitSet(fds.len).init() catch return fail(name, "epoll_create1", -1);
+    defer watches.deinit();
     var served: usize = 0;
     var failed = false;
     while (true) {
@@ -113,8 +115,8 @@ pub fn serve(server: i32, limit: u32, udp: ?i32) u8 {
         fds[0] = .{ .fd = if (accepting and slot != null) server else -1, .events = posix.POLLIN };
         fds[1] = .{ .fd = if (draining and packet.pending == null) -1 else udp orelse -1, .events = if (packet.pending != null) posix.POLLOUT else posix.POLLIN };
         fds[2] = .{ .fd = if (udp != null and !draining) 0 else -1, .events = posix.POLLIN };
-        const n = api.poll(&fds, timeout);
-        if (n < 0) return fail(name, "ppoll", n);
+        const n = watches.wait(&fds, timeout);
+        if (n < 0) return fail(name, "epoll", n);
         const stamp = nowMs();
         if (fds[2].revents != 0) {
             var command: [64]u8 = undefined;
@@ -123,6 +125,8 @@ pub fn serve(server: i32, limit: u32, udp: ?i32) u8 {
             if (len < 0) return fail(name, "read", len);
             if (len == 0 or std.mem.indexOfScalar(u8, command[0..@intCast(len)], 'q') != null) {
                 draining = true;
+                const rc = watches.remove(0);
+                if (rc < 0) return fail(name, "listener removal", rc);
                 _ = api.close(server);
             }
         }
@@ -131,7 +135,7 @@ pub fn serve(server: i32, limit: u32, udp: ?i32) u8 {
             const rc = packet.service(fds[1].fd);
             if (rc < 0) return fail(name, "UDP echo", rc);
         }
-        for (&clients, fds[3..]) |*client, item| {
+        for (&clients, fds[3..], 3..) |*client, item, index| {
             if (item.fd < 0) continue;
             const keep = client.service(item.revents, stamp) catch |err| blk: {
                 cater.io.eprint("{s}: {s}\n", .{ name, @errorName(err) });
@@ -139,6 +143,8 @@ pub fn serve(server: i32, limit: u32, udp: ?i32) u8 {
                 break :blk false;
             };
             if (!keep) {
+                const rc = watches.remove(index);
+                if (rc < 0) return fail(name, "client removal", rc);
                 _ = api.close(client.fd);
                 client.* = .{};
             }
@@ -151,7 +157,11 @@ pub fn serve(server: i32, limit: u32, udp: ?i32) u8 {
             if (fd < 0) return fail(name, "accept", fd);
             slot.?.* = .{ .fd = @intCast(fd), .expires = stamp + 30_000 };
             served += 1;
-            if (served == limit) _ = api.close(server);
+            if (served == limit) {
+                const rc = watches.remove(0);
+                if (rc < 0) return fail(name, "listener removal", rc);
+                _ = api.close(server);
+            }
         }
     }
     if (udp != null) {

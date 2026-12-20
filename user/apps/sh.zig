@@ -74,8 +74,9 @@ pub fn main(_: []const [:0]const u8) u8 {
                 1,
                 "Built-ins: help, cd [dir], pwd, mkdir dir, rmdir dir, rm file\n" ++
                     "           mv [-n] old new, sync path, sysinfo, clear, poweroff, exit\n" ++
-                    "Commands:  ls, cat, fdcat, cp, cmp, find, mmap, truncate, echo, threads, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
+                    "Commands:  ls, cat, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
                     "UDP:       udp [--info] [--ttl 1-255] [--tos 0-255] host port message [timeout-ms]\n" ++
+                    "Events:    events [samples [period-ms]], musl-test or dynamic-test --eventfd|--timerfd|--epoll|--epoll-wait\n" ++
                     "Linux:     musl-test [--signals|--entropy|--threads|--futex|--lifecycle], busybox sh -c 'command', busybox echo|cat|ls|cp [args]\n" ++
                     "Dynamic:   dynamic-test [--threads|--futex|--lifecycle], /usr/bin/busybox sh -c 'command'\n" ++
                     "Usage:     cmd1 | cmd2, cmd > file, cmd >> file\n" ++

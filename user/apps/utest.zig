@@ -59,6 +59,7 @@ pub fn main(args: []const [:0]const u8) u8 {
     @import("linux_tests.zig").run();
     suite47UdpControls();
     @import("local_tests.zig").run();
+    @import("event_tests.zig").run();
 
     cater.io.writeAll(1, "[UTEST] === All " ++ std.fmt.comptimePrint("{d}", .{support.count}) ++ " U-Mode Integration Suites Passed ===\n");
     cater.io.writeAll(1, "[KTEST] ALL TESTS PASSED\n");
@@ -1450,6 +1451,22 @@ fn checkMixedPoll(udp: i32) void {
     assert(api.close(pipes[1]) == 0 and api.close(file) == 0, "suite19: mixed cleanup");
 }
 
+fn watchReadEdge(fd: i32) i32 {
+    const api = cater.posix;
+    const set: i32 = @intCast(api.epollCreate1(posix.O_CLOEXEC));
+    const interest = posix.EpollEvent{ .events = posix.POLLIN | posix.EPOLLET };
+    assert(set >= 0 and api.epollCtl(set, posix.EPOLL_CTL_ADD, fd, &interest) == 0, "read edge: add");
+    var result: [1]posix.EpollEvent = undefined;
+    assert(api.epollWait(set, &result, 0) == 1 and result[0].events == posix.POLLIN, "read edge: missing data");
+    return set;
+}
+
+fn checkPeekEdge(set: i32, message: []const u8) void {
+    var result: [1]posix.EpollEvent = undefined;
+    assert(cater.posix.epollWait(set, &result, 0) == 0, message);
+    assert(cater.posix.close(set) == 0, "read edge: close");
+}
+
 fn suite19Nonblocking() void {
     const api = cater.posix;
     const neg = posix.negErrno;
@@ -1466,7 +1483,9 @@ fn suite19Nonblocking() void {
     }
     assert(rc == 0 and waitReady(fd, posix.POLLIN) == posix.POLLIN, "suite19: zero byte packet");
     checkMixedPoll(fd);
+    const set = watchReadEdge(fd);
     assert(api.recvfrom(fd, &buf, posix.MSG_PEEK, null) == 0 and waitReady(fd, posix.POLLIN) == posix.POLLIN, "suite19: peek readiness");
+    checkPeekEdge(set, "suite19: UDP peek raised an extra read edge");
     assert(api.read(fd, &buf) == 0 and api.recvfrom(fd, &buf, 0, null) == neg(.EAGAIN), "suite19: UDP drained");
     assert(api.close(fd) == 0, "suite19: close UDP");
     waitForCleanup();
@@ -1846,9 +1865,11 @@ fn suite28Streams() void {
     out.msg_namelen = 16;
     out.msg_controllen = 64;
     out.msg_flags = 0xffff;
+    const edge_set = watchReadEdge(fd);
     assert(api.recvmsg(alias, &out, posix.MSG_PEEK) == 4 and mem.eql(u8, buf[0..4], "done"), "suite28: peek");
     assert(out.msg_namelen == 0 and out.msg_controllen == 0 and out.msg_flags == 0, "suite28: stream fields");
     assert(api.recv(fd, buf[0..1], posix.MSG_PEEK) == 1 and buf[0] == 'd', "suite28: repeated peek");
+    checkPeekEdge(edge_set, "suite28: TCP peek raised an extra read edge");
     assert(api.readv(alias, &dst) == 4 and mem.eql(u8, buf[0..4], "done"), "suite28: shared prefix");
     assert(api.recvmsg(fd, &out, 0) == 0 and api.shutdown(fd, posix.SHUT_WR) == 0, "suite28: EOF");
     assert(api.send(alias, "!", posix.MSG_NOSIGNAL) == neg(.EPIPE), "suite28: broken pipe");

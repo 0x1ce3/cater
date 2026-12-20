@@ -45,6 +45,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.sendfile => sysSendfile(proc, args[0], args[1], args[2], args[3]),
         posix.Sys.kill...posix.Sys.rt_sigreturn => signals.dispatch(proc, frame, nr, args),
         posix.Sys.ppoll => sysPpoll(proc, args),
+        posix.Sys.epoll_create1, posix.Sys.epoll_ctl, posix.Sys.epoll_pwait, posix.Sys.epoll_pwait2, posix.Sys.eventfd2, posix.Sys.timerfd_create, posix.Sys.timerfd_settime, posix.Sys.timerfd_gettime => @import("events.zig").dispatch(proc, nr, args),
         posix.Sys.socket,
         posix.Sys.socketpair,
         posix.Sys.getsockname,
@@ -181,15 +182,8 @@ fn pollOne(proc: *Process, entry: posix.PollFd, waiter: ?*io_wait.Waiter) u16 {
 noinline fn sysPpoll(proc: *Process, args: [6]u64) i64 {
     if (args[1] > fd_table_mod.max_fds) return negErrno(.EINVAL);
     const space = proc.address_space;
-    if (args[3] != 0) {
-        if (args[4] != @sizeOf(u64)) return negErrno(.EINVAL);
-        const set = mm_usercopy.readUserValue(u64, space, args[3]) catch return negErrno(.EFAULT);
-        proc_mod.signal.setMask(proc, set, true);
-    }
-    const deadline = if (args[2] != 0) blk: {
-        const ts = mm_usercopy.readUserValue(posix.Timespec, space, args[2]) catch |err| return mapError(err);
-        break :blk time.uptimeUs() +| (ts.waitMicros() catch return negErrno(.EINVAL));
-    } else std.math.maxInt(u64);
+    common.waitMask(proc, args[3], args[4]) catch |err| return mapError(err);
+    const deadline = common.waitDeadline(proc, args[2]) catch |err| return mapError(err);
     var storage: [fd_table_mod.max_fds]posix.PollFd = undefined;
     const entries = storage[0..args[1]];
     if (entries.len != 0) mm_usercopy.copyFromUser(space, mem.sliceAsBytes(entries), args[0]) catch |err| return mapError(err);
@@ -424,6 +418,7 @@ noinline fn sysGetdents64(proc: *Process, fd_raw: u64, dirp_va: u64, count: u64)
                 .char_dev => posix.DT_CHR,
                 .fifo => posix.DT_FIFO,
                 .socket => posix.DT_SOCK,
+                .anonymous => unreachable,
             },
         };
         @memset(kbuf[pos .. pos + rec_len], 0);
@@ -459,7 +454,7 @@ noinline fn sysSendfile(proc: *Process, out_raw: u64, in_raw: u64, offset_va: u6
     defer dst.release();
     if (src.flags & posix.O_ACCMODE == posix.O_WRONLY or dst.flags & posix.O_ACCMODE == posix.O_RDONLY)
         return negErrno(.EBADF);
-    if (src.vnode.kind != .file or src.vnode == dst.vnode or dst.flags & posix.O_APPEND != 0)
+    if (src.vnode.kind != .file or dst.vnode.kind == .anonymous or src.vnode == dst.vnode or dst.flags & posix.O_APPEND != 0)
         return negErrno(.EINVAL);
     var offset: u64 = 0;
     if (offset_va != 0) {
@@ -543,7 +538,7 @@ fn sysFstatat(proc: *Process, dirfd_raw: u64, path_va: u64, stat_va: u64, flags:
 }
 
 fn sysClockGettime(proc: *Process, clk_id: u64, tp_va: u64) i64 {
-    if (clk_id != posix.CLOCK_REALTIME and clk_id != posix.CLOCK_MONOTONIC) return negErrno(.EINVAL);
+    if (clk_id != posix.CLOCK_REALTIME and clk_id != posix.CLOCK_MONOTONIC and clk_id != posix.CLOCK_BOOTTIME) return negErrno(.EINVAL);
     const us = time.uptimeUs();
     const ts = posix.Timespec{
         .tv_sec = @intCast(us / 1_000_000),
@@ -756,6 +751,7 @@ fn buildPosixStat(st: vfs.NodeStat) posix.Stat {
         .char_dev => posix.S_IFCHR,
         .fifo => posix.S_IFIFO,
         .socket => posix.S_IFSOCK,
+        .anonymous => 0,
     };
     return .{
         .st_ino = st.ino,

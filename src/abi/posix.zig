@@ -9,6 +9,14 @@ const std = @import("std");
 /// Upstream Linux `riscv64` (`asm-generic/unistd.h`) syscall numbers.
 pub const Sys = struct {
     pub const getcwd: u64 = 17;
+    /// Create a pollable 64-bit counter or semaphore.
+    pub const eventfd2: u64 = 19;
+    /// Create a Linux event poll set.
+    pub const epoll_create1: u64 = 20;
+    /// Add, modify or delete an open file subscription.
+    pub const epoll_ctl: u64 = 21;
+    /// Wait for ready subscriptions with a millisecond timeout.
+    pub const epoll_pwait: u64 = 22;
     pub const dup: u64 = 23;
     pub const dup3: u64 = 24;
     /// Descriptor and open file status operations.
@@ -46,6 +54,12 @@ pub const Sys = struct {
     pub const fsync: u64 = 82;
     /// Persist file data and metadata needed for subsequent reads.
     pub const fdatasync: u64 = 83;
+    /// Open a pollable timer on the selected clock.
+    pub const timerfd_create: u64 = 85;
+    /// Arm, rearm or disarm a timer descriptor.
+    pub const timerfd_settime: u64 = 86;
+    /// Read the interval and time remaining on a timer.
+    pub const timerfd_gettime: u64 = 87;
     pub const exit: u64 = 93;
     pub const exit_group: u64 = 94;
     pub const set_tid_address: u64 = 96;
@@ -152,6 +166,8 @@ pub const Sys = struct {
     pub const renameat2: u64 = 276;
     /// Request bytes from the system entropy source.
     pub const getrandom: u64 = 278;
+    /// Wait for ready subscriptions with a timespec timeout.
+    pub const epoll_pwait2: u64 = 441;
 };
 
 /// Allow getrandom to return EAGAIN while the device is filling a buffer.
@@ -750,6 +766,55 @@ test "Linux terminal layout and signal masks include the highest signal" {
 /// Clock IDs for `clock_gettime`.
 pub const CLOCK_REALTIME: u32 = 0;
 pub const CLOCK_MONOTONIC: u32 = 1;
+/// Elapsed boot time. Cater currently has no suspended interval.
+pub const CLOCK_BOOTTIME: u32 = 7;
+/// Consume one count per eventfd read.
+pub const EFD_SEMAPHORE: u32 = 1;
+/// Interpret the initial expiration as a clock reading.
+pub const TFD_TIMER_ABSTIME: u32 = 1;
+/// Request notification of discontinuous clock steps.
+pub const TFD_TIMER_CANCEL_ON_SET: u32 = 2;
+
+/// Add a file to the interest list.
+pub const EPOLL_CTL_ADD: u32 = 1;
+/// Delete an interest without reading a replacement event.
+pub const EPOLL_CTL_DEL: u32 = 2;
+/// Change an interest and reactivate one-shot delivery.
+pub const EPOLL_CTL_MOD: u32 = 3;
+/// Disable a subscription following a successful delivery.
+pub const EPOLLONESHOT: u32 = 1 << 30;
+/// Request edge-triggered delivery.
+pub const EPOLLET: u32 = 1 << 31;
+
+/// Linux RISC-V 64 epoll_event uses a naturally aligned data union.
+/// The padding is always initialized before copying an event to userspace.
+pub const EpollEvent = extern struct {
+    events: u32,
+    padding: u32 = 0,
+    data: u64 = 0,
+};
+
+/// A relative interval and an initial expiration time for timerfd.
+pub const ItimerSpec = extern struct {
+    interval: Timespec = .{},
+    value: Timespec = .{},
+};
+
+test "Linux event descriptors use the RISC-V 64 record and syscall layout" {
+    const t = std.testing;
+    try t.expectEqual(16, @sizeOf(EpollEvent));
+    try t.expectEqual(8, @offsetOf(EpollEvent, "data"));
+    try t.expectEqual(32, @sizeOf(ItimerSpec));
+    try t.expectEqual(16, @offsetOf(ItimerSpec, "value"));
+    try t.expectEqual(19, Sys.eventfd2);
+    try t.expectEqual(20, Sys.epoll_create1);
+    try t.expectEqual(21, Sys.epoll_ctl);
+    try t.expectEqual(22, Sys.epoll_pwait);
+    try t.expectEqual(85, Sys.timerfd_create);
+    try t.expectEqual(86, Sys.timerfd_settime);
+    try t.expectEqual(87, Sys.timerfd_gettime);
+    try t.expectEqual(441, Sys.epoll_pwait2);
+}
 
 /// Duplicate a descriptor at or above a given number.
 pub const F_DUPFD: u32 = 0;

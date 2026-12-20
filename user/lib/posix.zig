@@ -75,6 +75,51 @@ pub fn fcntl(fd: i32, command: u32, arg: u32) i64 {
     return syscall3(posix.Sys.fcntl, @bitCast(@as(i64, fd)), command, arg);
 }
 
+/// Create a shared counter or semaphore.
+pub fn eventfd(initial: u32, flags: u32) i64 {
+    return syscall2(posix.Sys.eventfd2, initial, flags);
+}
+
+/// Open a disarmed timer.
+pub fn timerfdCreate(clock: u32, flags: u32) i64 {
+    return syscall2(posix.Sys.timerfd_create, clock, flags);
+}
+
+/// Atomically replace the initial expiration and interval.
+pub fn timerfdSettime(fd: i32, flags: u32, next: *const posix.ItimerSpec, old: ?*posix.ItimerSpec) i64 {
+    return syscall4(posix.Sys.timerfd_settime, @bitCast(@as(i64, fd)), flags, @intFromPtr(next), @intFromPtr(old));
+}
+
+/// Query the relative time until the next expiration.
+pub fn timerfdGettime(fd: i32, current: *posix.ItimerSpec) i64 {
+    return syscall2(posix.Sys.timerfd_gettime, @bitCast(@as(i64, fd)), @intFromPtr(current));
+}
+
+/// Open an empty epoll interest set.
+pub fn epollCreate1(flags: u32) i64 {
+    return syscall1(posix.Sys.epoll_create1, flags);
+}
+
+/// Add, replace or remove an interest in an open description.
+pub fn epollCtl(set: i32, operation: u32, fd: i32, interest: ?*const posix.EpollEvent) i64 {
+    return syscall4(posix.Sys.epoll_ctl, @bitCast(@as(i64, set)), operation, @bitCast(@as(i64, fd)), @intFromPtr(interest));
+}
+
+/// Receive ready events. A negative timeout waits indefinitely.
+pub fn epollWait(set: i32, output: []posix.EpollEvent, timeout_ms: i32) i64 {
+    return epollPwait(set, output, timeout_ms, null);
+}
+
+/// Temporarily install a signal mask while waiting for events.
+pub fn epollPwait(set: i32, output: []posix.EpollEvent, timeout_ms: i32, mask: ?*const u64) i64 {
+    return syscall6(posix.Sys.epoll_pwait, @bitCast(@as(i64, set)), @intFromPtr(output.ptr), output.len, @bitCast(@as(i64, timeout_ms)), @intFromPtr(mask), @sizeOf(u64));
+}
+
+/// Wait with a relative timespec and an optional temporary signal mask.
+pub fn epollPwait2(set: i32, output: []posix.EpollEvent, timeout: ?*const posix.Timespec, mask: ?*const u64) i64 {
+    return syscall6(posix.Sys.epoll_pwait2, @bitCast(@as(i64, set)), @intFromPtr(output.ptr), output.len, @intFromPtr(timeout), @intFromPtr(mask), @sizeOf(u64));
+}
+
 /// Waits for descriptor readiness. Null means indefinite, zero is a snapshot.
 pub fn ppoll(fds: []posix.PollFd, timeout: ?*const posix.Timespec) i64 {
     return ppollMasked(fds, timeout, null);
