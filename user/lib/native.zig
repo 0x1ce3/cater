@@ -129,6 +129,16 @@ pub fn netConfig(config: *native.NetConfig) i64 {
     return posix_wrap.syscall1(native.Sys.net_config, @intFromPtr(config));
 }
 
+/// List up to local_page_size endpoints after a socket ID. Start with zero.
+pub fn localSockets(records: []native.LocalSocketInfo, after: u64) i64 {
+    return posix_wrap.syscall3(native.Sys.local_sockets, @intFromPtr(records.ptr), records.len, after);
+}
+
+/// Remove the bound pathname if it still refers to this local socket.
+pub fn localUnlink(fd: i32) i64 {
+    return posix_wrap.syscall1(native.Sys.local_unlink, @bitCast(@as(i64, fd)));
+}
+
 /// Lists TCP connections and bound UDP sockets in one kernel snapshot.
 pub fn netEndpoints(records: []native.EndpointInfo) i64 {
     return posix_wrap.syscall2(native.Sys.net_endpoints, @intFromPtr(records.ptr), records.len);

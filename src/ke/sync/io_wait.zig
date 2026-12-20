@@ -23,10 +23,16 @@ pub const Waiter = struct {
     /// Subscribe before sampling readiness. A later event either invalidates
     /// the scan or wakes the sleeper after the scheduler takes the lock.
     pub fn watch(self: *Waiter, source: *const anyopaque) void {
+        self.watchKey(@intFromPtr(source));
+    }
+
+    /// Subscribe to an identity captured under a transport lock. The producer
+    /// rechecks its generation after registration and never dereferences a key.
+    pub fn watchKey(self: *Waiter, key: usize) void {
         const guard = lock.lock();
         defer lock.unlock(guard);
         if (self.used == 0) active.append(&self.node);
-        self.keys[self.used] = @intFromPtr(source);
+        self.keys[self.used] = key;
         self.used += 1;
     }
 

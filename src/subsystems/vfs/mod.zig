@@ -105,6 +105,7 @@ pub fn open(base: ?*Vnode, raw_path: []const u8, flags: u32, mode: u32) VfsError
     if ((flags & posix_abi.O_DIRECTORY) != 0 and target.kind != .directory) {
         return error.NotADirectory;
     }
+    if (target.kind == .socket) return error.SocketPath;
     const acc = flags & posix_abi.O_ACCMODE;
     if (target.kind == .char_dev and acc != posix_abi.O_RDONLY and target.ops.write == null)
         return error.PermissionDenied;
@@ -126,6 +127,18 @@ pub fn statPath(base: ?*Vnode, raw_path: []const u8) VfsError!NodeStat {
     return node.ops.stat(node);
 }
 
+/// Create a socket directory entry and return its stable inode identity.
+/// Unlinking the entry never closes or changes an open transport.
+pub fn createSocket(base: ?*Vnode, path: []const u8, mode: u32) VfsError!u64 {
+    const info = try mount_mod.mutationParent(base, path);
+    defer info.parent.release();
+    const create = info.parent.ops.create_socket orelse
+        return if (info.parent.ops.create == null) error.ReadOnlyFs else error.NotSupported;
+    const node = try create(info.parent, info.leaf_name, mode);
+    defer node.release();
+    return node.ino;
+}
+
 /// Create the final directory without creating missing parents.
 pub fn mkdir(base: ?*Vnode, raw_path: []const u8, mode: u32) VfsError!void {
     const info = try mount_mod.mutationParent(base, raw_path);
@@ -133,6 +146,14 @@ pub fn mkdir(base: ?*Vnode, raw_path: []const u8, mode: u32) VfsError!void {
     const mkdir_fn = info.parent.ops.mkdir orelse return error.ReadOnlyFs;
     const created = try mkdir_fn(info.parent, info.leaf_name, mode);
     created.release();
+}
+
+/// Remove only the specified socket inode at a bound pathname.
+pub fn unlinkSocket(base: ?*Vnode, path: []const u8, inode: u64) VfsError!void {
+    const info = try mount_mod.mutationParent(base, path);
+    defer info.parent.release();
+    const remove = info.parent.ops.unlink_socket orelse return error.NotFound;
+    try remove(info.parent, info.leaf_name, inode);
 }
 
 /// Remove a file or an empty directory relative to a retained base.

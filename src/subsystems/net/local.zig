@@ -1,10 +1,13 @@
-//! Layer 3 connected local sockets. The rank-4 lock covers queue mutations
-//! and the graph of file references in flight. A retained open description
-//! pins its endpoint. Readers reserve the head across unlocked copies.
-//! Wait registration, object destruction and usercopy run outside the lock.
+//! Layer 3 local sockets. A rank-4 lock protects identities, queues and
+//! ownership edges. A retained file pins its own endpoint. Resolve peers
+//! by ID and release the lock before VFS calls, waits, usercopy and close.
 
+const vfs = @import("../vfs/mod.zig");
+const names = @import("local_index.zig");
+const Address = abi.LocalAddress;
 const std = @import("std");
 const abi = @import("../../abi/posix.zig");
+const native = @import("../../abi/native.zig");
 const FileObject = @import("../vfs/file_object.zig").FileObject;
 const Socket = @import("socket.zig").Socket;
 const io_wait = @import("../../ke/sync/io_wait.zig");
@@ -19,6 +22,8 @@ pub const max_rights = 64;
 pub const queue_depth = 8;
 
 var lock = IrqSpinLock.init(.ipc_channel);
+var registry = names.Registry{};
+var abandoned: std.DoublyLinkedList = .{};
 var discarded: std.DoublyLinkedList = .{};
 var draining = false;
 
@@ -27,6 +32,7 @@ pub const Delivery = struct {
     bytes: []const u8,
     files: []const *FileObject,
     sender: abi.Ucred,
+    source: *const Address,
 };
 
 const Message = struct {
@@ -36,6 +42,7 @@ const Message = struct {
     start: usize = 0,
     end: usize,
     sender: abi.Ucred,
+    source: Address = .{},
     files: [max_rights]*FileObject = undefined,
     count: usize = 0,
 
@@ -60,18 +67,26 @@ const Message = struct {
     }
 };
 
-// Releasing a queued socket may discard another queue. Drain iteratively to
-// keep arbitrary chains of final closes off the small kernel stack.
+// Both detached message rights and pending accepts may cause more final
+// closes. Retire them iteratively, with no transport lock during release.
 fn drain() void {
     var guard = lock.lock();
-    if (draining or discarded.first == null) {
+    if (draining) {
         lock.unlock(guard);
         return;
     }
     draining = true;
-    while (discarded.popFirst()) |node| {
-        lock.unlock(guard);
-        Message.fromNode(node).destroy();
+    while (true) {
+        if (discarded.popFirst()) |node| {
+            lock.unlock(guard);
+            Message.fromNode(node).destroy();
+        } else if (abandoned.popFirst()) |node| {
+            const endpoint: *Endpoint = @fieldParentPtr("pending_node", node);
+            const file = endpoint.pending_file.?;
+            endpoint.pending_file = null;
+            lock.unlock(guard);
+            file.release();
+        } else break;
         guard = lock.lock();
     }
     draining = false;
@@ -84,7 +99,6 @@ const Queue = struct {
     reading: bool = false,
     read_closed: bool = false,
     write_closed: bool = false,
-    closed: bool = false,
 
     fn discardHead(self: *Queue) void {
         const node = self.messages.popFirst().?;
@@ -110,40 +124,47 @@ const Queue = struct {
     }
 };
 
-// A reference edge belongs to the receiving endpoint, not its peer. Inspect
-// only local socket files. Exhausting the bounded traversal fails closed.
+// A pending connection is an ownership edge from its listener. Including
+// it in the walk prevents sending the listener into its own accept queue.
+const Walk = struct {
+    destination: *Queue,
+    seen: [64]*Endpoint = undefined,
+    used: usize = 0,
+
+    fn add(self: *Walk, ep: *Endpoint) !void {
+        if (self.destination == &ep.rx) return error.DescriptorCycle;
+        if (std.mem.indexOfScalar(*Endpoint, self.seen[0..self.used], ep) != null) return;
+        if (self.used == self.seen.len) return error.NoBufferSpace;
+        self.seen[self.used] = ep;
+        self.used += 1;
+    }
+
+    fn visit(self: *Walk, files: []const *FileObject) !void {
+        for (files) |file| {
+            const socket = Socket.fromFile(file) orelse continue;
+            try self.add(socket.localEndpoint() orelse continue);
+        }
+    }
+};
+
 fn checkAcyclic(destination: *Queue, files: []const *FileObject) !void {
     if (files.len == 0) return;
-    var seen: [64]*Queue = undefined;
-    var used: usize = 0;
-    try visit(destination, files, &seen, &used);
+    var walk = Walk{ .destination = destination };
+    try walk.visit(files);
     var index: usize = 0;
-    while (index < used) : (index += 1) {
-        var cursor = seen[index].messages.first;
+    while (index < walk.used) : (index += 1) {
+        const ep = walk.seen[index];
+        var cursor = ep.rx.messages.first;
         while (cursor) |node| : (cursor = node.next) {
             const message = Message.fromNode(node);
-            try visit(destination, message.files[0..message.count], &seen, &used);
+            try walk.visit(message.files[0..message.count]);
+        }
+        cursor = ep.pending.first;
+        while (cursor) |node| : (cursor = node.next) {
+            try walk.add(@fieldParentPtr("pending_node", node));
         }
     }
 }
-
-fn visit(destination: *Queue, files: []const *FileObject, seen: []*Queue, used: *usize) !void {
-    for (files) |file| {
-        const socket = Socket.fromFile(file) orelse continue;
-        const endpoint = socket.localEndpoint() orelse continue;
-        const queue = endpoint.inbox();
-        if (destination == queue) return error.DescriptorCycle;
-        if (std.mem.indexOfScalar(*Queue, seen[0..used.*], queue) != null) continue;
-        if (used.* == seen.len) return error.NoBufferSpace;
-        seen[used.*] = queue;
-        used.* += 1;
-    }
-}
-
-const Pair = struct {
-    allocator: std.mem.Allocator,
-    queues: [2]Queue = .{ .{}, .{} },
-};
 
 fn deadline(timeout_us: u64, no_wait: bool) u64 {
     if (no_wait) return 0;
@@ -151,68 +172,410 @@ fn deadline(timeout_us: u64, no_wait: bool) u64 {
     return time.uptimeUs() +| timeout_us;
 }
 
-/// One end of a local pair. Its transport and peer identity never change.
-pub const Endpoint = struct {
-    pair: *Pair,
-    side: u1,
-    kind: u32,
-    peer: abi.Ucred,
+// A peer may close while the caller sleeps. The key is used only for
+// notification. Revalidation always uses the unique ID under the lock.
+const Link = struct {
+    id: u64,
+    key: usize,
 
-    /// Return one owning endpoint for each side of a fresh connection.
-    pub fn create(allocator: std.mem.Allocator, kind: u32, left: abi.Ucred, right: abi.Ucred) ![2]Endpoint {
-        const pair = try allocator.create(Pair);
-        pair.* = .{ .allocator = allocator };
-        return .{
-            .{ .pair = pair, .side = 0, .kind = kind, .peer = right },
-            .{ .pair = pair, .side = 1, .kind = kind, .peer = left },
+    fn capture(ep: *Endpoint) Link {
+        return .{ .id = ep.owner.node.ino, .key = @intFromPtr(ep) };
+    }
+
+    fn get(self: Link) ?*Endpoint {
+        return @fieldParentPtr("identity", registry.byId(self.id) orelse return null);
+    }
+};
+
+fn resolve(addr: *const Address, base: ?*vfs.Vnode, kind: u32) !Link {
+    if (addr.len == 2) return error.InvalidArgument;
+    const inode = if (addr.pathName()) |path| blk: {
+        const stat = try vfs.statPath(base, path);
+        if (stat.kind != .socket) return error.ConnectionRefused;
+        break :blk stat.ino;
+    } else 0;
+    const guard = lock.lock();
+    defer lock.unlock(guard);
+    const entry = registry.lookup(addr, kind, inode) orelse return error.ConnectionRefused;
+    const ep: *Endpoint = @fieldParentPtr("identity", entry);
+    if (ep.kind != kind) return error.ProtocolType;
+    return Link.capture(ep);
+}
+
+/// Copy a bounded page of rows after an exclusive socket ID. Each page
+/// is consistent even when sockets are concurrently accepted or released.
+pub fn snapshot(after: u64, records: []native.LocalSocketInfo) usize {
+    const guard = lock.lock();
+    defer lock.unlock(guard);
+    var cursor = registry.afterId(after);
+    var count: usize = 0;
+    while (cursor) |entry| {
+        if (count == records.len) break;
+        const ep: *Endpoint = @fieldParentPtr("identity", entry);
+        const peer = if (ep.peer) |link| link.get() else null;
+        const state: native.LocalState = if (ep.backlog != 0)
+            .listen
+        else if (ep.pending_file != null)
+            .pending
+        else if (ep.peer != null)
+            if (peer != null) .connected else .disconnected
+        else if (entry.bound)
+            .bound
+        else
+            .idle;
+        var row = native.LocalSocketInfo{
+            .id = ep.owner.node.ino,
+            .peer_id = if (ep.peer) |link| link.id else 0,
+            .peer_pid = ep.credentials.pid,
+            .kind = @intCast(ep.kind),
+            .state = state,
+            .queued = @intCast(if (ep.backlog != 0) ep.pending_count else ep.rx.count),
+            .capacity = @intCast(if (ep.backlog != 0) ep.backlog else queue_depth),
+            .shutdown = @as(u8, @intFromBool(ep.rx.read_closed)) | (@as(u8, @intFromBool(ep.rx.write_closed)) << 1),
         };
+        const name = entry.address.pathName() orelse entry.address.bytes()[2..];
+        row.name_len = @intCast(name.len);
+        @memcpy(row.name[0..name.len], name);
+        var node = ep.rx.messages.first;
+        while (node) |n| : (node = n.next) {
+            const msg = Message.fromNode(n);
+            row.bytes += @intCast(msg.end - msg.start);
+            row.files += @intCast(msg.count);
+        }
+        records[count] = row;
+        count += 1;
+        cursor = entry.next();
     }
+    return count;
+}
 
-    fn inbox(self: *const Endpoint) *Queue {
-        return &self.pair.queues[self.side];
-    }
+/// One endpoint per local file description. The socket owns the address
+/// storage, receive queue and any unaccepted child files. Peers are weak.
+pub const Endpoint = struct {
+    owner: *Socket,
+    kind: u32,
+    identity: names.Entry = .{},
+    rx: Queue = .{},
+    binding: bool = false,
+    peer: ?Link = null,
+    peer_address: Address = .{},
+    credentials: abi.Ucred = .{ .pid = 0, .uid = 0xffffffff, .gid = 0xffffffff },
+    duplex: bool = false,
+    backlog: usize = 0,
+    listening_as: abi.Ucred = .{ .pid = 0 },
+    pending: std.DoublyLinkedList = .{},
+    pending_count: usize = 0,
+    accepting: bool = false,
+    pending_node: std.DoublyLinkedList.Node = .{},
+    pending_file: ?*FileObject = null,
 
-    fn outbox(self: *const Endpoint) *Queue {
-        return &self.pair.queues[self.side ^ 1];
-    }
-
-    /// Snapshot both directions under the same lock after subscribing.
-    pub fn poll(self: *const Endpoint, waiter: ?*io_wait.Waiter) u16 {
-        if (waiter) |w| w.watch(self.pair);
+    /// Register an endpoint in its final storage before publishing the file.
+    pub fn register(self: *Endpoint) void {
         const guard = lock.lock();
         defer lock.unlock(guard);
-        const rx = self.inbox();
-        const tx = self.outbox();
-        const eof = rx.read_closed or tx.write_closed;
-        const broken = rx.write_closed or tx.read_closed;
+        registry.insert(&self.identity, self.owner.node.ino);
+    }
+
+    fn attach(self: *Endpoint, other: *Endpoint, credentials: abi.Ucred) void {
+        self.peer = Link.capture(other);
+        self.peer_address = other.identity.address;
+        self.credentials = credentials;
+        self.duplex = true;
+    }
+
+    /// Connect two private, newly allocated endpoints.
+    pub fn pair(left: *Endpoint, right: *Endpoint, owner: abi.Ucred) void {
+        const guard = lock.lock();
+        defer lock.unlock(guard);
+        left.attach(right, owner);
+        right.attach(left, owner);
+    }
+
+    /// Return a stable snapshot even if the other process has already closed.
+    pub fn address(self: *Endpoint, remote: bool) !Address {
+        const guard = lock.lock();
+        defer lock.unlock(guard);
+        if (!remote) return self.identity.address;
+        if (self.peer == null) return error.NotConnected;
+        return self.peer_address;
+    }
+
+    /// Snapshot the identity captured at listen, connect or pair creation.
+    pub fn peerCredentials(self: *Endpoint) abi.Ucred {
+        const guard = lock.lock();
+        defer lock.unlock(guard);
+        return self.credentials;
+    }
+
+    /// Serialize folding a pathname into an inode with concurrent bind, listen
+    /// and connect. No namespace or transport lock crosses a VFS operation.
+    pub fn bind(self: *Endpoint, addr: Address, base: ?*vfs.Vnode, mode: u32) !void {
+        const guard = lock.lock();
+        if (self.binding or self.duplex or self.identity.bound) {
+            lock.unlock(guard);
+            return error.InvalidArgument;
+        }
+        const path = addr.pathName() orelse {
+            defer lock.unlock(guard);
+            return registry.bind(&self.identity, addr, self.kind, 0);
+        };
+        if (path[path.len - 1] == '/') {
+            lock.unlock(guard);
+            return error.NotFound;
+        }
+        self.binding = true;
+        lock.unlock(guard);
+        const created = vfs.createSocket(base, path, mode);
+        const publish = lock.lock();
+        defer lock.unlock(publish);
+        self.binding = false;
+        const ino = created catch |err| return switch (err) {
+            error.AlreadyExists, error.Busy => error.AddressInUse,
+            error.NotSupported => error.SocketOperationUnsupported,
+            else => err,
+        };
+        try registry.bind(&self.identity, addr, self.kind, ino);
+    }
+
+    /// Unlink a bound path only if its directory entry still has this inode.
+    /// The VFS performs the comparison under its own directory lock.
+    pub fn unlink(self: *Endpoint, base: ?*vfs.Vnode) !void {
+        const guard = lock.lock();
+        const addr = self.identity.address;
+        const inode = self.identity.inode();
+        lock.unlock(guard);
+        const id = inode orelse return error.InvalidArgument;
+        try vfs.unlinkSocket(base, addr.pathName().?, id);
+    }
+
+    fn autoBind(self: *Endpoint) !void {
+        if (self.binding) return error.InvalidArgument;
+        if (!self.duplex and !self.identity.bound and self.owner.pass_credentials.load(.monotonic))
+            try registry.bind(&self.identity, .{}, self.kind, 0);
+    }
+
+    /// Listen only on a published connection-oriented address.
+    pub fn listen(self: *Endpoint, backlog: usize, owner: abi.Ucred) !void {
+        if (self.kind == abi.SOCK_DGRAM) return error.SocketOperationUnsupported;
+        {
+            const guard = lock.lock();
+            defer lock.unlock(guard);
+            if (!self.identity.bound or self.duplex or self.rx.read_closed) return error.InvalidArgument;
+            self.backlog = std.math.clamp(backlog, 1, 64);
+            self.listening_as = owner;
+        }
+        io_wait.notify(self);
+    }
+
+    /// Query SO_ACCEPTCONN without racing listen.
+    pub fn isListening(self: *Endpoint) bool {
+        const guard = lock.lock();
+        defer lock.unlock(guard);
+        return self.backlog != 0;
+    }
+
+    /// Connect to a stable endpoint. A datagram peer can be changed or
+    /// disconnected. A stream or sequenced-packet connection queues a child.
+    pub fn connect(self: *Endpoint, addr: ?Address, base: ?*vfs.Vnode, owner: abi.Ucred) !void {
+        {
+            const guard = lock.lock();
+            defer lock.unlock(guard);
+            if (self.duplex) return error.AlreadyConnected;
+            if (self.backlog != 0) return error.InvalidArgument;
+            try self.autoBind();
+        }
+        if (self.kind == abi.SOCK_DGRAM) {
+            const target = if (addr) |*a| try resolve(a, base, self.kind) else null;
+            {
+                const guard = lock.lock();
+                defer lock.unlock(guard);
+                if (target) |link| {
+                    const other = link.get() orelse return error.ConnectionRefused;
+                    if (!other.accepts(self)) return error.PeerFiltered;
+                    self.peer_address = other.identity.address;
+                } else self.peer_address = .{};
+                self.peer = target;
+            }
+            io_wait.notify(self);
+            return;
+        }
+        const target = try resolve(&(addr orelse return error.InvalidArgument), base, self.kind);
+        const child = try Socket.createLocal(self.owner.allocator, self.kind, false);
+        errdefer child.release();
+        const no_wait = self.owner.nonblocking.load(.monotonic);
+        const limit = deadline(self.owner.send_timeout.load(.monotonic), no_wait);
+        while (true) {
+            var keys: [3]usize = undefined;
+            var waiter = io_wait.Waiter{ .keys = &keys };
+            if (!no_wait) {
+                waiter.watch(self);
+                waiter.watchKey(target.key);
+            }
+            defer waiter.cancel();
+            if (try self.enqueue(target, child, owner)) {
+                io_wait.notifyKey(target.key);
+                io_wait.notify(self);
+                return;
+            }
+            if (time.uptimeUs() >= limit) return error.WouldBlock;
+            try waiter.waitInterruptible(limit);
+        }
+    }
+
+    fn enqueue(self: *Endpoint, target: Link, file: *FileObject, owner: abi.Ucred) !bool {
+        const guard = lock.lock();
+        defer lock.unlock(guard);
+        if (self.duplex) return error.AlreadyConnected;
+        if (self.backlog != 0 or self.binding) return error.InvalidArgument;
+        const server = target.get() orelse return error.ConnectionRefused;
+        if (server.backlog == 0 or server.rx.read_closed) return error.ConnectionRefused;
+        if (server.pending_count >= server.backlog) return false;
+        const child = Socket.fromFile(file).?;
+        child.pass_credentials.store(server.owner.pass_credentials.load(.monotonic), .monotonic);
+        child.receive_timeout.store(server.owner.receive_timeout.load(.monotonic), .monotonic);
+        child.send_timeout.store(server.owner.send_timeout.load(.monotonic), .monotonic);
+        const endpoint = child.localEndpoint().?;
+        endpoint.identity.address = server.identity.address;
+        self.attach(endpoint, server.listening_as);
+        endpoint.attach(self, owner);
+        endpoint.pending_file = file;
+        server.pending.append(&endpoint.pending_node);
+        server.pending_count += 1;
+        return true;
+    }
+
+    /// Reserve a pending connection during the address copy. On success
+    /// transfer the queue's file reference to the caller. On error retry it.
+    pub fn accept(self: *Endpoint, context: anytype, comptime deliver: anytype) !*FileObject {
+        if (self.kind == abi.SOCK_DGRAM) return error.SocketOperationUnsupported;
+        const no_wait = self.owner.nonblocking.load(.monotonic);
+        const limit = deadline(self.owner.receive_timeout.load(.monotonic), no_wait);
+        const child: *Endpoint = while (true) {
+            var keys: [2]usize = undefined;
+            var waiter = io_wait.Waiter{ .keys = &keys };
+            if (!no_wait) waiter.watch(self);
+            defer waiter.cancel();
+            const guard = lock.lock();
+            if (self.backlog == 0 or self.rx.read_closed) {
+                lock.unlock(guard);
+                return error.InvalidArgument;
+            }
+            if (!self.accepting and self.pending.first != null) {
+                self.accepting = true;
+                const node = self.pending.first.?;
+                lock.unlock(guard);
+                break @fieldParentPtr("pending_node", node);
+            }
+            lock.unlock(guard);
+            if (time.uptimeUs() >= limit) return error.WouldBlock;
+            try waiter.waitInterruptible(limit);
+        };
+        var commit = false;
+        defer {
+            const guard = lock.lock();
+            if (commit) {
+                self.pending.remove(&child.pending_node);
+                child.pending_file = null;
+                self.pending_count -= 1;
+            }
+            self.accepting = false;
+            if (self.rx.read_closed) self.discardPending();
+            lock.unlock(guard);
+            io_wait.notify(self);
+            drain();
+        }
+        try deliver(context, child.peer_address.bytes());
+        commit = true;
+        return child.pending_file.?;
+    }
+
+    fn accepts(self: *Endpoint, sender: *Endpoint) bool {
+        if (self.kind != abi.SOCK_DGRAM) return true;
+        const link = self.peer orelse return true;
+        return link.id == sender.owner.node.ino;
+    }
+
+    fn atEnd(self: *Endpoint) bool {
+        if (self.rx.read_closed) return true;
+        if (!self.duplex) return false;
+        const other = self.peer.?.get() orelse return true;
+        return other.rx.write_closed;
+    }
+
+    /// Watch the local role and the generation checked peer before sampling
+    /// readable bytes, pending accepts, write space and shutdown state.
+    pub fn poll(self: *Endpoint, waiter: ?*io_wait.Waiter) u16 {
+        if (waiter) |w| {
+            w.watch(self);
+            const sample = lock.lock();
+            const peer = self.peer;
+            lock.unlock(sample);
+            if (peer) |link| w.watchKey(link.key);
+        }
+        const guard = lock.lock();
+        defer lock.unlock(guard);
+        if (self.backlog != 0) {
+            if (self.rx.read_closed) return abi.POLLHUP;
+            return if (!self.accepting and self.pending_count != 0) abi.POLLIN else 0;
+        }
+        if (!self.duplex and self.kind != abi.SOCK_DGRAM) return abi.POLLOUT | abi.POLLHUP;
+        const other = if (self.peer) |link| link.get() else null;
+        const eof = self.atEnd();
+        const broken = self.rx.write_closed or (if (other) |ep| ep.rx.read_closed else self.peer != null);
         var flags: u16 = 0;
-        if (!rx.reading and (rx.count != 0 or eof)) flags |= abi.POLLIN;
+        if (!self.rx.reading and (self.rx.count != 0 or eof)) flags |= abi.POLLIN;
         if (eof) flags |= abi.POLLRDHUP;
-        if (tx.count < queue_depth or broken) flags |= abi.POLLOUT;
+        if (broken or other == null or other.?.rx.count < queue_depth) flags |= abi.POLLOUT;
         if (eof and broken) flags |= abi.POLLHUP;
         return flags;
     }
 
-    /// Queue a complete record or a stream prefix and retain its file references.
-    pub fn send(self: *const Endpoint, bytes: []const u8, files: []const *FileObject, sender: abi.Ucred, no_wait: bool, timeout_us: u64) !usize {
+    fn sendTarget(self: *Endpoint, addr: ?Address, base: ?*vfs.Vnode) !Link {
+        {
+            const guard = lock.lock();
+            defer lock.unlock(guard);
+            if (self.kind == abi.SOCK_DGRAM) try self.autoBind();
+            if (addr == null) {
+                if (self.peer) |link| return link;
+                return if (self.kind == abi.SOCK_DGRAM) error.DestinationRequired else error.NotConnected;
+            }
+            if (self.kind != abi.SOCK_DGRAM or self.duplex) return error.AlreadyConnected;
+        }
+        return resolve(&addr.?, base, self.kind);
+    }
+
+    /// Queue a complete record or a stream prefix. A full target is rechecked
+    /// using its ID, so a newly bound socket cannot receive a stalled send.
+    pub fn send(self: *Endpoint, bytes: []const u8, files: []const *FileObject, sender: abi.Ucred, no_wait: bool, timeout_us: u64, addr: ?Address, base: ?*vfs.Vnode) !usize {
         const stream = self.kind == abi.SOCK_STREAM;
         if (!stream and bytes.len > max_payload) return error.MessageTooLarge;
         if (files.len > max_rights) return error.InvalidArgument;
+        const target = try self.sendTarget(addr, base);
         if (stream and bytes.len == 0) return if (files.len == 0) 0 else error.InvalidArgument;
         const n = @min(max_payload, bytes.len);
         const limit = deadline(timeout_us, no_wait);
-        const message = try Message.create(self.pair.allocator, stream, bytes[0..n], sender);
+        const message = try Message.create(self.owner.allocator, stream, bytes[0..n], sender);
         var transferred = false;
         defer if (!transferred) message.destroy();
-        const rx = self.inbox();
-        const tx = self.outbox();
         while (true) {
-            var keys: [2]usize = undefined;
+            var keys: [3]usize = undefined;
             var waiter = io_wait.Waiter{ .keys = &keys };
-            if (!no_wait) waiter.watch(self.pair);
+            if (!no_wait) {
+                waiter.watch(self);
+                waiter.watchKey(target.key);
+            }
             defer waiter.cancel();
             const guard = lock.lock();
-            if (rx.write_closed or tx.read_closed) {
+            const other = target.get() orelse {
+                defer lock.unlock(guard);
+                return if (self.duplex) error.PeerClosed else error.ConnectionRefused;
+            };
+            if (!other.accepts(self)) {
+                lock.unlock(guard);
+                return error.PeerFiltered;
+            }
+            const tx = &other.rx;
+            if (self.rx.write_closed or tx.read_closed) {
                 lock.unlock(guard);
                 return error.PeerClosed;
             }
@@ -221,15 +584,16 @@ pub const Endpoint = struct {
                 @memcpy(tail.storage[tail.end..][0..n], bytes[0..n]);
                 tail.end += n;
                 lock.unlock(guard);
-                io_wait.notify(self.pair);
+                io_wait.notifyKey(target.key);
                 return n;
             }
             if (tx.count < queue_depth) {
+                message.source = self.identity.address;
                 const result = tx.append(message, files);
                 lock.unlock(guard);
                 try result;
                 transferred = true;
-                io_wait.notify(self.pair);
+                io_wait.notifyKey(target.key);
                 return n;
             }
             lock.unlock(guard);
@@ -239,25 +603,28 @@ pub const Endpoint = struct {
     }
 
     /// Null means EOF. A zero-size record still invokes the callback once.
-    pub fn receive(self: *const Endpoint, capacity: usize, peek: bool, no_wait: bool, timeout_us: u64, context: anytype, comptime deliver: anytype) !?usize {
+    pub fn receive(self: *Endpoint, capacity: usize, peek: bool, no_wait: bool, timeout_us: u64, context: anytype, comptime deliver: anytype) !?usize {
         const stream = self.kind == abi.SOCK_STREAM;
         if (stream and capacity == 0) return null;
         const limit = deadline(timeout_us, no_wait);
-        const rx = self.inbox();
-        const tx = self.outbox();
+        const rx = &self.rx;
         const message = while (true) {
             var keys: [2]usize = undefined;
             var waiter = io_wait.Waiter{ .keys = &keys };
-            if (!no_wait) waiter.watch(self.pair);
+            if (!no_wait) waiter.watch(self);
             defer waiter.cancel();
             const guard = lock.lock();
+            if (!self.duplex and self.kind != abi.SOCK_DGRAM) {
+                lock.unlock(guard);
+                return error.NotConnected;
+            }
             if (!rx.reading) {
                 if (rx.messages.first) |node| {
                     rx.reading = true;
                     lock.unlock(guard);
                     break Message.fromNode(node);
                 }
-                if (tx.write_closed or rx.read_closed) {
+                if (self.atEnd()) {
                     lock.unlock(guard);
                     return null;
                 }
@@ -274,16 +641,17 @@ pub const Endpoint = struct {
             .bytes = message.storage[message.start..][0..size],
             .files = message.files[0..message.count],
             .sender = message.sender,
+            .source = &message.source,
         });
         consume = !peek;
         return size;
     }
 
-    noinline fn finishRead(self: *const Endpoint, message: *Message, size: usize, consume: bool) void {
+    noinline fn finishRead(self: *Endpoint, message: *Message, size: usize, consume: bool) void {
         var released: [max_rights]*FileObject = undefined;
         var count: usize = 0;
         const guard = lock.lock();
-        const rx = self.inbox();
+        const rx = &self.rx;
         if (consume) {
             message.start += size;
             if (message.start == message.end) {
@@ -297,36 +665,51 @@ pub const Endpoint = struct {
         }
         rx.reading = false;
         lock.unlock(guard);
-        io_wait.notify(self.pair);
+        io_wait.notify(self);
         for (released[0..count]) |file| file.release();
         drain();
     }
 
-    /// Close one or both directions. Buffered messages can still be drained.
-    pub fn shutdown(self: *const Endpoint, how: u64) void {
-        const guard = lock.lock();
-        const rx = self.inbox();
-        if (how != abi.SHUT_WR) rx.read_closed = true;
-        if (how != abi.SHUT_RD) rx.write_closed = true;
-        lock.unlock(guard);
-        io_wait.notify(self.pair);
+    // A pending head belongs to the accepting thread until its unlocked
+    // address copy finishes. Retire the other connections immediately.
+    fn discardPending(self: *Endpoint) void {
+        const keep: usize = @intFromBool(self.accepting);
+        while (self.pending_count > keep) {
+            abandoned.append(self.pending.popLast().?);
+            self.pending_count -= 1;
+        }
     }
 
-    /// Final close detaches this endpoint's unread messages before dropping files.
-    pub fn release(self: *const Endpoint) void {
-        const pair = self.pair;
-        const key = @intFromPtr(pair);
+    /// Close one or both directions. Buffered messages can still be drained.
+    pub fn shutdown(self: *Endpoint, how: u64) !void {
         const guard = lock.lock();
-        const rx = self.inbox();
-        std.debug.assert(!rx.reading and !rx.closed);
-        rx.closed = true;
-        rx.write_closed = true;
-        rx.read_closed = true;
-        while (rx.count != 0) rx.discardHead();
-        const last = self.outbox().closed;
+        if (!self.duplex and self.kind != abi.SOCK_DGRAM and self.backlog == 0) {
+            lock.unlock(guard);
+            return error.NotConnected;
+        }
+        if (how != abi.SHUT_WR) {
+            self.rx.read_closed = true;
+            self.discardPending();
+        }
+        if (how != abi.SHUT_RD) self.rx.write_closed = true;
+        const peer = self.peer;
         lock.unlock(guard);
-        io_wait.notifyKey(key);
-        if (last) pair.allocator.destroy(pair);
+        io_wait.notify(self);
+        if (peer) |link| io_wait.notifyKey(link.key);
+        drain();
+    }
+
+    /// Remove the weak identity before dropping pending accepts and rights.
+    pub fn release(self: *Endpoint) void {
+        const guard = lock.lock();
+        std.debug.assert(!self.rx.reading and !self.accepting and self.pending_file == null);
+        registry.remove(&self.identity);
+        while (self.rx.count != 0) self.rx.discardHead();
+        self.discardPending();
+        const peer = self.peer;
+        lock.unlock(guard);
+        io_wait.notify(self);
+        if (peer) |link| io_wait.notifyKey(link.key);
         drain();
     }
 };

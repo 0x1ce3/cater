@@ -54,26 +54,28 @@ pub const Socket = struct {
         return FileObject.create(allocator, &socket.node, posix.O_RDWR);
     }
 
-    /// Create both descriptions before linking their queues. Nothing is visible
-    /// outside the caller until both descriptors have been published.
-    pub fn createPair(allocator: std.mem.Allocator, kind: u32, nonblock: bool, owner: posix.Ucred) ![2]*FileObject {
-        const a = try create(allocator, false);
-        errdefer a.release();
-        const b = try create(allocator, false);
-        errdefer b.release();
-        const endpoints = try local_transport.Endpoint.create(allocator, kind, owner, owner);
-        const files = [2]*FileObject{ a, b };
-        for (files, endpoints) |file, endpoint_value| {
-            const socket = fromFile(file).?;
-            socket.local = endpoint_value;
-            socket.receive_timeout.store(0, .monotonic);
-            socket.nonblocking.store(nonblock, .monotonic);
-        }
-        return files;
+    /// Initialize the endpoint in its permanent storage before publishing it.
+    pub fn createLocal(allocator: std.mem.Allocator, kind: u32, nonblock: bool) !*FileObject {
+        const file = try create(allocator, false);
+        const socket = fromFile(file).?;
+        socket.local = .{ .owner = socket, .kind = kind };
+        socket.receive_timeout.store(0, .monotonic);
+        socket.nonblocking.store(nonblock, .monotonic);
+        socket.localEndpoint().?.register();
+        return file;
     }
 
-    /// Borrow an immutable local endpoint while holding a file reference.
-    pub fn localEndpoint(self: *Socket) ?*const local_transport.Endpoint {
+    /// Create both descriptions before linking their queues.
+    pub fn createPair(allocator: std.mem.Allocator, kind: u32, nonblock: bool, owner: posix.Ucred) ![2]*FileObject {
+        const a = try createLocal(allocator, kind, nonblock);
+        errdefer a.release();
+        const b = try createLocal(allocator, kind, nonblock);
+        local_transport.Endpoint.pair(fromFile(a).?.localEndpoint().?, fromFile(b).?.localEndpoint().?, owner);
+        return .{ a, b };
+    }
+
+    /// Borrow a stable endpoint while holding a file reference.
+    pub fn localEndpoint(self: *Socket) ?*local_transport.Endpoint {
         return if (self.local) |*endpoint_value| endpoint_value else null;
     }
 
@@ -158,6 +160,7 @@ pub const Socket = struct {
 
     /// True only after a successful listen on this open description.
     pub fn isListening(self: *Socket) bool {
+        if (self.localEndpoint()) |ep| return ep.isListening();
         return net.isListening(self.bound() orelse return false);
     }
 
@@ -309,7 +312,7 @@ pub const Socket = struct {
         const self: *Socket = @fieldParentPtr("node", node);
         if (self.localEndpoint()) |ep| {
             const pid = if (process.current()) |p| p.pid else 0;
-            return ep.send(data, &.{}, .{ .pid = @intCast(pid) }, self.nonblocking.load(.monotonic), self.send_timeout.load(.monotonic)) catch |err| ioError(err);
+            return ep.send(data, &.{}, .{ .pid = @intCast(pid) }, self.nonblocking.load(.monotonic), self.send_timeout.load(.monotonic), null, null) catch |err| ioError(err);
         }
         if (self.asDatagram()) |d| {
             d.send(null, data, self.ipOptions().tx, self.nonblocking.load(.monotonic)) catch |err| return ioError(err);

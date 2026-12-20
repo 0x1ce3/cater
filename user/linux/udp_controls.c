@@ -11,6 +11,7 @@
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
+#include "cmsg_helpers.h"
 
 #define CHECK(expr) do { \
     if (!(expr)) { \
@@ -23,14 +24,6 @@ union controls {
     struct cmsghdr align;
     unsigned char bytes[256];
 };
-
-/* musl's macro compares an unsigned length with a signed pointer delta. */
-static struct cmsghdr *next_header(struct msghdr *msg, struct cmsghdr *c) {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wsign-compare"
-    return CMSG_NXTHDR(msg, c);
-#pragma clang diagnostic pop
-}
 
 static void option(int fd, int level, int name, int value) {
     CHECK(setsockopt(fd, level, name, &value, sizeof value) == 0);

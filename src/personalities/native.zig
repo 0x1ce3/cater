@@ -36,6 +36,8 @@ const negErrno = posix.negErrno;
 /// out of the common dispatch path. IRQs can nest on the 16 KiB thread stack.
 pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
     return switch (nr) {
+        native.Sys.local_sockets => localSockets(proc, args[0], args[1], args[2]),
+        native.Sys.local_unlink => localUnlink(proc, args[0]),
         native.Sys.pci_info => pciInfo(proc, args[0], args[1]),
         native.Sys.net_endpoints => copySnapshot(proc, args[0], args[1], native.EndpointInfo, native.endpoint_capacity, net.endpoints),
         native.Sys.tcp_stats => copySnapshot(proc, args[0], args[1], native.TcpStats, native.tcp_capacity, net.tcpStats),
@@ -91,6 +93,26 @@ fn mapNativeError(err: anyerror) i64 {
         => negErrno(.EINVAL),
         else => negErrno(.EINVAL),
     };
+}
+
+noinline fn localSockets(proc: *Process, address: u64, capacity: u64, after: u64) i64 {
+    var rows: [native.local_page_size]native.LocalSocketInfo = undefined;
+    const count = @import("../subsystems/net/local.zig").snapshot(after, rows[0..@min(capacity, rows.len)]);
+    if (count != 0) mm_usercopy.copyToUser(proc.address_space, address, std.mem.sliceAsBytes(rows[0..count])) catch |err|
+        return mapNativeError(err);
+    return @intCast(count);
+}
+
+fn localUnlink(proc: *Process, raw: u64) i64 {
+    const fd = @import("posix_common.zig").castFd(raw) orelse return negErrno(.EBADF);
+    const file = proc.fd_table.getRetained(fd) catch |err| return mapNativeError(err);
+    defer file.release();
+    const socket = @import("../subsystems/net/socket.zig").Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
+    const endpoint = socket.localEndpoint() orelse return negErrno(.EOPNOTSUPP);
+    const cwd = proc.retainCwd();
+    defer if (cwd) |dir| dir.release();
+    endpoint.unlink(cwd) catch |err| return mapNativeError(err);
+    return 0;
 }
 
 fn pciInfo(proc: *Process, index: u64, info_va: u64) i64 {

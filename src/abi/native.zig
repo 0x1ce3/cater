@@ -46,6 +46,10 @@ pub const Sys = struct {
     pub const net_endpoints: u64 = syscall_base + 0x58;
     /// Copy TCP flow counters, window sizes and retransmission timing.
     pub const tcp_stats: u64 = syscall_base + 0x59;
+    /// List local socket records after an exclusive socket ID.
+    pub const local_sockets: u64 = syscall_base + 0x5A;
+    /// Remove a pathname only while it belongs to its original bound socket.
+    pub const local_unlink: u64 = syscall_base + 0x5B;
     /// Copies one read-only PCI inventory entry by enumeration index.
     pub const pci_info: u64 = syscall_base + 0x60;
     pub const debug_poweroff: u64 = syscall_base + 0xFF;
@@ -165,6 +169,72 @@ pub const EndpointInfo = extern struct {
     udp_drops: u16 = 0,
 };
 
+/// Maximum number of local socket rows copied under one transport lock.
+pub const local_page_size = 8;
+
+/// The state describes this endpoint. A queued child has not been accepted.
+pub const LocalState = enum(u8) {
+    idle,
+    bound,
+    listen,
+    pending,
+    connected,
+    disconnected,
+};
+
+/// Snapshot of a local endpoint. Only the bytes in name[0..name_len] are
+/// significant. An abstract name includes its initial zero. No record
+/// contains kernel pointers, descriptor numbers or message payload.
+pub const LocalSocketInfo = extern struct {
+    id: u64,
+    peer_id: u64 = 0,
+    peer_pid: i32 = 0,
+    bytes: u16 = 0,
+    files: u16 = 0,
+    kind: u8,
+    state: LocalState,
+    queued: u8,
+    capacity: u8,
+    shutdown: u8 = 0,
+    name_len: u8 = 0,
+    name: [108]u8 = @splat(0),
+    reserved: [6]u8 = @splat(0),
+
+    /// Format a pathname or an abstract name without writing terminal controls.
+    pub fn displayName(self: *const LocalSocketInfo, buf: *[432]u8) []const u8 {
+        if (self.name_len == 0) return "-";
+        const abstract = self.name[0] == 0;
+        var n: usize = @intFromBool(abstract);
+        if (abstract) buf[0] = '@';
+        const digits = "0123456789abcdef";
+        for (self.name[n..self.name_len]) |byte| {
+            if (byte >= 0x21 and byte <= 0x7e and byte != '\\' and byte != '@') {
+                buf[n] = byte;
+                n += 1;
+            } else {
+                buf[n..][0..4].* = .{ '\\', 'x', digits[byte >> 4], digits[byte & 15] };
+                n += 4;
+            }
+        }
+        return buf[0..n];
+    }
+};
+
+test "local socket display names escape terminal bytes, delimiters and embedded NUL" {
+    const t = std.testing;
+    var info = LocalSocketInfo{ .id = 3, .kind = 1, .state = .bound, .queued = 0, .capacity = 8 };
+    var buf: [432]u8 = undefined;
+    try t.expectEqualStrings("-", info.displayName(&buf));
+    const abstract = "\x00a\x00b\x1b\\";
+    @memcpy(info.name[0..abstract.len], abstract);
+    info.name_len = abstract.len;
+    try t.expectEqualStrings("@a\\x00b\\x1b\\x5c", info.displayName(&buf));
+    info.name = @splat('@');
+    info.name_len = 108;
+    try t.expectEqual(buf.len, info.displayName(&buf).len);
+    try t.expectEqualStrings("\\x40", buf[0..4]);
+}
+
 /// One transport snapshot. Counters exclude SYN, FIN and duplicate bytes.
 /// Windows and queue depths are measured in bytes. Zero SRTT means no sample.
 pub const TcpStats = extern struct {
@@ -216,6 +286,8 @@ comptime {
     std.debug.assert(@sizeOf(PciInfo) == 16);
     std.debug.assert(@sizeOf(EndpointInfo) == 24);
     std.debug.assert(@sizeOf(TcpStats) == 72);
+    std.debug.assert(@sizeOf(LocalSocketInfo) == 144);
+    std.debug.assert(@offsetOf(LocalSocketInfo, "name") == 30);
     std.debug.assert(@sizeOf(NetInfo) == 40);
     std.debug.assert(@sizeOf(NetConfig) == 48);
     std.debug.assert(@sizeOf(IoStats) == 40);
