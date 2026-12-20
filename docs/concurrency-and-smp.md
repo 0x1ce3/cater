@@ -56,6 +56,14 @@ The [I/O waiter](../src/ke/sync/io_wait.zig) links one stack node per call under
 
 Notifications search the active registrations and coalesce repeated signals. The list is bounded by the number of waiting threads and each descriptor scan is bounded by the 64-entry ABI. The 100 Hz scheduler tick still limits timeout precision. The network timer still advances protocol retries and reclaims closed endpoints.
 
+### Local socket queues and descriptor publication
+
+The [descriptor table](../src/subsystems/proc/fd_table.zig) pins all source files under one rank-3 lock. A sender drops this lock before entering the [local transport](../src/subsystems/net/local.zig). One rank-4 lock protects both directions of each pair and serializes graph checks with changes to queued file references. An edge runs from the receiving queue to the inbox of a socket carried in a message. The bounded walk rejects cycles before linking a message. The graph may span unrelated pairs.
+
+A retained open file description pins the endpoint. A reader reserves the head under the transport lock, then releases the lock before touching the descriptor table or user memory. Writers cannot coalesce into a reserved head. Reserved descriptor numbers stay invisible to lookups, duplication and fork. `finishMany` publishes the group under one table lock after all output copies succeed. On failure it releases every reservation and the head stays queued. `pipe2` and `socketpair` use the same publication rule.
+
+Waiters subscribe before checking readiness. No spinlock spans a sleep. Final close moves unread messages to a detached list. A single drainer releases the files outside the lock, so nested final closes add work to that list without recursing down the entire chain of queues.
+
 ### Thread lifetime
 
 A process owns its live [tasks](../src/subsystems/proc/task.zig). The lifecycle lock protects membership, exit status, exec ownership and the retired task count. Creation publishes the task before it becomes runnable. A failed clone discards its unpublished stack. Shared roots require [remote invalidation](memory-management.md#shared-address-spaces) before private frames can be recycled.

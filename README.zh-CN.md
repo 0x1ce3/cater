@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、27 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、28 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 47 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 51 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -94,6 +94,23 @@ dynamic-test --lifecycle
 [`threads`](user/apps/threads.zig) 使用 [Cater SDK](user/lib/thread.zig) 创建 1 到 16 个工作线程，列出进程 ID、线程 ID、所在 CPU 和亲和性掩码。默认四核配置下，第一条命令最后会输出 `Joined 8 workers on 4 CPUs`。
 
 静态和动态 Linux 测试程序都支持 `--threads`、`--futex` 和 `--lifecycle`。生命周期测试会让子进程尝试写入另一线程刚改为只读的页面，预期先看到该子进程的异常警告，然后输出 `musl lifecycle passed`。如果数据盘可写，还可以运行 `musl-test --thread-mappings`。它会在 `/data` 创建临时文件，检查多个线程并发缺页后的数据回写，再删除文件。具体范围见[线程与 futex 说明](docs/userspace-and-syscalls.md#threads-and-futexes)。
+
+## 本地套接字
+
+一个进程可以把已打开的文件交给另一个进程。在系统内运行下面的命令。
+
+```sh
+fdcat -v /etc/motd
+fdcat /bin/fdcat > /tmp/copy
+cmp /bin/fdcat /tmp/copy
+musl-test --local
+dynamic-test --rights
+dynamic-test --local-life
+```
+
+`fdcat` 先创建子进程。父进程随后打开文件，通过本地顺序包套接字发送描述符，再关闭自己的副本。子进程核对发送者身份，把文件内容写到标准输出。`-v` 会在标准错误中显示两个进程的 PID、收到的描述符和字节数。`cmp` 比较成功时没有输出。
+
+[本地套接字 SDK](user/lib/local.zig) 支持字节流、数据报和顺序包套接字对。每个方向最多排队 8 段，每段最多 4096 字节。描述符归属、进程凭据和截断行为见[控制消息说明](docs/userspace-and-syscalls.md#local-socket-pairs)。
 
 ## 随机数
 
