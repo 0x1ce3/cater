@@ -1,4 +1,4 @@
-/* Cater OS RISC-V 64 U-Mode Startup Trampoline (`_start`).
+/* Cater RISC-V 64 U-Mode Startup Trampoline (`_start`).
  *
  * Receives the Linux RISC-V ELF psABI initial user stack pointer (`sp`):
  *   0(sp)         = argc

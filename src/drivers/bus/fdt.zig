@@ -61,6 +61,18 @@ pub const DeviceTree = struct {
         return null;
     }
 
+    /// Returns the next enabled matching node. Start the scan with a null cursor.
+    pub fn nextCompatible(self: DeviceTree, previous: ?c_int, compatible: [:0]const u8) ?c_int {
+        var node = previous orelse -1;
+        while (true) {
+            node = fdt_node_offset_by_compatible(self.blob, node, compatible.ptr);
+            if (node < 0) return null;
+            const status = self.getProperty(node, "status") orelse return node;
+            const value = std.mem.sliceTo(status, 0);
+            if (std.mem.eql(u8, value, "okay") or std.mem.eql(u8, value, "ok")) return node;
+        }
+    }
+
     /// Reads the raw bytes of property `prop_name` on node `node_offset`.
     pub fn getProperty(self: DeviceTree, node_offset: c_int, prop_name: [:0]const u8) ?[]const u8 {
         var len: c_int = 0;

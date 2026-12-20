@@ -4,7 +4,7 @@
 //! normalized `BootInfo` structure, wires Zig's root `panic` handler, and
 //! coordinates layered initialization across diagnostics, HAL, FDT drivers,
 //! traps/timers, 3-tier memory management, 4-hart SMP, preemptive scheduling,
-//! hybrid objects/IPC, executive subsystems, and ABI personalities.
+//! objects and IPC, executive subsystems, and ABI personalities.
 
 const std = @import("std");
 const build_options = @import("build_options");
@@ -17,6 +17,7 @@ const percpu = @import("ke/percpu.zig");
 const scheduler = @import("ke/sched/scheduler.zig");
 const fdt = @import("drivers/bus/fdt.zig");
 const ns16550a = @import("drivers/serial/ns16550a.zig");
+const virtio_blk = @import("drivers/block/virtio_blk.zig");
 const plic = @import("drivers/irq/plic.zig");
 const sifive_test = @import("drivers/system/sifive_test.zig");
 const mm_frame = @import("mm/frame.zig");
@@ -49,7 +50,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     // 2. Initialize graphical Flanterm console if firmware supplied a framebuffer.
     const fb_ok = if (info.framebuffer) |fb| log.initFramebuffer(fb) else false;
 
-    log.info(.boot, "Cater Hybrid Kernel v0.2.0 booting (bootloader={s} {s})", .{
+    log.info(.boot, "Cater Kernel booting (bootloader={s} {s})", .{
         info.bootloader_name,
         info.bootloader_version,
     });
@@ -72,8 +73,10 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     // 3. Discover platform hardware topology via Flattened Device Tree (`libfdt`).
     var timebase_hz: u64 = 10_000_000;
     var dtb_total_size: u64 = 0;
+    var device_tree: ?fdt.DeviceTree = null;
     if (info.dtb_phys) |dtb_phys| {
         if (fdt.DeviceTree.initFromPhys(dtb_phys)) |dt| {
+            device_tree = dt;
             dtb_total_size = dt.total_size;
             log.info(.fdt, "Validated DTB at phys=0x{x:0>16} ({d} bytes)", .{
                 dtb_phys.value,
@@ -113,6 +116,8 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
         log.err(.fdt, "Failed to map platform MMIO devices: {s}", .{@errorName(e)});
     };
 
+    const data_disk = if (device_tree) |dt| virtio_blk.discover(dt, mm_slab.allocator()) else null;
+
     // 7. Wire scheduler, IPI, timer, and panic stop hooks, then enable interrupts on BSP.
     scheduler.initCurrentCpu() catch @panic("BSP scheduler init failed");
     time.setSchedulerTickHook(scheduler.onTimerTick);
@@ -138,6 +143,11 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
 
     // 9. Initialize Layer 3 Executive Subsystems and Layer 4 ABI Personalities.
     subsystems.initAll(info);
+    if (data_disk) |disk| {
+        subsystems.vfs.mountData(disk) catch |err| {
+            log.warn(.vfs, "Skipping /data ({s})", .{@errorName(err)});
+        };
+    }
     personalities.init();
 
     if (build_options.ktest) {
@@ -153,7 +163,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
             log.fatal(.boot, "Failed to spawn PID 1 '{s}': {s}", .{ init_path, @errorName(e) });
             @panic("PID 1 spawn failed");
         };
-        log.info(.boot, "Cater Hybrid OS ready on {d} CPUs; spawned PID {d} ({s}) in U-mode", .{
+        log.info(.boot, "Cater Kernel ready on {d} CPUs; spawned PID {d} ({s}) in U-mode", .{
             online,
             init_proc.pid,
             init_path,

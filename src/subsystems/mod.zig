@@ -37,7 +37,7 @@ pub fn register(sub: ExecutiveSubsystem) error{RegistryFull}!void {
     registered_count += 1;
 }
 
-/// Initializes all registered executive subsystems (including Hybrid VFS) using `info`.
+/// Initializes all registered executive subsystems (including VFS) using `info`.
 pub fn initAll(info: *const boot_info.BootInfo) void {
     saved_boot_info = info;
     register(.{

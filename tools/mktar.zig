@@ -129,7 +129,7 @@ test "mktar builds valid USTAR archive readable by freestanding std.tar.Iterator
     const testing = std.testing;
     const alloc = testing.allocator;
 
-    const motd = "Welcome to Cater OS!\n";
+    const motd = "Welcome to Cater!\n";
     const archive = try buildArchive(alloc, &.{
         .{ .dir = "etc" },
         .{ .dir = "bin" },

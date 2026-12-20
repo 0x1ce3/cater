@@ -1,4 +1,4 @@
-//! Unified Hybrid `FileObject` embedding `ob.ObjectHeader`.
+//! Unified `FileObject` embedding `ob.ObjectHeader`.
 //!
 //! Bridges Cater's capability-based Object Model (`src/ob/`) and POSIX file
 //! descriptors (`FdTable`). Every open file, directory, device, or pipe endpoint
@@ -92,6 +92,11 @@ pub const FileObject = struct {
 
         var cur_off = self.offset.load(.acquire);
         if (self.vnode.kind == .file and (self.flags & posix_abi.O_APPEND) != 0) {
+            if (self.vnode.ops.append) |append| {
+                const end = try append(self.vnode, data);
+                self.offset.store(end, .release);
+                return data.len;
+            }
             cur_off = self.vnode.ops.stat(self.vnode).size;
             self.offset.store(cur_off, .release);
         }

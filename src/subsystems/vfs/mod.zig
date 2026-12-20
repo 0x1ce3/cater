@@ -1,4 +1,4 @@
-//! Layer 3 Hybrid Virtual Filesystem (VFS) Executive facade.
+//! Layer 3 Virtual Filesystem (VFS) Executive facade.
 //!
 //! Coordinates mounting of the Limine USTAR Initrd (`tarfs` at `/`), writable
 //! heap filesystem (`ramfs` at `/tmp`), and hardware/pseudo-device tree
@@ -7,6 +7,8 @@
 
 const std = @import("std");
 const mem = std.mem;
+const block = @import("../../drivers/block/device.zig");
+const fatfs = @import("fatfs.zig");
 const boot_info = @import("../../boot/boot_info.zig");
 const mm_slab = @import("../../mm/slab.zig");
 const log = @import("../../ke/log.zig");
@@ -61,6 +63,14 @@ pub fn initFromBootInfo(info: *const boot_info.BootInfo) VfsError!void {
         initrd_path,
         initrd_bytes.len,
     });
+}
+
+/// Mounts the optional writable disk before any application starts.
+pub fn mountData(disk: block.Device) VfsError!void {
+    const root = try fatfs.mount(mm_slab.allocator(), disk);
+    defer root.release();
+    try mount_mod.mount("/data", root);
+    log.info(.vfs, "Mounted /data (FAT32)", .{});
 }
 
 /// Returns true once the VFS root and core mounts are online.

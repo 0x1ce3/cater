@@ -1,6 +1,6 @@
 //! PID 1 interactive bootstrap (`/bin/init`).
 //!
-//! Displays the Cater OS banner and `/etc/motd`, spawns `/bin/sh` as an
+//! Displays `/etc/motd`, spawns `/bin/sh` as an
 //! interactive session, and reaps orphaned zombie processes in a loop.
 
 const cater = @import("cater");
@@ -8,9 +8,6 @@ const posix = cater.abi.posix;
 
 /// PID 1 entry point.
 pub fn main(_: []const [:0]const u8) u8 {
-    cater.io.writeAll(1, "\n========================================\n");
-    cater.io.writeAll(1, "  Cater Hybrid OS — U-Mode Userspace\n");
-    cater.io.writeAll(1, "========================================\n");
     printMotd();
 
     const envp = [_:null]?[*:0]const u8{

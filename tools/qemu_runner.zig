@@ -3,11 +3,12 @@
 //! Automatically discovers EDK2 RISC-V 64 UEFI firmware across Windows and
 //! Linux installations, prepares a writable NVRAM vars copy, launches QEMU
 //! with `-machine virt,acpi=off` (ensuring EDK2 supplies the Flattened Device
-//! Tree to Limine), and in `--test` mode verifies clean `ktest` completion
-//! within a bounded timeout.
+//! Tree to Limine). In test mode two independent boots share one temporary
+//! disk and must report the write and readback within their own timeouts.
 
 const std = @import("std");
 const Io = std.Io;
+const mkimage = @import("mkimage.zig");
 const mem = std.mem;
 
 const pflash_size: usize = 32 * 1024 * 1024;
@@ -96,9 +97,25 @@ pub fn main(init: std.process.Init) !void {
 
     try prepareWritableVars(io, arena, fw_vars_src, vars_out_path);
 
+    // Test boots share only their own scratch disk. Interactive data lives
+    // outside the build cache so installing a new kernel preserves user files.
+    const data_path = if (test_mode) blk: {
+        var nonce: u64 = undefined;
+        io.random(mem.asBytes(&nonce));
+        const path = try std.fmt.allocPrint(arena, "zig-out/img/ktest-{x}.img", .{nonce});
+        try mkimage.createDataDisk(io, arena, path);
+        break :blk path;
+    } else blk: {
+        const path = "cater-data.img";
+        if (!fileExists(io, path)) try mkimage.createDataDisk(io, arena, path);
+        break :blk path;
+    };
+    defer if (test_mode) Io.Dir.cwd().deleteFile(io, data_path) catch {};
+
     const pflash0 = try std.fmt.allocPrint(arena, "if=pflash,format=raw,unit=0,readonly=on,file={s}", .{fw_code});
     const pflash1 = try std.fmt.allocPrint(arena, "if=pflash,format=raw,unit=1,file={s}", .{vars_out_path});
-    const drive_hd0 = try std.fmt.allocPrint(arena, "if=none,format=raw,id=hd0,file={s}", .{img});
+    const drive_hd0 = try std.fmt.allocPrint(arena, "if=none,format=raw,id=hd0,readonly=on,file={s}", .{img});
+    const drive_data = try std.fmt.allocPrint(arena, "if=none,format=raw,id=data,file={s}", .{data_path});
 
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(arena, &.{
@@ -119,7 +136,11 @@ pub fn main(init: std.process.Init) !void {
         "-drive",
         drive_hd0,
         "-device",
-        "virtio-blk-device,drive=hd0",
+        "virtio-blk-device,drive=hd0,bootindex=1",
+        "-drive",
+        drive_data,
+        "-device",
+        "virtio-blk-device,drive=data",
         "-device",
         "bochs-display",
     });
@@ -145,8 +166,20 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
+    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, "FAT32 saved");
+    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, "FAT32 restored");
+}
+
+fn runTestBoot(
+    io: Io,
+    arena: mem.Allocator,
+    argv: []const []const u8,
+    timeout_sec: u64,
+    expect_marker: []const u8,
+    storage_marker: []const u8,
+) !void {
     var child = try std.process.spawn(io, .{
-        .argv = argv.items,
+        .argv = argv,
         .stdin = .ignore,
         .stdout = .pipe,
         .stderr = .inherit,
@@ -211,10 +244,11 @@ pub fn main(init: std.process.Init) !void {
     }
 
     const found_marker = mem.indexOf(u8, captured.items, expect_marker) != null;
-    if (!term.success() or !found_marker) {
+    const storage_ok = mem.indexOf(u8, captured.items, storage_marker) != null;
+    if (!term.success() or !found_marker or !storage_ok) {
         std.debug.print(
-            "\n[qemu_runner] FAIL: term={f}, marker_found={} (expected \"{s}\")\n",
-            .{ term, found_marker, expect_marker },
+            "\n[qemu_runner] FAIL: term={f}, marker_found={} (expected \"{s}\"), storage_ok={} (expected \"{s}\")\n",
+            .{ term, found_marker, expect_marker, storage_ok, storage_marker },
         );
         return error.KernelSelfTestFailed;
     }

@@ -54,6 +54,11 @@ pub const Cpu = struct {
         asm volatile ("fence rw, rw" ::: .{ .memory = true });
     }
 
+    /// Orders device register accesses against both memory and other I/O.
+    pub inline fn ioBarrier() void {
+        asm volatile ("fence iorw, iorw" ::: .{ .memory = true });
+    }
+
     /// Synchronizes the instruction stream with recently written executable pages (`fence.i`).
     pub fn syncInstructionCache() void {
         asm volatile ("fence.i" ::: .{ .memory = true });

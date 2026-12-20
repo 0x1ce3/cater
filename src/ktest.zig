@@ -1,10 +1,10 @@
 //! In-kernel 4-hart SMP integration self-test suite (`zig build test-qemu`).
 //!
-//! Exercises the entire Phase 1 Cater stack end-to-end inside QEMU RISC-V 64:
+//! Exercises the Cater kernel end-to-end inside QEMU RISC-V 64:
 //!   1. SMP 4-hart online topology & cross-hart SBI IPI delivery
 //!   2. 3-tier memory subsystem (Buddy PMM, Slab heap, VMO, Treap VMAR, Sv48/Sv39 MMU)
 //!   3. Preemptive multi-hart kernel threads, guard-paged stacks, Mutex & WaitQueue
-//!   4. Hybrid ObjectHeader, generation-tagged HandleTable, monotonic Rights
+//!   4. ObjectHeader, generation-tagged HandleTable, monotonic Rights
 //!      attenuation, and cross-CPU bidirectional Channel IPC with handle transfer
 
 const std = @import("std");
@@ -31,14 +31,14 @@ const sifive_test = @import("drivers/system/sifive_test.zig");
 
 /// Entry point spawned on CPU 0 as a schedulable kernel thread when `-Dktest=true`.
 pub fn runAll(_: usize) void {
-    log.info(.ktest, "=== Starting Cater Phase 1 4-Hart SMP Integration Test Suite ===", .{});
+    log.info(.ktest, "=== Starting Cater Kernel tests ===", .{});
 
     testSmpAndIpi();
     testMemoryAndVmar();
     testPreemptiveThreadsAndMutex();
-    testHybridObjectsAndChannelIpc();
+    testObjectsAndChannelIpc();
     testUserAddressSpaceCowAndUsercopy();
-    testHybridVfsAndPipes();
+    testVfsAndPipes();
     testUmodeIsolationAndFaultContainment();
     testDualSyscallPersonalities();
 
@@ -74,7 +74,7 @@ fn testSmpAndIpi() void {
             hal.Cpu.pause();
         }
     }
-    log.info(.ktest, "[PASS 1/4] SMP topology ({d}/{d} CPUs online) & cross-hart SBI IPI", .{
+    log.info(.ktest, "[PASS 1/8] SMP topology ({d}/{d} CPUs online) & cross-hart SBI IPI", .{
         percpu.onlineCount(),
         total,
     });
@@ -104,7 +104,7 @@ fn testMemoryAndVmar() void {
     vmo.release();
     if (mm_kernel.rootPageTable().translate(mapped_va) != null) @panic("ktest[2]: unmapped VA still present");
 
-    log.info(.ktest, "[PASS 2/4] Buddy PMM, Slab heap, VMO/VMAR Treap mapping & Sv48 unmap", .{});
+    log.info(.ktest, "[PASS 2/8] Buddy PMM, Slab heap, VMO/VMAR Treap mapping & Sv48 unmap", .{});
 }
 
 // ---------------------------------------------------------------------------
@@ -161,7 +161,7 @@ fn testPreemptiveThreadsAndMutex() void {
     const expected_mask = (@as(u64, 1) << @intCast(total)) - 1;
     if (mask != expected_mask) @panic("ktest[3]: workers did not execute across all CPUs");
 
-    log.info(.ktest, "[PASS 3/4] 8 preemptive workers across all {d} CPUs (Mutex counter={d}, cpu_mask=0x{x})", .{
+    log.info(.ktest, "[PASS 3/8] 8 preemptive workers across all {d} CPUs (Mutex counter={d}, cpu_mask=0x{x})", .{
         total,
         smp_shared_counter,
         mask,
@@ -169,7 +169,7 @@ fn testPreemptiveThreadsAndMutex() void {
 }
 
 // ---------------------------------------------------------------------------
-// Suite 4: Hybrid ObjectHeader, Rights Attenuation & Cross-CPU Channel IPC
+// Suite 4: ObjectHeader, Rights Attenuation & Cross-CPU Channel IPC
 // ---------------------------------------------------------------------------
 
 const IpcPeerContext = struct {
@@ -230,7 +230,7 @@ fn ipcReceiverThread(ctx_addr: usize) void {
     ctx.passed.store(true, .release);
 }
 
-fn testHybridObjectsAndChannelIpc() void {
+fn testObjectsAndChannelIpc() void {
     const gpa = mm_slab.allocator();
     const before_free = mm_frame.globalStats().free_frames;
 
@@ -291,7 +291,7 @@ fn testHybridObjectsAndChannelIpc() void {
 
     // Note: receiver thread's stack remains until thread reaper in Phase 2, so VMO page itself was cleanly freed.
     const after_free = mm_frame.globalStats().free_frames;
-    log.info(.ktest, "[PASS 4/4] Hybrid ObjectHeader, Rights attenuation & cross-CPU Channel IPC (koid_vmo_freed, free_frames {d}->{d})", .{
+    log.info(.ktest, "[PASS 4/8] ObjectHeader, Rights attenuation & cross-CPU Channel IPC (koid_vmo_freed, free_frames {d}->{d})", .{
         before_free,
         after_free,
     });
@@ -377,13 +377,13 @@ fn testUserAddressSpaceCowAndUsercopy() void {
         @panic("ktest[5]: AddressSpace destroy leaked physical frames");
     }
 
-    log.info(.ktest, "[PASS 5/6] Per-process CoW AddressSpace, SUM=0 usercopy & zero-leak teardown (free={d})", .{
+    log.info(.ktest, "[PASS 5/8] Per-process CoW AddressSpace, SUM=0 usercopy & zero-leak teardown (free={d})", .{
         after_free,
     });
 }
 
 // ---------------------------------------------------------------------------
-// Suite 6: Hybrid VFS (tarfs Initrd, ramfs, devfs, FileObject VMO, Pipes)
+// Suite 6: VFS (tarfs Initrd, ramfs, devfs, FileObject VMO, Pipes)
 // ---------------------------------------------------------------------------
 
 const PipeWriterCtx = struct {
@@ -399,14 +399,14 @@ fn pipeWriterWorker(ctx_addr: usize) void {
     ctx.write_file.release();
 }
 
-fn testHybridVfsAndPipes() void {
+fn testVfsAndPipes() void {
     const gpa = mm_slab.allocator();
     if (!vfs.isReady()) @panic("ktest[6]: VFS not ready");
 
     // 1. Verify Limine-loaded USTAR Initrd via tarfs (`/etc/motd` + FileObject.asVmo).
     const motd = vfs.readFileAlloc(gpa, "/", "/etc/motd") catch @panic("ktest[6]: read /etc/motd failed");
     defer gpa.free(motd);
-    if (std.mem.indexOf(u8, motd, "Cater Hybrid OS") == null) {
+    if (std.mem.indexOf(u8, motd, "Cater Kernel") == null) {
         @panic("ktest[6]: /etc/motd payload mismatch");
     }
 
@@ -470,7 +470,7 @@ fn testHybridVfsAndPipes() void {
         @panic("ktest[6]: pipe stream content mismatch");
     }
 
-    log.info(.ktest, "[PASS 6/7] Hybrid VFS (tarfs initrd, ramfs, devfs, FileObject VMO & cross-CPU pipe)", .{});
+    log.info(.ktest, "[PASS 6/8] VFS (tarfs initrd, ramfs, devfs, FileObject VMO & cross-CPU pipe)", .{});
 }
 
 // ---------------------------------------------------------------------------

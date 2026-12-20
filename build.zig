@@ -1,4 +1,4 @@
-//! Root Zig build script for the Cater hybrid operating system kernel.
+//! Root Zig build script for the Cater Kernel.
 //!
 //! Coordinates multi-architecture kernel compilation, pinned third-party C/EFI
 //! dependencies (`limine`, `limine_protocol`, `flanterm`, `dtc/libfdt`),
@@ -71,13 +71,14 @@ pub fn build(b: *std.Build) void {
     run_qemu.addArg("--image");
     run_qemu.addFileArg(normal_img.disk_img);
     run_qemu.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}) });
+    if (ktest) run_qemu.addArg("--test");
     if (fw_code) |p| run_qemu.addArgs(&.{ "--fw-code", p });
     if (fw_vars) |p| run_qemu.addArgs(&.{ "--fw-vars", p });
     run_step.dependOn(&run_qemu.step);
 
     // Headless QEMU self-test step (`-Dktest=true` forced).
     const ktest_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, true);
-    const test_qemu_step = b.step("test-qemu", "Run headless 4-hart SMP self-test in QEMU");
+    const test_qemu_step = b.step("test-qemu", "Run headless SMP and disk persistence tests across two QEMU boots");
     const run_qemu_test = b.addRunArtifact(qemu_runner_exe);
     run_qemu_test.addArg("--image");
     run_qemu_test.addFileArg(ktest_img.disk_img);
@@ -155,7 +156,8 @@ fn buildInitrd(
         "--dir",    "etc",
         "--dir",    "tmp",
         "--dir",    "dev",
-        "--inline", "etc/motd=Welcome to Cater Hybrid OS v0.2.0 (RISC-V 64 SMP)\n",
+        "--dir",    "data",
+        "--inline", "etc/motd=Welcome to Cater Kernel\n",
     });
 
     const user_apps = [_][]const u8{

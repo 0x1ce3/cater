@@ -1,4 +1,4 @@
-# Hybrid Object Model, Capability Handles & Channel IPC
+# Object Model, Capability Handles & Channel IPC
 
 ## 1. Unified Kernel Object Lifecycle (`src/ob/object.zig`)
 
