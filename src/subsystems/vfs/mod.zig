@@ -1,7 +1,7 @@
 //! Layer 3 Virtual Filesystem (VFS) Executive facade.
 //!
 //! Coordinates mounting of the Limine USTAR Initrd (`tarfs` at `/`), writable
-//! heap filesystem (`ramfs` at `/tmp`), and hardware/pseudo-device tree
+//! heap filesystem (`ramfs` at `/tmp`), persistent FAT32 data at `/data`, and device tree
 //! (`devfs` at `/dev`), exposing unified `FileObject` open/stat/mkdir/unlink
 //! and anonymous `pipe` creation to `subsystems/proc` and `personalities/`.
 
@@ -139,6 +139,11 @@ pub fn mkdir(cwd: []const u8, raw_path: []const u8, mode: u32) VfsError!void {
 
 /// Removes a file or empty directory at `raw_path` resolved relative to `cwd`.
 pub fn unlink(cwd: []const u8, raw_path: []const u8, is_dir: bool) VfsError!void {
+    // Preserve the final component until we know it is safe to remove.
+    const path = mem.trimEnd(u8, raw_path, "/");
+    const leaf = if (mem.lastIndexOfScalar(u8, path, '/')) |i| path[i + 1 ..] else path;
+    if (mem.eql(u8, leaf, ".") or mem.eql(u8, leaf, "..")) return error.InvalidPath;
+    if (!is_dir and path.len != raw_path.len) return error.NotADirectory;
     var path_buf: [256]u8 = undefined;
     const canon = try mount_mod.normalizePath(cwd, raw_path, &path_buf);
     const parent_info = try mount_mod.lookupParentCanonical(canon);

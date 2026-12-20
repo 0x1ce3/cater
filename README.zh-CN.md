@@ -8,7 +8,7 @@ Cater 是用 Zig 0.17.1 编写的 64 位操作系统内核，目前运行在 QEM
 
 - 内核默认在四个硬件线程上进行**抢占式调度**。用户程序可以使用 Linux RISC-V 系统调用子集，也可以通过 Cater 原生接口使用能力句柄、共享内存和通道 IPC。
 - **根文件系统** `/` 来自只读启动归档，`/tmp` 使用内存，`/dev` 提供控制台等设备，`/data` 挂载独立的 FAT32 数据盘。
-- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cat`、`echo` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`rm` 和 `sysinfo`。
+- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cat`、`echo` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm` 和 `sysinfo`。
 - **伙伴分配器和 Slab 分配器**分别管理物理页和内核堆。进程拥有独立的页表，支持写时复制、W^X 和保持 `SUM=0` 的用户内存拷贝。
 - **Limine** 提供启动信息。内核通过设备树发现串口、PLIC 和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
 
@@ -45,15 +45,29 @@ zig build run
 首次运行 `zig build run` 时，启动器会在项目根目录创建 `cater-data.img`。在 Shell 中运行以下命令。
 
 ```sh
-echo hello > /data/note.txt
-echo Cater >> /data/note.txt
-cat /data/note.txt
+mkdir "/data/Project Notes"
+cd "/data/Project Notes"
+mkdir archive
+echo hello > "archive/My report.txt"
+echo Cater >> "archive/My report.txt"
 poweroff
 ```
 
-再次运行 `zig build run`，执行 `cat /data/note.txt` 可以读回两行内容。使用 `rm /data/note.txt` 删除文件。
+再次运行 `zig build run`。前三条命令会列出保存的文件并读回两行内容。后面的命令用于删除示例文件和空目录。
 
-`/data` 当前支持单层目录，最多 128 个文件。文件名采用 8.3 格式，可用英文字母、数字、短横线和下划线。启动镜像只读，自动测试另用临时数据盘。备份时请先关机，再复制 `cater-data.img`。
+```sh
+cd "/data/Project Notes"
+ls archive
+cat "archive/My report.txt"
+rm "archive/My report.txt"
+rmdir archive
+cd /data
+rmdir "Project Notes"
+```
+
+路径中有空格时，用单引号或双引号括起来。文件名和目录名各自最多占 128 个 UTF-8 字节，支持中文，英文字母匹配时忽略大小写。目录空间会按需扩展。
+
+M13 数据盘可直接使用，无需格式化。建议先关机并备份 `cater-data.img`。写入子目录或长文件名后，M13 内核将无法挂载该数据盘。自动测试使用临时数据盘，启动镜像保持只读。
 
 ## 架构与工程文档
 

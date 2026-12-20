@@ -226,6 +226,8 @@ fn sysGetdents64(proc: *Process, fd_raw: u64, dirp_va: u64, count: u64) i64 {
         if (pos + rec_len > max_bytes) {
             // Rewind cursor so the caller receives this entry on its next `getdents64` call.
             file.dir_cursor.store(prev_cursor, .release);
+            // A long name that cannot fit even once must not look like EOF.
+            if (pos == 0) return negErrno(.EINVAL);
             break;
         }
 

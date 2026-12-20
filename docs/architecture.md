@@ -75,11 +75,8 @@ Cater separates kernel mechanisms, services and system call interfaces.
 
 ### Phase 3 — Storage, Networking and Architecture Ports (In progress)
 
-**M13 — Persistent storage (completed)**
-
-The kernel discovers VirtIO-MMIO block devices and mounts the project's writable FAT32 volume at `/data`. The shell supports `>`, `>>` and `rm`. [Storage and device details](vfs-and-drivers.md#5-persistent-storage) cover the supported format and the two-boot test.
-
-**Remaining work**
-
-- Add VirtIO networking and PCI transport support. Expand filesystem support and bring up musl and BusyBox.
-- Add x86_64 and aarch64 HAL implementations that reuse the Limine `BootInfo` contract and the shared kernel layers.
+- [x] **M13 — Persistent storage.** The kernel discovers VirtIO-MMIO block devices and mounts the writable FAT32 volume at `/data`. The shell supports `>`, `>>` and `rm`.
+- [x] **M14 — Directories and long names.** FAT32 directories grow on demand. The shell supports `mkdir`, `rmdir` and quoted UTF-8 paths. The [storage tests](vfs-and-drivers.md#verification) verify nested paths and file contents across two boots.
+- [ ] Add VirtIO networking and PCI transport support.
+- [ ] Extend filesystem support and bring up musl and BusyBox.
+- [ ] Add x86_64 and aarch64 HAL implementations that reuse the Limine `BootInfo` contract and the shared kernel layers.

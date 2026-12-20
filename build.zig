@@ -93,6 +93,7 @@ pub fn build(b: *std.Build) void {
         "tools/mkimage.zig",
         "tools/mktar.zig",
         "src/host_tests.zig",
+        "user/apps/shell_parser.zig",
     };
     for (host_test_files) |path| {
         const t = b.addTest(.{
