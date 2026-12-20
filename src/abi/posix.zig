@@ -49,9 +49,31 @@ pub const Sys = struct {
     pub const set_tid_address: u64 = 96;
     pub const nanosleep: u64 = 101;
     pub const clock_gettime: u64 = 113;
+    /// Sleep until a relative or absolute clock deadline.
+    pub const clock_nanosleep: u64 = 115;
     pub const sched_yield: u64 = 124;
+    /// Send a signal to a process.
+    pub const kill: u64 = 129;
+    /// Send a signal to a thread.
+    pub const tkill: u64 = 130;
+    /// Send a signal after checking both process and thread IDs.
+    pub const tgkill: u64 = 131;
+    /// Query or change the alternate stack.
+    pub const sigaltstack: u64 = 132;
+    /// Atomically replace the mask and sleep until delivery.
+    pub const rt_sigsuspend: u64 = 133;
+    /// Query or install a signal disposition.
+    pub const rt_sigaction: u64 = 134;
     /// Query or update the calling thread's signal mask.
     pub const rt_sigprocmask: u64 = 135;
+    /// Query pending blocked signals.
+    pub const rt_sigpending: u64 = 136;
+    /// Consume one matching signal, optionally with a deadline.
+    pub const rt_sigtimedwait: u64 = 137;
+    /// Send a signal carrying an application value.
+    pub const rt_sigqueueinfo: u64 = 138;
+    /// Resume the user context saved by the kernel for a handler.
+    pub const rt_sigreturn: u64 = 139;
     pub const uname: u64 = 160;
     /// Exchange the process creation mask.
     pub const umask: u64 = 166;
@@ -223,7 +245,7 @@ pub const MSG_PEEK: u32 = 0x02;
 pub const MSG_TRUNC: u32 = 0x20;
 /// Return immediately when the receive queue is empty.
 pub const MSG_DONTWAIT: u32 = 0x40;
-/// Suppress SIGPIPE on send. Cater currently reports EPIPE directly.
+/// Suppress SIGPIPE on send while preserving EPIPE.
 pub const MSG_NOSIGNAL: u32 = 0x4000;
 /// Block for the first message only, then drain available input.
 pub const MSG_WAITFORONE: u32 = 0x10000;
@@ -330,15 +352,109 @@ pub const S_IFCHR: u32 = 0o020000;
 pub const S_IFDIR: u32 = 0o040000;
 pub const S_IFREG: u32 = 0o100000;
 
-/// Signal numbers reported in `wait4` status when terminating faulting user processes.
+/// Hangup on controlling terminal.
+pub const SIGHUP = 1;
+/// Terminal interrupt.
+pub const SIGINT = 2;
+/// Illegal instruction.
 pub const SIGILL: i32 = 4;
+/// Breakpoint trap.
 pub const SIGTRAP: i32 = 5;
+/// Invalid memory backing.
 pub const SIGBUS: i32 = 7;
+/// Uncatchable termination.
+pub const SIGKILL = 9;
+/// First application-defined signal.
+pub const SIGUSR1 = 10;
+/// Invalid memory access.
 pub const SIGSEGV: i32 = 11;
+/// Second application-defined signal.
+pub const SIGUSR2 = 12;
+/// Write to a closed stream.
 pub const SIGPIPE: i32 = 13;
-
-/// The only supported clone exit signal for a new process.
+/// Termination request.
+pub const SIGTERM = 15;
+/// Child status change and the clone exit signal for a new process.
 pub const SIGCHLD: u32 = 17;
+/// Resume a stopped process.
+pub const SIGCONT = 18;
+/// Uncatchable stop.
+pub const SIGSTOP = 19;
+/// Stop on terminal request.
+pub const SIGTSTP = 20;
+/// Background terminal input.
+pub const SIGTTIN = 21;
+/// Background terminal output.
+pub const SIGTTOU = 22;
+/// Urgent socket data.
+pub const SIGURG = 23;
+/// Terminal resize.
+pub const SIGWINCH = 28;
+/// First queued kernel signal. Libc may reserve a subset.
+pub const SIGRTMIN = 32;
+/// Last signal representable in the kernel mask.
+pub const SIGRTMAX = 64;
+
+/// Use the default disposition.
+pub const SIG_DFL = 0;
+/// Discard this signal.
+pub const SIG_IGN = 1;
+/// Suppress stop and continue notifications.
+pub const SA_NOCLDSTOP = 1;
+/// Release exited children without wait4.
+pub const SA_NOCLDWAIT = 2;
+/// Supply siginfo and context arguments to the handler.
+pub const SA_SIGINFO = 4;
+/// Prefer the alternate signal stack.
+pub const SA_ONSTACK = 0x0800_0000;
+/// Restart eligible interrupted calls.
+pub const SA_RESTART = 0x1000_0000;
+/// Permit a handler to receive the same signal recursively.
+pub const SA_NODEFER = 0x4000_0000;
+/// Restore the default disposition on entry.
+pub const SA_RESETHAND = 0x8000_0000;
+/// Linux kernel action layout on targets without SA_RESTORER.
+pub const SigAction = extern struct {
+    handler: u64 = SIG_DFL,
+    flags: u64 = 0,
+    mask: u64 = 0,
+};
+
+/// The current stack pointer lies on the alternate stack.
+pub const SS_ONSTACK = 1;
+/// No alternate stack is installed.
+pub const SS_DISABLE = 2;
+/// Linux stack_t with explicit padding for safe copyout.
+pub const SigStack = extern struct {
+    sp: u64 = 0,
+    flags: i32 = SS_DISABLE,
+    _pad: u32 = 0,
+    size: u64 = 0,
+
+    /// Test an active downward-growing stack without wrapping the endpoint.
+    pub fn contains(self: SigStack, sp: u64) bool {
+        return self.size != 0 and sp > self.sp and sp - self.sp <= self.size;
+    }
+};
+
+/// Linux siginfo_t. The union starts at byte 16 on 64-bit targets.
+pub const SigInfo = extern struct {
+    signo: i32,
+    err: i32 = 0,
+    code: i32 = 0,
+    _pad: u32 = 0,
+    sender: u64 = 0,
+    value: u64 = 0,
+    _reserved: [96]u8 = @splat(0),
+};
+
+/// Bit for a validated Linux signal number (1..64).
+pub fn signalBit(sig: u32) u64 {
+    return @as(u64, 1) << @intCast(sig - 1);
+}
+
+/// Signals immune to changes in disposition or the blocked set.
+pub const unmaskable = signalBit(SIGKILL) | signalBit(SIGSTOP);
 
 /// Linux terminal size query.
 pub const TIOCGWINSZ: u32 = 0x5413;
@@ -366,12 +482,17 @@ pub fn updateSignalMask(old: u64, how: u32, set: u64) error{InvalidArgument}!u64
         SIG_SETMASK => set,
         else => return error.InvalidArgument,
     };
-    return requested & ~@as(u64, (1 << (9 - 1)) | (1 << (19 - 1)));
+    return requested & ~unmaskable;
 }
 
 test "Linux terminal layout and signal masks include the highest signal" {
     const t = std.testing;
     try t.expectEqual(8, @sizeOf(Winsize));
+    try t.expectEqual(24, @sizeOf(SigAction));
+    try t.expectEqual(24, @sizeOf(SigStack));
+    try t.expectEqual(128, @sizeOf(SigInfo));
+    try t.expectEqual(16, @offsetOf(SigInfo, "sender"));
+    try t.expectEqual(24, @offsetOf(SigInfo, "value"));
     try t.expectEqual(2, @offsetOf(Winsize, "cols"));
     const high = @as(u64, 1) << 63;
     try t.expectEqual(high | 1, try updateSignalMask(1, SIG_BLOCK, high | 0x40100));

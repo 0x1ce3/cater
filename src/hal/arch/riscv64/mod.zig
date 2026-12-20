@@ -85,6 +85,8 @@ pub const PerCpu = struct {
 
 /// Trap vector management, syscall frame accessors, and U-mode entry.
 pub const Trap = struct {
+    /// Linux user context, handler setup and signal return.
+    pub const Signal = @import("signal.zig");
     pub const TrapFrame = trap.TrapFrame;
     pub const init = trap.init;
     pub const setHooks = trap.setHooks;
