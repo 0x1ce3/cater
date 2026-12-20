@@ -111,6 +111,10 @@ High Address (user_stack_top)
 | `net_ping` | `0xCA7E_0051` | Send one ICMP echo to the IPv4 address in `a0` and return the round-trip time in microseconds |
 | `net_config` | `0xCA7E_0052` | Copy a 48-byte `NetConfig` containing the original `NetInfo`, DNS server and remaining lease seconds to `a0` |
 | `udp_exchange` | `0xCA7E_0053` | Send one UDP datagram and return the number of bytes copied from the first matching response |
+| `tcp_connect` | `0xCA7E_0054` | Open a stream to IPv4 address `a0` and TCP port `a1`. Return a native handle. |
+| `tcp_write` | `0xCA7E_0055` | Write a prefix from `a1` of up to `a2` bytes to handle `a0` and return the acknowledged count. |
+| `tcp_read` | `0xCA7E_0056` | Read from handle `a0` into `a1` with capacity `a2`. A nonempty read returns zero on orderly EOF. |
+| `tcp_shutdown` | `0xCA7E_0057` | Finish writes on handle `a0` and wait for acknowledgment. Reads remain available. |
 | `pci_info` | `0xCA7E_0060` | Copy one 16-byte `PciInfo` entry at index `a0` to user address `a1` |
 | `debug_poweroff` | `0xCA7E_00FF` | Controlled QEMU/platform shutdown via SiFive Test Finisher |
 
@@ -123,3 +127,11 @@ A zero lease duration means DHCP is still negotiating. A zero DNS address means 
 `udp_exchange` takes a remote IPv4 address in `a0`, a nonzero port in `a1`, the request pointer and length in `a2` and `a3`, and the response pointer and capacity in `a4` and `a5`. Address and port are numeric values in host byte order. The kernel copies the request before transmission and copies the reply after releasing the network mutex. Invalid user memory returns `-EFAULT`. Requests above 1472 bytes and insufficient reply capacity return `-EINVAL` without partial delivery. The one-second timeout includes ARP. The userspace SDK exposes `udpExchange`, `lookup` and `resolve`.
 
 Both dispatchers and handlers with large scratch buffers use separate stack frames. This keeps unrelated 4 KiB buffers out of the common syscall path and leaves room for nested IRQs on each 16 KiB kernel stack. CI runs the QEMU suites in debug and safe builds to exercise both code layouts.
+
+### TCP stream handles
+
+The [TCP client](vfs-and-drivers.md#tcp-client) accepts a numeric IPv4 address and a nonzero port in host byte order. `tcpConnect` returns a generation-checked handle with read, write, duplicate and transfer rights. Use `handleClose` on every exit path. A duplicate with only read rights can drain bytes but cannot write or call `tcpShutdown`. One reader and one writer may operate concurrently.
+
+`tcpWrite` can accept fewer bytes than requested. `tcpWriteAll` loops over the unsent suffix. `tcpRead` returns available contiguous bytes and advances the stream only after usercopy succeeds. A faulting copy returns `-EFAULT` and leaves those bytes available. `tcpShutdown` finishes the local write direction and a subsequent write returns `-EPIPE`. Closing the last reference schedules cleanup even when a process exits without an explicit shutdown.
+
+A refused open returns `-ECONNREFUSED`. A reset after connection returns `-ECONNRESET`. The caller sees `-EBUSY` if the stream slot or requested direction is in use. A lease change invalidates the connection with `-EAGAIN`. Waits for incoming data or window space time out after eight seconds. An unacknowledged write timeout ends the connection so callers cannot accidentally continue with an ambiguous byte count.
