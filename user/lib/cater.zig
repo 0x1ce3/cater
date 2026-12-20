@@ -8,6 +8,8 @@
 pub const abi = @import("cater_abi");
 /// POSIX system calls.
 pub const posix = @import("posix.zig");
+/// Joinable freestanding user threads with guarded stacks.
+pub const Thread = @import("thread.zig").Thread;
 /// Native capability operations.
 pub const native = @import("native.zig");
 /// Dotted-decimal IPv4 parsing and formatting.
