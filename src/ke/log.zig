@@ -2,10 +2,11 @@
 //!
 //! Formats leveled, subsystem-tagged log lines (`[INFO ][cpu0][boot] ...`) to
 //! both the active Serial sink (early console -> FDT-discovered MMIO UART) and
-//! the Flanterm graphical framebuffer console. Protected by a leaf atomic lock
+//! the Flanterm graphical framebuffer console. Protected by a rank-7 IRQ spinlock
 //! that is bypassed in emergency panic mode so crash diagnostics never deadlock.
 
 const std = @import("std");
+const spinlock = @import("sync/spinlock.zig");
 const fb_console = @import("../drivers/video/fb_console.zig");
 const boot_info = @import("../boot/boot_info.zig");
 
@@ -72,8 +73,9 @@ var uptime_us_fn: ?UptimeUsFn = null;
 var fb_sink: fb_console.FbConsole = .{};
 var min_level: Level = .debug;
 
-/// Leaf spinlock protecting log line serialization across SMP CPUs.
-var log_lock: std.atomic.Value(bool) = .init(false);
+// A timer must not switch from the idle thread to a console writer while
+// the idle thread owns the sink. The writer could spin forever on this CPU.
+var log_lock = spinlock.IrqSpinLock.init(.console_log);
 /// Set during kernel panic to bypass `log_lock` and guarantee crash output.
 var panic_bypass: std.atomic.Value(bool) = .init(false);
 
@@ -106,15 +108,15 @@ pub fn enterEmergencyMode() void {
 /// Writes raw bytes directly to all active sinks without formatting headers.
 /// Intended for panic stack traces and diagnostic banners.
 pub fn writeRaw(bytes: []const u8) void {
-    const acquired = acquireLogLock();
-    defer if (acquired) releaseLogLock();
+    const guard = acquireLogLock();
+    defer if (guard) |g| log_lock.unlock(g);
     writeSinksLocked(bytes);
 }
 
 /// Writes userspace `/dev/console` output to both serial (expanding `\n` -> `\r\n`) and Flanterm.
 pub fn writeUserConsole(bytes: []const u8) void {
-    const acquired = acquireLogLock();
-    defer if (acquired) releaseLogLock();
+    const guard = acquireLogLock();
+    defer if (guard) |g| log_lock.unlock(g);
     for (bytes) |b| {
         if (b == '\n') {
             writeSinksLocked("\r\n");
@@ -175,22 +177,14 @@ fn logMessage(level: Level, scope: Scope, comptime fmt: []const u8, args: anytyp
     w.print(fmt, args) catch {};
     w.writeAll("\r\n") catch {};
 
-    const acquired = acquireLogLock();
-    defer if (acquired) releaseLogLock();
+    const guard = acquireLogLock();
+    defer if (guard) |g| log_lock.unlock(g);
     writeSinksLocked(w.buffered());
 }
 
-fn acquireLogLock() bool {
-    if (panic_bypass.load(.acquire)) return false;
-    while (log_lock.cmpxchgWeak(false, true, .acquire, .monotonic) != null) {
-        if (panic_bypass.load(.acquire)) return false;
-        std.atomic.spinLoopHint();
-    }
-    return true;
-}
-
-fn releaseLogLock() void {
-    log_lock.store(false, .release);
+fn acquireLogLock() ?spinlock.IrqGuard {
+    if (panic_bypass.load(.acquire)) return null;
+    return log_lock.lock();
 }
 
 fn writeSinksLocked(bytes: []const u8) void {
