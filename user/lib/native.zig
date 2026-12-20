@@ -129,6 +129,11 @@ pub fn netEndpoints(records: []native.EndpointInfo) i64 {
     return posix_wrap.syscall2(native.Sys.net_endpoints, @intFromPtr(records.ptr), records.len);
 }
 
+/// Return one coherent set of TCP transport statistics, up to records.len.
+pub fn tcpStats(records: []native.TcpStats) i64 {
+    return posix_wrap.syscall2(native.Sys.tcp_stats, @intFromPtr(records.ptr), records.len);
+}
+
 /// Sends one UDP request and copies a matching reply, returning its byte count.
 pub fn udpExchange(address: u32, port: u16, request: []const u8, response: []u8) i64 {
     return posix_wrap.syscall6(native.Sys.udp_exchange, address, port, @intFromPtr(request.ptr), request.len, @intFromPtr(response.ptr), response.len);

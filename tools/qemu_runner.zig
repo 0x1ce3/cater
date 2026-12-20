@@ -35,6 +35,15 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
 
+    if (args.len == 2 and mem.eql(u8, args[1], "--tcp-echo")) {
+        const address: Io.net.IpAddress = .{ .ip4 = .loopback(53538) };
+        var server = try address.listen(io, .{ .reuse_address = true });
+        defer server.deinit(io);
+        std.debug.print("TCP echo listening on 127.0.0.1:53538\n", .{});
+        serveTcp(io, &server, .echo);
+        return error.EchoServerStopped;
+    }
+
     var image_path: ?[]const u8 = null;
     var vars_out_path: []const u8 = "zig-out/firmware/edk2-riscv64-vars.fd";
     var fw_code_override: ?[]const u8 = null;
@@ -219,7 +228,7 @@ pub fn main(init: std.process.Init) !void {
         return err;
     };
     defer server.deinit(io);
-    var tcp = try io.concurrent(serveTcp, .{ io, &server });
+    var tcp = try io.concurrent(serveTcp, .{ io, &server, TcpMode.fixture });
     defer tcp.cancel(io);
 
     if (!pci) try argv.appendSlice(arena, &.{ "-global", "virtio-mmio.force-legacy=true" });
@@ -238,27 +247,30 @@ pub fn main(init: std.process.Init) !void {
     try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, .second);
 }
 
-fn serveTcp(io: Io, server: *Io.net.Server) void {
+const TcpMode = enum { fixture, echo };
+
+fn serveTcp(io: Io, server: *Io.net.Server, mode: TcpMode) void {
     var clients: Io.Group = .init;
     defer clients.cancel(io);
     while (true) {
         const stream = server.accept(io) catch |err| {
-            if (err != error.Canceled) std.debug.print("TCP fixture accept: {s}\n", .{@errorName(err)});
+            if (err != error.Canceled) std.debug.print("TCP server accept: {s}\n", .{@errorName(err)});
             return;
         };
         // A blocked client must not prevent accept or a different reply.
-        clients.concurrent(io, serveClient, .{ io, stream }) catch |err| {
+        clients.concurrent(io, serveClient, .{ io, stream, mode }) catch |err| {
             stream.close(io);
-            std.debug.print("TCP fixture worker: {s}\n", .{@errorName(err)});
+            std.debug.print("TCP server worker: {s}\n", .{@errorName(err)});
             return;
         };
     }
 }
 
-fn serveClient(io: Io, stream: Io.net.Stream) void {
+fn serveClient(io: Io, stream: Io.net.Stream, mode: TcpMode) void {
     defer stream.close(io);
-    replyTcp(io, stream) catch |err| {
-        if (err != error.Canceled) std.debug.print("TCP fixture exchange: {s}\n", .{@errorName(err)});
+    const result = if (mode == .echo) echoTcp(io, stream, &.{}) else replyTcp(io, stream);
+    result catch |err| {
+        if (err != error.Canceled) std.debug.print("TCP server exchange: {s}\n", .{@errorName(err)});
     };
 }
 
@@ -369,8 +381,20 @@ fn replyDnsTcp(io: Io, stream: Io.net.Stream, request: []const u8) !void {
     try stream.shutdown(io, .send);
 }
 
+fn echoTcp(io: Io, stream: Io.net.Stream, prefix: []const u8) !void {
+    if (prefix.len != 0) try sendAll(io, stream, prefix);
+    var buffer: [8192]u8 = undefined;
+    while (true) {
+        var parts = [_][]u8{&buffer};
+        const n = try stream.read(io, &parts);
+        if (n == 0) break;
+        try sendAll(io, stream, buffer[0..n]);
+    }
+    try stream.shutdown(io, .send);
+}
+
 fn replyTcp(io: Io, stream: Io.net.Stream) !void {
-    var request: [3002]u8 = undefined;
+    var request: [5013]u8 = undefined;
     var count: usize = 0;
     var buffer: [512]u8 = undefined;
     var writer = stream.writer(io, &buffer);
@@ -379,12 +403,17 @@ fn replyTcp(io: Io, stream: Io.net.Stream) !void {
         const n = try stream.read(io, &parts);
         if (n == 0) break;
         count += n;
+        // The first read can split the tag or contain a full block. Echo
+        // every byte as it arrives, so streams can progress in both directions.
+        if (count >= 4 and (mem.eql(u8, request[0..4], "CTCP") or mem.eql(u8, request[0..4], "\x00\x11\x22\x33"))) {
+            return echoTcp(io, stream, request[0..count]);
+        }
         if (count == 30 and mem.readInt(u16, request[0..2], .big) == 28 and mem.eql(u8, request[4..count], dns_large))
             return replyDnsTcp(io, stream, request[2..count]);
         if (count == 4 and mem.eql(u8, request[0..4], "FILL")) {
             // Send more than one guest window while other clients run.
             const block: [1024]u8 = @splat(0x6b);
-            for (0..6) |_| try writer.interface.writeAll(&block);
+            for (0..16) |_| try writer.interface.writeAll(&block);
             try writer.interface.flush();
             try stream.shutdown(io, .send);
             if (try stream.read(io, &parts) != 0) return error.ExpectedEof;
@@ -444,15 +473,15 @@ fn replyTcp(io: Io, stream: Io.net.Stream) !void {
         try stream.shutdown(io, .send);
         return;
     }
-    if (count == 2060 and mem.eql(u8, request[0..8], "FORKEXEC")) {
+    if (count == 5012 and mem.eql(u8, request[0..8], "FORKEXEC")) {
         // A short writev must leave the trailing vector untouched.
-        if (!mem.allEqual(u8, request[8..2056], 0x5a) or !mem.eql(u8, request[2056..2060], "DONE")) return error.BadPayload;
+        if (!mem.allEqual(u8, request[8..5008], 0x5a) or !mem.eql(u8, request[5008..5012], "DONE")) return error.BadPayload;
         try writer.interface.writeAll("shared stream");
         try writer.interface.flush();
         try stream.shutdown(io, .send);
         return;
     }
-    // The peer must half-close first. Two copies exceed its receive window.
+    // The peer must half-close first. Return two copies to exercise partial reads.
     if (count != 3001) return error.InvalidRequest;
     for (request[0..count], 0..) |byte, i| if (byte != i % 251) return error.BadPayload;
     try writer.interface.writeAll(request[0..count]);
@@ -488,6 +517,16 @@ fn serveDns(io: Io, socket: Io.net.Socket) void {
         @memcpy(buffer[msg.data.len..][0..answer.len], answer);
         socket.send(io, &msg.from, buffer[0 .. msg.data.len + answer.len]) catch return;
     }
+}
+
+// Require actual pipelining without imposing a host-dependent speed threshold.
+fn multipleSegments(output: []const u8) bool {
+    const marker = "KiB/s each way, peak=";
+    const start = mem.indexOf(u8, output, marker) orelse return false;
+    const rest = output[start + marker.len ..];
+    const end = mem.indexOfScalar(u8, rest, ' ') orelse return false;
+    const peak = std.fmt.parseInt(u16, rest[0..end], 10) catch return false;
+    return peak > 1460;
 }
 
 fn runTestBoot(
@@ -569,25 +608,29 @@ fn runTestBoot(
 
     const found_marker = mem.indexOf(u8, captured.items, expect_marker) != null;
     const storage_ok = mem.indexOf(u8, captured.items, storage_marker) != null;
-    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/25] VirtIO Ethernet, ARP and ICMP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 10/25] DHCP, UDP and DNS") != null and
-        mem.indexOf(u8, captured.items, "[PASS 11/25] TCP streams") != null and
-        mem.indexOf(u8, captured.items, "[PASS 12/25] POSIX socket descriptors") != null and
-        mem.indexOf(u8, captured.items, "[PASS 13/25] UDP sockets") != null and
-        mem.indexOf(u8, captured.items, "[PASS 14/25] Parallel TCP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 15/25] TCP capacity") != null and
+    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/26] VirtIO Ethernet, ARP and ICMP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 10/26] DHCP, UDP and DNS") != null and
+        mem.indexOf(u8, captured.items, "[PASS 11/26] TCP streams") != null and
+        mem.indexOf(u8, captured.items, "[PASS 12/26] POSIX socket descriptors") != null and
+        mem.indexOf(u8, captured.items, "[PASS 13/26] UDP sockets") != null and
+        mem.indexOf(u8, captured.items, "[PASS 14/26] Parallel TCP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 15/26] TCP capacity") != null and
         mem.indexOf(u8, captured.items, "Recv-Q Send-Q Local address") != null and
+        mem.indexOf(u8, captured.items, "us retransmits=") != null and
         mem.indexOf(u8, captured.items, "ESTABLISHED") != null and
-        mem.indexOf(u8, captured.items, "[PASS 16/25] TCP listeners") != null and
-        mem.indexOf(u8, captured.items, "[PASS 17/25] Echo server") != null and
-        mem.indexOf(u8, captured.items, "[PASS 18/25] Descriptor readiness") != null and
-        mem.indexOf(u8, captured.items, "[PASS 19/25] Nonblocking sockets") != null and
-        mem.indexOf(u8, captured.items, "[PASS 20/25] Event-driven echo") != null and
-        mem.indexOf(u8, captured.items, "[PASS 21/25] Connected UDP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 22/25] UDP messages") != null and
-        mem.indexOf(u8, captured.items, "[PASS 23/25] UDP echo service") != null and
-        mem.indexOf(u8, captured.items, "[PASS 24/25] DNS TCP fallback and UDP client") != null and
-        mem.indexOf(u8, captured.items, "[PASS 25/25] UDP batches") != null and
+        mem.indexOf(u8, captured.items, "[PASS 16/26] TCP listeners") != null and
+        mem.indexOf(u8, captured.items, "[PASS 17/26] Echo server") != null and
+        mem.indexOf(u8, captured.items, "[PASS 18/26] Descriptor readiness") != null and
+        mem.indexOf(u8, captured.items, "[PASS 19/26] Nonblocking sockets") != null and
+        mem.indexOf(u8, captured.items, "[PASS 20/26] Event-driven echo") != null and
+        mem.indexOf(u8, captured.items, "[PASS 21/26] Connected UDP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 22/26] UDP messages") != null and
+        mem.indexOf(u8, captured.items, "[PASS 23/26] UDP echo service") != null and
+        mem.indexOf(u8, captured.items, "[PASS 24/26] DNS TCP fallback and UDP client") != null and
+        mem.indexOf(u8, captured.items, "[PASS 25/26] UDP batches") != null and
+        mem.indexOf(u8, captured.items, "[PASS 26/26] TCP transfers") != null and
+        mem.indexOf(u8, captured.items, "tcp: 4 streams, 262156 sent, 262156 verified,") != null and
+        multipleSegments(captured.items) and
         mem.indexOf(u8, captured.items, "CONNECTED") != null and
         mem.indexOf(u8, captured.items, "udpechod: listening on 0.0.0.0:2223") != null and
         mem.indexOf(u8, captured.items, "(ppoll)") != null and

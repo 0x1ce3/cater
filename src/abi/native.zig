@@ -42,6 +42,8 @@ pub const Sys = struct {
     pub const tcp_shutdown: u64 = syscall_base + 0x57;
     /// Copy an interface-wide snapshot of TCP connections and UDP bindings.
     pub const net_endpoints: u64 = syscall_base + 0x58;
+    /// Copy TCP flow counters, window sizes and retransmission timing.
+    pub const tcp_stats: u64 = syscall_base + 0x59;
     /// Copies one read-only PCI inventory entry by enumeration index.
     pub const pci_info: u64 = syscall_base + 0x60;
     pub const debug_poweroff: u64 = syscall_base + 0xFF;
@@ -152,6 +154,25 @@ pub const EndpointInfo = extern struct {
     udp_drops: u16 = 0,
 };
 
+/// One transport snapshot. Counters exclude SYN, FIN and duplicate bytes.
+/// Windows and queue depths are measured in bytes. Zero SRTT means no sample.
+pub const TcpStats = extern struct {
+    endpoint: EndpointInfo,
+    acked: u64,
+    received: u64,
+    srtt_us: u32,
+    rto_us: u32,
+    cwnd: u16,
+    threshold: u16,
+    sparse: u16,
+    peak_flight: u16,
+    retransmits: u32,
+    reordered: u32,
+    probes: u32,
+    peer_mss: u16,
+    receive_window: u16,
+};
+
 /// Maximum unfragmented UDP payload on an Ethernet link with MTU 1500.
 pub const udp_max_payload = 1472;
 
@@ -183,6 +204,7 @@ pub const ChannelRecvMsg = extern struct {
 comptime {
     std.debug.assert(@sizeOf(PciInfo) == 16);
     std.debug.assert(@sizeOf(EndpointInfo) == 24);
+    std.debug.assert(@sizeOf(TcpStats) == 72);
     std.debug.assert(@sizeOf(NetInfo) == 40);
     std.debug.assert(@sizeOf(NetConfig) == 48);
     std.debug.assert(@sizeOf(SysInfo) == 48);

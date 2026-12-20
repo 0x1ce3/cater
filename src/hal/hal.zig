@@ -99,6 +99,11 @@ fn verifyArchContract(comptime Impl: type) void {
         expectFn(Impl.Trap.returnToUser, &.{ *const TF, usize }, noreturn);
     }
 
+    // Shared kernel mappings can outlive the address space of their creator.
+    comptime {
+        expectFn(Impl.Mmu.flushShared, &.{ Impl.Mmu.VirtAddr, usize }, void);
+    }
+
     // Verify Time primitives.
     comptime {
         expectFn(Impl.Time.readCounter, &.{}, u64);

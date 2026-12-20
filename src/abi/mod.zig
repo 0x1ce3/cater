@@ -25,6 +25,8 @@ test "ABI namespaces are disjoint and wire layouts match expected sizes" {
     try testing.expectEqual(@as(usize, 128), @sizeOf(posix.Stat));
     try testing.expectEqual(@as(usize, 48), @sizeOf(native.SysInfo));
     try testing.expectEqual(@as(usize, 16), @sizeOf(native.PciInfo));
+    try testing.expectEqual(@as(usize, 24), @offsetOf(native.TcpStats, "acked"));
+    try testing.expectEqual(@as(usize, 56), @offsetOf(native.TcpStats, "retransmits"));
     try testing.expectEqual(@as(usize, 40), @sizeOf(native.NetInfo));
     try testing.expectEqual(@as(usize, 48), @sizeOf(native.NetConfig));
     try testing.expectEqual(@as(usize, 40), @offsetOf(native.NetConfig, "dns"));

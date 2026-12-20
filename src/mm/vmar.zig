@@ -160,6 +160,10 @@ pub const VmAddressRegion = struct {
             _ = self.pt_root.unmap4k(va) catch {};
         }
 
+        // The creator, last user and reaper can run on different CPUs. A
+        // stale translation can redirect the next stack's initial frame to
+        // a freed page. Keep the gap reserved until all CPUs invalidate it.
+        hal.Mmu.flushShared(mapping.mapped_base, mapping.mapped_size);
         mapping.vmo.release();
         self.allocator.destroy(mapping);
     }

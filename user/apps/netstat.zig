@@ -28,10 +28,41 @@ fn stateName(state: native.EndpointState) []const u8 {
     };
 }
 
+fn transport() u8 {
+    var stats: [native.tcp_capacity]native.TcpStats = undefined;
+    const n = cater.native.tcpStats(&stats);
+    if (n < 0) {
+        cater.io.eprint("netstat: cannot read TCP statistics ({d})\n", .{n});
+        return 1;
+    }
+    for (stats[0..@intCast(n)]) |stat| {
+        const row = stat.endpoint;
+        var local: [21]u8 = undefined;
+        var peer: [21]u8 = undefined;
+        cater.io.print("{s} -> {s} {s}\n", .{
+            endpoint(&local, row.local_address, row.local_port),
+            endpoint(&peer, row.remote_address, row.remote_port),
+            stateName(row.state),
+        });
+        cater.io.print("  MSS={d} cwnd={d} ssthresh={d} peer={d} local={d} flight={d} peak={d}\n", .{
+            stat.peer_mss, stat.cwnd, stat.threshold, row.peer_window, stat.receive_window, row.tx_bytes, stat.peak_flight,
+        });
+        cater.io.print("  acked={d} received={d} ready={d} sparse={d} reordered={d}\n", .{
+            stat.acked, stat.received, row.rx_bytes, stat.sparse, stat.reordered,
+        });
+        cater.io.print("  srtt={d}us rto={d}us retransmits={d} probes={d}\n", .{
+            stat.srtt_us, stat.rto_us, stat.retransmits, stat.probes,
+        });
+    }
+    if (n == 0) cater.io.writeAll(1, "No active TCP connections\n");
+    return 0;
+}
+
 /// Lists local and remote endpoints with queued bytes and transport state.
 pub fn main(args: []const [:0]const u8) u8 {
+    if (args.len == 2 and std.mem.eql(u8, args[1], "-t")) return transport();
     if (args.len != 1) {
-        cater.io.eprint("usage: netstat\n", .{});
+        cater.io.eprint("usage: netstat [-t]\n", .{});
         return 2;
     }
     var records: [native.endpoint_capacity]native.EndpointInfo = undefined;

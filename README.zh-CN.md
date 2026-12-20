@@ -10,7 +10,7 @@ Cater 是用 Zig 0.17.1 编写的 64 位操作系统内核，目前运行在 QEM
 
 - 内核默认在四个硬件线程上进行**抢占式调度**。用户程序可以使用 Linux RISC-V 系统调用子集，也可以通过 Cater 原生接口使用能力句柄、共享内存和通道 IPC。
 - **根文件系统** `/` 来自只读启动归档，`/tmp` 使用内存，`/dev` 提供控制台等设备，`/data` 挂载独立的 FAT32 数据盘。
-- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cat`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`udp`、`udpechod`、`lspci` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm` 和 `sysinfo`。
+- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cat`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`tcp`、`udp`、`udpechod`、`lspci` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm` 和 `sysinfo`。
 - **伙伴分配器和 Slab 分配器**分别管理物理页和内核堆。进程拥有独立的页表，支持写时复制、W^X 和保持 `SUM=0` 的用户内存拷贝。
 - **Limine** 提供启动信息。内核通过设备树发现串口、PLIC、PCIe 主桥和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、15 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、16 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 25 组用户态测试，验证文件持久化和网络收发
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 26 组用户态测试，验证文件持久化和网络收发
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -79,6 +79,21 @@ cat /data/roadmap.txt
 ```
 
 [网络自测](docs/vfs-and-drivers.md#network-tests)使用两个不同的 DHCP 子网，在宿主机 `127.0.0.1:53535` 启动 UDP 和 TCP 测试服务，在 53536 端口启动第二个 UDP 服务。QEMU 将宿主机回环地址的 TCP 53536 端口转发到虚拟机的 2222 端口，将 UDP 53537 端口转发到 2223 端口。测试无需访问公网。同一台宿主机上的 QEMU 测试请依次运行。
+
+### TCP 传输
+
+在宿主机的一个终端运行 `zig build tcp-echo`，启动监听 `127.0.0.1:53538` 的并发回显服务。在另一个终端运行 `zig build run` 启动 Cater，然后在虚拟机内用 [`tcp`](user/apps/tcp.zig) 试用管道、文件传输和四连接并发测试。
+
+```sh
+echo Cater | tcp 10.0.2.2 53538 -
+tcp 10.0.2.2 53538 /etc/motd > /data/motd.txt
+cat /data/motd.txt
+tcp --bench 10.0.2.2 53538 262147 4
+```
+
+前两次传输应分别打印 `Cater` 和保存欢迎信息。用 `-` 表示从标准输入读取。省略输入参数时，`tcp <主机> <端口>` 会立即关闭写入方向，把对端回复原样写入标准输出。连续 10 秒没有就绪的描述符时，命令会报告超时。
+
+`--bench` 的最后两个参数是每条连接的字节数和可选的并发数（1 至 16）。程序从所有连接建立后开始计时，逐字节校验每条连接的回包，收到最后一个 EOF 时结束。结果包含每个方向的总吞吐量、单条连接未确认字节数的峰值和总重传次数。[`netstat -t`](docs/userspace-and-syscalls.md#network-diagnostics) 可查看实时窗口、乱序、往返时间和重传统计。在宿主机按 Ctrl+C 即可停止回显服务。
 
 ### TCP 回显服务
 

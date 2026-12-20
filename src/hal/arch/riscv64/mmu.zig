@@ -277,6 +277,14 @@ pub inline fn flushLocalAll() void {
     csr.sfenceVmaAll();
 }
 
+/// Invalidate a shared kernel mapping before its frames can be recycled.
+/// SBI selects all available harts when the mask base is all ones.
+pub fn flushShared(start: VirtAddr, size: usize) void {
+    csr.sfenceVmaAll();
+    const result = sbi.remoteSfenceVma(0, std.math.maxInt(usize), @intCast(start.value), size);
+    if (!result.isSuccess()) @panic("shared TLB invalidation failed");
+}
+
 /// Executes a TLB shootdown across all online harts covering `[start, start + size)`.
 pub fn flushRemote(hart_mask: usize, start: VirtAddr, size: usize) void {
     csr.sfenceVmaAll();

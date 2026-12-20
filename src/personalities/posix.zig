@@ -645,7 +645,9 @@ noinline fn sysWrite(proc: *Process, fd_raw: u64, buf_va: u64, count: u64) i64 {
 
     var bounce: [4096]u8 = undefined;
     var total: usize = 0;
-    const limit: usize = @intCast(@min(count, 16 * 1024 * 1024));
+    // A stream write which made progress must not sleep again waiting for
+    // window credit. Each bounce can already span several TCP segments.
+    const limit: usize = @intCast(@min(count, if (file.vnode.kind == .socket) bounce.len else 16 * 1024 * 1024));
 
     while (total < limit) {
         const chunk = @min(bounce.len, limit - total);

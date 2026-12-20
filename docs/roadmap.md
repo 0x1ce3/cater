@@ -1,10 +1,10 @@
 # Cater Kernel roadmap
 
-Cater runs on RISC-V 64 under QEMU `virt`. The current milestone is **M24**. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
+Cater runs on RISC-V 64 under QEMU `virt`. The current milestone is **M25**. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
 
 | Status | Meaning | Current scope |
 | --- | --- | --- |
-| Complete | The milestone passed the required local checks. | M1–M24 |
+| Complete | The milestone passed the required local checks. | M1–M25 |
 | Implemented, awaiting verification | Code exists and a named acceptance check remains open. | None |
 | In progress | Part of a larger feature works. The remaining scope is listed below. | Networking, storage, PCI and Linux compatibility |
 | Planned | Work has yet to start. Unnumbered items have no committed order. | [Backlog](#open-work) |
@@ -25,11 +25,12 @@ flowchart LR
     concurrent --> listeners["✓ M22<br/>TCP servers"]
     listeners --> readiness["✓ M23<br/>Nonblocking I/O"]
     readiness --> peers["✓ M24<br/>UDP services and DNS"]
-    peers -.-> transport["Proposed<br/>TCP reliability and throughput"]
+    peers --> transport["✓ M25<br/>TCP reliability and throughput"]
+    transport -.-> events["Proposed<br/>Event-driven socket I/O"]
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
     classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
-    class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers complete
-    class transport planned
+    class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport complete
+    class events planned
 ```
 
 ## Completed milestones
@@ -66,17 +67,19 @@ flowchart LR
 - [x] **M22 — TCP servers.** [TCP listeners](userspace-and-syscalls.md#tcp-listeners) support `bind`, `listen`, `accept` and `accept4`. The SDK, `SO_ACCEPTCONN` and `netstat` expose the new operations and queue state. [`echod`](../README.md#tcp-echo-server) serves concurrent host clients through optional QEMU port forwarding.
 - [x] **M23 — Nonblocking I/O.** [`fcntl` and `ppoll`](userspace-and-syscalls.md#descriptor-flags-and-readiness) cover descriptor flags and readiness. TCP and UDP support `SOCK_NONBLOCK`, including asynchronous TCP opens with `SO_ERROR`. [`echod`](vfs-and-drivers.md#tcp-servers) serves multiple clients from one event loop and retains its optional `--fork` mode.
 - [x] **M24 — UDP services and DNS.** [Connected UDP](userspace-and-syscalls.md#connected-udp) supports peer selection, source filtering, disconnect, shutdown, error reporting and shared state across aliases. [Vector and batch I/O](userspace-and-syscalls.md#vectors-and-batches) preserves packet boundaries. The [UDP client and server](../README.md#udp-client-and-server) use the SDK. `netstat` shows peers and drops. The resolver retries matching truncated DNS responses over TCP.
+- [x] **M25 — TCP reliability and throughput.** The [TCP transport](vfs-and-drivers.md#tcp-client) pipelines segments, buffers out-of-order data and FIN, adapts the retransmission timer and recovers from loss with congestion and flow control. [`netstat -t`](userspace-and-syscalls.md#network-diagnostics) shows per-connection counters. [`tcp` and the host echo peer](../README.md#tcp-transfers) support binary files, pipes and verified concurrent transfers. Forked servers also exercise [SMP stack reuse](concurrency-and-smp.md#3-preemptive-kernel-thread-scheduler-srckesched).
 
 ## Current capabilities
 
 | Area | Try it now | Current boundary |
 | --- | --- | --- |
 | [Networking](vfs-and-drivers.md#6-networking) | Run `netinfo`, `ping`, `nslookup example.com` or `ping example.com`. | One NIC, one shared native ICMP/UDP request slot and 16 TCP slots shared by inbound and outbound connections. UDP payloads fit a single frame. DNS returns the first matching IPv4 answer and accepts TCP replies up to 4096 bytes. |
-| [TCP client](vfs-and-drivers.md#tcp-client) | [Start a local server](../README.md#networking), then run `httpget http://10.0.2.2:8080/roadmap.md`. | One outstanding segment and a 4096-byte receive window per connection. Plain HTTP/1.0 only. |
+| [TCP client](vfs-and-drivers.md#tcp-client) | [Start a local server](../README.md#networking), then run `httpget http://10.0.2.2:8080/roadmap.md`. | Each connection has 16 KiB of send space and a 12 KiB receive window. `httpget` supports plain HTTP/1.0. |
+| [TCP transfers](../README.md#tcp-transfers) | Run `zig build tcp-echo` on the host and `tcp --bench 10.0.2.2 53538 262147 4` in Cater. | Up to 16 streams, subject to available slots. Cumulative ACKs, no SACK, window scaling or timestamps. |
 | [TCP server](vfs-and-drivers.md#tcp-servers) | [Forward a host port](../README.md#tcp-echo-server), then run `echod 2222 1` in Cater. | Eight TCP bindings. Each listener queues 1–16 pending connections, including incomplete handshakes. `echod` serves eight clients at a time. |
 | [Socket descriptors](userspace-and-syscalls.md#ipv4-stream-sockets) | Use `SOCK_STREAM` with `AF_INET`. Run `zig build test-qemu` to exercise `dup`, `fork`, `execve`, `CLOEXEC` and half-close. | Blocking and nonblocking IPv4 clients and servers. Handshakes, queued connections and closing streams count toward the 16 slots. |
 | [Descriptor readiness](userspace-and-syscalls.md#descriptor-flags-and-readiness) | Use `poll` or `ppoll` on sockets, pipes, files and the console. Run `echod 2222 3` to try the event loop. | Up to 64 entries. The kernel sleeps between scans and uses the scheduler tick for wakeups. No signal masks. |
-| [Network diagnostics](userspace-and-syscalls.md#network-diagnostics) | Run `netstat` for endpoints, TCP state and queue sizes. Use `netinfo` for DHCP and device counters. | One interface-wide snapshot. It includes TCP listeners, connections, UDP peers and per-port drop counts across processes. |
+| [Network diagnostics](userspace-and-syscalls.md#network-diagnostics) | Run `netstat` for endpoints, TCP state and queue sizes. Use `netstat -t` for flow timing, windows and loss, and `netinfo` for DHCP and device counters. | Each call snapshots the primary interface across processes. Per-flow TCP statistics end at teardown. |
 | [UDP sockets](vfs-and-drivers.md#udp-sockets) | Try [`udp` and `udpechod`](../README.md#udp-client-and-server) or use `SOCK_DGRAM` with `AF_INET`. | IPv4 unicast, 16 ports, four queued packets per port and 1472 bytes per datagram. Up to 64 messages per batch and 64 vectors per message. No ancillary data. |
 | [Storage](vfs-and-drivers.md#verification) | Run `mkdir /data/demo`, `echo hello > /data/demo/greeting` and `cat /data/demo/greeting` after reboot. | FAT32 supports files and directories. An interrupted metadata update can require offline repair. |
 | [PCIe](vfs-and-drivers.md#7-pcie-and-virtio-pci) | Start with `zig build run -Dvirtio-pci=true` and run `lspci`. | The firmware assigns BARs and configures bridges. Device interrupts use INTx. |
@@ -84,9 +87,9 @@ flowchart LR
 
 ## Open work
 
-**Proposed next milestone — TCP reliability and throughput.** Deliver a complete transport upgrade covering multiple outstanding segments, out-of-order reception, flow and congestion control, retransmission timers and connection diagnostics. Include a userspace transfer tool, repeatable loss and reordering tests, and QEMU measurements of concurrent transfers in both directions.
+**Proposed next milestone — Event-driven socket I/O.** Replace periodic readiness scans and socket sleeps with race-free wakeups for network I/O, pipes and the console. Cover descriptor aliases, close, timeout and cancellation, stream message I/O, the SDK and a mixed-workload server. Measure idle wakeups and verify backpressure under concurrent QEMU clients.
 
-- [ ] **Sockets.** Replace periodic readiness scans with device and transport wakeups. Extend message I/O to streams and add ancillary data support.
+- [ ] **Sockets.** Add ancillary data support and define control-message truncation behavior.
 - [ ] **Network expansion.** Add IPv6, multicast, broadcast and support for multiple interfaces.
 - [ ] **Filesystem.** Add FAT32 rename, file-backed memory mappings and recovery checks after interrupted writes.
 - [ ] **Userspace compatibility.** Bring up musl and BusyBox and track the Linux syscall gaps exposed by each program.
@@ -97,9 +100,9 @@ flowchart LR
 
 | Check | Evidence |
 | --- | --- |
-| Formatting and build | `zig build fmt-check` and `zig build` produce a bootable image with fifteen user programs. |
-| Host tests | `zig build test` covers the ABI, memory, storage, packet handling, lease transitions, DNS parsing, TCP state transitions, passive opens, listener backlog limits, deferred FIN, nonblocking ARP resolution, connection isolation, socket timeouts, poll masks and deadlines, IPv4 socket layout, UDP peer filtering, queue limits, ICMP error matching, message layouts and HTTP request parsing. |
-| QEMU | `zig build test-qemu` runs eight kernel and twenty-five user suites on each of two four-hart boots. The second boot reads the first boot's data and uses a different DHCP subnet. Both verify DNS over UDP and TCP and exchange TCP streams and UDP datagrams with loopback clients and servers. |
+| Formatting and build | `zig build fmt-check` and `zig build` produce a bootable image with sixteen user programs. |
+| Host tests | `zig build test` covers the ABI, memory, storage, packet handling, lease transitions, DNS parsing, TCP loss, congestion control, RTT estimation, reassembly, passive opens, listener backlog limits, deferred FIN, nonblocking ARP resolution, connection isolation, socket timeouts, poll masks and deadlines, IPv4 socket layout, UDP peer filtering, queue limits, ICMP error matching, message layouts and HTTP request parsing. |
+| QEMU | `zig build test-qemu` runs eight kernel and twenty-six user suites on each of two four-hart boots. The second boot reads the first boot's data and uses a different DHCP subnet. Both verify DNS over UDP and TCP and exchange TCP streams and UDP datagrams with loopback clients and servers. |
 | PCI and optimization | Repeat with `-Dvirtio-pci=true`, `-Doptimize=safe` and both together to cover direct and bridged PCI NICs and optimized kernel stacks. |
 
 The [Actions history](https://github.com/0x1ce3/cater/actions/workflows/ci.yml) records remote results per commit. The [Ubuntu runner repair](https://github.com/0x1ce3/cater/actions/runs/50580752408) verified the explicit RISC-V emulator and Bochs ROM dependencies on the M16 baseline. [M17 CI](https://github.com/0x1ce3/cater/actions/runs/50582012325) passed the Windows and Linux host tests and the QEMU job.
@@ -116,7 +119,20 @@ The [Actions history](https://github.com/0x1ce3/cater/actions/workflows/ci.yml) 
 
 **M23 local verification.** Formatting, image construction and all 57 host tests passed. All four QEMU configurations passed both boots with 8 kernel and 20 user suites each. The [readiness tests](vfs-and-drivers.md#network-tests) checked 64 mixed entries, alias and fork behavior, pipe hangups, timeouts, cancelled opens, failed `SO_ERROR` copies, UDP peek, short writes and both echo modes. In a separate PCI shell run, `echod 2222 9` held eight clients open, queued the ninth and echoed all 16640 bytes to it after one slot was freed. `netstat` then confirmed cleanup. [M23 CI](https://github.com/0x1ce3/cater/actions/runs/50590641417) passed the Windows and Linux host checks and the QEMU job.
 
-**M24 local verification.** Formatting, image construction and all 61 host tests passed. All four QEMU configurations passed both boots with 8 kernel and 25 user suites each. The [UDP and DNS tests](vfs-and-drivers.md#network-tests) covered filtering, peer changes across `fork`, disconnect, shutdown, scatter and gather, partial batches, failed copies, two host clients and a truncated DNS reply retried over TCP. A separate PCI shell run echoed four packets including a 1472-byte payload, checked the client's 100 ms timeout and verified cleanup. Both [README examples](../README.md#udp-client-and-server) returned `Cater` on an MMIO boot with TCP and UDP forwarding enabled. The persistent data disk checksum was unchanged. Hosted CI for M24 awaits its push.
+**M24 local verification.** Formatting, image construction and all 61 host tests passed. All four QEMU configurations passed both boots with 8 kernel and 25 user suites each. The [UDP and DNS tests](vfs-and-drivers.md#network-tests) covered filtering, peer changes across `fork`, disconnect, shutdown, scatter and gather, partial batches, failed copies, two host clients and a truncated DNS reply retried over TCP. A separate PCI shell run echoed four packets including a 1472-byte payload, checked the client's 100 ms timeout and verified cleanup. Both [README examples](../README.md#udp-client-and-server) returned `Cater` on an MMIO boot with TCP and UDP forwarding enabled. The persistent data disk checksum was unchanged. [M24 CI](https://github.com/0x1ce3/cater/actions/runs/50592498618) passed both host checks and the QEMU job.
+
+**M25 local verification.** Formatting, image construction and all 68 host tests passed. The [transport tests](vfs-and-drivers.md#network-tests) include dropped bursts, reordered segments, partial ACKs, wraparound, zero windows and FIN behind a gap. Each of eight QEMU boots passed 8 kernel and 26 user suites. Four concurrent connections each sent and verified 65539 bytes. Every boot measured a 4096-byte peak flight on at least one stream and zero retransmissions during this benchmark. The rates below aggregate the four streams in each direction and include guest byte verification. They are local observations without a speed threshold.
+
+| QEMU configuration | First boot (KiB/s each way) | Second boot (KiB/s each way) |
+| --- | ---: | ---: |
+| MMIO debug | 1957 | 1896 |
+| PCI debug | 1994 | 1878 |
+| MMIO safe | 4178 | 4060 |
+| PCI safe | 4485 | 4782 |
+
+A separate PCI shell run verified the [pipe and file examples](../README.md#tcp-transfers), four streams totaling 1048588 bytes each way, rejection of 17 streams and detection of a byte mismatch at offset 23. Thirty-two inbound connections in groups of four each exchanged 262147 bytes with `echod --fork`. `netstat` confirmed cleanup. The persistent data disk checksum was unchanged. Hosted CI for M25 awaits its push.
+
+**M25 watch item.** An earlier optimized bridged PCI boot faulted during a context switch in the forked echo test. The exit path now keeps interrupts masked until the final switch and invalidates shared stack translations before reuse. The precise trigger remains unconfirmed. Suite 17 now runs four rounds per boot. The fault did not recur in the final matrix, a second pair of optimized PCI boots or the separate 32-connection run.
 
 **Watch item.** The intermittent bridged PCI DHCP timeout recurred during M21 testing with two transmitted frames, no received frames and no interrupts. A retry passed. With the [startup changes](vfs-and-drivers.md#device-and-interrupt-ownership), a separate test build that suppressed the first RX wakeup recovered the queued reply and completed the suites. The original timeout's cause remains unconfirmed.
 
