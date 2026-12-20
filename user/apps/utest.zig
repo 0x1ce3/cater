@@ -703,7 +703,7 @@ fn checkSocketExec(fd: i32) void {
 fn checkSocketIo(fd: i32, alias: i32) void {
     const api = cater.posix;
     assert(api.writeRaw(fd, 0, 1) == posix.negErrno(.EFAULT), "suite12: bad write pointer");
-    const data: [2048]u8 = @splat(0x5a);
+    const data: [5000]u8 = @splat(0x5a);
     const vec = [_]posix.IoVec{
         .{ .iov_base = @intFromPtr(&data), .iov_len = data.len },
         .{ .iov_base = @intFromPtr("DONE"), .iov_len = 4 },
@@ -1007,7 +1007,7 @@ fn suite14ParallelTcp() void {
     assert(api.syscall2(native.Sys.net_endpoints, 0, 1) == posix.negErrno(.EFAULT), "suite14: snapshot fault");
     assert(cater.native.netEndpoints(records[0..1]) == 1, "suite14: snapshot bound");
     // A TCP sender may hold a short segment when less than one MSS fits.
-    // Host tests fill all 4096 bytes deterministically. Here require that a
+    // Host tests fill all 12288 bytes deterministically. Here require that a
     // full segment cannot fit and that other sockets still make progress.
     var stalled_bytes: u16 = 0;
     for (0..200) |_| {
@@ -1016,11 +1016,11 @@ fn suite14ParallelTcp() void {
             assert(row.state == .established and row.remote_port == peer.portValue(), "suite14: TCP state");
             if (row.local_port == port) stalled_bytes = row.rx_bytes;
         }
-        if (stalled_bytes > 4096 - 1460) break;
+        if (stalled_bytes > 12288 - 1460) break;
         _ = api.nanosleep(&.{ .tv_nsec = 10_000_000 });
     }
     showNetstat();
-    assert(stalled_bytes > 4096 - 1460 and stalled_bytes <= 4096 and records[3].state == .udp_bound, "suite14: receive window or UDP state");
+    assert(stalled_bytes > 12288 - 1460 and stalled_bytes <= 12288 and records[3].state == .udp_bound, "suite14: receive window or UDP state");
     var buf: [512]u8 = undefined;
     checkOptions(slow, posix.SOCK_STREAM);
     checkOptions(udp, posix.SOCK_DGRAM);
@@ -1047,7 +1047,7 @@ fn suite14ParallelTcp() void {
         if (n == 0) break;
         total += @intCast(n);
     }
-    assert(total == 6144 and api.shutdown(stalled, posix.SHUT_WR) == 0, "suite14: resume full window");
+    assert(total == 16384 and api.shutdown(stalled, posix.SHUT_WR) == 0, "suite14: resume full window");
     assert(api.close(stalled) == 0 and api.close(udp) == 0, "suite14: cleanup");
     waitForCleanup();
     cater.io.writeAll(1, "[UTEST] [PASS 14/25] Parallel TCP (native, POSIX, flow control, timeouts and netstat)\n");
@@ -1371,7 +1371,7 @@ fn checkAsyncTcp() void {
             assert(waitReady(alias, posix.POLLOUT) == posix.POLLOUT, "suite19: writable again");
             continue;
         }
-        assert(n > 0 and n <= 1460, "suite19: short write");
+        assert(n > 0 and n <= payload.len - sent, "suite19: write progress");
         sent += @intCast(n);
     }
     assert(api.shutdown(alias, posix.SHUT_WR) == 0 and api.write(alias, "x") == neg(.EPIPE), "suite19: deferred FIN");

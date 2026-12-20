@@ -145,9 +145,9 @@ const Interface = struct {
             }
             if (!self.failed and client.failed == null and !client.complete()) {
                 if (stream.retire_at == 0) stream.retire_at = now + stream_timeout_us;
-                if (now >= stream.retire_at or client.buffered != 0) {
+                if (now >= stream.retire_at or client.buffered != 0 or client.sparse != 0) {
                     try self.sendTcp(flow, client.abort(self.tx[34..]));
-                } else if (!client.sent_fin and !client.outstanding()) {
+                } else if (!client.sent_fin and !client.fin_pending) {
                     try self.sendTcp(flow, client.shutdown(now, self.tx[34..]));
                 }
             }
@@ -189,7 +189,7 @@ const Interface = struct {
             self.lock.unlock();
             if (check_rx) self.signal();
             if (stop) return;
-            scheduler.sleepMs(250);
+            scheduler.sleepMs(50);
         }
     }
 
@@ -572,14 +572,18 @@ pub const TcpStream = struct {
         try self.check();
     }
 
-    /// Waits for acknowledgment of one MSS-bounded write. A null slice
+    /// Native writes wait for acknowledgment of a bounded prefix. A null slice
     /// requests an orderly FIN without discarding the receive direction.
     pub fn write(self: *TcpStream, bytes: ?[]const u8) StreamError!usize {
-        return self.writeMode(bytes, false);
+        return self.send(bytes, false, true);
     }
 
-    /// Nonblocking writes return after retaining at most one segment for retransmission.
+    /// Socket writes can return as soon as the send ring owns the bytes.
     pub fn writeMode(self: *TcpStream, bytes: ?[]const u8, dont_wait: bool) StreamError!usize {
+        return self.send(bytes, dont_wait, bytes == null and !dont_wait);
+    }
+
+    fn send(self: *TcpStream, bytes: ?[]const u8, dont_wait: bool, wait_ack: bool) StreamError!usize {
         const iface = self.iface;
         iface.lock.lock();
         defer iface.lock.unlock();
@@ -595,12 +599,17 @@ pub const TcpStream = struct {
             if (dont_wait and self.flow.client.writable() == 0) return error.WouldBlock;
             const wait_window = time.uptimeUs() + stream_timeout_us;
             while (self.flow.client.writable() == 0) try self.pause(wait_window);
-            count = @min(data.len, self.flow.client.writable());
-            try iface.sendTcp(&self.flow, self.flow.client.write(data[0..count], time.uptimeUs(), iface.tx[34..]));
+            // Bound mutex hold time even for a peer advertising a tiny MSS.
+            for (0..8) |_| {
+                const n = @min(data.len - count, self.flow.client.writable());
+                if (n == 0) break;
+                try iface.sendTcp(&self.flow, self.flow.client.write(data[count..][0..n], time.uptimeUs(), iface.tx[34..]));
+                count += n;
+            }
         } else {
             try iface.sendTcp(&self.flow, self.flow.client.shutdown(time.uptimeUs(), iface.tx[34..]));
         }
-        if (dont_wait) return count;
+        if (!wait_ack) return count;
         const deadline = time.uptimeUs() + stream_timeout_us;
         while (self.flow.client.outstanding() or self.flow.client.fin_pending) {
             self.pause(deadline) catch |err| {
@@ -648,11 +657,12 @@ pub const TcpStream = struct {
                 return err;
             };
         }
-        const count = @min(capacity, self.flow.client.buffered);
+        const data = self.flow.client.readable();
+        const count = @min(capacity, data.len);
         {
             iface.lock.unlock();
             defer iface.lock.lock();
-            try deliver(context, self.buffers.recv[0..count]);
+            try deliver(context, data[0..count]);
         }
         // SHUT_RD may have discarded the logical queue during usercopy.
         if (self.flow.client.read_shutdown) return count;

@@ -1040,12 +1040,12 @@ test "TCP isolates endpoints, receive windows, retransmissions and timeout clean
     _ = a.receive(rx[0..60], 4, &tx);
     try testing.expect(x.client.failed == null);
     _ = x.client.write("stalled", 10, tx[34..]);
-    for (0..4) |_| {
+    for (0..tcp.receive_window / 1024) |_| {
         const len = peerTcp(&rx, &b, &a, x.client.local, x.client.rcv, x.client.una, 0x10, &(@as([1024]u8, @splat(0x41))));
         _ = a.receive(rx[0..len], 11, &tx);
     }
     try testing.expectEqual(0, get16(tx[48..]));
-    try testing.expectEqual(4096, x.client.buffered);
+    try testing.expectEqual(tcp.receive_window, x.client.buffered);
     try testing.expectEqual(0, y.client.buffered);
     _ = a.tickTcp(&x, 1_000_010, &tx);
     try testing.expectEqualStrings("stalled", tx[54..61]);
@@ -1053,7 +1053,7 @@ test "TCP isolates endpoints, receive windows, retransmissions and timeout clean
     try testing.expectEqual(1, a.endpoints(rows[0..1]));
     try testing.expectEqual(2, a.endpoints(&rows));
     try testing.expectEqual(.established, rows[0].state);
-    try testing.expectEqual(4096, rows[0].rx_bytes);
+    try testing.expectEqual(tcp.receive_window, rows[0].rx_bytes);
     try testing.expectEqual(7, rows[0].tx_bytes);
     try testing.expectEqual(1, rows[0].retries);
     try testing.expectEqual(0, rows[1].rx_bytes);

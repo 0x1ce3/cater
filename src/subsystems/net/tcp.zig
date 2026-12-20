@@ -1,6 +1,6 @@
 //! Layer 3 TCP handshakes and ordered byte streams. The interface mutex
 //! serializes all transitions. IPv4 validates the pseudo-header checksum.
-//! A single outstanding segment bounds memory and keeps retransmits exact.
+//! Per-flow rings bound unacknowledged sends and sparse receive data.
 
 const std = @import("std");
 const mem = std.mem;
@@ -11,11 +11,17 @@ const psh = 0x08;
 const ack = 0x10;
 const initial_rto = 1_000_000;
 const max_segment = 1460;
-const receive_window = 4096;
+const min_rto = 200_000;
+const max_rto = 4_000_000;
+// A power of two keeps sender ring indexing continuous at sequence wrap.
+const send_capacity = 16 * 1024;
+/// Receive bytes per flow, including out-of-order data.
+pub const receive_window = 12 * 1024;
 
 /// Storage belongs to the connection for its entire lifetime.
 pub const Buffers = struct {
-    send: [max_segment]u8 = undefined,
+    send: [send_capacity]u8 = undefined,
+    present: [receive_window / 64]std.bit_set.Static(64) = undefined,
     recv: [receive_window]u8 = undefined,
 };
 
@@ -163,6 +169,28 @@ pub const Client = struct {
     rcv: u32 = 0,
     deadline: u64 = 0,
     retries: u8 = 0,
+    expires: u64 = 0,
+    head: usize = 0,
+    sparse: usize = 0,
+    fin_seq: ?u32 = null,
+    window_seq: u32 = 0,
+    cwnd: u32 = 0,
+    threshold: u32 = send_capacity,
+    credit: u32 = 0,
+    duplicates: u8 = 0,
+    recovery: ?u32 = null,
+    sample_start: ?u64 = null,
+    sample_end: u32 = 0,
+    ambiguous: bool = false,
+    srtt: u64 = 0,
+    variation: u64 = 0,
+    rto: u64 = initial_rto,
+    retransmits: u32 = 0,
+    probes: u32 = 0,
+    reordered: u32 = 0,
+    peak_flight: u32 = 0,
+    acked: u64 = 0,
+    received: u64 = 0,
 
     /// SYN, FIN and data each consume sequence space.
     pub fn outstanding(self: *const Client) bool {
@@ -190,28 +218,35 @@ pub const Client = struct {
         return header(out, self.local, self.port, seq, self.rcv, flags, @intCast(receive_window - self.buffered));
     }
 
-    fn transmit(self: *const Client, out: []u8) usize {
-        if (!self.connected) return self.emit(self.una, if (self.passive) syn | ack else syn, out);
-        if (self.sent_fin) return self.emit(self.una, fin | ack, out);
-        const n = self.snd -% self.una;
-        const offset = self.emit(self.una, psh | ack, out);
-        @memcpy(out[offset..][0..n], self.buffers.send[0..n]);
-        return offset + n;
+    fn arm(self: *Client, now: u64) void {
+        self.retries = 0;
+        self.deadline = now + self.rto;
+        self.expires = now + 7_000_000;
     }
 
-    fn start(self: *Client, n: u32, now: u64, out: []u8) usize {
-        std.debug.assert(!self.outstanding() and n != 0);
-        self.snd +%= n;
-        self.deadline = now + initial_rto;
-        self.retries = 0;
-        return self.transmit(out);
+    fn retransmit(self: *Client, out: []u8) usize {
+        self.retransmits +|= 1;
+        if (!self.connected) return self.emit(self.una, if (self.passive) syn | ack else syn, out);
+        if (self.sent_fin) return self.emit(self.una, fin | ack, out);
+        // An ACK for retransmitted data cannot identify which send it timed.
+        self.sample_start = null;
+        self.ambiguous = true;
+        const n = @min(self.snd -% self.una, self.peer_mss, @max(self.peer_window, 1));
+        const offset = self.emit(self.una, psh | ack, out);
+        const start = self.una % send_capacity;
+        const first = @min(n, send_capacity - start);
+        @memcpy(out[offset..][0..first], self.buffers.send[start..][0..first]);
+        @memcpy(out[offset + first ..][0 .. n - first], self.buffers.send[0 .. n - first]);
+        return offset + n;
     }
 
     /// Begins the active open once address resolution succeeds.
     pub fn open(self: *Client, iss: u32, now: u64, out: []u8) usize {
+        self.buffers.present = @splat(.empty);
         self.una = iss;
-        self.snd = iss;
-        return self.start(1, now, out);
+        self.snd = iss +% 1;
+        self.arm(now);
+        return self.emit(iss, if (self.passive) syn | ack else syn, out);
     }
 
     /// Enters SYN-RECEIVED. Retransmission uses the original SYN-ACK.
@@ -223,36 +258,72 @@ pub const Client = struct {
         return self.open(iss, now, out);
     }
 
-    /// Largest write currently possible without exceeding the advertised window.
+    fn establish(self: *Client, seg: Segment, now: u64) void {
+        self.connected = true;
+        self.rto = initial_rto;
+        self.una = self.snd;
+        self.peer_window = seg.window;
+        self.window_seq = seg.seq;
+        self.retries = 0;
+        self.cwnd = if (self.retransmits == 0) 4 * self.peer_mss else self.peer_mss;
+        self.deadline = now + self.rto;
+    }
+
+    /// Credit for the next packet, shared by poll and both write paths.
     pub fn writable(self: *const Client) usize {
-        if (!self.connected or self.sent_fin or self.fin_pending or self.outstanding() or self.failed != null) return 0;
-        return @min(self.peer_mss, self.peer_window);
+        if (!self.connected or self.sent_fin or self.fin_pending or self.failed != null) return 0;
+        const limit = @min(self.peer_window, self.cwnd, send_capacity);
+        return @min(self.peer_mss, limit -| (self.snd -% self.una));
     }
 
-    /// Retains one segment until the peer acknowledges every byte.
+    /// Retain bytes by sequence number until cumulatively acknowledged.
+    /// Only the oldest unacknowledged byte controls the retransmission clock.
     pub fn write(self: *Client, bytes: []const u8, now: u64, out: []u8) usize {
-        std.debug.assert(bytes.len <= self.writable());
-        @memcpy(self.buffers.send[0..bytes.len], bytes);
-        return self.start(@intCast(bytes.len), now, out);
+        std.debug.assert(bytes.len != 0 and bytes.len <= self.writable());
+        if (!self.outstanding()) {
+            if (now >= self.deadline) self.cwnd = @min(self.cwnd, 4 * self.peer_mss);
+            self.arm(now);
+        }
+        const start = self.snd % send_capacity;
+        const first = @min(bytes.len, send_capacity - start);
+        @memcpy(self.buffers.send[start..][0..first], bytes[0..first]);
+        @memcpy(self.buffers.send[0 .. bytes.len - first], bytes[first..]);
+        const offset = self.emit(self.snd, psh | ack, out);
+        @memcpy(out[offset..][0..bytes.len], bytes);
+        self.snd +%= @intCast(bytes.len);
+        if (self.sample_start == null and !self.ambiguous) {
+            self.sample_start = now;
+            self.sample_end = self.snd;
+        }
+        self.peak_flight = @max(self.peak_flight, self.snd -% self.una);
+        return offset + bytes.len;
     }
 
-    /// Queue FIN behind the last nonblocking write. Its retained bytes and
-    /// retransmission timer remain valid until the final data ACK arrives.
+    /// A FIN consumes one byte of peer credit and follows all retained data.
     pub fn shutdown(self: *Client, now: u64, out: []u8) usize {
         std.debug.assert(self.connected and !self.sent_fin);
-        if (self.outstanding()) {
+        if (self.outstanding() or self.peer_window == 0) {
             self.fin_pending = true;
             return 0;
         }
         self.fin_pending = false;
         self.sent_fin = true;
-        return self.start(1, now, out);
+        self.una = self.snd;
+        self.snd +%= 1;
+        self.arm(now);
+        return self.emit(self.una, fin | ack, out);
+    }
+
+    /// The reader pins this contiguous prefix until consume or a copy fault.
+    pub fn readable(self: *const Client) []const u8 {
+        return self.buffers.recv[self.head..][0..@min(self.buffered, receive_window - self.head)];
     }
 
     /// Reopens the advertised receive window only after successful usercopy.
     pub fn consume(self: *Client, count: usize, out: []u8) usize {
+        std.debug.assert(count <= self.buffered);
+        self.head = (self.head + count) % receive_window;
         self.buffered -= count;
-        mem.copyForwards(u8, self.buffers.recv[0..self.buffered], self.buffers.recv[count..][0..self.buffered]);
         if (self.peer_fin or self.failed != null) return 0;
         return self.emit(self.snd, ack, out);
     }
@@ -262,6 +333,7 @@ pub const Client = struct {
     pub fn shutdownRead(self: *Client, out: []u8) usize {
         if (self.read_shutdown) return 0;
         self.read_shutdown = true;
+        self.head = (self.head + self.buffered) % receive_window;
         self.buffered = 0;
         return if (self.peer_fin) 0 else self.emit(self.snd, ack, out);
     }
@@ -272,54 +344,193 @@ pub const Client = struct {
         return self.emit(self.snd, rst | ack, out);
     }
 
-    /// Retries at one and three seconds, then fails at seven seconds.
+    fn loss(self: *Client) void {
+        self.threshold = @max((self.snd -% self.una) / 2, 2 * self.peer_mss);
+        self.credit = 0;
+    }
+
+    /// Back off the oldest packet independently of new writes. A lost
+    /// window update can be recovered by soliciting an ACK at SND.NXT-1.
     pub fn tick(self: *Client, now: u64, out: []u8) usize {
-        if (self.failed != null or !self.outstanding() or now < self.deadline) return 0;
-        if (self.retries == 2) {
+        if (self.failed != null) return 0;
+        if (self.outstanding() and now >= self.expires) {
             self.failed = error.TimedOut;
             return if (self.connected) self.emit(self.snd, rst | ack, out) else 0;
         }
-        self.retries += 1;
-        self.deadline = now + (@as(u64, initial_rto) << @intCast(self.retries));
-        return self.transmit(out);
-    }
-
-    fn acknowledge(self: *Client, seg: Segment, now: u64) void {
-        // Both ends wrap. Limit the acknowledged distance to actual flight
-        // size before using either sequence difference as a buffer index.
-        const advance = seg.next -% self.una;
-        if (advance > self.snd -% self.una) return;
-        self.peer_window = seg.window;
-        if (advance == 0) return;
-        const left = self.snd -% seg.next;
-        if (left > 0) {
-            mem.copyForwards(u8, self.buffers.send[0..left], self.buffers.send[advance..][0..left]);
+        if (now < self.deadline) return 0;
+        if (!self.outstanding()) {
+            if (!self.connected or self.sent_fin or self.peer_window != 0) return 0;
             self.deadline = now + initial_rto;
-            self.retries = 0;
+            self.probes +|= 1;
+            return self.emit(self.snd -% 1, ack, out);
         }
-        self.una = seg.next;
+        if (self.connected and !self.sent_fin and self.peer_window != 0) {
+            if (self.retries == 0) self.loss();
+            self.cwnd = self.peer_mss;
+            self.recovery = null;
+            self.duplicates = 0;
+        }
+        self.retries +|= 1;
+        self.rto = @min(self.rto * 2, max_rto);
+        self.deadline = now + self.rto;
+        return self.retransmit(out);
     }
 
-    /// Accepts contiguous bytes only. Gaps and duplicates get a cumulative ACK.
-    /// Sequence comparisons wrap in the 32-bit TCP sequence space.
+    fn sample(self: *Client, now: u64) void {
+        const start = self.sample_start orelse return;
+        if (before(self.una, self.sample_end)) return;
+        self.sample_start = null;
+        const elapsed = std.math.clamp(now -| start, 1, max_rto);
+        if (self.srtt == 0) {
+            self.srtt = elapsed;
+            self.variation = elapsed / 2;
+        } else {
+            const diff = @max(self.srtt, elapsed) - @min(self.srtt, elapsed);
+            self.variation = (3 * self.variation + diff) / 4;
+            self.srtt = (7 * self.srtt + elapsed) / 8;
+        }
+        self.rto = std.math.clamp(self.srtt + @max(50_000, 4 * self.variation), min_rto, max_rto);
+    }
+
+    fn grow(self: *Client, advance: u32) void {
+        if (self.cwnd >= send_capacity) return;
+        if (self.cwnd < self.threshold) {
+            self.cwnd += @min(advance, self.peer_mss);
+        } else {
+            self.credit += advance;
+            if (self.credit >= self.cwnd) {
+                self.credit -= self.cwnd;
+                self.cwnd += self.peer_mss;
+            }
+        }
+        self.cwnd = @min(self.cwnd, send_capacity);
+    }
+
+    // Returns true when the same reply should also retransmit the oldest gap.
+    fn acknowledge(self: *Client, seg: Segment, now: u64) bool {
+        const advance = seg.next -% self.una;
+        if (advance > self.snd -% self.una) return false;
+        const old_window = self.peer_window;
+        // Only a fresh sequence may change the advertised window. A stale
+        // ACK must never resurrect bytes that already left the send ring.
+        if (!before(seg.seq, self.window_seq)) {
+            self.window_seq = seg.seq;
+            self.peer_window = seg.window;
+            if (seg.window == 0 and old_window != 0 and !self.outstanding()) self.deadline = now + self.rto;
+        } else {
+            self.peer_window -|= @intCast(advance);
+        }
+        if (advance == 0) {
+            if (!self.outstanding() or self.sent_fin or seg.data.len != 0 or seg.flags & fin != 0 or
+                seg.window == 0 or seg.window != old_window or seg.seq != self.rcv) return false;
+            self.duplicates +|= 1;
+            if (self.recovery != null) {
+                self.cwnd = @min(send_capacity, self.cwnd + self.peer_mss);
+            } else if (self.duplicates == 3) {
+                self.loss();
+                self.cwnd = @min(send_capacity, self.threshold + 3 * self.peer_mss);
+                self.recovery = self.snd;
+                self.deadline = now + self.rto;
+                return true;
+            }
+            return false;
+        }
+        self.duplicates = 0;
+        self.una = seg.next;
+        self.sample(now);
+        if (!self.outstanding()) self.ambiguous = false;
+        self.arm(now);
+        if (self.sent_fin) return false;
+        self.acked +|= advance;
+        if (self.recovery) |end| {
+            // A partial ACK identifies the next hole in the same flight.
+            if (before(self.una, end)) {
+                self.cwnd = self.threshold + self.peer_mss;
+                return true;
+            }
+            self.recovery = null;
+            self.cwnd = self.threshold;
+        } else self.grow(advance);
+        return false;
+    }
+
+    fn advanceRead(self: *Client, n: usize) void {
+        self.rcv +%= @intCast(n);
+        self.received +|= n;
+        if (self.read_shutdown) {
+            self.head = (self.head + n) % receive_window;
+        } else self.buffered += n;
+    }
+
+    fn reassemble(self: *Client, seq: u32, seg: Segment) void {
+        const skip = if (before(seq, self.rcv)) self.rcv -% seq else 0;
+        if (skip > seg.data.len or self.peer_fin) return;
+        const gap = (seq +% skip) -% self.rcv;
+        const space = receive_window - self.buffered;
+        if (gap >= space) return;
+        const data = seg.data[skip..];
+        if (seg.flags & fin != 0 and gap + data.len < space and self.fin_seq == null)
+            self.fin_seq = seq +% @as(u32, @intCast(seg.data.len));
+        const limit = if (self.fin_seq) |end| end -% self.rcv else space;
+        const n = @min(data.len, limit -| gap);
+        const tail = (self.head + self.buffered) % receive_window;
+        if (gap == 0 and self.sparse == 0) {
+            // The in-order path needs at most two copies across ring wrap.
+            if (!self.read_shutdown) {
+                const first = @min(n, receive_window - tail);
+                @memcpy(self.buffers.recv[tail..][0..first], data[0..first]);
+                @memcpy(self.buffers.recv[0 .. n - first], data[first..n]);
+            }
+            self.advanceRead(n);
+        } else {
+            // Presence bits refer to physical slots. Consuming a prefix
+            // moves the head without moving holes or the caller's pinned data.
+            var added: usize = 0;
+            for (data[0..n], 0..) |byte, i| {
+                const index = (tail + gap + i) % receive_window;
+                const word = &self.buffers.present[index / 64];
+                if (word.isSet(index % 64)) continue;
+                if (!self.read_shutdown) self.buffers.recv[index] = byte;
+                word.set(index % 64);
+                added += 1;
+            }
+            self.sparse += added;
+            if (added > 0 and gap != 0) self.reordered +|= 1;
+            var ready: usize = 0;
+            while (ready < limit and ready < self.sparse) : (ready += 1) {
+                const index = (tail + ready) % receive_window;
+                const word = &self.buffers.present[index / 64];
+                if (!word.isSet(index % 64)) break;
+                word.unset(index % 64);
+            }
+            self.sparse -= ready;
+            self.advanceRead(ready);
+        }
+        if (self.fin_seq == self.rcv) {
+            self.rcv +%= 1;
+            self.peer_fin = true;
+            self.sparse = 0;
+        }
+    }
+
+    /// Accept in-window data and ACK only the contiguous prefix. A FIN
+    /// behind a gap remains pending until the missing bytes arrive.
     pub fn receive(self: *Client, packet: []const u8, now: u64, out: []u8) usize {
         if (self.failed != null) return 0;
         const seg = Segment.parse(packet, self.port, self.local) orelse return 0;
-        var reply = false;
+        var reply = seg.data.len != 0 or seg.flags & fin != 0;
+        var fast = false;
         if (self.passive and !self.connected) {
             if (seg.flags & rst != 0) {
                 if (seg.seq == self.rcv) self.failed = error.ConnectionReset;
                 return 0;
             }
             if (seg.flags & syn != 0) {
-                if (seg.seq +% 1 == self.rcv and Opening.parse(packet) != null) return self.transmit(out);
+                if (seg.seq +% 1 == self.rcv and Opening.parse(packet) != null) return self.retransmit(out);
                 return 0;
             }
             if (seg.flags & ack == 0 or seg.next != self.snd or seg.seq != self.rcv) return 0;
-            self.connected = true;
-            self.una = self.snd;
-            self.peer_window = seg.window;
-            // The third handshake packet may already carry data or FIN.
+            self.establish(seg, now);
         } else if (!self.connected) {
             if (!self.outstanding() or seg.flags & ack == 0 or seg.next != self.snd) return 0;
             if (seg.flags & rst != 0) {
@@ -327,11 +538,9 @@ pub const Client = struct {
                 return 0;
             }
             if (seg.flags & (syn | fin) != syn) return 0;
-            self.connected = true;
-            self.una = self.snd;
             self.rcv = seg.seq +% 1;
             self.peer_mss = seg.mss;
-            self.peer_window = seg.window;
+            self.establish(seg, now);
             reply = true;
         } else {
             if (seg.flags & rst != 0) {
@@ -339,31 +548,17 @@ pub const Client = struct {
                 return 0;
             }
             if (seg.flags & ack == 0) return 0;
-            if (seg.flags & syn != 0 or before(self.rcv, seg.seq) or before(self.snd, seg.next))
+            if (seg.flags & syn != 0 or before(self.snd, seg.next)) return self.emit(self.snd, ack, out);
+            const space = receive_window - self.buffered;
+            if (seg.seq == self.rcv or seg.seq -% self.rcv < space) {
+                fast = self.acknowledge(seg, now);
+            } else if (!before(seg.seq, self.rcv) or self.rcv -% seg.seq > seg.data.len) {
                 return self.emit(self.snd, ack, out);
-            if (seg.seq == self.rcv) self.acknowledge(seg, now);
-        }
-        const seq = if (seg.flags & syn != 0) seg.seq +% 1 else seg.seq;
-        const skip = self.rcv -% seq;
-        if (skip > seg.data.len or self.peer_fin) {
-            if (self.fin_pending and !self.outstanding()) return self.shutdown(now, out);
-            return if (seg.data.len != 0 or seg.flags & fin != 0 or skip != 0) self.emit(self.snd, ack, out) else 0;
-        }
-        const data = seg.data[skip..];
-        const count = @min(data.len, receive_window - self.buffered);
-        if (count > 0) {
-            if (!self.read_shutdown) {
-                @memcpy(self.buffers.recv[self.buffered..][0..count], data[0..count]);
-                self.buffered += count;
             }
-            self.rcv +%= @intCast(count);
         }
-        if (seg.flags & fin != 0 and count == data.len and self.buffered < receive_window) {
-            self.rcv +%= 1;
-            self.peer_fin = true;
-        }
-        if (self.fin_pending and !self.outstanding()) return self.shutdown(now, out);
-        reply = reply or seg.data.len != 0 or seg.flags & fin != 0;
+        if (reply) self.reassemble(if (seg.flags & syn != 0) seg.seq +% 1 else seg.seq, seg);
+        if (fast) return self.retransmit(out);
+        if (self.fin_pending and !self.outstanding() and self.peer_window != 0) return self.shutdown(now, out);
         return if (reply) self.emit(self.snd, ack, out) else 0;
     }
 };
@@ -415,28 +610,29 @@ test "TCP recovers lost SYN and partial data ACK across sequence wrap" {
     try t.expectEqual(0, c.tick(9000000, &out));
 }
 
-test "TCP orders overlapping data, discards gaps and handles peer-first close" {
+test "TCP orders overlapping data, clips duplicates and handles peer-first close" {
     var buffers: Buffers = undefined;
     var c = testClient(&buffers);
     var out: [1480]u8 = undefined;
     var peer: [1480]u8 = undefined;
     try handshake(&c, &peer, &out);
-    _ = header(&peer, 80, 50123, 1, c.snd, ack, 4096);
-    @memcpy(peer[20..24], "abcd");
+    _ = header(&peer, 80, 50123, c.rcv +% 2, c.snd, ack, 4096);
+    @memcpy(peer[20..24], "cdxy");
     try t.expectEqual(20, c.receive(peer[0..24], 20, &out));
     try t.expectEqual(0, c.buffered);
     put32(peer[4..], c.rcv);
+    @memcpy(peer[20..24], "abcd");
     _ = c.receive(peer[0..24], 21, &out);
     _ = c.receive(peer[0..24], 22, &out);
-    try t.expectEqual(4, c.buffered);
+    try t.expectEqual(6, c.buffered);
     put32(peer[4..], 0xffffffff);
     @memcpy(peer[20..24], "cdef");
     peer[13] |= fin;
     _ = c.receive(peer[0..24], 23, &out);
-    try t.expectEqualStrings("abcdef", buffers.recv[0..c.buffered]);
+    try t.expectEqualStrings("abcdxy", c.readable());
     try t.expect(c.peer_fin and !c.complete());
     _ = c.consume(3, &out);
-    try t.expectEqualStrings("def", buffers.recv[0..c.buffered]);
+    try t.expectEqualStrings("dxy", c.readable());
     _ = c.shutdown(24, &out);
     try t.expectEqual(20, c.tick(1000024, &out));
     try t.expectEqual(fin | ack, out[13]);
@@ -574,4 +770,186 @@ test "nonblocking shutdown queues FIN behind partial ACKs and peer EOF" {
     _ = header(&rx, c.port, c.local, c.rcv, c.snd, ack, 4096);
     try t.expectEqual(0, c.receive(rx[0..20], 1_000_022, &tx));
     try t.expect(c.complete());
+}
+
+test "paired streams recover a lost first segment from three duplicate ACKs across wrap" {
+    var storage: [2]Buffers = undefined;
+    var a = testClient(&storage[0]);
+    var b = Client{ .target = 1, .local = a.port, .port = a.local, .buffers = &storage[1] };
+    var tx: [1480]u8 = undefined;
+    var rx: [1480]u8 = undefined;
+    const syn_len = a.open(0xfffffe00, 0, &tx);
+    const answer_len = b.answer(Opening.parse(tx[0..syn_len]).?, 14, 1, &rx);
+    const ack_len = a.receive(rx[0..answer_len], 2, &tx);
+    _ = b.receive(tx[0..ack_len], 3, &rx);
+    var data: [4 * max_segment]u8 = undefined;
+    for (&data, 0..) |*d, i| d.* = @intCast(i % 251);
+    var packets: [4][1480]u8 = undefined;
+    for (&packets, 0..) |*packet, i| {
+        try t.expectEqual(1480, a.write(data[i * max_segment ..][0..max_segment], 10 + i, packet));
+        try t.expectEqual(1_000_010, a.deadline);
+    }
+    try t.expectEqual(0, a.writable());
+    try t.expectEqual(data.len, a.peak_flight);
+    for ([_]usize{ 3, 1, 2 }, 0..) |index, i| {
+        try t.expectEqual(20, b.receive(&packets[index], 20 + i, &rx));
+        try t.expectEqual(0, b.buffered);
+        try t.expectEqual(a.una, get32(rx[8..]));
+        const len = a.receive(rx[0..20], 30 + i, &tx);
+        try t.expectEqual(if (i == 2) @as(usize, 1480) else 0, len);
+    }
+    try t.expectEqualSlices(u8, &packets[0], &tx);
+    try t.expectEqual(1, a.retransmits);
+    try t.expectEqual(3, b.reordered);
+    try t.expectEqual(20, b.receive(&tx, 40, &rx));
+    _ = a.receive(rx[0..20], 41, &tx);
+    try t.expectEqualSlices(u8, &data, b.readable());
+    try t.expectEqual(0, b.sparse);
+    try t.expectEqual(0, a.srtt);
+    try t.expect(a.recovery == null and a.cwnd == 2 * max_segment);
+    try t.expectEqual(data.len, a.acked);
+    try t.expect(!a.outstanding());
+    _ = b.receive(&packets[0], 42, &rx);
+    try t.expectEqual(data.len, b.buffered);
+}
+
+test "out-of-order FIN, overlaps and consumed prefix survive physical ring wrap" {
+    var buffers: Buffers = undefined;
+    var c = testClient(&buffers);
+    var tx: [1480]u8 = undefined;
+    var rx: [1480]u8 = undefined;
+    try handshake(&c, &rx, &tx);
+    c.head = receive_window - 3;
+    const base = c.rcv;
+    _ = header(&rx, c.port, c.local, base +% 5, c.snd, ack | fin, 512);
+    @memcpy(rx[20..23], "fgh");
+    _ = c.receive(rx[0..23], 20, &tx);
+    try t.expect(!c.peer_fin and c.sparse == 3 and c.buffered == 0);
+    _ = header(&rx, c.port, c.local, base, c.snd, ack, 512);
+    @memcpy(rx[20..22], "ab");
+    _ = c.receive(rx[0..22], 21, &tx);
+    try t.expectEqualStrings("ab", c.readable());
+    _ = c.consume(2, &tx);
+    put32(rx[4..], base +% 1);
+    @memcpy(rx[20..29], "XcdeXXXXX");
+    _ = c.receive(rx[0..29], 22, &tx);
+    try t.expectEqual(base +% 9, get32(tx[8..]));
+    try t.expect(c.peer_fin and c.sparse == 0);
+    try t.expectEqualStrings("c", c.readable());
+    _ = c.consume(1, &tx);
+    try t.expectEqualStrings("defgh", c.readable());
+    try t.expectEqual(8, c.received);
+}
+
+test "window changes, stale ACKs and zero-window probes preserve send credit and deferred FIN" {
+    var buffers: Buffers = undefined;
+    var c = testClient(&buffers);
+    var tx: [1480]u8 = undefined;
+    var rx: [1480]u8 = undefined;
+    try handshake(&c, &rx, &tx);
+    _ = c.write("1234", 20, &tx);
+    _ = header(&rx, c.port, c.local, c.rcv, c.una, ack, 5);
+    _ = c.receive(rx[0..20], 30, &tx);
+    try t.expectEqual(1, c.writable());
+    put16(rx[14..], 0);
+    put32(rx[8..], c.snd);
+    _ = c.receive(rx[0..20], 40, &tx);
+    try t.expectEqual(0, c.writable());
+    put16(rx[14..], 4096);
+    put32(rx[8..], c.snd -% 1);
+    _ = c.receive(rx[0..20], 41, &tx);
+    try t.expectEqual(0, c.writable());
+    try t.expectEqual(0, c.shutdown(42, &tx));
+    try t.expectEqual(0, c.tick(c.deadline - 1, &tx));
+    try t.expectEqual(20, c.tick(c.deadline, &tx));
+    try t.expectEqual(c.snd -% 1, get32(tx[4..]));
+    try t.expect(c.fin_pending and c.probes == 1 and c.failed == null);
+    put32(rx[8..], c.snd);
+    try t.expectEqual(20, c.receive(rx[0..20], c.deadline, &tx));
+    try t.expect(c.sent_fin and !c.fin_pending and tx[13] == fin | ack);
+}
+
+test "RTT samples, partial ACKs and loss backoff time only the oldest missing bytes" {
+    var buffers: Buffers = undefined;
+    var c = testClient(&buffers);
+    var tx: [1480]u8 = undefined;
+    var rx: [1480]u8 = undefined;
+    try handshake(&c, &rx, &tx);
+    _ = c.write("measured", 100, &tx);
+    _ = header(&rx, c.port, c.local, c.rcv, c.snd, ack, 65535);
+    _ = c.receive(rx[0..20], 100_100, &tx);
+    try t.expectEqual(100_000, c.srtt);
+    try t.expectEqual(300_000, c.rto);
+    try t.expectEqual(4 * max_segment + 8, c.cwnd);
+    _ = c.write("first", 110_000, &tx);
+    _ = c.write("second", 120_000, &tx);
+    put32(rx[8..], c.una +% 2);
+    _ = c.receive(rx[0..20], 130_000, &tx);
+    try t.expectEqual(0, c.tick(429_999, &tx));
+    try t.expectEqual(29, c.tick(430_000, &tx));
+    try t.expectEqualStrings("rstsecond", tx[20..29]);
+    try t.expectEqual(600_000, c.rto);
+    try t.expectEqual(max_segment, c.cwnd);
+    put32(rx[8..], c.snd);
+    _ = c.receive(rx[0..20], 430_100, &tx);
+    try t.expectEqual(100_000, c.srtt);
+    _ = c.write("clean", 440_000, &tx);
+    put32(rx[8..], c.snd);
+    _ = c.receive(rx[0..20], 460_000, &tx);
+    try t.expectEqual(90_000, c.srtt);
+    try t.expectEqual(320_000, c.rto);
+    try t.expectEqual(24, c.acked);
+}
+
+test "sparse data clips at the advertised edge and shutdown never overwrites a pinned read" {
+    var buffers: Buffers = undefined;
+    var c = testClient(&buffers);
+    var tx: [1480]u8 = undefined;
+    var rx: [1480]u8 = undefined;
+    try handshake(&c, &rx, &tx);
+    _ = header(&rx, c.port, c.local, c.rcv, c.snd, ack, 100);
+    @memcpy(rx[20..24], "keep");
+    _ = c.receive(rx[0..24], 20, &tx);
+    const pinned = c.readable();
+    put32(rx[4..], c.rcv +% (receive_window - 5));
+    rx[13] |= fin;
+    _ = c.receive(rx[0..24], 21, &tx);
+    try t.expect(c.sparse == 1 and c.fin_seq == null);
+    _ = c.shutdownRead(&tx);
+    for (0..12) |i| {
+        _ = header(&rx, c.port, c.local, c.rcv, c.snd, ack, 100);
+        @memset(rx[20..1044], 0x55);
+        _ = c.receive(rx[0..1044], 22 + i, &tx);
+    }
+    try t.expect(c.buffered == 0 and c.sparse == 0);
+    try t.expectEqualStrings("keep", pinned);
+}
+
+test "partial recovery retransmits the second hole and grows by one MSS per window" {
+    var buffers: Buffers = undefined;
+    var c = testClient(&buffers);
+    var tx: [1480]u8 = undefined;
+    var rx: [1480]u8 = undefined;
+    try handshake(&c, &rx, &tx);
+    _ = header(&rx, c.port, c.local, c.rcv, c.una, ack, 65535);
+    _ = c.receive(rx[0..20], 20, &tx);
+    for (0..4) |i| {
+        @memset(rx[20..], @intCast(i));
+        _ = c.write(rx[20..], 30 + i, &tx);
+    }
+    for (0..3) |i| _ = c.receive(rx[0..20], 40 + i, &tx);
+    try t.expectEqual(1, c.retransmits);
+    put32(rx[8..], c.una +% (2 * max_segment));
+    try t.expectEqual(1480, c.receive(rx[0..20], 50, &tx));
+    try t.expectEqual(c.una, get32(tx[4..]));
+    try t.expect(mem.allEqual(u8, tx[20..], 2));
+    put32(rx[8..], c.snd);
+    _ = c.receive(rx[0..20], 60, &tx);
+    try t.expectEqual(2 * max_segment, c.cwnd);
+    for (0..2) |i| {
+        _ = c.write(rx[20..], 70 + i * 2, &tx);
+        put32(rx[8..], c.snd);
+        _ = c.receive(rx[0..20], 71 + i * 2, &tx);
+        try t.expectEqual((2 + i) * max_segment, c.cwnd);
+    }
 }

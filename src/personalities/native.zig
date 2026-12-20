@@ -163,7 +163,7 @@ noinline fn tcpIo(proc: *Process, nr: u64, args: [6]u64) i64 {
         _ = stream.write(null) catch |err| return mapNativeError(err);
         return 0;
     }
-    var bounce: [1460]u8 = undefined;
+    var bounce: [4096]u8 = undefined;
     const data = bounce[0..@min(args[2], bounce.len)];
     if (data.len != 0) mm_usercopy.copyFromUser(proc.address_space, data, args[1]) catch |err| return mapNativeError(err);
     return @intCast(stream.write(data) catch |err| return mapNativeError(err));

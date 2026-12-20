@@ -370,7 +370,7 @@ fn replyDnsTcp(io: Io, stream: Io.net.Stream, request: []const u8) !void {
 }
 
 fn replyTcp(io: Io, stream: Io.net.Stream) !void {
-    var request: [3002]u8 = undefined;
+    var request: [5013]u8 = undefined;
     var count: usize = 0;
     var buffer: [512]u8 = undefined;
     var writer = stream.writer(io, &buffer);
@@ -384,7 +384,7 @@ fn replyTcp(io: Io, stream: Io.net.Stream) !void {
         if (count == 4 and mem.eql(u8, request[0..4], "FILL")) {
             // Send more than one guest window while other clients run.
             const block: [1024]u8 = @splat(0x6b);
-            for (0..6) |_| try writer.interface.writeAll(&block);
+            for (0..16) |_| try writer.interface.writeAll(&block);
             try writer.interface.flush();
             try stream.shutdown(io, .send);
             if (try stream.read(io, &parts) != 0) return error.ExpectedEof;
@@ -444,15 +444,15 @@ fn replyTcp(io: Io, stream: Io.net.Stream) !void {
         try stream.shutdown(io, .send);
         return;
     }
-    if (count == 2060 and mem.eql(u8, request[0..8], "FORKEXEC")) {
+    if (count == 5012 and mem.eql(u8, request[0..8], "FORKEXEC")) {
         // A short writev must leave the trailing vector untouched.
-        if (!mem.allEqual(u8, request[8..2056], 0x5a) or !mem.eql(u8, request[2056..2060], "DONE")) return error.BadPayload;
+        if (!mem.allEqual(u8, request[8..5008], 0x5a) or !mem.eql(u8, request[5008..5012], "DONE")) return error.BadPayload;
         try writer.interface.writeAll("shared stream");
         try writer.interface.flush();
         try stream.shutdown(io, .send);
         return;
     }
-    // The peer must half-close first. Two copies exceed its receive window.
+    // The peer must half-close first. Return two copies to exercise partial reads.
     if (count != 3001) return error.InvalidRequest;
     for (request[0..count], 0..) |byte, i| if (byte != i % 251) return error.BadPayload;
     try writer.interface.writeAll(request[0..count]);
