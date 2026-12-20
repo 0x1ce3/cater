@@ -10,7 +10,7 @@ Cater 是用 Zig 0.17.1 编写的 64 位操作系统内核，目前运行在 QEM
 
 - 内核默认在四个硬件线程上进行**抢占式调度**。用户程序可以使用 Linux RISC-V 系统调用子集，也可以通过 Cater 原生接口使用能力句柄、共享内存和通道 IPC。
 - **根文件系统** `/` 来自只读启动归档，`/tmp` 使用内存，`/dev` 提供控制台等设备，`/data` 挂载独立的 FAT32 数据盘。
-- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci`、`threads`、`fdcat`、`events`、`timeout` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
+- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci`、`threads`、`fdcat`、`events`、`timeout`、`ps`、`setsid` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
 - **伙伴分配器和 Slab 分配器**分别管理物理页和内核堆。进程拥有独立的页表，支持写时复制、W^X 和保持 `SUM=0` 的用户内存拷贝。
 - **Limine** 提供启动信息。内核通过设备树发现串口、PLIC、PCIe 主桥和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、30 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、32 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 69 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 75 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -123,7 +123,24 @@ musl-test --signalfd
 dynamic-test --timeout
 ```
 
-[`timeout`](user/apps/timeout.zig) 按单调时钟计时，默认单位是秒，支持 `ms`、`s`、`m`、`h` 后缀。时长为零时不限时。超时先发 `TERM`（可用 `-s` 指定），默认再等一秒（可用 `-k` 修改），仍未退出就发 `KILL`。它只管理直接子进程，会转发收到的 `HUP`、`INT` 和 `TERM`。超时返回 124。加 `--preserve-status` 可保留子进程的退出码，信号终止时返回 128 加信号编号。监控出错、无法执行和找不到命令分别返回 125、126 和 127。
+[`timeout`](user/apps/timeout.zig) 按单调时钟计时，默认单位是秒，支持 `ms`、`s`、`m`、`h` 后缀。时长为零时不限时。超时先发 `TERM`（可用 `-s` 指定），默认再等一秒（可用 `-k` 修改），仍未退出就发 `KILL`。默认向直接子进程转发 `HUP`、`INT` 和 `TERM`。加 `-g` 可以为命令单独建组，在宽限期内即使组长先退出，仍会处理留在组内的进程。超时返回 124。加 `--preserve-status` 可保留子进程的退出码，信号终止时返回 128 加信号编号。监控出错、无法执行和找不到命令分别返回 125、126 和 127。
+
+## 进程组和会话
+
+在 Cater 的 shell 里运行以下命令，可以查看进程关系、创建独立会话并限制整组命令的运行时间。
+
+```sh
+ps
+ps -p 1
+ps -g 0
+setsid ps -s 0
+setsid -f -w echo done
+timeout -g -v -k 100ms 400ms busybox sh -c '(trap "" TERM; exec /bin/busybox sleep 5) & wait'
+```
+
+[`ps`](user/apps/ps.zig) 按 PID 排序显示进程号、父进程号、进程组、会话、线程数、状态和命令。用 `-p`、`-g`、`-s` 分别按进程、进程组、会话筛选，参数为零时取 `ps` 自身的对应编号。`running` 包括等待输入的进程，`stopped` 表示暂停，`zombie` 表示已退出、等待父进程回收。
+
+[`setsid`](user/apps/setsid.zig) 让命令在新会话里运行。如果当前进程是组长或指定了 `-f`，它会先创建子进程。加 `-w` 可等待子进程并返回其退出码。最后一行示例中，shell 收到 `TERM` 退出，工作进程忽略 `TERM`，宽限期结束后收到 `KILL`。另建会话的后代会离开受监控的进程组。详见[进程组和子进程等待接口](docs/userspace-and-syscalls.md#process-groups-and-child-waits)。
 
 ## 本地套接字
 

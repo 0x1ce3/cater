@@ -88,6 +88,14 @@ A waiter registers a stack token before testing the user word. The kernel resolv
 
 Private keys use the address space and user address, so a CoW fault cannot strand a waiter. Shared mappings use a physical word key. A retained frame prevents reuse during a wait. Requeue acquires a reference to the destination before taking the source VM lock. The destination replaces the old key under the queue lock. The [tests](../user/linux/futex.c) exercise both key types and signal interruption after requeue.
 
+### Process groups and waits
+
+The [process table](../src/subsystems/proc/process.zig) publishes a process together with its first task, inherited group and session, and signal state. Failed initialization discards an unstarted task. The process table lock also serializes the parent's final opportunity to set a child's group with the point where exec becomes irreversible. Group signals walk the bounded table under that same lock. A group can outlive its leader.
+
+[Membership changes](../src/subsystems/proc/groups.zig) collect stopped groups before an exit, reassignment or session change. A second check after the change sends hangup and continue only to newly orphaned groups that still contain a stopped job. No allocation, user copy or blocking operation occurs in either scan.
+
+A wait for the current group binds its selector once. Group changes wake the affected parent for a fresh eligibility check. Consuming a zombie removes it under the lock and wakes other waiters so exactly one thread owns its final reference. A non-consuming wait copies the status while the lock protects it. Both paths release the lock before usercopy. The last owner observes the scheduler's `on_cpu` barrier before reclaiming the stack.
+
 ### Process signals
 
 The rank-3 process table lock serializes signal producers, child transitions and reparenting. Process signals select one eligible task under the same lock. A directed queue stays with its TID. Group exit and exec set the interrupt predicate on every departing thread. Signal delivery and the detached-child reaper release the lifecycle lock before user copies or reference drops. The reaper observes the same final `on_cpu` barrier as a parent collecting a zombie.

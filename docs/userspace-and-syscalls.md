@@ -73,7 +73,7 @@ High Address (user_stack_top)
 
 ### Static Linux programs
 
-[Try the shell commands](../README.md#static-linux-programs) with the ordinary boot image. Two static Linux executables share the initrd with [two dynamic programs](#dynamic-linux-programs) and 26 Cater programs. Both enter through their own Linux startup code and use the standard Linux syscall numbers.
+[Try the shell commands](../README.md#static-linux-programs) with the ordinary boot image. Two static Linux executables share the initrd with [two dynamic programs](#dynamic-linux-programs) and 28 Cater programs. Both enter through their own Linux startup code and use the standard Linux syscall numbers.
 
 | Executable | Source and build | Exercised behavior |
 | --- | --- | --- |
@@ -96,7 +96,7 @@ The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `A
 - musl and `ls` use `ioctl(TIOCGWINSZ)` for terminal detection. The serial console reports 80 columns and 24 rows. Pipes, other devices and unknown requests return `ENOTTY`. A bad descriptor returns `EBADF`.
 - `cat` and `cp` probed `sendfile` and fell back to `read` and `write` before the syscall was available. Each call can move up to 4096 bytes from a regular file. A supplied signed offset advances independently of the descriptor. With a null offset, duplicates and fork share the input position. Only bytes accepted by the destination advance it. Callers loop on short results. A nonregular source, a self-copy, an append destination or a negative offset returns `EINVAL`. An invalid offset pointer gives `EFAULT` before output.
 
-Suites 36–69 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
+Suites 36–75 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
 
 ### Dynamic Linux programs
 
@@ -137,9 +137,23 @@ The [futex queues](../src/subsystems/proc/futex.zig) support [compare and wait](
 
 The [SDK](../user/lib/thread.zig) exposes `cater.Thread.start` and `join` for one owner. Keep the thread object and its argument at stable addresses until join completes. The worker returns a machine word. Its 64 KiB stack has a 4 KiB inaccessible guard. Freestanding workers use explicit arguments. The musl runtime supplies TLS to its own pthreads. Try the [shell commands](../README.md#threads) or inspect the [synchronization](../user/linux/threads.c), [futex](../user/linux/futex.c) and [lifecycle](../user/linux/lifecycle.c) checks.
 
+### Process groups and child waits
+
+Try [`ps`, `setsid` and `timeout -g`](../README.md#process-groups-and-sessions). A process group identifies a job. Several jobs can share a session. Threads of one process share both IDs. The initial process leads its own group and session. A fork or Cater native spawn inherits both IDs. Exec preserves them.
+
+- [`setpgid`](https://man7.org/linux/man-pages/man2/setpgid.2.html) moves the caller or its direct child to an existing group in the same session. A zero target selects the caller. A zero group selects the target's PID. A parent can move a forked child up to its first successful exec. It gets `EACCES` afterward. A native spawn starts with an image and already passed that boundary. A session leader cannot change groups.
+- [`setsid`](https://man7.org/linux/man-pages/man2/setsid.2.html) starts a new session and group using the caller's PID. It returns `EPERM` if a group already has that ID. Use `getsid` and `getpgid` with zero for the caller or a positive process or live thread ID.
+- [`kill`](https://man7.org/linux/man-pages/man2/kill.2.html) accepts a positive PID, zero for the current group, a number below -1 for a named group, or -1 for a broadcast excluding PID 1 and the caller. Cater has a single user identity. Signal zero probes existence. One successful target suffices. The SDK's `killpg` accepts zero or group IDs above one to avoid accidentally broadcasting. The default action of a fatal signal is blocked for PID 1.
+- A stopped group that loses its last outside parent in the same session receives `SIGHUP` and then `SIGCONT`. Reparenting to PID 1 does not restore that relationship. A default terminal stop signal is ignored in an orphaned group. `SIGSTOP` still stops it.
+- [`wait4` and `waitid`](https://man7.org/linux/man-pages/man2/wait.2.html) consider only children. For `wait4`, zero selects the caller's group as of syscall entry, numbers below -1 select a named group, -1 selects any child and a positive PID names one child. `waitid` accepts `P_PID`, `P_PGID` or `P_ALL` and requires at least one of `WEXITED`, `WSTOPPED` and `WCONTINUED`. `WNOWAIT` leaves the event for a later call. With `WNOHANG`, an eligible child without a matching transition returns a zeroed record. No eligible children gives `ECHILD`. Resource usage accounting and PID descriptors remain open. Pass null for the resource usage pointer.
+
+The [native process list](../src/abi/native.zig) reports up to 64 running, stopped and unreaped processes. Each 52-byte record holds four IDs, a thread count, a state, a name length and a zero-padded 32-byte executable basename. The [viewer](../user/apps/ps.zig) sorts by PID and replaces terminal controls in names. The snapshot omits command arguments and environment strings.
+
+Suites 70–75 exercise membership, orphaning, group delivery, concurrent waits, diagnostics and grouped deadlines. Repeat the [Linux probes](../user/linux/processes.c) using `musl-test` or `dynamic-test` with `--groups`, `--waitid` or `--job-signals`.
+
 ### Signal delivery
 
-Each process has a [signal state](../src/subsystems/proc/signals.zig) protected by the process table lock. Signals 1–31 coalesce, retaining the first sender. Signals 32–64 share 32 entries per queue. `SIGKILL` has priority, followed by directed signals and then process signals. Each queue orders eligible numbers lowest first and keeps FIFO order within a number. A full queue returns `EAGAIN`. Positive PID and TID targeting, signal zero probes and `SI_QUEUE` application values work. A process-directed signal selects one unmasked member. `tkill` and `tgkill` target one TID and the latter checks group membership. Process group targeting, interactive terminal job control, interval timers and core dumps remain open.
+Each process has a [signal state](../src/subsystems/proc/signals.zig) protected by the process table lock. Signals 1–31 coalesce, retaining the first sender. Signals 32–64 share 32 entries per queue. `SIGKILL` has priority, followed by directed signals and then process signals. Each queue orders eligible numbers lowest first and keeps FIFO order within a number. A full queue returns `EAGAIN`. Positive PID and TID targeting, signal zero probes and `SI_QUEUE` application values work. A process-directed signal selects one unmasked member. `tkill` and `tgkill` target one TID and the latter checks group membership. Interactive terminal job control, interval timers and core dumps remain open.
 
 - A fork copies dispositions, the mask and the alternate stack. The pending set starts empty. A successful exec keeps ignored dispositions, pending signals and the mask, resets caught handlers and disables the alternate stack.
 - The [return hook](../src/subsystems/proc/signal_delivery.zig) runs after syscalls, resolved user faults and interrupts from U-mode. An unhandled synchronous exception terminates the faulting process. A handler receives the signal number, `siginfo_t` and a [RISC-V context](../src/hal/arch/riscv64/signal.zig) on a 16-byte aligned user stack. The frame includes the user PC, integer registers, floating-point state and saved mask. Signal return rebuilds privileged status from constants. An inaccessible or malformed return frame terminates the caller with `SIGSEGV`.
@@ -183,17 +197,19 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `fstatat` / `fstat` | `79` / `80` | Populate 128-byte Linux generic `Stat` |
 | `timerfd_create` / `timerfd_settime` / `timerfd_gettime` | `85` / `86` / `87` | Open, arm, disarm or query a pollable timer |
 | `exit` / `exit_group` | `93` / `94` | Terminate one task or the entire thread group |
+| `waitid` | `95` | Inspect or consume [child transitions](#process-groups-and-child-waits) |
 | `set_tid_address` | `96` | Register the exit-clear address and return the Linux thread ID |
 | `futex` | `98` | Compare, wait, wake and requeue aligned words |
 | `set_robust_list` / `get_robust_list` | `99` / `100` | Register or inspect a thread's robust mutex list within its group |
 | `nanosleep` / `clock_gettime` / `clock_nanosleep` | `101` / `113` / `115` | Interruptible relative or absolute sleep and monotonic uptime |
 | `sched_getaffinity` | `123` | Read the assigned CPU mask |
 | `sched_yield` | `124` | Voluntarily yield CPU |
-| `kill` / `tkill` / `tgkill` | `129`–`131` | Send to a positive process or thread ID |
+| `kill` / `tkill` / `tgkill` | `129`–`131` | Signal a process, process group or specific thread |
 | `sigaltstack` / `rt_sigsuspend` | `132` / `133` | Manage the alternate stack or wait with a temporary mask |
 | `rt_sigaction` / `rt_sigprocmask` | `134` / `135` | Query or update a disposition or the blocked set |
 | `rt_sigpending` / `rt_sigtimedwait` | `136` / `137` | Query or consume pending signals |
 | `rt_sigqueueinfo` / `rt_sigreturn` | `138` / `139` | Queue a value or restore a signal frame |
+| `setpgid` / `getpgid` / `getsid` / `setsid` | `154`–`157` | Manage process groups and sessions |
 | `uname` | `160` | Report `Cater 0.2.0 riscv64` system identification |
 | `umask` | `166` | Exchange the process creation mask |
 | `getcpu` | `168` | Query the caller's CPU and NUMA node |
@@ -472,6 +488,7 @@ A receive writes only the control bytes that fit and reports their length in `ms
 | `handle_close` / `handle_dup` | `0xCA7E_0020` / `0xCA7E_0021` | Close handle or duplicate with monotonically attenuated `Rights` |
 | `file_as_vmo` | `0xCA7E_0030` | Export open POSIX fd (`FileObject`) as a read-only mappable `VmObject` handle |
 | `process_spawn` | `0xCA7E_0040` | Zero-copy native process spawn from VFS without intermediate `fork` |
+| `processes` | `0xCA7E_0041` | Copy up to 64 process records to the buffer in `a0` (record capacity in `a1`) |
 | `net_info` | `0xCA7E_0050` | Copy a 40-byte `NetInfo` snapshot to the user address in `a0` |
 | `net_ping` | `0xCA7E_0051` | Send one ICMP echo to the IPv4 address in `a0` and return the round-trip time in microseconds |
 | `net_config` | `0xCA7E_0052` | Copy a 48-byte `NetConfig` containing the original `NetInfo`, DNS server and remaining lease seconds to `a0` |
