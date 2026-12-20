@@ -29,13 +29,15 @@ Because user programs freely control register `x4` (`tp`, used for user TLS in R
 1. **Kernel-Stack-Top `tp` Save Slot**: Every thread reserves 16 bytes at the top of its 16 KiB kernel stack (`trap_stack_top = raw_stack_top - 16`, 16-byte aligned).
 2. **Return to U-Mode (`.Lrestore_from_sp` / `riscvReturnToUser`)**:
    - Masks local interrupts (`csrci sstatus, 2`) and clears `SIE` in the written `sstatus` image (letting `sret` atomically restore `SIE <- SPIE`).
-   - When `SPP == 0`, writes the **current hart's** live kernel `PerCpu` pointer into `288(sp)` (`trap_stack_top`), parks `sp + 288` into `sscratch`, restores user `x4` from `32(sp)` and user `sp` from `16(sp)`, and executes `sret`.
+   - When `SPP == 0`, writes the **current hart's** live kernel `PerCpu` pointer into `560(sp)` (`trap_stack_top`), parks `sp + 560` into `sscratch`, restores user `x4` from `32(sp)` and user `sp` from `16(sp)`, and executes `sret`.
 3. **Trap From U-Mode (`riscvTrapVector`)**:
-   - Swaps `sp <-> sscratch` (`sp = trap_stack_top`), pushes the 288-byte `TrapFrame` (`288(sp) == trap_stack_top`), saves user `x4` to `32(sp)`, clears `sscratch = 0` for nested S-mode traps, and immediately reloads `ld tp, 288(sp)` before entering `riscvTrapDispatch`.
-   - CPU-migration safe: whichever hart resumes the thread writes its own `PerCpu` pointer to `288(sp)` before `sret`.
+   - Swaps `sp <-> sscratch` (`sp = trap_stack_top`), pushes the 560-byte `TrapFrame` (`560(sp) == trap_stack_top`), saves user `x4` to `32(sp)`, clears `sscratch = 0` for nested S-mode traps, and immediately reloads `ld tp, 560(sp)` before entering `riscvTrapDispatch`.
+   - CPU-migration safe: whichever hart resumes the thread writes its own `PerCpu` pointer to `560(sp)` before `sret`.
 4. **U-Mode Fault Containment**: Any unhandled synchronous exception originating with `from_user == true` (page fault, illegal instruction, breakpoint, bus error) logs the faulting PID, `scause`, `sepc`, and `stval`, and terminates **only** the offending process with POSIX signal status (`SIGSEGV=11`, `SIGILL=4`, `SIGTRAP=5`, `SIGBUS=7`) — never panicking the kernel.
 
 ---
+
+The QEMU target requires RISC-V F and D for userspace. A U-mode trap saves all 32 floating-point registers and `fcsr` in the thread's trap frame, then clears `sstatus.FS` before calling Zig. A nested supervisor trap skips that bank. Returning to userspace restores the full bank even after migration. A fork duplicates it and an exec starts with zeros. Kernel compilation still disables floating-point and vector instructions outside the HAL assembly.
 
 ## 3. Permanent `sstatus.SUM == 0` `usercopy` & CoW Protocol
 

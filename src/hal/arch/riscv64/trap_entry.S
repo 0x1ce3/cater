@@ -3,11 +3,11 @@
  * Contract:
  *   - While executing in S-mode, `sscratch == 0`.
  *   - While executing in U-mode, `sscratch == trap_stack_top` (`raw_stack_top - 16`),
- *     where `0(trap_stack_top)` (`288(sp)` after pushing `TrapFrame`) holds the
+ *     where `0(trap_stack_top)` (`560(sp)` after pushing `TrapFrame`) holds the
  *     current hart's kernel `PerCpu` pointer (`tp`).
  *
  * Saves all 31 GPRs plus `sstatus`, `sepc`, `stval`, and `scause` into a
- * 16-byte-aligned `TrapFrame` (36 * 8 = 288 bytes), reloads kernel `tp` when
+ * 16-byte-aligned `TrapFrame` (70 * 8 = 560 bytes), reloads kernel `tp` when
  * trapping from U-mode, invokes `riscvTrapDispatch(*TrapFrame) -> *TrapFrame`,
  * restores from the returned frame pointer, and executes `sret`.
  */
@@ -25,8 +25,8 @@ riscvTrapVector:
     csrrw sp, sscratch, sp
 
 .Lsave_frame:
-    /* Allocate 288-byte (16-byte aligned) TrapFrame on the kernel stack. */
-    addi sp, sp, -288
+    /* Allocate 560-byte (16-byte aligned) TrapFrame on the kernel stack. */
+    addi sp, sp, -560
 
     sd x1,    8(sp)
     /* x2 (sp) is saved after reading original sp below. */
@@ -60,7 +60,7 @@ riscvTrapVector:
     sd x30, 240(sp)
     sd x31, 248(sp)
 
-    /* Record zero slot and interrupted sp (sscratch if from U-mode, sp+288 if from S-mode). */
+    /* Record zero slot and interrupted sp (sscratch if from U-mode, sp+560 if from S-mode). */
     sd zero, 0(sp)
     csrr t0, sstatus
     sd t0, 256(sp)
@@ -78,11 +78,25 @@ riscvTrapVector:
     sd t5, 16(sp)
     /* Clear sscratch while running inside S-mode and reload current hart's kernel PerCpu tp. */
     csrw sscratch, zero
-    ld tp, 288(sp)
+    ld tp, 560(sp)
+
+    /* User code may use the hard-float Linux ABI. Save before allowing nested
+     * interrupts or migration, then forbid FP in the integer-only kernel. */
+    .option push
+    .option arch, +d
+    .irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    fsd f\n, (288+8*\n)(sp)
+    .endr
+    frcsr t4
+    sd t4, 544(sp)
+    sd zero, 552(sp)
+    li t4, (3 << 13)
+    csrc sstatus, t4
+    .option pop
     j .Lcall_dispatch
 
 .Lfrom_smode_sp:
-    addi t5, sp, 288
+    addi t5, sp, 560
     sd t5, 16(sp)
 
 .Lcall_dispatch:
@@ -102,11 +116,21 @@ riscvTrapVector:
     csrw sstatus, t2
     csrw sepc, t1
 
-    /* If returning to U-mode (SPP == 0), save live kernel tp at 288(sp) and park sp+288 in sscratch. */
+    /* If returning to U-mode (SPP == 0), save live kernel tp at 560(sp) and park sp+560 in sscratch. */
     andi t4, t0, (1 << 8)
     bnez t4, .Lrestore_gprs
-    sd tp, 288(sp)
-    addi t5, sp, 288
+    /* FS is enabled by the saved user sstatus. Restore even a clean image:
+     * another thread may have run on this hart since the original trap. */
+    .option push
+    .option arch, +d
+    ld t4, 544(sp)
+    fscsr t4
+    .irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    fld f\n, (288+8*\n)(sp)
+    .endr
+    .option pop
+    sd tp, 560(sp)
+    addi t5, sp, 560
     csrw sscratch, t5
 
 .Lrestore_gprs:
@@ -152,7 +176,7 @@ riscvTrapVector:
 
 /* void riscvReturnToUser(const TrapFrame *src_frame [a0], usize trap_stack_top [a1])
  *
- * Copies `src_frame` (288 bytes) from heap storage to `trap_stack_top - 288`,
+ * Copies `src_frame` (560 bytes) from heap storage to `trap_stack_top - 560`,
  * resets `sp` to that TrapFrame, and enters U-mode via `.Lrestore_from_sp`.
  */
 .global riscvReturnToUser
@@ -160,10 +184,10 @@ riscvTrapVector:
 .balign 4
 riscvReturnToUser:
     csrci sstatus, 2
-    addi t6, a1, -288
+    addi t6, a1, -560
     mv t5, t6
     mv t4, a0
-    li t3, 36
+    li t3, 70
 .Lcopy_user_frame:
     ld t2, 0(t4)
     sd t2, 0(t5)

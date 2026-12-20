@@ -11,6 +11,8 @@ pub const Sstatus = struct {
     pub const spie: usize = 1 << 5;
     /// Supervisor Previous Privilege (`SPP`, bit 8: 0 = U-mode, 1 = S-mode).
     pub const spp: usize = 1 << 8;
+    /// Initial user floating-point state. The trap return path loads all F/D registers.
+    pub const fs_initial: usize = 1 << 13;
     /// Permit Supervisor User Memory access (`SUM`, bit 18).
     pub const sum: usize = 1 << 18;
 };
