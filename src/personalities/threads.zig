@@ -1,0 +1,81 @@
+//! Layer 4 Linux synchronization and thread queries. Snapshot task state
+//! under the lifecycle lock and release it before any user access or wait.
+
+const std = @import("std");
+const abi = @import("../abi/posix.zig");
+const proc = @import("../subsystems/proc/process.zig");
+const futex = @import("../subsystems/proc/futex.zig");
+const copy = @import("../mm/usercopy.zig");
+const time = @import("../ke/time.zig");
+const percpu = @import("../ke/percpu.zig");
+const neg = abi.negErrno;
+const F = abi.Futex;
+
+/// Decode the two meanings of argument four before entering a futex queue.
+pub fn operate(p: *proc.Process, args: [6]u64) !i64 {
+    const op: u32 = @truncate(args[1]);
+    const private = op & F.private != 0;
+    const cmd = op & ~(F.private | F.clock_realtime);
+    const value: u32 = @truncate(args[2]);
+    const bits: u32 = if (cmd == F.wait_bitset or cmd == F.wake_bitset) @truncate(args[5]) else F.any;
+    if (op & F.clock_realtime != 0 and cmd != F.wait_bitset and cmd != F.wait) return neg(.ENOSYS);
+    const space = p.address_space;
+    switch (cmd) {
+        F.wait, F.wait_bitset => {
+            const deadline = if (args[3] == 0) std.math.maxInt(u64) else blk: {
+                const ts = try copy.readUserValue(abi.Timespec, space, args[3]);
+                const us = try ts.waitMicros();
+                // Both supported clocks currently start at boot.
+                break :blk if (cmd == F.wait) time.uptimeUs() +| us else us;
+            };
+            try futex.wait(space, args[0], private, value, bits, deadline);
+            return 0;
+        },
+        F.wake, F.wake_bitset => return try futex.wake(space, args[0], private, value, bits),
+        F.requeue, F.cmp_requeue => {
+            const limit: u32 = @truncate(args[3]);
+            if (value > std.math.maxInt(i32) or limit > std.math.maxInt(i32)) return neg(.EINVAL);
+            const compare: ?u32 = if (cmd == F.cmp_requeue) @truncate(args[5]) else null;
+            return try futex.requeue(space, args[0], private, value, args[4], limit, compare);
+        },
+        else => return neg(.ENOSYS),
+    }
+}
+
+/// Register an exit-time list or read a task's immutable CPU assignment
+/// and robust list head. A zero TID always denotes the calling task.
+pub fn query(p: *proc.Process, nr: u64, args: [6]u64) !i64 {
+    const space = p.address_space;
+    const size: u64 = @sizeOf(abi.RobustListHead);
+    if (nr == abi.Sys.getcpu) {
+        const cpu = percpu.current().cpu_id;
+        const node: u32 = 0;
+        if (args[0] != 0) try copy.writeUserValue(u32, space, args[0], &cpu);
+        if (args[1] != 0) try copy.writeUserValue(u32, space, args[1], &node);
+        return 0;
+    }
+    if (nr == abi.Sys.set_robust_list) {
+        if (args[1] != size) return neg(.EINVAL);
+        const guard = proc.lifecycleLock().lock();
+        defer proc.lifecycleLock().unlock(guard);
+        proc.currentTask().robust_head = args[0];
+        return 0;
+    }
+    const info = blk: {
+        const guard = proc.lifecycleLock().lock();
+        defer proc.lifecycleLock().unlock(guard);
+        if (args[0] > std.math.maxInt(i32)) return neg(.ESRCH);
+        const task = if (args[0] == 0) proc.currentTask() else proc.findTaskLocked(@intCast(args[0])) orelse return neg(.ESRCH);
+        if (nr == abi.Sys.get_robust_list and task.process != p) return neg(.EPERM);
+        break :blk .{ .head = task.robust_head, .cpu = task.thread.home_cpu };
+    };
+    if (nr == abi.Sys.get_robust_list) {
+        try copy.writeUserValue(u64, space, args[2], &size);
+        try copy.writeUserValue(u64, space, args[1], &info.head);
+        return 0;
+    }
+    if (args[1] < 8 or args[1] % 8 != 0) return neg(.EINVAL);
+    const mask = @as(u64, 1) << @intCast(info.cpu);
+    try copy.writeUserValue(u64, space, args[2], &mask);
+    return @sizeOf(u64);
+}

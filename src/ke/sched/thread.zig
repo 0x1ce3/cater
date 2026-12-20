@@ -67,8 +67,8 @@ pub const Thread = struct {
     stack_vmo: ?*vmo_mod.VmObject = null,
     /// Virtual base address of the mapped stack (above the unmapped guard page).
     stack_base: addr.VirtAddr = addr.VirtAddr.fromInt(0),
-    /// Opaque pointer to owning Layer-3 `Process` (`null` for kernel-only threads).
-    process_ptr: ?*anyopaque = null,
+    /// Opaque pointer to the Layer-3 user thread context (`null` for kernel-only threads).
+    user_context: ?*anyopaque = null,
     /// Active hardware user page-table root for user threads (`null` for kernel/idle threads).
     user_pt_root: ?hal.Mmu.PageTableRoot = null,
     /// Initial U-mode `TrapFrame` consumed once by `userThreadBootstrap`.
@@ -147,21 +147,28 @@ pub const Thread = struct {
         return t;
     }
 
-    /// Allocates a user-mode thread attached to `process_ptr` and `pt_root` entering U-mode via `initial_frame`.
+    /// Allocates a user-mode thread attached to `user_context` and `pt_root` entering U-mode via `initial_frame`.
     pub fn createUser(
         allocator: mem.Allocator,
         thread_name: []const u8,
-        process_ptr: *anyopaque,
+        user_context: *anyopaque,
         pt_root: hal.Mmu.PageTableRoot,
         initial_frame: hal.Trap.TrapFrame,
         bootstrap_fn: EntryFn,
         home_cpu: u32,
     ) !*Thread {
         const t = try createKernel(allocator, thread_name, bootstrap_fn, 0, home_cpu);
-        t.process_ptr = process_ptr;
+        t.user_context = user_context;
         t.user_pt_root = pt_root;
         t.initial_user_frame = initial_frame;
         return t;
+    }
+
+    /// Unwind a failed user-thread creation before publishing it to any CPU.
+    pub fn discardUnstarted(self: *Thread, allocator: mem.Allocator) void {
+        std.debug.assert(self.state == .ready and !self.on_cpu.load(.monotonic));
+        self.state = .exited;
+        self.destroyExited(allocator);
     }
 
     /// Waits until no CPU is executing on `self`'s kernel stack, then frees its stack and TCB.
