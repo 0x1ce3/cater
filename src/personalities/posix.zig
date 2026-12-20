@@ -129,6 +129,7 @@ fn mapError(err: anyerror) i64 {
         error.TooManyOpenFiles => negErrno(.EMFILE),
         error.OutOfMemory, error.OutOfVirtualSpace, error.ProcessTableFull => negErrno(.ENOMEM),
         error.NoChild => negErrno(.ECHILD),
+        error.TooManyArguments, error.StackOverflow => negErrno(.E2BIG),
         error.InvalidElf, error.UnsupportedArch, error.WxViolation, error.SegmentOutOfBounds => negErrno(.ENOEXEC),
         else => negErrno(.EINVAL),
     };
@@ -1110,11 +1111,17 @@ pub fn copyUserStringArray(
 ) !void {
     if (vec_va == 0) return;
     var tmp: [256]u8 = undefined;
-    for (0..32) |i| {
-        const ptr_va = vec_va + @as(u64, i) * @sizeOf(u64);
+    // Fetch the terminator as well. Silently truncating an argument list can
+    // change the meaning of a command even if the executable itself is valid.
+    for (0..33) |i| {
+        const ptr_va = vec_va +| i * @sizeOf(u64);
         const str_va = try mm_usercopy.readUserValue(u64, as, ptr_va);
         if (str_va == 0) break;
-        const s = try mm_usercopy.copyStringFromUser(as, str_va, &tmp);
+        if (i == 32) return error.TooManyArguments;
+        const s = mm_usercopy.copyStringFromUser(as, str_va, &tmp) catch |err| switch (err) {
+            error.NameTooLong => return error.TooManyArguments,
+            else => return err,
+        };
         const duped = try allocator.dupe(u8, s);
         errdefer allocator.free(duped);
         try out.append(allocator, duped);

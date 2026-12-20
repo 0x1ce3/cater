@@ -22,6 +22,7 @@ const et_exec: u16 = 2;
 const et_dyn: u16 = 3;
 const em_riscv: u16 = 243;
 const pt_load: u32 = 1;
+const pt_interp: u32 = 3;
 const pf_x: u32 = 1;
 const pf_w: u32 = 2;
 const pf_r: u32 = 4;
@@ -35,7 +36,16 @@ const AuxTag = struct {
     const phent: u64 = 4;
     const phnum: u64 = 5;
     const pagesz: u64 = 6;
+    const base: u64 = 7;
+    const flags: u64 = 8;
     const entry: u64 = 9;
+    const uid: u64 = 11;
+    const euid: u64 = 12;
+    const gid: u64 = 13;
+    const egid: u64 = 14;
+    const clktck: u64 = 17;
+    const secure: u64 = 23;
+    const execfn: u64 = 31;
 };
 
 /// 64-byte ELF64 file header wire layout.
@@ -94,6 +104,7 @@ pub const LoadResult = struct {
 pub fn loadIntoAddressSpace(
     target_as: *mm_as.AddressSpace,
     elf_bytes: []const u8,
+    path: []const u8,
     argv: []const []const u8,
     envp: []const []const u8,
 ) ElfLoadError!LoadResult {
@@ -104,7 +115,8 @@ pub fn loadIntoAddressSpace(
     if (ehdr.e_ident[4] != elf_class_64 or ehdr.e_ident[5] != elf_data_lsb) return error.InvalidElf;
     if (ehdr.e_type != et_exec and ehdr.e_type != et_dyn) return error.InvalidElf;
     if (ehdr.e_machine != em_riscv) return error.UnsupportedArch;
-    if (ehdr.e_phnum == 0 or ehdr.e_phentsize < @sizeOf(Elf64Phdr)) return error.InvalidElf;
+    if (ehdr.e_ident[6] != 1 or ehdr.e_version != 1 or ehdr.e_ehsize != @sizeOf(Elf64Ehdr)) return error.InvalidElf;
+    if (ehdr.e_phnum == 0 or ehdr.e_phentsize != @sizeOf(Elf64Phdr)) return error.InvalidElf;
 
     const ph_table_bytes = @as(u64, ehdr.e_phnum) * @as(u64, ehdr.e_phentsize);
     const ph_table_end = std.math.add(u64, ehdr.e_phoff, ph_table_bytes) catch return error.InvalidElf;
@@ -113,15 +125,19 @@ pub fn loadIntoAddressSpace(
     const load_bias: u64 = if (ehdr.e_type == et_dyn) default_pie_base else 0;
     var max_vaddr: u64 = mm_as.user_va_min;
     var phdr_vaddr: u64 = 0;
-    var loaded_any = false;
-    var has_exec_segment = false;
+    const entry_pc = std.math.add(u64, ehdr.e_entry, load_bias) catch return error.SegmentOutOfBounds;
+    var executable_entry = false;
 
     for (0..ehdr.e_phnum) |i| {
         const off: usize = @intCast(ehdr.e_phoff + @as(u64, i) * @as(u64, ehdr.e_phentsize));
         const phdr = mem.bytesToValue(Elf64Phdr, elf_bytes[off .. off + @sizeOf(Elf64Phdr)]);
-        if (phdr.p_type != pt_load or phdr.p_memsz == 0) continue;
-
+        // An interpreter must install its own mappings and relocate the program.
+        // Reject it before exec commits an unusable address space.
+        if (phdr.p_type == pt_interp) return error.InvalidElf;
+        if (phdr.p_type != pt_load) continue;
         if (phdr.p_filesz > phdr.p_memsz) return error.InvalidElf;
+        if (phdr.p_memsz == 0) continue;
+        if (phdr.p_vaddr % page_size != phdr.p_offset % page_size) return error.InvalidElf;
         const file_end = std.math.add(u64, phdr.p_offset, phdr.p_filesz) catch return error.InvalidElf;
         if (file_end > elf_bytes.len) return error.InvalidElf;
 
@@ -132,36 +148,35 @@ pub fn loadIntoAddressSpace(
 
         const seg_vaddr = std.math.add(u64, phdr.p_vaddr, load_bias) catch return error.SegmentOutOfBounds;
         const seg_end = std.math.add(u64, seg_vaddr, phdr.p_memsz) catch return error.SegmentOutOfBounds;
+        // Bound the untrusted endpoint before rounding up to the next page.
+        if (seg_end >= mm_as.user_mmap_base) return error.SegmentOutOfBounds;
         const page_start = align_util.alignDown(@intCast(seg_vaddr), page_size);
         const page_end = align_util.alignUp(@intCast(seg_end), page_size);
         if (page_start < mm_as.user_va_min or page_end >= mm_as.user_mmap_base) {
             return error.SegmentOutOfBounds;
         }
 
-        try target_as.mapSegmentZeroed(page_start, page_end - page_start, is_r, is_w, is_x);
+        if ((!is_r and !is_x) or (is_w and !is_r)) return error.InvalidElf;
+        target_as.mapSegmentZeroed(page_start, page_end - page_start, is_r, is_w, is_x) catch |err| switch (err) {
+            error.AlreadyMapped => return error.InvalidElf,
+            else => return err,
+        };
         if (phdr.p_filesz > 0) {
             const f_start: usize = @intCast(phdr.p_offset);
             const f_len: usize = @intCast(phdr.p_filesz);
             try target_as.writeInitialImageBytes(seg_vaddr, elf_bytes[f_start .. f_start + f_len]);
         }
 
-        if (ehdr.e_phoff >= phdr.p_offset and ehdr.e_phoff < phdr.p_offset + phdr.p_filesz) {
+        if (is_r and ehdr.e_phoff >= phdr.p_offset and ph_table_end <= file_end) {
             phdr_vaddr = seg_vaddr + (ehdr.e_phoff - phdr.p_offset);
         }
         if (page_end > max_vaddr) max_vaddr = page_end;
-        if (is_x) has_exec_segment = true;
-        loaded_any = true;
+        if (is_x and entry_pc >= seg_vaddr and entry_pc < seg_vaddr + phdr.p_filesz) executable_entry = true;
     }
 
-    if (!loaded_any) return error.InvalidElf;
-    const entry_pc = std.math.add(u64, ehdr.e_entry, load_bias) catch return error.SegmentOutOfBounds;
-    if (entry_pc < mm_as.user_va_min or entry_pc >= mm_as.user_mmap_base) {
-        return error.SegmentOutOfBounds;
-    }
-
-    if (has_exec_segment) {
-        hal.Cpu.syncInstructionCache();
-    }
+    // musl scans the complete in-memory program header table to locate PT_TLS.
+    if (!executable_entry or phdr_vaddr == 0) return error.InvalidElf;
+    hal.Cpu.syncInstructionCache();
 
     const brk_base = align_util.alignUp(@intCast(max_vaddr), page_size);
     target_as.initBrk(brk_base);
@@ -174,6 +189,7 @@ pub fn loadIntoAddressSpace(
         target_as,
         stack_base,
         mm_as.user_stack_top,
+        path,
         argv,
         envp,
         phdr_vaddr,
@@ -193,6 +209,7 @@ fn populatePsAbiStack(
     target_as: *mm_as.AddressSpace,
     stack_base: u64,
     stack_top: u64,
+    path: []const u8,
     argv: []const []const u8,
     envp: []const []const u8,
     phdr_vaddr: u64,
@@ -207,31 +224,10 @@ fn populatePsAbiStack(
     var env_ptrs: [max_args]u64 = @splat(0);
     var argv_ptrs: [max_args]u64 = @splat(0);
 
-    // 1. Copy envp strings from top of stack downward.
-    var i: usize = envp.len;
-    while (i > 0) {
-        i -= 1;
-        const s = envp[i];
-        const need: u64 = s.len + 1;
-        if (sp - stack_base < need + 256) return error.StackOverflow;
-        sp -= need;
-        try target_as.writeInitialImageBytes(sp, s);
-        try target_as.writeInitialImageBytes(sp + s.len, &.{0});
-        env_ptrs[i] = sp;
-    }
-
-    // 2. Copy argv strings downward.
-    i = argv.len;
-    while (i > 0) {
-        i -= 1;
-        const s = argv[i];
-        const need: u64 = s.len + 1;
-        if (sp - stack_base < need + 256) return error.StackOverflow;
-        sp -= need;
-        try target_as.writeInitialImageBytes(sp, s);
-        try target_as.writeInitialImageBytes(sp + s.len, &.{0});
-        argv_ptrs[i] = sp;
-    }
+    // AT_EXECFN must survive an arbitrary argv[0], including a multicall applet name.
+    const execfn = try pushString(target_as, stack_base, &sp, path);
+    for (envp, 0..) |value, i| env_ptrs[i] = try pushString(target_as, stack_base, &sp, value);
+    for (argv, 0..) |value, i| argv_ptrs[i] = try pushString(target_as, stack_base, &sp, value);
 
     // Align downward to 16 bytes before laying out pointer vectors + auxv.
     sp &= ~@as(u64, 15);
@@ -241,7 +237,16 @@ fn populatePsAbiStack(
         .{ AuxTag.phent, phent },
         .{ AuxTag.phnum, phnum },
         .{ AuxTag.pagesz, page_size },
+        .{ AuxTag.base, 0 },
+        .{ AuxTag.flags, 0 },
         .{ AuxTag.entry, entry_pc },
+        .{ AuxTag.uid, 0 },
+        .{ AuxTag.euid, 0 },
+        .{ AuxTag.gid, 0 },
+        .{ AuxTag.egid, 0 },
+        .{ AuxTag.clktck, @import("../../ke/time.zig").tick_hz },
+        .{ AuxTag.secure, 0 },
+        .{ AuxTag.execfn, execfn },
         .{ AuxTag.null_tag, 0 },
     };
 
@@ -272,6 +277,14 @@ fn populatePsAbiStack(
     }
 
     return final_sp;
+}
+
+fn pushString(as: *mm_as.AddressSpace, base: u64, sp: *u64, value: []const u8) ElfLoadError!u64 {
+    if (value.len >= sp.* - base) return error.StackOverflow;
+    sp.* -= value.len + 1;
+    try as.writeInitialImageBytes(sp.*, value);
+    try as.writeInitialImageBytes(sp.* + value.len, &.{0});
+    return sp.*;
 }
 
 fn writeU64(target_as: *mm_as.AddressSpace, cursor: *u64, val: u64) mm_as.AddressSpaceError!void {

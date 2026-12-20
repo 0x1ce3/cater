@@ -186,7 +186,7 @@ pub fn spawnFromVfs(
     errdefer as.destroy();
 
     const effective_argv: []const []const u8 = if (argv.len > 0) argv else &.{path};
-    const loaded = try elf_loader.loadIntoAddressSpace(as, elf_bytes, effective_argv, envp);
+    const loaded = try elf_loader.loadIntoAddressSpace(as, elf_bytes, path, effective_argv, envp);
 
     const proc = try gpa.create(Process);
     errdefer gpa.destroy(proc);
@@ -363,7 +363,7 @@ pub fn execveFromVfs(
     errdefer new_as.destroy();
 
     const effective_argv: []const []const u8 = if (argv.len > 0) argv else &.{path};
-    const loaded = try elf_loader.loadIntoAddressSpace(new_as, elf_bytes, effective_argv, envp);
+    const loaded = try elf_loader.loadIntoAddressSpace(new_as, elf_bytes, path, effective_argv, envp);
 
     try proc.file_mappings.sync(0, mm_as.user_va_max);
     proc.file_mappings.clear(proc.address_space);

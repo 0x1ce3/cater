@@ -105,6 +105,8 @@ pub const Errno = enum(u16) {
     ESRCH = 3,
     EINTR = 4,
     EIO = 5,
+    /// An argument vector or an individual string exceeds the exec limit.
+    E2BIG = 7,
     ENOEXEC = 8,
     EBADF = 9,
     ECHILD = 10,
