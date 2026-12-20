@@ -141,7 +141,7 @@ flowchart LR
 
 The next milestone completes the planned Linux event-driven I/O module.
 
-- [ ] **M40 — Signal descriptors and timed commands (in progress).** `pselect6` and the shared poll path passed 123 host tests and two MMIO boots with 63 user suites. Static and dynamic musl passed interactive PCI checks for descriptor sets, timer waits, errors and mask restoration. Add `signalfd4`, thread-directed queued signals, epoll integration and a `timeout` command. Verify masks, process and thread isolation, child reaping and timer behavior across both musl builds. Run combined local and hosted acceptance for M39–M40.
+- [ ] **M40 — Signal descriptors and timed commands (in progress).** `pselect6` and the shared poll path passed 123 host tests and two MMIO boots with 63 user suites. Static and dynamic musl passed interactive PCI checks for descriptor sets, timer waits, errors and mask restoration. `signalfd4`, thread-directed queued signals and epoll registration passed 127 host tests and two PCI boots with 67 user suites. Verify the `timeout` command, child reaping and timer behavior across both musl builds. Run combined local and hosted acceptance for M39–M40.
 - [ ] **Network expansion.** Add IPv6, multicast, broadcast and support for multiple interfaces.
 - [ ] **Userspace compatibility.** Track the remaining [Linux ABI gaps](userspace-and-syscalls.md#system-calls-used-by-the-fixtures). Priority-inheritance futexes, CPU affinity changes, interactive job control and additional C runtimes remain open.
 - [ ] **PCIe.** Add resource assignment, MSI/MSI-X and hotplug.

@@ -71,6 +71,10 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Event SDK",
         "Event tools",
         "Linux pselect",
+        "Linux signalfd",
+        "Signal descriptor lifetime",
+        "Signal descriptor threads",
+        "Signal SDK",
     };
     return check(output, &titles);
 }
