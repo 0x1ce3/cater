@@ -65,6 +65,18 @@ pub fn build(b: *std.Build) void {
     check_disk.has_side_effects = true;
     b.step("fatcheck", "Inspect an offline Cater data image without modifying it").dependOn(&check_disk.step);
 
+    const prune = b.addRunArtifact(b.addExecutable(.{
+        .name = "prune",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/prune.zig"),
+            .target = host_target,
+            .optimize = .safe,
+        }),
+    }));
+    prune.addPassthruArgs();
+    prune.has_side_effects = true;
+    b.step("prune", "Remove old boot images and initrd archives from .zig-cache/o").dependOn(&prune.step);
+
     const qemu_runner_exe = b.addExecutable(.{
         .name = "qemu-runner",
         .root_module = b.createModule(.{
@@ -138,6 +150,7 @@ pub fn build(b: *std.Build) void {
     const host_test_files = [_][]const u8{
         "tools/mkimage.zig",
         "tools/mktar.zig",
+        "tools/prune.zig",
         "src/host_tests.zig",
         "user/apps/shell_parser.zig",
         "user/apps/httpget.zig",
