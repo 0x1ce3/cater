@@ -20,6 +20,7 @@ pub const Socket = struct {
     connecting: bool = false,
     stream: ?*net.TcpStream = null,
     datagram: ?net.Datagram = null,
+    receive_timeout: std.atomic.Value(u64),
 
     const ops = vnode.VnodeOps{
         .read = read,
@@ -34,6 +35,7 @@ pub const Socket = struct {
         socket.* = .{
             .node = Vnode.init(.socket, 0o600, &ops),
             .allocator = allocator,
+            .receive_timeout = .init(if (is_datagram) net.timeout_us else net.stream_timeout_us),
             .datagram = if (is_datagram) .{} else null,
         };
         defer socket.node.release();
@@ -75,10 +77,25 @@ pub const Socket = struct {
         return self.stream orelse error.NotConnected;
     }
 
+    /// A retained file pins the immutable addresses after a successful open.
+    pub fn endpoint(self: *Socket, peer: bool) !udp.Address {
+        if (self.asDatagram()) |d| {
+            if (peer) return error.NotConnected;
+            return d.localAddress();
+        }
+        const stream = self.connected() catch {
+            if (peer) return error.NotConnected;
+            return .{ .ip = 0, .port = 0 };
+        };
+        const flow = &stream.flow;
+        if (peer) return .{ .ip = flow.client.target, .port = flow.client.port };
+        return .{ .ip = flow.source, .port = flow.client.local };
+    }
+
     /// A user copy must complete before TCP consumes its reserved prefix.
     pub fn readInto(self: *Socket, size: usize, context: anytype, comptime deliver: anytype) !usize {
         const stream = try self.connected();
-        return stream.read(size, context, deliver);
+        return stream.read(size, self.receive_timeout.load(.monotonic), context, deliver);
     }
 
     /// Disable one or both stream directions for all aliases of this socket.
@@ -101,7 +118,7 @@ pub const Socket = struct {
     fn read(node: *Vnode, _: u64, buf: []u8) VfsError!usize {
         const self: *Socket = @fieldParentPtr("node", node);
         if (self.asDatagram()) |d| {
-            const n = d.receive(false, false, buf, copyPacket) catch |err| return ioError(err);
+            const n = d.receive(false, false, self.receive_timeout.load(.monotonic), buf, copyPacket) catch |err| return ioError(err);
             return @min(n, buf.len);
         }
         return self.readInto(buf.len, buf, copy) catch |err| return ioError(err);

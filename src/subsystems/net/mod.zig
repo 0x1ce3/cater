@@ -334,7 +334,7 @@ pub const Datagram = struct {
 
     /// Reserves exactly one packet. Failed payload or source address copies
     /// leave it in place. An in-flight reader pins the head against overflow.
-    pub fn receive(self: *Datagram, peek: bool, dont_wait: bool, context: anytype, comptime deliver: anytype) !usize {
+    pub fn receive(self: *Datagram, peek: bool, dont_wait: bool, wait_us: u64, context: anytype, comptime deliver: anytype) !usize {
         const iface = try lockInterface();
         defer iface.lock.unlock();
         const ep = try self.bound(iface);
@@ -343,7 +343,7 @@ pub const Datagram = struct {
         defer ep.reading = false;
         const start_us = time.uptimeUs();
         while (ep.peek() == null) {
-            if (dont_wait or time.uptimeUs() -| start_us >= timeout_us) return error.WouldBlock;
+            if (dont_wait or (wait_us != 0 and time.uptimeUs() -| start_us >= wait_us)) return error.WouldBlock;
             iface.lock.unlock();
             scheduler.sleepMs(1);
             iface.lock.lock();
@@ -447,7 +447,7 @@ pub const TcpStream = struct {
 
     /// The retained handle pins the stream. RX can append while deliver
     /// copies the reserved prefix without the mutex. Faults leave it unread.
-    pub fn read(self: *TcpStream, capacity: usize, context: anytype, comptime deliver: anytype) !usize {
+    pub fn read(self: *TcpStream, capacity: usize, socket_timeout: ?u64, context: anytype, comptime deliver: anytype) !usize {
         const iface = self.iface;
         iface.lock.lock();
         defer iface.lock.unlock();
@@ -456,10 +456,16 @@ pub const TcpStream = struct {
         if (self.reading) return error.Busy;
         self.reading = true;
         defer self.reading = false;
-        const deadline = time.uptimeUs() + stream_timeout_us;
+        const wait_us = socket_timeout orelse stream_timeout_us;
+        const deadline = if (wait_us == 0) std.math.maxInt(u64) else time.uptimeUs() +| wait_us;
         while (self.flow.client.buffered == 0) {
             if (self.flow.client.peer_fin or self.flow.client.read_shutdown) return 0;
-            try self.pause(deadline);
+            self.pause(deadline) catch |err| {
+                // An idle POSIX read is retryable. A failed transport keeps
+                // its terminal error, including a retransmission timeout.
+                if (err == error.TimedOut and socket_timeout != null and self.flow.client.failed == null) return error.WouldBlock;
+                return err;
+            };
         }
         const count = @min(capacity, self.flow.client.buffered);
         {
