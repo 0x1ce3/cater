@@ -125,6 +125,7 @@ pub const Client = struct {
     connected: bool = false,
     failed: ?Failure = null,
     peer_fin: bool = false,
+    read_shutdown: bool = false,
     sent_fin: bool = false,
     buffered: usize = 0,
     peer_mss: u16 = 536,
@@ -213,6 +214,15 @@ pub const Client = struct {
         return self.emit(self.snd, ack, out);
     }
 
+    /// Stop delivering bytes while continuing to ACK the peer. The reserved
+    /// prefix remains physically intact if a read is copying it on another CPU.
+    pub fn shutdownRead(self: *Client, out: []u8) usize {
+        if (self.read_shutdown) return 0;
+        self.read_shutdown = true;
+        self.buffered = 0;
+        return if (self.peer_fin) 0 else self.emit(self.snd, ack, out);
+    }
+
     /// Abort a discarded stream with undelivered data or an expired close.
     pub fn abort(self: *Client, out: []u8) usize {
         self.failed = error.ConnectionReset;
@@ -284,8 +294,10 @@ pub const Client = struct {
         const data = seg.data[skip..];
         const count = @min(data.len, receive_window - self.buffered);
         if (count > 0) {
-            @memcpy(self.buffers.recv[self.buffered..][0..count], data[0..count]);
-            self.buffered += count;
+            if (!self.read_shutdown) {
+                @memcpy(self.buffers.recv[self.buffered..][0..count], data[0..count]);
+                self.buffered += count;
+            }
             self.rcv +%= @intCast(count);
         }
         if (seg.flags & fin != 0 and count == data.len and self.buffered < receive_window) {
@@ -408,4 +420,27 @@ test "TCP bounds retries, checks reset sequence and honors zero windows" {
     put32(peer[4..], c.rcv);
     _ = c.receive(peer[0..20], 14, &out);
     try t.expectEqual(error.ConnectionReset, c.failed.?);
+}
+
+test "read shutdown preserves a reserved prefix, discards future bytes and permits writes" {
+    var buffers: Buffers = undefined;
+    var c = testClient(&buffers);
+    var out: [1480]u8 = undefined;
+    var peer: [1480]u8 = undefined;
+    try handshake(&c, &peer, &out);
+    _ = header(&peer, 80, 50123, c.rcv, c.snd, ack, 512);
+    @memcpy(peer[20..24], "keep");
+    _ = c.receive(peer[0..24], 20, &out);
+    try t.expectEqual(4, c.buffered);
+    try t.expectEqual(20, c.shutdownRead(&out));
+    try t.expectEqual(0, c.shutdownRead(&out));
+    const seq = c.rcv;
+    _ = header(&peer, 80, 50123, seq, c.snd, fin | ack, 512);
+    @memcpy(peer[20..24], "drop");
+    try t.expectEqual(20, c.receive(peer[0..24], 21, &out));
+    try t.expectEqual(seq +% 5, get32(out[8..]));
+    try t.expectEqualStrings("keep", buffers.recv[0..4]);
+    try t.expect(c.peer_fin and c.buffered == 0);
+    try t.expectEqual(512, c.writable());
+    try t.expectEqual(23, c.write("abc", 30, &out));
 }

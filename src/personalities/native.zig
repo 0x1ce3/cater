@@ -133,14 +133,7 @@ fn tcpConnect(proc: *Process, address: u64, port_value: u64) i64 {
     return @intCast(handle.toU32());
 }
 
-const ReadDestination = struct {
-    proc: *Process,
-    address: u64,
-
-    fn deliver(self: ReadDestination, bytes: []const u8) !void {
-        try mm_usercopy.copyToUser(self.proc.address_space, self.address, bytes);
-    }
-};
+const ReadDestination = mm_usercopy.ReadDestination;
 
 noinline fn tcpIo(proc: *Process, nr: u64, args: [6]u64) i64 {
     const raw = std.math.cast(u32, args[0]) orelse return negErrno(.EBADF);
@@ -152,7 +145,7 @@ noinline fn tcpIo(proc: *Process, nr: u64, args: [6]u64) i64 {
     defer hdr.release();
     const stream = hdr.downcast(net.TcpStream, .tcp_stream) orelse return negErrno(.EBADF);
     if (read) {
-        const dest = ReadDestination{ .proc = proc, .address = args[1] };
+        const dest = ReadDestination{ .space = proc.address_space, .address = args[1] };
         return @intCast(stream.read(args[2], dest, ReadDestination.deliver) catch |err| return mapNativeError(err));
     }
     if (nr == native.Sys.tcp_shutdown) {

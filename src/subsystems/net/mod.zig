@@ -297,6 +297,15 @@ pub const TcpStream = struct {
         return count;
     }
 
+    /// Make future reads return EOF without closing the write direction.
+    pub fn shutdownRead(self: *TcpStream) StreamError!void {
+        const iface = self.iface;
+        iface.lock.lock();
+        defer iface.lock.unlock();
+        try self.check();
+        try iface.sendTcp(self.client.shutdownRead(iface.tx[34..]));
+    }
+
     /// The retained handle pins the stream. RX can append while deliver
     /// copies the reserved prefix without the mutex. Faults leave it unread.
     pub fn read(self: *TcpStream, capacity: usize, context: anytype, comptime deliver: anytype) !usize {
@@ -310,7 +319,7 @@ pub const TcpStream = struct {
         defer self.reading = false;
         const deadline = time.uptimeUs() + stream_timeout_us;
         while (self.client.buffered == 0) {
-            if (self.client.peer_fin) return 0;
+            if (self.client.peer_fin or self.client.read_shutdown) return 0;
             try self.pause(deadline);
         }
         const count = @min(capacity, self.client.buffered);
@@ -319,6 +328,8 @@ pub const TcpStream = struct {
             defer iface.lock.lock();
             try deliver(context, self.buffers.recv[0..count]);
         }
+        // SHUT_RD may have discarded the logical queue during usercopy.
+        if (self.client.read_shutdown) return count;
         const size = self.client.consume(count, iface.tx[34..]);
         // Bytes already reached userspace. A failed window update is visible
         // on the next operation via the interface's permanent failure flag.
