@@ -9,7 +9,6 @@ const addr = @import("../../mm/addr.zig");
 const serial = @import("serial.zig");
 const ring_buffer = @import("../../lib/ring_buffer.zig");
 const spinlock = @import("../../ke/sync/spinlock.zig");
-const wait_queue = @import("../../ke/sync/wait_queue.zig");
 
 const reg_rbr_thr: usize = 0; // Receiver Buffer (R) / Transmitter Holding (W)
 const reg_ier: usize = 1; // Interrupt Enable
@@ -29,10 +28,9 @@ pub const Ns16550a = struct {
     irq_num: ?u32 = null,
     discovered: bool = false,
     initialized: bool = false,
-    /// Rank-4 lock (< scheduler_rq) protecting RX ring and waiter queue.
+    /// Rank-4 lock protecting the RX ring.
     rx_lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.ipc_channel),
     rx_ring: ring_buffer.RingBuffer(u8, 1024) = .{},
-    rx_waiters: wait_queue.WaitQueue = .{},
 
     /// Records the discovered FDT physical MMIO region without touching hardware before MMU mapping.
     pub fn discover(phys_base: addr.PhysAddr, mmio_size: u64, irq_num: ?u32) Ns16550a {
@@ -88,9 +86,6 @@ pub const Ns16550a = struct {
             self.rx_ring.pushOverwrite(b);
             got_any = true;
         }
-        if (got_any) {
-            _ = self.rx_waiters.wakeAll();
-        }
         self.rx_lock.unlock(guard);
         if (got_any) io_wait.notify(self);
     }
@@ -111,19 +106,15 @@ pub const Ns16550a = struct {
         return self.getByte();
     }
 
-    /// Blocks the calling thread cleanly on `rx_waiters` until at least one RX byte arrives.
-    pub fn readByteBlocking(self: *Ns16550a) u8 {
+    /// Subscribe before checking the ring. A signal may interrupt this wait.
+    pub fn readByteBlocking(self: *Ns16550a) error{Interrupted}!u8 {
         while (true) {
-            const guard = self.rx_lock.lock();
-            if (self.rx_ring.pop()) |b| {
-                self.rx_lock.unlock(guard);
-                return b;
-            }
-            if (self.getByte()) |b| {
-                self.rx_lock.unlock(guard);
-                return b;
-            }
-            self.rx_waiters.sleepLocked(&self.rx_lock, guard);
+            var keys: [2]usize = undefined;
+            var waiter = io_wait.Waiter{ .keys = &keys };
+            waiter.watch(self);
+            defer waiter.cancel();
+            if (self.tryReadByte()) |b| return b;
+            try waiter.waitInterruptible(@import("std").math.maxInt(u64));
         }
     }
 

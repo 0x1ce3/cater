@@ -62,14 +62,15 @@ const Interface = struct {
 
     // Subscribe under the predicate lock. No spinlock crosses the mutex
     // release or reacquisition, and a notification in between stays latched.
-    fn waitUntil(self: *Interface, key: *const anyopaque, deadline: u64) void {
-        var keys: [1]usize = undefined;
+    fn waitUntil(self: *Interface, key: *const anyopaque, deadline: u64) error{Interrupted}!void {
+        var keys: [2]usize = undefined;
         var waiter = io_wait.Waiter{ .keys = &keys };
         waiter.watch(key);
         self.lock.unlock();
-        waiter.wait(deadline);
+        const result = waiter.waitInterruptible(deadline);
         waiter.cancel();
         self.lock.lock();
+        return result;
     }
 
     fn fail(self: *Interface) void {
@@ -299,7 +300,7 @@ pub fn tcpStats(records: []native.TcpStats) error{NoDevice}!usize {
     return iface.stack.tcpStats(records);
 }
 
-const ExchangeError = error{ NoDevice, IoError, Busy, InvalidAddress, InvalidSize, TimedOut, WouldBlock };
+const ExchangeError = error{ NoDevice, IoError, Busy, InvalidAddress, InvalidSize, TimedOut, WouldBlock, Interrupted };
 
 /// Runs a bounded ARP/ICMP exchange and reports wire time after ARP.
 pub fn ping(target: u32) ExchangeError!u64 {
@@ -328,7 +329,7 @@ fn exchange(target: u32, port: u16, buffer: []u8, size: usize) ExchangeError!u64
     defer iface.stack.finish();
     try iface.transmit(len);
     while (true) {
-        iface.waitUntil(&iface.stack.pending, start_us +| timeout_us);
+        try iface.waitUntil(&iface.stack.pending, start_us +| timeout_us);
         if (iface.failed) return error.IoError;
         const probe = iface.stack.pending.?;
         if (probe.invalidated) return error.WouldBlock;
@@ -483,7 +484,10 @@ pub const Datagram = struct {
         while (iface.stack.pending.?.sent_us == null) {
             if (iface.stack.pending.?.invalidated) return error.WouldBlock;
             if (time.uptimeUs() -| start_us >= timeout_us) return error.TimedOut;
-            iface.waitUntil(&iface.stack.pending, start_us +| timeout_us);
+            iface.waitUntil(&iface.stack.pending, start_us +| timeout_us) catch |err| {
+                // The network worker may already have transmitted this datagram.
+                if (iface.stack.pending.?.sent_us == null) return err;
+            };
             if (iface.failed) return error.IoError;
         }
     }
@@ -505,7 +509,7 @@ pub const Datagram = struct {
             if (ep.takeRefusal()) return error.ConnectionRefused;
             if (ep.read_closed) return 0;
             if (dont_wait or (wait_us != 0 and time.uptimeUs() -| start_us >= wait_us)) return error.WouldBlock;
-            iface.waitUntil(ep, if (wait_us == 0) std.math.maxInt(u64) else start_us +| wait_us);
+            try iface.waitUntil(ep, if (wait_us == 0) std.math.maxInt(u64) else start_us +| wait_us);
             if (iface.failed) return error.IoError;
         }
         const packet = ep.peek().?;
@@ -529,7 +533,7 @@ pub const Datagram = struct {
 
 /// Default TCP read timeout, also used for bounded transport waits.
 pub const stream_timeout_us = 8_000_000;
-const StreamError = tcp.Failure || error{ NoDevice, InvalidAddress, Busy, NoBufferSpace, IoError, OutOfMemory, PeerClosed, NotConnected, AddressNotAvailable, InvalidArgument, AddressInUse };
+const StreamError = tcp.Failure || error{ Interrupted, NoDevice, InvalidAddress, Busy, NoBufferSpace, IoError, OutOfMemory, PeerClosed, NotConnected, AddressNotAvailable, InvalidArgument, AddressInUse };
 
 /// One retained capability identifies one active connection. Protocol state
 /// and the reader/writer reservations live under the interface mutex.
@@ -605,7 +609,7 @@ pub const TcpStream = struct {
 
     fn pause(self: *TcpStream, deadline: u64) StreamError!void {
         if (time.uptimeUs() >= deadline) return error.TimedOut;
-        self.iface.waitUntil(&self.flow, deadline);
+        try self.iface.waitUntil(&self.flow, deadline);
         try self.check();
     }
 
@@ -661,6 +665,7 @@ pub const TcpStream = struct {
         while (self.flow.client.outstanding() or self.flow.client.fin_pending) {
             self.pause(deadline) catch |err| {
                 // Do not let a retry by userspace duplicate unconfirmed bytes.
+                if (err == error.Interrupted and count != 0) return count;
                 if (err == error.TimedOut and self.flow.client.failed == null) {
                     try iface.sendTcp(&self.flow, self.flow.client.abort(iface.tx[34..]));
                     self.flow.client.failed = error.TimedOut;
@@ -798,7 +803,7 @@ pub fn tcpAccept(binding: *TcpListener, wait_us: u64, dont_wait: bool) !*TcpStre
             return stream;
         }
         if (dont_wait or (wait_us != 0 and time.uptimeUs() -| start_us >= wait_us)) return error.WouldBlock;
-        iface.waitUntil(binding, if (wait_us == 0) std.math.maxInt(u64) else start_us +| wait_us);
+        try iface.waitUntil(binding, if (wait_us == 0) std.math.maxInt(u64) else start_us +| wait_us);
     }
 }
 

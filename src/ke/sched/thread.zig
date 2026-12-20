@@ -57,6 +57,8 @@ pub const Thread = struct {
     slice_remaining: u32 = default_time_slice,
     /// Caller-owned event counters. Only this thread samples or updates them.
     io_stats: @import("../../abi/native.zig").IoStats = .{},
+    /// The process executive publishes interruption before notifying I/O waiters.
+    io_interrupted: std.atomic.Value(bool) = .init(false),
     /// Set by the winning deadline under this thread's home run queue.
     io_expired: bool = false,
     /// Monotonic deadline for sleep or a timed I/O wait.

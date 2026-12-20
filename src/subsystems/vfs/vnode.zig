@@ -10,6 +10,7 @@ const mm_vmo = @import("../../mm/vmo.zig");
 
 /// Unified errors returned by VFS node and mount operations.
 pub const VfsError = error{
+    Interrupted,
     IoError,
     CrossDevice,
     NoSpace,

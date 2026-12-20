@@ -65,6 +65,7 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
 
 fn mapNativeError(err: anyerror) i64 {
     return switch (err) {
+        error.Interrupted => negErrno(.EINTR),
         error.BadUserPointer => negErrno(.EFAULT),
         error.InvalidHandle, error.BadFd => negErrno(.EBADF),
         error.AccessDenied, error.WrongObjectType, error.PermissionDenied => negErrno(.EACCES),

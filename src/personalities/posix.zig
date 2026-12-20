@@ -105,6 +105,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
 
 fn mapError(err: anyerror) i64 {
     return switch (err) {
+        error.Interrupted => negErrno(.EINTR),
         error.BadUserPointer => negErrno(.EFAULT),
         error.NameTooLong => negErrno(.ENAMETOOLONG),
         error.NotFound => negErrno(.ENOENT),
@@ -219,7 +220,7 @@ noinline fn sysPpoll(proc: *Process, args: [6]u64) i64 {
     var storage: [fd_table_mod.max_fds]posix.PollFd = undefined;
     const entries = storage[0..args[1]];
     if (entries.len != 0) mm_usercopy.copyFromUser(space, mem.sliceAsBytes(entries), args[0]) catch |err| return mapError(err);
-    var keys: [2 * fd_table_mod.max_fds + 1]usize = undefined;
+    var keys: [2 * fd_table_mod.max_fds + 2]usize = undefined;
     var count: i64 = 0;
     while (true) {
         var waiter = io_wait.Waiter{ .keys = &keys };
@@ -232,7 +233,7 @@ noinline fn sysPpoll(proc: *Process, args: [6]u64) i64 {
             count += @intFromBool(entry.revents != 0);
         }
         if (count != 0 or !can_wait) break;
-        waiter.wait(deadline);
+        waiter.waitInterruptible(deadline) catch return negErrno(.EINTR);
     }
     for (entries, 0..) |*entry, i| {
         const out = args[0] + i * @sizeOf(posix.PollFd) + @offsetOf(posix.PollFd, "revents");
