@@ -251,6 +251,14 @@ fn replyTcp(io: Io, stream: Io.net.Stream) !void {
         try stream.shutdown(io, .send);
         return;
     }
+    if (count == 2060 and mem.eql(u8, request[0..8], "FORKEXEC")) {
+        // A short writev must leave the trailing vector untouched.
+        if (!mem.allEqual(u8, request[8..2056], 0x5a) or !mem.eql(u8, request[2056..2060], "DONE")) return error.BadPayload;
+        try writer.interface.writeAll("shared stream");
+        try writer.interface.flush();
+        try stream.shutdown(io, .send);
+        return;
+    }
     // The peer must half-close first. Two copies exceed its receive window.
     if (count != 3001) return error.InvalidRequest;
     for (request[0..count], 0..) |byte, i| if (byte != i % 251) return error.BadPayload;
@@ -357,9 +365,10 @@ fn runTestBoot(
 
     const found_marker = mem.indexOf(u8, captured.items, expect_marker) != null;
     const storage_ok = mem.indexOf(u8, captured.items, storage_marker) != null;
-    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/11] VirtIO Ethernet, ARP and ICMP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 10/11] DHCP, UDP and DNS") != null and
-        mem.indexOf(u8, captured.items, "[PASS 11/11] TCP streams") != null and
+    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/12] VirtIO Ethernet, ARP and ICMP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 10/12] DHCP, UDP and DNS") != null and
+        mem.indexOf(u8, captured.items, "[PASS 11/12] TCP streams") != null and
+        mem.indexOf(u8, captured.items, "[PASS 12/12] POSIX socket descriptors") != null and
         mem.indexOf(u8, captured.items, lease_marker) != null;
     const disk = try std.fmt.allocPrint(arena, "VirtIO block device ({s},", .{transport});
     const nic = try std.fmt.allocPrint(arena, "VirtIO Ethernet ({s},", .{transport});
