@@ -92,6 +92,11 @@ pub fn poll(fds: []posix.PollFd, timeout_ms: i32) i64 {
     return ppoll(fds, &ts);
 }
 
+/// Create a connected pair. The kernel publishes both descriptors together.
+pub fn socketpair(domain: u32, kind: u32, protocol: u32, fds: *[2]i32) i64 {
+    return syscall4(posix.Sys.socketpair, domain, kind, protocol, @intFromPtr(fds));
+}
+
 /// Creates an IPv4 stream or datagram socket. The returned fd uses ordinary close and dup.
 pub fn socket(domain: u32, kind: u32, protocol: u32) i64 {
     return syscall3(posix.Sys.socket, domain, kind, protocol);

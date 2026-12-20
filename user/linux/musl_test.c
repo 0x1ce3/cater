@@ -35,6 +35,10 @@ int test_futex(void);
 int test_lifecycle(void);
 int test_thread_mappings(void);
 int test_udp_controls(const char *gateway);
+int test_local(void);
+int test_rights(void);
+int test_local_life(const char *image);
+int test_received_exec(const char *keep, const char *drop);
 int after_signal_exec(void);
 
 static int startup(void) {
@@ -202,6 +206,10 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--thread-exec")) return 51;
     if (argc == 2 && !strcmp(argv[1], "--entropy")) return entropy(0);
     if (argc == 2 && !strcmp(argv[1], "--entropy-exec")) return entropy(1);
+    if (argc == 4 && !strcmp(argv[1], "--received-exec")) return test_received_exec(argv[2], argv[3]);
+    if (argc == 2 && !strcmp(argv[1], "--local-life")) return test_local_life("/bin/musl-test");
+    if (argc == 2 && !strcmp(argv[1], "--local")) return test_local();
+    if (argc == 2 && !strcmp(argv[1], "--rights")) return test_rights();
     if (argc == 3 && !strcmp(argv[1], "--udp")) return test_udp_controls(argv[2]);
     if (argc == 2 && !strcmp(argv[1], "--thread-mappings")) return test_thread_mappings();
     if (argc == 2 && !strcmp(argv[1], "--lifecycle")) return test_lifecycle();

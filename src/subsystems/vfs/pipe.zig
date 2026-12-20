@@ -77,20 +77,12 @@ pub fn createPair(allocator: mem.Allocator, extra_flags: u32) error{OutOfMemory}
         .is_write_end = true,
     };
 
-    const read_file = FileObject.create(allocator, &r_node.vnode, posix_abi.O_RDONLY) catch |e| {
-        allocator.destroy(w_node);
-        allocator.destroy(r_node);
-        allocator.destroy(shared);
-        return e;
-    };
-    // Release creation +1 ref so `FileObject` owns the sole ref to `r_node`.
+    // Keep the initial vnode references until both descriptions exist.
+    // On failure, unwinding a file cannot invoke pipeDestroy a second time.
+    const read_file = try FileObject.create(allocator, &r_node.vnode, posix_abi.O_RDONLY);
+    errdefer read_file.release();
+    const write_file = try FileObject.create(allocator, &w_node.vnode, posix_abi.O_WRONLY);
     r_node.vnode.release();
-
-    const write_file = FileObject.create(allocator, &w_node.vnode, posix_abi.O_WRONLY) catch |e| {
-        read_file.release();
-        allocator.destroy(w_node);
-        return e;
-    };
     w_node.vnode.release();
 
     return .{

@@ -277,7 +277,7 @@ fn buildInitrd(
             .strip = true,
         }),
     });
-    probe.root_module.addCSourceFiles(.{ .files = &.{ "user/linux/musl_test.c", "user/linux/signals.c", "user/linux/threads.c", "user/linux/futex.c", "user/linux/lifecycle.c", "user/linux/udp_controls.c" }, .flags = warnings });
+    probe.root_module.addCSourceFiles(.{ .files = &.{ "user/linux/musl_test.c", "user/linux/signals.c", "user/linux/threads.c", "user/linux/futex.c", "user/linux/lifecycle.c", "user/linux/udp_controls.c", "user/linux/local.c" }, .flags = warnings });
     run_mktar.addArg("--file");
     run_mktar.addPrefixedArtifactArg("bin/musl-test=", probe);
 
@@ -288,7 +288,7 @@ fn buildInitrd(
     });
     dynamic.pie = true;
     dynamic.each_lib_rpath = false;
-    dynamic.root_module.addCSourceFiles(.{ .files = &.{ "user/linux/dynamic_test.c", "user/linux/threads.c", "user/linux/futex.c", "user/linux/lifecycle.c", "user/linux/udp_controls.c" }, .flags = warnings });
+    dynamic.root_module.addCSourceFiles(.{ .files = &.{ "user/linux/dynamic_test.c", "user/linux/threads.c", "user/linux/futex.c", "user/linux/lifecycle.c", "user/linux/udp_controls.c", "user/linux/local.c" }, .flags = warnings });
     for ([_][]const u8{ "counter", "plugin" }, 0..) |name, i| {
         const so = b.addLibrary(.{
             .name = name,

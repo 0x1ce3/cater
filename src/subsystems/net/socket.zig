@@ -1,5 +1,5 @@
-//! Layer 3 anonymous IPv4 sockets. A VFS reference pins the TCP stream or
-//! UDP binding across dup, fork and blocking I/O. The rank-3 lock guards TCP
+//! Layer 3 anonymous IPv4 and local sockets. A VFS reference pins the
+//! transport across dup, fork and blocking I/O. The rank-3 lock guards TCP
 //! publication and UDP options. The interface mutex serializes UDP binding and I/O.
 
 const io_wait = @import("../../ke/sync/io_wait.zig");
@@ -7,6 +7,8 @@ const std = @import("std");
 const net = @import("mod.zig");
 const udp = @import("udp.zig");
 const ip_options = @import("ip_options.zig");
+const local_transport = @import("local.zig");
+const process = @import("../proc/process.zig");
 const vnode = @import("../vfs/vnode.zig");
 const FileObject = @import("../vfs/file_object.zig").FileObject;
 const posix = @import("../../abi/posix.zig");
@@ -23,6 +25,9 @@ pub const Socket = struct {
     binding: ?*net.TcpListener = null,
     stream: ?*net.TcpStream = null,
     datagram: ?net.Datagram = null,
+    local: ?local_transport.Endpoint = null,
+    pass_credentials: std.atomic.Value(bool) = .init(false),
+    send_timeout: std.atomic.Value(u64) = .init(0),
     ip_options: ip_options.Options = .{},
     receive_timeout: std.atomic.Value(u64),
     nonblocking: std.atomic.Value(bool) = .init(false),
@@ -47,6 +52,35 @@ pub const Socket = struct {
         };
         defer socket.node.release();
         return FileObject.create(allocator, &socket.node, posix.O_RDWR);
+    }
+
+    /// Create both descriptions before linking their queues. Nothing is visible
+    /// outside the caller until both descriptors have been published.
+    pub fn createPair(allocator: std.mem.Allocator, kind: u32, nonblock: bool, owner: posix.Ucred) ![2]*FileObject {
+        const a = try create(allocator, false);
+        errdefer a.release();
+        const b = try create(allocator, false);
+        errdefer b.release();
+        const endpoints = try local_transport.Endpoint.create(allocator, kind, owner, owner);
+        const files = [2]*FileObject{ a, b };
+        for (files, endpoints) |file, endpoint_value| {
+            const socket = fromFile(file).?;
+            socket.local = endpoint_value;
+            socket.receive_timeout.store(0, .monotonic);
+            socket.nonblocking.store(nonblock, .monotonic);
+        }
+        return files;
+    }
+
+    /// Borrow an immutable local endpoint while holding a file reference.
+    pub fn localEndpoint(self: *Socket) ?*const local_transport.Endpoint {
+        return if (self.local) |*endpoint_value| endpoint_value else null;
+    }
+
+    /// Report the socket type independently of the underlying transport.
+    pub fn socketType(self: *Socket) u32 {
+        if (self.localEndpoint()) |ep| return ep.kind;
+        return if (self.asDatagram() != null) posix.SOCK_DGRAM else posix.SOCK_STREAM;
     }
 
     /// Borrows the socket for the lifetime of a retained file description.
@@ -134,6 +168,7 @@ pub const Socket = struct {
 
     fn poll(node: *Vnode, waiter: ?*io_wait.Waiter) u16 {
         const self: *Socket = @fieldParentPtr("node", node);
+        if (self.localEndpoint()) |ep| return ep.poll(waiter);
         if (self.asDatagram()) |d| return d.poll(waiter);
         if (waiter) |w| w.watch(self);
         const guard = self.lock.lock();
@@ -238,6 +273,7 @@ pub const Socket = struct {
     /// Disable one or both transfer directions for all aliases of this socket.
     pub fn shutdown(self: *Socket, how: u64) !void {
         if (how > posix.SHUT_RDWR) return error.InvalidArgument;
+        if (self.localEndpoint()) |ep| return ep.shutdown(how);
         if (self.asDatagram()) |d| return d.shutdown(how);
         const stream = try self.connected();
         if (how != posix.SHUT_WR) try stream.shutdownRead();
@@ -252,8 +288,16 @@ pub const Socket = struct {
         return copy(buf, packet.data[0..@min(buf.len, packet.len)]);
     }
 
+    fn copyLocal(buf: []u8, delivery: local_transport.Delivery) error{}!void {
+        return copy(buf, delivery.bytes[0..@min(buf.len, delivery.bytes.len)]);
+    }
+
     fn read(node: *Vnode, _: u64, buf: []u8) VfsError!usize {
         const self: *Socket = @fieldParentPtr("node", node);
+        if (self.localEndpoint()) |ep| {
+            const n = ep.receive(buf.len, false, self.nonblocking.load(.monotonic), self.receive_timeout.load(.monotonic), buf, copyLocal) catch |err| return ioError(err);
+            return @min(n orelse 0, buf.len);
+        }
         if (self.asDatagram()) |d| {
             const n = d.receive(false, self.nonblocking.load(.monotonic), self.receive_timeout.load(.monotonic), buf, copyPacket) catch |err| return ioError(err);
             return @min(n, buf.len);
@@ -263,6 +307,10 @@ pub const Socket = struct {
 
     fn write(node: *Vnode, _: u64, data: []const u8) VfsError!usize {
         const self: *Socket = @fieldParentPtr("node", node);
+        if (self.localEndpoint()) |ep| {
+            const pid = if (process.current()) |p| p.pid else 0;
+            return ep.send(data, &.{}, .{ .pid = @intCast(pid) }, self.nonblocking.load(.monotonic), self.send_timeout.load(.monotonic)) catch |err| ioError(err);
+        }
         if (self.asDatagram()) |d| {
             d.send(null, data, self.ipOptions().tx, self.nonblocking.load(.monotonic)) catch |err| return ioError(err);
             return data.len;
@@ -273,6 +321,7 @@ pub const Socket = struct {
     fn ioError(err: anyerror) VfsError {
         return switch (err) {
             error.Interrupted => error.Interrupted,
+            error.OutOfMemory => error.OutOfMemory,
             error.NotConnected => error.NotConnected,
             error.DestinationRequired => error.DestinationRequired,
             error.ConnectionReset => error.ConnectionReset,
@@ -290,6 +339,7 @@ pub const Socket = struct {
 
     fn destroy(node: *Vnode) void {
         const self: *Socket = @fieldParentPtr("node", node);
+        if (self.localEndpoint()) |ep| ep.release();
         if (self.asDatagram()) |d| d.release();
         if (self.binding) |binding| binding.release();
         if (self.stream) |stream| stream.header.release();

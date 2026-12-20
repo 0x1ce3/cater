@@ -73,7 +73,7 @@ High Address (user_stack_top)
 
 ### Static Linux programs
 
-[Try the shell commands](../README.md#static-linux-programs) with the ordinary boot image. Two static Linux executables share the initrd with [two dynamic programs](#dynamic-linux-programs) and 23 Cater programs. Both enter through their own Linux startup code and use the standard Linux syscall numbers.
+[Try the shell commands](../README.md#static-linux-programs) with the ordinary boot image. Two static Linux executables share the initrd with [two dynamic programs](#dynamic-linux-programs) and 24 Cater programs. Both enter through their own Linux startup code and use the standard Linux syscall numbers.
 
 | Executable | Source and build | Exercised behavior |
 | --- | --- | --- |
@@ -96,7 +96,7 @@ The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `A
 - musl and `ls` use `ioctl(TIOCGWINSZ)` for terminal detection. The serial console reports 80 columns and 24 rows. Pipes, other devices and unknown requests return `ENOTTY`. A bad descriptor returns `EBADF`.
 - `cat` and `cp` probed `sendfile` and fell back to `read` and `write` before the syscall was available. Each call can move up to 4096 bytes from a regular file. A supplied signed offset advances independently of the descriptor. With a null offset, duplicates and fork share the input position. Only bytes accepted by the destination advance it. Callers loop on short results. A nonregular source, a self-copy, an append destination or a negative offset returns `EINVAL`. An invalid offset pointer gives `EFAULT` before output.
 
-Suites 36–47 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
+Suites 36–51 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
 
 ### Dynamic Linux programs
 
@@ -196,13 +196,14 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `getuid` / `geteuid` / `getgid` / `getegid` | `174`–`177` | Query the single user and group identity |
 | `getpid` / `getppid` / `gettid` | `172` / `173` / `178` | Process and thread identifiers |
 | `socket` | `198` | Create an IPv4 stream or datagram socket with optional nonblocking I/O |
+| `socketpair` | `199` | Create a connected [local socket pair](#local-socket-pairs) with optional nonblocking and close-on-exec flags |
 | `bind` | `200` | Reserve a local TCP or UDP port |
 | `listen` / `accept` / `accept4` | `201` / `202` / `242` | Listen for incoming TCP connections and accept a new descriptor |
-| `getsockname` / `getpeername` | `204` / `205` | Query a local IPv4 endpoint or the TCP or UDP peer |
-| `setsockopt` / `getsockopt` | `208` / `209` | Manage the receive timeout and query type, listener state or pending error |
+| `getsockname` / `getpeername` | `204` / `205` | Query IPv4 endpoints or the unnamed local address |
+| `setsockopt` / `getsockopt` | `208` / `209` | Manage socket timeouts and credentials or query type, domain, protocol, listener state and pending error |
 | `connect` / `shutdown` | `203` / `210` | Select a TCP or UDP peer or shut down one or both directions |
 | `sendto` / `recvfrom` | `206` / `207` | Send or receive a connected stream prefix or one IPv4 datagram |
-| `sendmsg` / `recvmsg` | `211` / `212` | Gather or scatter a TCP prefix or one UDP datagram |
+| `sendmsg` / `recvmsg` | `211` / `212` | Gather or scatter data with UDP metadata or local file descriptors and credentials |
 | `recvmmsg` / `sendmmsg` | `243` / `269` | Receive or send a batch of socket messages |
 | `brk` / `munmap` / `mmap` | `214` / `215` / `222` | Dynamic heap, anonymous & file-backed W^X mappings |
 | `mprotect` | `226` | Change a [private mapping](#file-mappings-and-writeback) under W^X |
@@ -263,7 +264,7 @@ The [SDK](../user/lib/posix.zig) exposes [`fcntl`](https://man7.org/linux/man-pa
 | --- | --- |
 | `F_GETFD`, `F_SETFD` | Inspect or set `FD_CLOEXEC` on just this descriptor. |
 | `F_DUPFD`, `F_DUPFD_CLOEXEC` | Allocate the lowest free descriptor at or above the argument. Only the second command sets close-on-exec on the new descriptor. |
-| `F_GETFL`, `F_SETFL` | Read file status flags or change `O_NONBLOCK` on a socket, pipe end or character device. Aliases from `dup` and `fork` see the same mode. The access mode stays fixed. Other mutable flags are unsupported. |
+| `F_GETFL`, `F_SETFL` | Read file status flags or change `O_NONBLOCK` on a socket, pipe end or character device. Aliases from `dup` and `fork` see the same mode. The access mode stays fixed. The 64-bit ABI accepts the `O_LARGEFILE` bit supplied by musl without changing file behavior. Other mutable flags are unsupported. |
 
 Each `PollFd` occupies eight bytes. Set `fd` and `events` before calling `ppoll(fds, timeout)`. The result counts entries with nonzero `revents`, including duplicate descriptors. The kernel ignores negative numbers, reports `POLLNVAL` for an invalid nonnegative descriptor and writes only `revents`. `POLLERR` and `POLLHUP` are reported even if omitted from `events`.
 
@@ -274,6 +275,24 @@ Each `PollFd` occupies eight bytes. Set `fd` and `events` before calling `ppoll(
 A null timeout waits indefinitely. A zero `Timespec` takes one snapshot. Positive timeouts use the monotonic clock and round up to microseconds. The SDK's `poll` accepts a negative millisecond count for an indefinite wait. Up to 64 entries are allowed. An optional eight-byte signal mask replaces the blocked set for the wait. On interruption the signal frame restores the original mask when the handler returns. The kernel [subscribes before sampling](concurrency-and-smp.md#io-waits-and-deadlines) and rescans on a matching event or deadline. Each scan reacquires the current file for each descriptor. No driver lock or descriptor reference spans the sleep. A readiness result can become stale if an alias consumes the data first.
 
 Use `cater.native.ioStats(&stats)` around a call to measure the current thread. The 40-byte `IoStats` record has five cumulative `u64` fields. `scans` counts descriptor passes. `sleeps` counts actual I/O parks, including transport waits. `notifications` and `timeouts` count the winning wakeups. `avoided_sleeps` counts a notification or deadline observed just before parking. Other scheduling, timer interrupts and ordinary blocking pipe reads do not contribute. The [mixed echo server](../user/apps/muxd.zig) prints the sleep and wake totals at exit.
+
+### Local socket pairs
+
+Use [`socketpair`](https://man7.org/linux/man-pages/man2/socketpair.2.html) with `AF_UNIX`, protocol zero and a type below. Both descriptors refer to independent endpoints. Add `SOCK_NONBLOCK` or `SOCK_CLOEXEC` at creation. Both address queries return only the two-byte family for an unnamed pair. The [SDK](../user/lib/local.zig) and [`fdcat`](../README.md#local-sockets) show the complete exchange.
+
+| Type | Data and boundaries |
+| --- | --- |
+| `SOCK_STREAM` | Each write can make up to 4096 bytes of progress. Reads may return a prefix. Send at least one payload byte with rights. The first consumed byte takes the rights. |
+| `SOCK_DGRAM`, `SOCK_SEQPACKET` | Each send queues one record of 0–4096 bytes. Larger sends fail with `EMSGSIZE`. A short receive discards the suffix and reports `MSG_TRUNC`. Passing this flag on input returns the original record length. |
+
+Each direction holds eight segments. A full queue applies backpressure. `O_NONBLOCK` and `MSG_DONTWAIT` return `EAGAIN` when an operation would wait. `SO_RCVTIMEO` and `SO_SNDTIMEO` use relative timevals. An interrupted timed wait returns `EINTR` even with `SA_RESTART`. Use `ppoll` to observe data, space, peer write shutdown (`POLLRDHUP`) and hangup. A closed read direction prevents further peer sends. Already buffered messages remain readable. Suppress `SIGPIPE` on a failed send with `MSG_NOSIGNAL`.
+
+[Local control messages](https://man7.org/linux/man-pages/man7/unix.7.html) use `SOL_SOCKET`. [Message dispatch](../src/personalities/messages.zig) passes the following operations to the [control parser](../src/personalities/local_controls.zig) and [transport](../src/subsystems/net/local.zig).
+
+- `SCM_RIGHTS` shares the same open file description, including its offset and status flags. Send up to 64 descriptors within 1024 bytes of control data. One invalid number fails the whole send. Cyclic socket references fail with `ELOOP`. Exceeding the 64-queue traversal bound gives `ENOBUFS`.
+- `SO_PEERCRED` reports the peer identity at pair creation. Enable `SO_PASSCRED` to receive the actual sender's `SCM_CREDENTIALS` after a fork. Explicit credentials must match the caller's process ID and the single supported UID and GID, both zero. A mismatch gives `EPERM`.
+- [`recvmsg`](https://man7.org/linux/man-pages/man2/recvmsg.2.html) emits credentials first. It installs only complete descriptor numbers that fit both the control buffer and the receiving table. `MSG_CTRUNC` signals any lost control data. `MSG_CMSG_CLOEXEC` sets close-on-exec on every received descriptor. Each successful `MSG_PEEK` returns fresh descriptors while preserving the message. Close them even when peeking.
+- A failed copy to user memory cancels the descriptor reservations and leaves the message available for retry. A normal read without a control buffer consumes the corresponding rights. The SDK's `Received.close` releases all descriptors still owned by that result.
 
 ### IPv4 stream sockets
 
