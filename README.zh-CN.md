@@ -10,7 +10,7 @@ Cater 是用 Zig 0.17.1 编写的 64 位操作系统内核，目前运行在 QEM
 
 - 内核默认在四个硬件线程上进行**抢占式调度**。用户程序可以使用 Linux RISC-V 系统调用子集，也可以通过 Cater 原生接口使用能力句柄、共享内存和通道 IPC。
 - **根文件系统** `/` 来自只读启动归档，`/tmp` 使用内存，`/dev` 提供控制台等设备，`/data` 挂载独立的 FAT32 数据盘。
-- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cat`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`lspci` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm` 和 `sysinfo`。
+- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cat`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`udp`、`udpechod`、`lspci` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm` 和 `sysinfo`。
 - **伙伴分配器和 Slab 分配器**分别管理物理页和内核堆。进程拥有独立的页表，支持写时复制、W^X 和保持 `SUM=0` 的用户内存拷贝。
 - **Limine** 提供启动信息。内核通过设备树发现串口、PLIC、PCIe 主桥和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、13 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、15 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 20 组用户态测试，验证文件持久化和网络收发
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 25 组用户态测试，验证文件持久化和网络收发
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -78,7 +78,7 @@ httpget http://10.0.2.2:8080/roadmap.md > /data/roadmap.txt
 cat /data/roadmap.txt
 ```
 
-[网络自测](docs/vfs-and-drivers.md#network-tests)使用两个不同的 DHCP 子网，在宿主机 `127.0.0.1:53535` 启动 UDP 和 TCP 测试服务，并将宿主机 `127.0.0.1:53536` 的 TCP 连接转发到虚拟机的 2222 端口。测试无需访问公网。同一台宿主机上的 QEMU 测试请依次运行。
+[网络自测](docs/vfs-and-drivers.md#network-tests)使用两个不同的 DHCP 子网，在宿主机 `127.0.0.1:53535` 启动 UDP 和 TCP 测试服务，在 53536 端口启动第二个 UDP 服务。QEMU 将宿主机回环地址的 TCP 53536 端口转发到虚拟机的 2222 端口，将 UDP 53537 端口转发到 2223 端口。测试无需访问公网。同一台宿主机上的 QEMU 测试请依次运行。
 
 ### TCP 回显服务
 
@@ -91,6 +91,24 @@ python -c "import socket; s = socket.create_connection(('127.0.0.1', 53536)); s.
 ```
 
 宿主机会输出 `b'Cater'`，Cater 会返回 Shell。[`echod`](docs/vfs-and-drivers.md#tcp-servers) 默认监听 2222 端口。省略连接总数时，服务会持续在前台运行。默认模式用一个进程通过[非阻塞套接字和 `ppoll`](docs/userspace-and-syscalls.md#descriptor-flags-and-readiness) 同时处理最多 8 个客户端，每个客户端的空闲超时为 30 秒。运行 `echod --fork 2222 1` 可用子进程模式重复上述测试。
+
+### UDP 客户端与服务端
+
+用 `zig build run -Dudp-port=53537` 启动 QEMU。在 Cater 中运行 `udpechod 2223 1`，看到监听提示后，在宿主机的另一个终端发送数据包。
+
+```sh
+python -c "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3); s.sendto(b'Cater', ('127.0.0.1', 53537)); print(s.recv(1472)); s.close()"
+```
+
+宿主机会输出 `b'Cater'`，服务端处理一个包后返回 Shell。省略包数即可持续监听。端口转发仅绑定宿主机回环地址，可与 `-Decho-port` 同时使用。
+
+要试用 [UDP 客户端](docs/userspace-and-syscalls.md#ipv4-datagram-sockets)，先在宿主机运行以下命令，启动一个只响应一次的回显服务。
+
+```sh
+python -c "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(('127.0.0.1', 53536)); data, peer = s.recvfrom(1472); s.sendto(data, peer); s.close()"
+```
+
+在 Cater 中运行 `udp 10.0.2.2 53536 Cater 2000`。客户端接受 IPv4 地址或域名、端口、消息和可选的接收超时（毫秒），将回复原样写入标准输出。两个命令均支持最长 1472 字节的报文。`netstat` 可查看已连接的 UDP 对端和丢包数。
 
 ## 保存文件
 
