@@ -75,7 +75,7 @@ pub const NodeStat = struct {
 /// Polymorphic operations VTable implemented by each concrete filesystem.
 pub const VnodeOps = struct {
     /// Snapshot readiness without consuming input. Regular files are always ready.
-    poll: ?*const fn (*Vnode) u16 = null,
+    poll: ?*const fn (*Vnode, ?*@import("../../ke/sync/io_wait.zig").Waiter) u16 = null,
     /// Anonymous nodes have one open description shared by all descriptor aliases.
     nonblocking: ?*const fn (*Vnode) *std.atomic.Value(bool) = null,
     read: ?*const fn (node: *Vnode, offset: u64, buf: []u8) VfsError!usize = null,

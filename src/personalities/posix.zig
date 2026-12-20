@@ -5,6 +5,7 @@
 //! `subsystems.proc`). Never dereferences raw user pointers: all user memory
 //! transfers pass through permanent `SUM=0` `mm.usercopy`.
 
+const io_wait = @import("../ke/sync/io_wait.zig");
 const std = @import("std");
 const mem = std.mem;
 const hal = @import("../hal/hal.zig");
@@ -151,17 +152,17 @@ fn sysFcntl(proc: *Process, raw: u64, cmd: u64, arg: u64) i64 {
     return 0;
 }
 
-fn pollOne(proc: *Process, entry: posix.PollFd) u16 {
+fn pollOne(proc: *Process, entry: posix.PollFd, waiter: ?*io_wait.Waiter) u16 {
     if (entry.fd < 0) return 0;
     const file = proc.fd_table.getRetained(@intCast(entry.fd)) catch return posix.POLLNVAL;
     defer file.release();
     const node = file.vnode;
-    const ready = if (node.ops.poll) |snapshot| snapshot(node) else posix.POLLIN | posix.POLLOUT;
+    const ready = if (node.ops.poll) |snapshot| snapshot(node, waiter) else posix.POLLIN | posix.POLLOUT;
     return entry.result(ready);
 }
 
-// Bound stack use to one 512-byte array. Snapshot input once and never hold
-// a descriptor reference or a driver lock over usercopy or a scheduler sleep.
+// Snapshot descriptors once. Each socket can add a role and transport key.
+// Reacquire descriptions on each wake so close and replacement are visible.
 noinline fn sysPpoll(proc: *Process, args: [6]u64) i64 {
     if (args[1] > fd_table_mod.max_fds) return negErrno(.EINVAL);
     if (args[3] != 0) return negErrno(.EOPNOTSUPP);
@@ -173,14 +174,20 @@ noinline fn sysPpoll(proc: *Process, args: [6]u64) i64 {
     var storage: [fd_table_mod.max_fds]posix.PollFd = undefined;
     const entries = storage[0..args[1]];
     if (entries.len != 0) mm_usercopy.copyFromUser(space, mem.sliceAsBytes(entries), args[0]) catch |err| return mapError(err);
+    var keys: [2 * fd_table_mod.max_fds + 1]usize = undefined;
     var count: i64 = 0;
     while (true) {
+        var waiter = io_wait.Waiter{ .keys = &keys };
+        defer waiter.cancel();
+        const can_wait = time.uptimeUs() < deadline;
+        if (can_wait and entries.len != 0) waiter.watch(&proc.fd_table);
+        scheduler.currentThread().io_stats.scans +|= 1;
         for (entries) |*entry| {
-            entry.revents = pollOne(proc, entry.*);
+            entry.revents = pollOne(proc, entry.*, if (can_wait) &waiter else null);
             count += @intFromBool(entry.revents != 0);
         }
-        if (count != 0 or time.uptimeUs() >= deadline) break;
-        scheduler.sleepMs(1);
+        if (count != 0 or !can_wait) break;
+        waiter.wait(deadline);
     }
     for (entries, 0..) |*entry, i| {
         const out = args[0] + i * @sizeOf(posix.PollFd) + @offsetOf(posix.PollFd, "revents");
@@ -749,7 +756,7 @@ noinline fn vectorIo(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u6
         // Do not sleep on a second pipe or stream read after making progress.
         if (!writing and total > 0) {
             if (file.vnode.ops.poll) |ready| {
-                if (ready(file.vnode) & posix.POLLIN == 0) break;
+                if (ready(file.vnode, null) & posix.POLLIN == 0) break;
             }
         }
         const n = if (writing) sysWrite(proc, fd, vec.iov_base, vec.iov_len) else sysRead(proc, fd, vec.iov_base, vec.iov_len);

@@ -19,6 +19,9 @@ pub const native = @import("native.zig");
 test "ABI namespaces are disjoint and wire layouts match expected sizes" {
     const testing = std.testing;
 
+    try testing.expectEqual(0xCA7E_0005, native.Sys.io_stats);
+    try testing.expectEqual(40, @sizeOf(native.IoStats));
+    try testing.expectEqual(32, @offsetOf(native.IoStats, "avoided_sleeps"));
     try testing.expect(posix.Sys.wait4 < native.syscall_base);
     try testing.expectEqual(@as(u64, 0xCA7E_0000), native.Sys.sys_info);
     try testing.expectEqual(@as(i64, -14), posix.negErrno(.EFAULT));

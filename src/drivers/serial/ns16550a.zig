@@ -4,6 +4,7 @@
 //! when Cater switches from Limine's boot page tables to its own kernel MMIO
 //! mapping in Milestone 4.
 
+const io_wait = @import("../../ke/sync/io_wait.zig");
 const addr = @import("../../mm/addr.zig");
 const serial = @import("serial.zig");
 const ring_buffer = @import("../../lib/ring_buffer.zig");
@@ -91,6 +92,7 @@ pub const Ns16550a = struct {
             _ = self.rx_waiters.wakeAll();
         }
         self.rx_lock.unlock(guard);
+        if (got_any) io_wait.notify(self);
     }
 
     /// Tests both buffered and pre-interrupt RX data without consuming a byte.

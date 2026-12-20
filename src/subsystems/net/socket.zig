@@ -2,6 +2,7 @@
 //! UDP binding across dup, fork and blocking I/O. The rank-3 lock guards TCP
 //! publication only. The interface mutex serializes UDP binding and I/O.
 
+const io_wait = @import("../../ke/sync/io_wait.zig");
 const std = @import("std");
 const net = @import("mod.zig");
 const udp = @import("udp.zig");
@@ -73,6 +74,7 @@ pub const Socket = struct {
         defer self.lock.unlock(guard);
         self.binding = binding;
         self.connecting = false;
+        io_wait.notify(self);
     }
 
     /// Binds either transport to a local address and optional port.
@@ -114,16 +116,17 @@ pub const Socket = struct {
         return &self.nonblocking;
     }
 
-    fn poll(node: *Vnode) u16 {
+    fn poll(node: *Vnode, waiter: ?*io_wait.Waiter) u16 {
         const self: *Socket = @fieldParentPtr("node", node);
-        if (self.asDatagram()) |d| return d.poll();
+        if (self.asDatagram()) |d| return d.poll(waiter);
+        if (waiter) |w| w.watch(self);
         const guard = self.lock.lock();
         const stream = self.stream;
         const binding = self.binding;
         const changing = self.connecting;
         self.lock.unlock(guard);
-        if (stream) |s| return s.poll();
-        if (binding) |b| return net.pollBinding(b);
+        if (stream) |s| return s.poll(waiter);
+        if (binding) |b| return net.pollBinding(b, waiter);
         return if (changing) 0 else posix.POLLHUP;
     }
 
@@ -171,6 +174,7 @@ pub const Socket = struct {
         const guard = self.lock.lock();
         defer self.lock.unlock(guard);
         self.connecting = false;
+        io_wait.notify(self);
         self.stream = try result;
         if (async_open) return error.InProgress;
     }

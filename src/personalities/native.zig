@@ -46,6 +46,7 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
         native.Sys.tcp_write, native.Sys.tcp_read, native.Sys.tcp_shutdown => tcpIo(proc, nr, args),
         native.Sys.net_ping => netPing(args[0]),
         native.Sys.sys_info => sysInfo(proc, args[0]),
+        native.Sys.io_stats => ioStats(proc, args[0]),
         native.Sys.vmo_create => sysVmoCreate(proc, args[0]),
         native.Sys.vmo_map => sysVmoMap(proc, args[0], args[1], args[2]),
         native.Sys.vmo_read => sysVmoRead(proc, args[0], args[1], args[2], args[3]),
@@ -174,6 +175,12 @@ fn netPing(target: u64) i64 {
     const ip = std.math.cast(u32, target) orelse return negErrno(.EINVAL);
     const rtt = net.ping(ip) catch |err| return mapNativeError(err);
     return @intCast(rtt);
+}
+
+fn ioStats(proc: *Process, dest: u64) i64 {
+    const counters = @import("../ke/sched/scheduler.zig").currentThread().io_stats;
+    mm_usercopy.writeUserValue(native.IoStats, proc.address_space, dest, &counters) catch |err| return mapNativeError(err);
+    return 0;
 }
 
 fn sysInfo(proc: *Process, info_va: u64) i64 {

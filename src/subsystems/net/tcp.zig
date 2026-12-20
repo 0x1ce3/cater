@@ -270,6 +270,12 @@ pub const Client = struct {
         self.deadline = now + self.rto;
     }
 
+    /// State affecting a blocked reader, writer or handshake. Duplicate
+    /// packets and incomplete out-of-order ranges leave these values intact.
+    pub fn progress(self: *const Client) [6]u32 {
+        return .{ self.una, self.rcv, @intCast(self.writable()), @intFromBool(self.connected), @intFromBool(self.failed != null), @intFromBool(self.sent_fin) };
+    }
+
     /// Credit for the next packet, shared by poll and both write paths.
     pub fn writable(self: *const Client) usize {
         if (!self.connected or self.sent_fin or self.fin_pending or self.failed != null) return 0;
@@ -998,4 +1004,26 @@ test "a burst lost in full needs only one timer expiry and RTT sampling resumes 
     _ = c.receive(rx[0..20], 1_100_040, &tx);
     try t.expectEqual(100_000, c.srtt);
     try t.expectEqual(4 * max_segment + 9, c.acked);
+}
+
+test "readiness ignores duplicate ACKs and gaps until a stream can progress" {
+    var buffers: Buffers = undefined;
+    var c = testClient(&buffers);
+    var tx: [1480]u8 = undefined;
+    var rx: [1480]u8 = undefined;
+    const opening = c.progress();
+    try handshake(&c, &rx, &tx);
+    const ready = c.progress();
+    try t.expect(!std.mem.eql(u32, &opening, &ready));
+    _ = header(&rx, c.port, c.local, c.rcv +% 1, c.una, ack, c.peer_window);
+    rx[20] = 'y';
+    _ = c.receive(rx[0..21], 30, &tx);
+    try t.expectEqual(ready, c.progress());
+    _ = c.receive(rx[0..21], 31, &tx);
+    try t.expectEqual(ready, c.progress());
+    put32(rx[4..], c.rcv);
+    rx[20] = 'x';
+    _ = c.receive(rx[0..21], 32, &tx);
+    try t.expect(!std.mem.eql(u32, &ready, &c.progress()));
+    try t.expectEqualStrings("xy", c.readable());
 }

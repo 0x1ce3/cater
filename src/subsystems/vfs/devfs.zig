@@ -74,7 +74,10 @@ pub fn rootVnode() *Vnode {
     return &root_node.vnode;
 }
 
-fn devPoll(v: *Vnode) u16 {
+fn devPoll(v: *Vnode, waiter: ?*@import("../../ke/sync/io_wait.zig").Waiter) u16 {
+    if (waiter) |w| {
+        if (DevNode.fromVnode(v).dev_kind == .console) w.watch(&ns16550a.primary);
+    }
     const posix = @import("../../abi/posix.zig");
     if (DevNode.fromVnode(v).dev_kind == .console and !ns16550a.primary.readable()) return posix.POLLOUT;
     return posix.POLLIN | posix.POLLOUT;

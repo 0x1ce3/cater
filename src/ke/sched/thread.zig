@@ -28,6 +28,7 @@ pub const ThreadState = enum(u8) {
     running,
     blocked,
     sleeping,
+    waiting_io,
     exited,
 };
 
@@ -54,7 +55,11 @@ pub const Thread = struct {
     kernel_stack_top: usize = 0,
     /// Remaining preemption ticks before yielding the CPU.
     slice_remaining: u32 = default_time_slice,
-    /// Monotonic microsecond deadline when in `.sleeping` state.
+    /// Caller-owned event counters. Only this thread samples or updates them.
+    io_stats: @import("../../abi/native.zig").IoStats = .{},
+    /// Set by the winning deadline under this thread's home run queue.
+    io_expired: bool = false,
+    /// Monotonic deadline for sleep or a timed I/O wait.
     wake_deadline_us: u64 = 0,
     /// Backing stack `VmObject` (`null` for BSP bootstrap idle thread running on boot stack).
     stack_vmo: ?*vmo_mod.VmObject = null,

@@ -165,14 +165,44 @@ pub fn blockCurrentOnWaitList(
     hal.Cpu.restoreIrq(ext_guard.saved_irq);
 }
 
-/// Wakes a blocked thread and enqueues it onto its home CPU's ready list, sending an IPI if remote.
+/// Hand off the event lock to the local queue before publishing the sleep.
+/// The timer and a device notification compete under this same queue lock.
+/// Infinite waits have no timer entry. Returns true if the deadline won.
+pub fn waitIoLocked(lock: *spinlock.IrqSpinLock, guard: spinlock.IrqGuard, deadline: u64) bool {
+    const cpu = percpu.current();
+    const prev = currentThread();
+    std.debug.assert(!prev.is_idle and cpu.spinlock_depth == 1);
+    const rq = &run_queues[cpu.cpu_id];
+    const ticket = lockRunQueueIrqDisabled(rq);
+    prev.io_expired = false;
+    prev.state = .waiting_io;
+    prev.wake_deadline_us = deadline;
+    if (deadline != std.math.maxInt(u64)) rq.sleep_list.append(&prev.rq_node);
+    lock.unlockKeepIrqDisabled(guard);
+    switchToNextLocked(cpu, rq, prev, ticket);
+    hal.Cpu.restoreIrq(guard.saved_irq);
+    return prev.io_expired;
+}
+
+/// Wake a normal wait queue member without disturbing a timed I/O wait.
 pub fn wakeThread(t: *Thread) void {
+    wake(t, .blocked);
+}
+
+/// Signal an I/O waiter. Late arrivals cannot wake an unrelated later sleep.
+pub fn wakeIo(t: *Thread) void {
+    wake(t, .waiting_io);
+}
+
+fn wake(t: *Thread, expected: thread_mod.ThreadState) void {
     const cpu_id = t.home_cpu;
     const rq = &run_queues[cpu_id];
     const guard = rq.lock.lock();
     var should_ipi = false;
 
-    if (t.state == .blocked or t.state == .sleeping) {
+    if (t.state == expected) {
+        if (expected == .waiting_io and t.wake_deadline_us != std.math.maxInt(u64))
+            rq.sleep_list.remove(&t.rq_node);
         t.state = .ready;
         t.slice_remaining = thread_mod.default_time_slice;
         rq.ready_list.append(&t.rq_node);
@@ -217,6 +247,7 @@ pub fn onTimerTick() void {
         const t: *Thread = @fieldParentPtr("rq_node", node);
         if (now_us >= t.wake_deadline_us) {
             rq.sleep_list.remove(node);
+            if (t.state == .waiting_io) t.io_expired = true;
             t.state = .ready;
             t.slice_remaining = thread_mod.default_time_slice;
             rq.ready_list.append(&t.rq_node);
