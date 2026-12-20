@@ -35,7 +35,7 @@ zig build test
 # 3. Build kernel ELF, 11 U-mode ELF apps, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 12 userspace suites twice on 4 harts to check storage and networking
+# 4. Run 8 kernel and 13 userspace suites twice on 4 harts to check storage and networking
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -68,7 +68,7 @@ nslookup example.com
 ping example.com
 ```
 
-`netinfo` shows the DHCP lease, address, gateway, DNS server and frame counters. The default setup typically assigns `10.0.2.15/24`. With no argument, `ping` probes the virtual gateway. `nslookup` requests an IPv4 address over UDP. External lookups and ICMP replies depend on the host network.
+`netinfo` shows the DHCP lease, address, gateway, DNS server and frame counters. The default setup typically assigns `10.0.2.15/24`. With no argument, `ping` probes the virtual gateway. `nslookup`, `ping` and `httpget` resolve hostnames through [IPv4 UDP sockets](docs/userspace-and-syscalls.md#ipv4-datagram-sockets). External lookups and ICMP replies depend on the host network.
 
 `httpget` uses a [blocking IPv4 socket](docs/userspace-and-syscalls.md#ipv4-stream-sockets) to send a plain HTTP/1.0 request and prints the status line, headers and body. It accepts IPv4 addresses and hostnames. The kernel supports one active TCP connection at a time. To try it locally, run `python -m http.server 8080 --bind 127.0.0.1 --directory docs` from the repository root in a second host terminal. In the guest, fetch the roadmap through QEMU's default gateway.
 

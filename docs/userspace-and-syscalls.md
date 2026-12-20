@@ -92,7 +92,10 @@ High Address (user_stack_top)
 | `sched_yield` | `124` | Voluntarily yield CPU |
 | `uname` | `160` | Report `Cater 0.2.0 riscv64` system identification |
 | `getpid` / `getppid` / `gettid` | `172` / `173` / `178` | Process and thread identifiers |
-| `socket` / `connect` / `shutdown` | `198` / `203` / `210` | Create a blocking IPv4 stream, connect to a peer or close one or both directions |
+| `socket` | `198` | Create a blocking IPv4 stream or datagram socket |
+| `bind` / `getsockname` | `200` / `204` | Bind or query a local UDP endpoint |
+| `connect` / `shutdown` | `203` / `210` | Connect a TCP stream or close one or both directions |
+| `sendto` / `recvfrom` | `206` / `207` | Send or receive one IPv4 datagram |
 | `brk` / `munmap` / `mmap` | `214` / `215` / `222` | Dynamic heap, anonymous & file-backed W^X mappings |
 | `clone` / `execve` / `wait4` | `220` / `221` / `260` | CoW `fork`, atomic ELF image replacement, and SMP-safe zombie reaping |
 
@@ -108,6 +111,17 @@ The [POSIX SDK](../user/lib/posix.zig) exposes a blocking TCP client. The syscal
 `dup`, `dup3` and `fork` share one open file description. Close-on-exec belongs to each descriptor individually. The final file reference releases the [TCP stream](vfs-and-drivers.md#tcp-client). `fstat` reports `S_IFSOCK`. Seeking returns `ESPIPE` and file-backed `mmap` returns `ENODEV`.
 
 Several sockets can be unconnected at once. A native stream and a connected socket compete for a single TCP slot (`EBUSY`). Repeating `connect` on a connected socket returns `EISCONN`. A second attempt during an active open returns `EALREADY`. An unconnected read or shutdown returns `ENOTCONN`, and an unconnected write returns `EPIPE`. `connect` and `shutdown` distinguish a closed descriptor (`EBADF`) from an open file of another kind (`ENOTSOCK`).
+
+### IPv4 datagram sockets
+
+Use `socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP)` to open a UDP socket. Protocol `0` selects UDP as well. See the [SDK wrappers](../user/lib/posix.zig) and [DNS lookup](../user/lib/native.zig) for a working caller. Cater implements a subset of the [Linux UDP interface](https://man7.org/linux/man-pages/man7/udp.7.html).
+
+- `bind` accepts `INADDR_ANY` or the current interface address. A zero port requests an ephemeral port. `getsockname` returns the local address and port, both zero before binding. The first send or receive automatically binds an unbound socket. The binding and receive queue survive `dup` and `fork` until the final file reference is released.
+- [`sendto`](https://man7.org/linux/man-pages/man2/sendto.2.html) takes a destination `SockAddrIn` and flags of zero. A successful call sends one complete datagram of 0 to 1472 bytes. Larger messages return `EMSGSIZE`. An ARP miss may wait up to one second for the next hop. Sending never waits for the peer's application to respond.
+- [`recvfrom`](https://man7.org/linux/man-pages/man2/recvfrom.2.html) returns one packet, including a possible empty packet. A short buffer receives a prefix and discards the tail. `MSG_TRUNC` returns the original packet length. `MSG_PEEK` leaves the packet queued. `MSG_DONTWAIT` returns `EAGAIN` immediately for an empty queue. Otherwise the receive waits up to one second before returning `EAGAIN`. A nonempty `read` buffer receives one datagram without source metadata.
+- The raw receive syscall accepts a null source pointer. If supplied, the source address uses the same layout as TCP. Pass its capacity through a 32-bit length pointer. The kernel writes at most that many address bytes and returns the full length of 16 through the pointer. A copy fault leaves the packet available for retry.
+
+The [port table](vfs-and-drivers.md#udp-sockets) rejects conflicting bindings and DHCP port 68 with `EADDRINUSE`, foreign addresses with `EADDRNOTAVAIL` and a full table with `ENOBUFS`. A repeated bind on the same socket returns `EINVAL`. UDP `connect`, multicast, broadcast and socket-wide nonblocking mode remain unsupported. Supply a destination with each send. A nonempty `write` without a peer returns `EDESTADDRREQ`.
 
 ### Cater Native Capability Personality (`a7 >= 0xCA7E_0000`, `src/personalities/native.zig`)
 
@@ -136,9 +150,9 @@ Several sockets can be unconnected at once. A native stream and a connected sock
 
 IPv4 addresses are unsigned 32-bit integers with the first octet in bits 31–24. For example, `10.0.2.2` is `0x0a000202`. The kernel copies the interface snapshot through `usercopy`. The ping call accepts one remote unicast address and returns a signed result. A negative result reports `ENODEV` for a missing interface, `EINVAL` for an invalid target, `EBUSY` for a concurrent probe, `ETIMEDOUT` for an unanswered request or `EIO` for a failed device.
 
-A zero lease duration means DHCP is still negotiating. A zero DNS address means the lease supplied no resolver. The original `net_info` ABI remains 40 bytes. Both ICMP and UDP share one pending exchange. They return `-EAGAIN` when the address is unavailable or the route changes, and `-EBUSY` when the slot is occupied.
+A zero lease duration means DHCP is still negotiating. A zero DNS address means the lease supplied no resolver. The original `net_info` ABI remains 40 bytes. Native ICMP and UDP requests share one pending exchange. They return `-EAGAIN` when the address is unavailable or the route changes, and `-EBUSY` when the slot is occupied.
 
-`udp_exchange` takes a remote IPv4 address in `a0`, a nonzero port in `a1`, the request pointer and length in `a2` and `a3`, and the response pointer and capacity in `a4` and `a5`. Address and port are numeric values in host byte order. The kernel copies the request before transmission and copies the reply after releasing the network mutex. Invalid user memory returns `-EFAULT`. Requests above 1472 bytes and insufficient reply capacity return `-EINVAL` without partial delivery. The one-second timeout includes ARP. The userspace SDK exposes `udpExchange`, `lookup` and `resolve`.
+`udp_exchange` takes a remote IPv4 address in `a0`, a nonzero port in `a1`, the request pointer and length in `a2` and `a3`, and the response pointer and capacity in `a4` and `a5`. Address and port are numeric values in host byte order. The kernel copies the request before transmission and copies the reply after releasing the network mutex. Invalid user memory returns `-EFAULT`. Requests above 1472 bytes and insufficient reply capacity return `-EINVAL` without partial delivery. The one-second timeout includes ARP. The SDK retains `udpExchange` for native callers. `lookup` and `resolve` use [datagram sockets](#ipv4-datagram-sockets).
 
 Both dispatchers and handlers with large scratch buffers use separate stack frames. This keeps unrelated 4 KiB buffers out of the common syscall path and leaves room for nested IRQs on each 16 KiB kernel stack. CI runs the QEMU suites in debug and safe builds to exercise both code layouts.
 

@@ -96,8 +96,16 @@ The NIC owns two eight-entry split queues in pinned memory. Four receive buffers
 - `netinfo` reports MAC, address, prefix, gateway, DNS server, remaining lease time and RX/TX/IRQ counters. Until the first valid lease the interface has no usable IPv4 address.
 - `ping` defaults to the virtual gateway. It also accepts a dotted address or hostname. The service resolves the on-link destination or gateway with ARP and caches one next hop for 60 seconds. The timeout includes ARP. The reported RTT starts at ICMP transmission. External ICMP replies depend on host networking.
 - The receive worker independently answers ARP and IPv4 echo requests. It checks lengths, addresses and checksums and drops fragments and IPv4 options. Echo replies must match the source, identifier, sequence and timestamp.
-- [UDP](https://www.rfc-editor.org/rfc/rfc768.html) uses a 1500-byte IP MTU, leaving 1472 bytes per datagram. Transmit checksums include the IPv4 pseudo-header. Incoming nonzero checksums are validated. The [native API](userspace-and-syscalls.md) matches both ports and the remote address. One ICMP or UDP request can be pending at a time. DHCP uses a separate state machine.
-- `nslookup` and `ping` use the [userspace resolver](../user/lib/dns.zig) to request an IN A record. It verifies the transaction, question and answer owner, follows bounded compression pointers and accepts up to eight CNAME hops in the same response. Truncated replies report an error. See [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035.html) and the [open work](roadmap.md#open-work).
+- [UDP](https://www.rfc-editor.org/rfc/rfc768.html) uses a 1500-byte IP MTU, leaving 1472 bytes per datagram. Transmit checksums include the IPv4 pseudo-header. Incoming nonzero checksums are validated. The [native API](userspace-and-syscalls.md) matches both ports and the remote address. One native ICMP or UDP exchange can be pending at a time. DHCP uses a separate state machine.
+- `nslookup`, `httpget` and `ping` use the [userspace resolver](../user/lib/dns.zig) to request an IN A record. It verifies the transaction, question and answer owner, follows bounded compression pointers and accepts up to eight CNAME hops in the same response. Truncated replies report an error. See [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035.html) and the [open work](roadmap.md#open-work).
+
+### UDP sockets
+
+Each [datagram socket](userspace-and-syscalls.md#ipv4-datagram-sockets) can own one entry in the [UDP port table](../src/subsystems/net/udp.zig). The interface supports up to 16 bound ports. Ephemeral allocation cycles through 49152–65535 and skips bound ports and a pending native query. The receive worker checks the destination address, length and checksum before routing traffic. DHCP retains port 68. A native query receives only a matching reply. Other traffic goes to the bound port, with an additional address check for a specific local bind.
+
+Each endpoint holds four complete datagrams in arrival order. A full queue drops new arrivals. One reader reserves the head while copying data and the source address outside the interface mutex. Only a successful consuming read advances the queue. Final file release publishes an atomic flag. The network timer or the next bind reclaims the endpoint under the interface mutex, so an immediate rebind can reuse the port.
+
+A cached next hop allows socket sends during a native exchange. A cache miss uses the shared probe slot until ARP completes and can return `EBUSY` if another operation owns it. The DNS resolver checks the reply source and transaction ID before parsing the answer.
 
 ### TCP client
 
@@ -120,6 +128,8 @@ The test runner binds both UDP and TCP on `127.0.0.1:53535` for the duration of 
 The TCP fixture verifies a 3001-byte request, waits for EOF and sends two copies back. The guest checks all 6002 bytes across receive-window updates, including a failed usercopy retry. Additional connections exercise last-handle cleanup, peer-first FIN and slot reuse. Host tests cover dropped SYN and data acknowledgments, retransmission deadlines, reset handling, malformed segments, sequence wraparound, checksum rejection, route changes and duplicate FINs.
 
 The twelfth user suite opens a socket and forks. The child sends `FORK`, replaces its image and sends `EXEC` through a surviving duplicate. The server checks that 2048 payload bytes arrive before `DONE` despite a short `writev`. It waits for FIN before replying. The parent retries a read across an unmapped page, verifies the full reply and reuses the released descriptor for a second connection. This also exercises descriptor exhaustion, close-on-exec and independent shutdown of both directions.
+
+The thirteenth suite sends two DNS questions before reading either reply. It verifies separate queues, the source address and port, truncation, peeking, retry after copy faults, native query coexistence and port reuse across `dup` and `close`. The same fixture echoes empty and 1472-byte datagrams. The suite also fills the port table and retries a failed bind after freeing one entry.
 
 ## 7. PCIe and VirtIO-PCI
 

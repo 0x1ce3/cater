@@ -271,12 +271,17 @@ fn replyTcp(io: Io, stream: Io.net.Stream) !void {
 fn serveDns(io: Io, socket: Io.net.Socket) void {
     const question = "\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05cater\x04test\x00\x00\x01\x00\x01";
     const answer = "\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\xc0\x00\x02\x11";
-    var buffer: [512]u8 = undefined;
+    var buffer: [1472]u8 = undefined;
     while (true) {
         const msg = socket.receive(io, &buffer) catch |err| {
             if (err != error.Canceled) std.debug.print("DNS fixture receive: {s}\n", .{@errorName(err)});
             return;
         };
+        // Exercise both ends of the unfragmented UDP size range.
+        if (msg.data.len == 0 or (msg.data.len == buffer.len and mem.allEqual(u8, msg.data, 0x5a))) {
+            socket.send(io, &msg.from, msg.data) catch return;
+            continue;
+        }
         if (msg.data.len != question.len + 2 or !mem.eql(u8, msg.data[2..], question)) continue;
         buffer[2] = 0x81;
         buffer[3] = 0x80;
@@ -365,10 +370,11 @@ fn runTestBoot(
 
     const found_marker = mem.indexOf(u8, captured.items, expect_marker) != null;
     const storage_ok = mem.indexOf(u8, captured.items, storage_marker) != null;
-    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/12] VirtIO Ethernet, ARP and ICMP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 10/12] DHCP, UDP and DNS") != null and
-        mem.indexOf(u8, captured.items, "[PASS 11/12] TCP streams") != null and
-        mem.indexOf(u8, captured.items, "[PASS 12/12] POSIX socket descriptors") != null and
+    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/13] VirtIO Ethernet, ARP and ICMP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 10/13] DHCP, UDP and DNS") != null and
+        mem.indexOf(u8, captured.items, "[PASS 11/13] TCP streams") != null and
+        mem.indexOf(u8, captured.items, "[PASS 12/13] POSIX socket descriptors") != null and
+        mem.indexOf(u8, captured.items, "[PASS 13/13] UDP sockets") != null and
         mem.indexOf(u8, captured.items, lease_marker) != null;
     const disk = try std.fmt.allocPrint(arena, "VirtIO block device ({s},", .{transport});
     const nic = try std.fmt.allocPrint(arena, "VirtIO Ethernet ({s},", .{transport});

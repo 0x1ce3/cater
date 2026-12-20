@@ -1,10 +1,10 @@
 # Cater Kernel roadmap
 
-Cater runs on RISC-V 64 under QEMU `virt`. The current milestone is **M19**. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
+Cater runs on RISC-V 64 under QEMU `virt`. The current milestone is **M20**. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
 
 | Status | Meaning | Current scope |
 | --- | --- | --- |
-| Complete | The milestone passed the required local checks. | M1–M19 |
+| Complete | The milestone passed the required local checks. | M1–M20 |
 | Implemented, awaiting verification | Code exists and a named acceptance check remains open. | None |
 | In progress | Part of a larger feature works. The remaining scope is listed below. | Networking, storage, PCI and Linux compatibility |
 | Planned | Work has yet to start. Unnumbered items have no committed order. | [Backlog](#open-work) |
@@ -20,11 +20,12 @@ flowchart LR
     pci --> udp["✓ M17<br/>UDP, DHCP and DNS"]
     udp --> tcp["✓ M18<br/>TCP client"]
     tcp --> sockets["✓ M19<br/>Socket descriptors"]
-    sockets -.-> datagrams["Proposed<br/>UDP sockets"]
+    sockets --> datagrams["✓ M20<br/>UDP sockets"]
+    datagrams -.-> concurrent["Proposed<br/>Concurrent TCP clients"]
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
     classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
-    class core,user,disk,eth,pci,udp,tcp,sockets complete
-    class datagrams planned
+    class core,user,disk,eth,pci,udp,tcp,sockets,datagrams complete
+    class concurrent planned
 ```
 
 ## Completed milestones
@@ -56,24 +57,26 @@ flowchart LR
 - [x] **M17 — UDP, DHCP and DNS.** A bounded UDP request and reply API, dynamic IPv4 leases, renewal, rebinding, DNS A records, `nslookup` and hostname support in `ping`.
 - [x] **M18 — TCP client.** Active IPv4 connections, ordered stream reads and writes, bounded retransmission, timeouts, half-close, [native stream handles](userspace-and-syscalls.md#tcp-stream-handles) and the `httpget` command.
 - [x] **M19 — Socket descriptors.** [IPv4 stream sockets](userspace-and-syscalls.md#ipv4-stream-sockets) support `socket`, `connect`, `read`, `write`, `writev`, `shutdown` and `close`. Duplicated and inherited descriptors share the stream. `httpget` now uses this API.
+- [x] **M20 — UDP sockets.** [IPv4 datagram sockets](userspace-and-syscalls.md#ipv4-datagram-sockets) support `bind`, `getsockname`, `sendto`, `recvfrom` and `read`. Each bound port has its own queue. The DNS resolver uses these sockets and checks the reply source.
 
 ## Current capabilities
 
 | Area | Try it now | Current boundary |
 | --- | --- | --- |
-| [Networking](vfs-and-drivers.md#6-networking) | Run `netinfo`, `ping`, `nslookup example.com` or `ping example.com`. | One NIC, one shared ICMP/UDP request slot and one active TCP stream. UDP payloads fit a single frame. DNS returns the first matching IPv4 answer. |
+| [Networking](vfs-and-drivers.md#6-networking) | Run `netinfo`, `ping`, `nslookup example.com` or `ping example.com`. | One NIC, one shared native ICMP/UDP request slot and one active TCP stream. UDP payloads fit a single frame. DNS returns the first matching IPv4 answer. |
 | [TCP client](vfs-and-drivers.md#tcp-client) | [Start a local server](../README.md#networking), then run `httpget http://10.0.2.2:8080/roadmap.md`. | One outstanding segment and a 4096-byte receive window. Plain HTTP/1.0 only. |
-| [Socket descriptors](userspace-and-syscalls.md#ipv4-stream-sockets) | Use `SOCK_STREAM` with `AF_INET`. Run `zig build test-qemu` to exercise `dup`, `fork`, `execve`, `CLOEXEC` and half-close. | Blocking TCP clients only. Native handles and socket descriptors share one active connection slot. |
+| [Socket descriptors](userspace-and-syscalls.md#ipv4-stream-sockets) | Use `SOCK_STREAM` with `AF_INET`. Run `zig build test-qemu` to exercise `dup`, `fork`, `execve`, `CLOEXEC` and half-close. | TCP is limited to blocking clients. Native handles and stream descriptors share one active connection slot. |
+| [UDP sockets](vfs-and-drivers.md#udp-sockets) | Run `nslookup example.com` or use `SOCK_DGRAM` with `AF_INET`. | 16 bound ports, four packets per queue, 1472 bytes per datagram. IPv4 unicast only. No connected UDP sockets. |
 | [Storage](vfs-and-drivers.md#verification) | Run `mkdir /data/demo`, `echo hello > /data/demo/greeting` and `cat /data/demo/greeting` after reboot. | FAT32 supports files and directories. An interrupted metadata update can require offline repair. |
 | [PCIe](vfs-and-drivers.md#7-pcie-and-virtio-pci) | Start with `zig build run -Dvirtio-pci=true` and run `lspci`. | The firmware assigns BARs and configures bridges. Device interrupts use INTx. |
 | [Userspace](userspace-and-syscalls.md) | Run `ls /bin`, `sysinfo` or `echo hello \| cat`. | The SDK covers a subset of Linux calls and a separate native ABI. |
 
 ## Open work
 
-**Proposed next milestone — UDP sockets.** Extend `AF_INET` to `SOCK_DGRAM` with `bind`, `sendto` and `recvfrom`. Verify source addresses, datagram boundaries, truncation and port reuse against a local DNS fixture.
+**Proposed next milestone — Concurrent TCP clients.** Allow multiple active TCP streams and route segments by local and remote endpoints. Verify independent flow control, timeouts and cleanup with overlapping native and POSIX clients.
 
-- [ ] **Sockets.** Add UDP descriptors, TCP listeners with `bind`, `listen` and `accept`, nonblocking I/O and readiness reporting.
-- [ ] **Network expansion.** Support concurrent streams, adaptive retransmission and congestion control, out-of-order buffering, IPv6 and DNS fallback over TCP for truncated replies.
+- [ ] **Sockets.** Add TCP listeners with `bind`, `listen` and `accept`, connected UDP, nonblocking I/O and readiness reporting.
+- [ ] **Network expansion.** Support adaptive retransmission and congestion control, out-of-order buffering, IPv6 and DNS fallback over TCP for truncated replies.
 - [ ] **Filesystem.** Add FAT32 rename, file-backed memory mappings and recovery checks after interrupted writes.
 - [ ] **Userspace compatibility.** Bring up musl and BusyBox and track the Linux syscall gaps exposed by each program.
 - [ ] **PCIe.** Add resource assignment, MSI/MSI-X and hotplug.
@@ -84,15 +87,17 @@ flowchart LR
 | Check | Evidence |
 | --- | --- |
 | Formatting and build | `zig build fmt-check` and `zig build` produce a bootable image with eleven user programs. |
-| Host tests | `zig build test` covers the ABI, memory, storage, packet handling, lease transitions, DNS parsing, TCP state transitions, IPv4 socket layout and HTTP request parsing. |
-| QEMU | `zig build test-qemu` runs eight kernel and twelve user suites on each of two four-hart boots. The second boot reads the first boot's data and uses a different DHCP subnet. Both query a local DNS fixture and exercise TCP against a loopback server. |
+| Host tests | `zig build test` covers the ABI, memory, storage, packet handling, lease transitions, DNS parsing, TCP state transitions, IPv4 socket layout, UDP port allocation and queues, and HTTP request parsing. |
+| QEMU | `zig build test-qemu` runs eight kernel and thirteen user suites on each of two four-hart boots. The second boot reads the first boot's data and uses a different DHCP subnet. Both query a local DNS fixture and exercise TCP against a loopback server. |
 | PCI and optimization | Repeat with `-Dvirtio-pci=true`, `-Doptimize=safe` and both together to cover direct and bridged PCI NICs and optimized kernel stacks. |
 
 The [Actions history](https://github.com/0x1ce3/cater/actions/workflows/ci.yml) records remote results per commit. The [Ubuntu runner repair](https://github.com/0x1ce3/cater/actions/runs/50580752408) verified the explicit RISC-V emulator and Bochs ROM dependencies on the M16 baseline. [M17 CI](https://github.com/0x1ce3/cater/actions/runs/50582012325) passed the Windows and Linux host tests and the QEMU job.
 
 **M18 local verification.** All 39 host tests passed. All four QEMU configurations passed both boots. Each guest sent 3001 bytes and verified 6002 response bytes, both FIN orders and last-handle cleanup. A separate bridged PCI shell run fetched an 8752-byte HTTP body, checked the redirected file on a temporary disk and reconnected after a timeout. A packet capture verified two SYN retransmissions with the same sequence number. [M18 CI](https://github.com/0x1ce3/cater/actions/runs/50583466947) passed both host jobs and the QEMU job.
 
-**M19 local verification.** Formatting, image construction and all 41 host tests passed. All eight QEMU boots passed. The [loopback fixture](vfs-and-drivers.md#network-tests) checked byte ordering across `fork`, `execve` and short writes. The guest verified both shutdown directions, descriptor exhaustion and reuse, invalid arguments, and retry after a cross-page copy fault. A bridged PCI shell run fetched and read back an 8752-byte HTTP body on a temporary disk and reconnected after a timeout. Hosted CI for M19 awaits its push.
+**M19 local verification.** Formatting, image construction and all 41 host tests passed. All eight QEMU boots passed. The [loopback fixture](vfs-and-drivers.md#network-tests) checked byte ordering across `fork`, `execve` and short writes. The guest verified both shutdown directions, descriptor exhaustion and reuse, invalid arguments, and retry after a cross-page copy fault. A bridged PCI shell run fetched and read back an 8752-byte HTTP body on a temporary disk and reconnected after a timeout. [M19 CI](https://github.com/0x1ce3/cater/actions/runs/50584734647) passed the Windows and Linux host checks and the QEMU job.
+
+**M20 local verification.** Formatting, image construction and all 45 host tests passed. All four QEMU configurations passed both boots. The [UDP tests](vfs-and-drivers.md#network-tests) checked source addresses, packet boundaries, zero and maximum lengths, truncation, failed copies, port reuse, table exhaustion and coexistence with native queries. In a separate bridged PCI shell run on an isolated subnet, `nslookup` ignored replies from the wrong port and resolved two more queries after a timeout. Hosted CI for M20 awaits its push.
 
 **Watch item.** One bridged PCI boot timed out during DHCP. Four consecutive PCI test pairs and five independent bridged boots subsequently succeeded. The test now reports RX, TX and IRQ counts on timeout. The cause is unconfirmed.
 

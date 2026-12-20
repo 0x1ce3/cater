@@ -1,6 +1,6 @@
 //! Standalone U-mode Cater Native Capability syscall wrappers (`0xCA7E_0000+`).
 //!
-//! Imports ONLY `cater_abi` and `posix.zig`'s raw `ecall` helpers. Provides
+//! Uses the shared ABI, POSIX socket wrappers and DNS codec. Provides
 //! ergonomic userspace access to `SysInfo`, `VmObject`, `Channel` IPC with
 //! capability transfer, `FileObject -> VmObject` export, and zero-copy `spawn`.
 
@@ -137,7 +137,7 @@ pub fn resolve(host: []const u8) !u32 {
     return lookup(host, config.dns, 53);
 }
 
-/// Queries one DNS server. The request and response never share storage.
+/// Queries one DNS server over a private UDP socket, checking the reply source.
 pub fn lookup(host: []const u8, server: u32, port: u16) !u32 {
     const dns = @import("dns.zig");
     var clock: abi.posix.Timespec = .{};
@@ -146,11 +146,27 @@ pub fn lookup(host: []const u8, server: u32, port: u16) !u32 {
     var request: [512]u8 = undefined;
     var reply: [native.udp_max_payload]u8 = undefined;
     const packet = try dns.query(host, id, &request);
-    const n = udpExchange(server, port, packet, &reply);
-    if (n == abi.posix.negErrno(.ETIMEDOUT)) return error.TimedOut;
-    if (n == abi.posix.negErrno(.EBUSY)) return error.Busy;
-    if (n < 0) return error.NetworkUnavailable;
-    return dns.answer(packet, reply[0..@intCast(n)]);
+    const p = abi.posix;
+    const rc = posix_wrap.socket(p.AF_INET, p.SOCK_DGRAM | p.SOCK_CLOEXEC, p.IPPROTO_UDP);
+    if (rc < 0) return error.NetworkUnavailable;
+    const fd: i32 = @intCast(rc);
+    defer _ = posix_wrap.close(fd);
+    const peer = p.SockAddrIn.init(server, port);
+    const sent = posix_wrap.sendto(fd, packet, 0, &peer);
+    if (sent == p.negErrno(.ETIMEDOUT)) return error.TimedOut;
+    if (sent == p.negErrno(.EBUSY)) return error.Busy;
+    if (sent != packet.len) return error.NetworkUnavailable;
+    // Bound stray traffic without accepting replies from another endpoint.
+    for (0..4) |_| {
+        var source: p.SockAddrIn = undefined;
+        const n = posix_wrap.recvfrom(fd, &reply, 0, &source);
+        if (n == p.negErrno(.EAGAIN)) return error.TimedOut;
+        if (n < 0) return error.NetworkUnavailable;
+        if (source.sin_addr != peer.sin_addr or source.sin_port != peer.sin_port) continue;
+        if (n < 2 or reply[0] != packet[0] or reply[1] != packet[1]) continue;
+        return dns.answer(packet, reply[0..@intCast(n)]);
+    }
+    return error.TimedOut;
 }
 
 /// Connects to a remote IPv4 TCP endpoint. Release the handle with handleClose.
