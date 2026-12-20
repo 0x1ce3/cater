@@ -153,8 +153,11 @@ pub const EventFile = struct {
             }
         }
         self.reading = false;
+        // A consumed timer can expire again before the next poll. Counter
+        // reads only create writer credit, even in semaphore mode.
+        const edges: u16 = if (!success) 0 else if (self.state == .timer) abi.POLLIN else abi.POLLOUT;
         self.lock.unlock(guard);
-        io_wait.notify(self);
+        io_wait.notifyEvents(self, edges);
     }
 
     /// Add one complete eventfd value. A saturated counter waits for credit.
@@ -179,7 +182,7 @@ pub const EventFile = struct {
                 },
                 else => return err,
             };
-            if (value != 0) io_wait.notify(self);
+            if (value != 0) io_wait.notifyEvents(self, abi.POLLIN);
             return;
         }
     }

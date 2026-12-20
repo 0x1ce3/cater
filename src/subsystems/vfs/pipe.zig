@@ -134,7 +134,7 @@ fn pipeRead(v: *Vnode, _: u64, buf: []u8) VfsError!usize {
                 }
             }
             shared.lock.unlock(guard);
-            if (full) io_wait.notify(shared);
+            if (full) io_wait.notifyEvents(shared, posix_abi.POLLOUT);
             return count;
         }
 
@@ -182,7 +182,7 @@ fn pipeWrite(v: *Vnode, _: u64, data: []const u8) VfsError!usize {
                 written += 1;
             }
             shared.lock.unlock(guard);
-            if (empty) io_wait.notify(shared);
+            if (empty) io_wait.notifyEvents(shared, posix_abi.POLLIN);
             // Return once any bytes are pushed when matching POSIX short-write behavior if full next,
             // or continue until full payload is delivered for small pipe writes.
             continue;

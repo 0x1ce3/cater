@@ -35,6 +35,8 @@ pub const FileObject = struct {
     cursor_lock: Mutex = .{},
     offset: u64 = 0,
     dir_cursor: usize = 0,
+    /// Weak epoll links protected by the event poll registry lock.
+    observers: std.DoublyLinkedList = .{},
 
     const object_vtable = ob.ObjectVTable{
         .destroy = destroyFromHeader,
@@ -225,6 +227,7 @@ pub const FileObject = struct {
     fn destroyFromHeader(hdr: *ob.ObjectHeader) void {
         const self: *FileObject = @fieldParentPtr("header", hdr);
         const alloc = self.allocator;
+        @import("event_poll.zig").detach(self);
         self.vnode.release();
         alloc.destroy(self);
     }

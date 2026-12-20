@@ -8,14 +8,20 @@ const copy = @import("../mm/usercopy.zig");
 const heap = @import("../mm/slab.zig");
 const Process = @import("../subsystems/proc/process.zig").Process;
 const FileObject = @import("../subsystems/vfs/file_object.zig").FileObject;
+const EventPoll = @import("../subsystems/vfs/event_poll.zig").EventPoll;
+const time = @import("../ke/time.zig");
+const scheduler = @import("../ke/sched/scheduler.zig");
+const io_wait = @import("../ke/sync/io_wait.zig");
 const EventFile = @import("../subsystems/vfs/event_file.zig").EventFile;
 const common = @import("posix_common.zig");
 const neg = abi.negErrno;
 const mapError = common.mapError;
 
-/// Create a counter or timer or query and change a timer schedule.
+/// Dispatch Linux counter, timer and polling operations.
 pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
     return switch (nr) {
+        abi.Sys.epoll_create1 => create(proc, nr, 0, args[0]) catch |err| mapError(err),
+        abi.Sys.epoll_ctl, abi.Sys.epoll_pwait, abi.Sys.epoll_pwait2 => epoll(proc, nr, args) catch |err| mapError(err),
         abi.Sys.eventfd2, abi.Sys.timerfd_create => create(proc, nr, args[0], args[1]) catch |err| mapError(err),
         abi.Sys.timerfd_gettime, abi.Sys.timerfd_settime => timer(proc, nr, args) catch |err| mapError(err),
         else => unreachable,
@@ -23,19 +29,70 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
 }
 
 fn create(proc: *Process, nr: u64, initial: u64, flags: u64) !i64 {
-    const allowed: u64 = abi.O_CLOEXEC | abi.O_NONBLOCK | if (nr == abi.Sys.eventfd2) abi.EFD_SEMAPHORE else @as(u32, 0);
+    const allowed: u64 = switch (nr) {
+        abi.Sys.epoll_create1 => abi.O_CLOEXEC,
+        abi.Sys.timerfd_create => abi.O_CLOEXEC | abi.O_NONBLOCK,
+        else => abi.O_CLOEXEC | abi.O_NONBLOCK | abi.EFD_SEMAPHORE,
+    };
     if (flags & ~allowed != 0) return error.InvalidArgument;
     if (nr == abi.Sys.timerfd_create and initial != abi.CLOCK_MONOTONIC and initial != abi.CLOCK_BOOTTIME and initial != abi.CLOCK_REALTIME)
         return error.InvalidArgument;
     const fd = try proc.fd_table.reserveFd();
     errdefer proc.fd_table.finishReservation(fd, null, false);
-    const file = if (nr == abi.Sys.eventfd2)
-        try EventFile.counter(heap.allocator(), @truncate(initial), @intCast(flags))
-    else
-        try EventFile.timer(heap.allocator(), @intCast(flags));
+    const file = switch (nr) {
+        abi.Sys.epoll_create1 => try EventPoll.create(heap.allocator()),
+        abi.Sys.eventfd2 => try EventFile.counter(heap.allocator(), @truncate(initial), @intCast(flags)),
+        else => try EventFile.timer(heap.allocator(), @intCast(flags)),
+    };
     defer file.release();
     proc.fd_table.finishReservation(fd, file, flags & abi.O_CLOEXEC != 0);
     return fd;
+}
+
+const Output = struct {
+    proc: *Process,
+    address: u64,
+
+    fn deliver(self: Output, index: usize, event: abi.EpollEvent) !void {
+        const dst = self.address +| index * @sizeOf(abi.EpollEvent);
+        try copy.writeUserValue(abi.EpollEvent, self.proc.address_space, dst, &event);
+    }
+};
+
+fn epoll(proc: *Process, nr: u64, args: [6]u64) !i64 {
+    const file = try proc.fd_table.getRetained(common.castFd(args[0]) orelse return error.BadFd);
+    defer file.release();
+    const set = EventPoll.fromFile(file) orelse return error.InvalidArgument;
+    if (nr == abi.Sys.epoll_ctl) {
+        const fd = common.castFd(args[2]) orelse return error.BadFd;
+        const watched = try proc.fd_table.getRetained(fd);
+        defer watched.release();
+        const event: abi.EpollEvent = switch (args[1]) {
+            abi.EPOLL_CTL_ADD, abi.EPOLL_CTL_MOD => try copy.readUserValue(abi.EpollEvent, proc.address_space, args[3]),
+            abi.EPOLL_CTL_DEL => .{ .events = 0 },
+            else => return error.InvalidArgument,
+        };
+        try set.control(@intCast(args[1]), fd, watched, event);
+        return 0;
+    }
+    const max_events = args[2];
+    if (max_events == 0 or max_events > std.math.maxInt(i32) / @sizeOf(abi.EpollEvent)) return error.InvalidArgument;
+    const deadline = if (nr == abi.Sys.epoll_pwait2) try common.waitDeadline(proc, args[3]) else blk: {
+        const ms: i32 = @bitCast(@as(u32, @truncate(args[3])));
+        break :blk if (ms < 0) std.math.maxInt(u64) else time.uptimeUs() +| @as(u64, @intCast(ms)) * 1000;
+    };
+    try common.waitMask(proc, args[4], args[5]);
+    const out = Output{ .proc = proc, .address = args[1] };
+    while (true) {
+        var keys: [2]usize = undefined;
+        var waiter = io_wait.Waiter{ .keys = &keys };
+        defer waiter.cancel();
+        const can_wait = time.uptimeUs() < deadline;
+        scheduler.currentThread().io_stats.scans +|= 1;
+        const count = try set.scan(if (can_wait) &waiter else null, max_events, out, Output.deliver);
+        if (count != 0 or !can_wait) return @intCast(count);
+        try waiter.waitInterruptible(deadline);
+    }
 }
 
 fn timer(proc: *Process, nr: u64, args: [6]u64) !i64 {
