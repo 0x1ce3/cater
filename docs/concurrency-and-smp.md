@@ -37,9 +37,9 @@ Each directory `FileObject` has a sleepable cursor mutex. `getdents64` holds it 
 
 ### File mapping lifetime
 
-The [file range table](../src/subsystems/proc/file_mappings.zig) belongs to the process’s single active user thread. Fork copies its ranges before publishing the child. A range pins the shared backing and its owner vnode. The volume mutex protects lookup by stable FAT record, cache removal, file I/O and the two scratch pages used to compare pending stores with disk. Fork and middle unmaps retain the backing before publishing another range.
+The [file range table](../src/subsystems/proc/file_mappings.zig) is shared by all members of a process. The address space's sleepable `mapping_mutex` serializes live range changes, writeback, fork snapshots and faults that need a provider. A range pins the shared backing and its owner vnode. The volume mutex protects lookup by stable FAT record, cache removal, file I/O and the two scratch pages used to compare pending stores with disk. Fork and middle unmaps retain the backing before publishing another range.
 
-A missing page releases the rank-2 address-space lock before taking the volume mutex. User faults enable interrupts while the pager may sleep. The pager loads the page, checks the range again under its address-space lock and records the translation before releasing the volume mutex. Fork inherits the range and file offset. Children install shared translations on first access. Private pages follow the usual CoW rules.
+A missing page releases the rank-2 address-space lock before taking the mapping mutex. It then revalidates the mapping and checks whether another thread has already installed the page before taking the volume mutex. User faults enable interrupts while the pager may sleep. The pager loads the page, checks the range again under its address-space lock and records the translation before releasing the volume mutex. Fork inherits the range and file offset. Children install shared translations on first access. Private pages follow the usual CoW rules.
 
 The volume mutex also protects the reverse mapping from file offsets to address spaces and virtual addresses. Eviction and resize remove each affected translation under its own address-space lock, drop that lock and issue a synchronous HAL TLB invalidation across harts. The cache retains the frame throughout. A surviving usercopy pin prevents reuse. Truncation leaves the old file intact if a pin blocks the operation.
 
@@ -56,11 +56,23 @@ The [I/O waiter](../src/ke/sync/io_wait.zig) links one stack node per call under
 
 Notifications search the active registrations and coalesce repeated signals. The list is bounded by the number of waiting threads and each descriptor scan is bounded by the 64-entry ABI. The 100 Hz scheduler tick still limits timeout precision. The network timer still advances protocol retries and reclaims closed endpoints.
 
+### Thread lifetime
+
+A process owns its live [tasks](../src/subsystems/proc/task.zig). The lifecycle lock protects membership, exit status, exec ownership and the retired task count. Creation publishes the task before it becomes runnable. A failed clone discards its unpublished stack. Shared roots require [remote invalidation](memory-management.md#shared-address-spaces) before private frames can be recycled.
+
+An exiting member stops accepting signals, processes its registered robust list and clears the join word. If other members remain, it transfers its task to the reaper with interrupts masked until the final switch. The reaper waits for `on_cpu` to clear before unmapping the kernel stack. It decrements the retired count only after releasing the task. The last member waits for that count to reach zero, releases shared resources and publishes one wait status. The parent or detached-child reaper waits for the final stack before freeing the address space. Exec uses the same drain with one surviving member.
+
+### Futex synchronization
+
+A waiter registers a stack token before testing the user word. The kernel resolves any fault before holding the rank-2 VM lock and compares the aligned word under the rank-3 queue lock. A wake marks the entry and notifies its rank-4 I/O registration. The waiter releases both locks before blocking and removes its entry under the queue lock before returning. A wake that beats cancellation takes priority. Expired entries cannot consume a wake.
+
+Private keys use the address space and user address, so a CoW fault cannot strand a waiter. Shared mappings use a physical word key. A retained frame prevents reuse during a wait. Requeue acquires a reference to the destination before taking the source VM lock. The destination replaces the old key under the queue lock. The [tests](../user/linux/futex.c) exercise both key types and signal interruption after requeue.
+
 ### Process signals
 
-The rank-3 process table lock serializes signal producers, child transitions and reparenting. A process publishes the thread pointer before its first enqueue. Signal delivery and the detached-child reaper release the lifecycle lock before user copies or reference drops. The reaper observes the same final `on_cpu` barrier as a parent collecting a zombie.
+The rank-3 process table lock serializes signal producers, child transitions and reparenting. Process signals select one eligible task under the same lock. A directed queue stays with its TID. Group exit and exec set the interrupt predicate on every departing thread. Signal delivery and the detached-child reaper release the lifecycle lock before user copies or reference drops. The reaper observes the same final `on_cpu` barrier as a parent collecting a zombie.
 
-An interruptible wait has one extra key for the current thread's atomic interrupt flag. After subscribing, it samples the flag with acquire ordering. Posting an eligible signal publishes the flag with release ordering and notifies the key. Pipes and the UART use the same registrations as poll, releasing their rank-4 device locks before notification. A child wait uses its existing queue under the process table lock. Only the user-return hook installs handler frames, so a nested supervisor interrupt cannot redirect a kernel continuation.
+An interruptible wait has one extra key for the current thread's atomic interrupt flag. After subscribing, it samples the flag with acquire ordering. Posting an eligible signal publishes the flag with release ordering and notifies the key. Channels, pipes and the UART use the same registrations as poll, releasing their rank-4 device locks before notification. A child wait uses its existing queue under the process table lock. Only the user-return hook installs handler frames, so a nested supervisor interrupt cannot redirect a kernel continuation.
 
 ## 3. Preemptive Kernel Thread Scheduler (`src/ke/sched/`)
 
