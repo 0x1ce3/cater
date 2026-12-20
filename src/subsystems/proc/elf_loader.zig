@@ -13,6 +13,7 @@ const mm_addr = @import("../../mm/addr.zig");
 const hal = @import("../../hal/hal.zig");
 const time = @import("../../ke/time.zig");
 const align_util = @import("../../lib/align.zig");
+const entropy = @import("../entropy.zig");
 
 const page_size = mm_addr.page_size;
 
@@ -49,6 +50,7 @@ const AuxTag = struct {
     const egid: u64 = 14;
     const clktck: u64 = 17;
     const secure: u64 = 23;
+    const random: u64 = 25;
     const execfn: u64 = 31;
 };
 
@@ -95,6 +97,7 @@ pub const ElfLoadError = error{
     SegmentOutOfBounds,
     TooManyArguments,
     StackOverflow,
+    IoError,
 } || mm_as.AddressSpaceError;
 
 /// Entry coordinates returned after successfully loading an ELF64 image into an `AddressSpace`.
@@ -238,7 +241,18 @@ fn populatePsAbiStack(
     // Align downward to 16 bytes before laying out pointer vectors + auxv.
     sp &= ~@as(u64, 15);
 
-    const auxv = [_][2]u64{
+    var random_address: u64 = 0;
+    if (entropy.present()) {
+        var block: [16]u8 = undefined;
+        defer std.crypto.secureZero(u8, &block);
+        if (sp - stack_base < block.len) return error.StackOverflow;
+        _ = entropy.read(&block, .startup) catch return error.IoError;
+        sp -= block.len;
+        try target_as.writeInitialImageBytes(sp, &block);
+        random_address = sp;
+    }
+
+    const entries = [_][2]u64{
         .{ AuxTag.phdr, phdr_vaddr },
         .{ AuxTag.phent, phent },
         .{ AuxTag.phnum, phnum },
@@ -253,8 +267,10 @@ fn populatePsAbiStack(
         .{ AuxTag.clktck, time.tick_hz },
         .{ AuxTag.secure, 0 },
         .{ AuxTag.execfn, execfn },
+        .{ if (random_address != 0) AuxTag.random else AuxTag.null_tag, random_address },
         .{ AuxTag.null_tag, 0 },
     };
+    const auxv = entries[0..if (random_address != 0) entries.len else entries.len - 1];
 
     const total_words: usize = 1 + argv.len + 1 + envp.len + 1 + auxv.len * 2;
     const vector_bytes = align_util.alignUp(total_words * @sizeOf(u64), 16);

@@ -1,4 +1,4 @@
-//! Layer 3 VirtIO transport shared by the network and block drivers.
+//! Layer 3 VirtIO transport for block, network and entropy queues.
 //! Initialization runs on the BSP. Owners serialize submissions and
 //! completions, with an independent interrupt acknowledgement path.
 
@@ -108,7 +108,7 @@ pub const Registers = union(enum) {
                 Cpu.ioBarrier();
                 break :blk value;
             },
-            .pci => |*p| p.device.read(T, offset),
+            .pci => |*p| p.device.?.read(T, offset),
         };
     }
 
@@ -173,7 +173,7 @@ pub const Registers = union(enum) {
     }
 };
 
-/// Shared ring capacity. Both devices use small, fixed, power-of-two queues.
+/// All drivers use small, fixed, power-of-two queues.
 pub const queue_size = 8;
 /// Continue a descriptor chain at the specified next index.
 pub const desc_next = 1;

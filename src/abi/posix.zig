@@ -134,7 +134,16 @@ pub const Sys = struct {
     pub const sendmmsg: u64 = 269;
     /// Rename within a mount, optionally rejecting replacement.
     pub const renameat2: u64 = 276;
+    /// Request bytes from the system entropy source.
+    pub const getrandom: u64 = 278;
 };
+
+/// Allow getrandom to return EAGAIN while the device is filling a buffer.
+pub const GRND_NONBLOCK: u32 = 1;
+/// Select the random device with a 512-byte request limit.
+pub const GRND_RANDOM: u32 = 2;
+/// Permit early reads. Cater still requires device-provided bytes.
+pub const GRND_INSECURE: u32 = 4;
 
 /// Canonical POSIX error codes (returned negated in `a0` by syscall handlers).
 pub const Errno = enum(u16) {

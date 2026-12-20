@@ -13,12 +13,13 @@ const bus_master = 1 << 2;
 const disable_intx = 1 << 10;
 const no_vector = 0xffff;
 
-/// Matches modern PCI IDs for Ethernet and block endpoints.
+/// Matches modern PCI IDs for Ethernet, block and entropy endpoints.
 pub fn deviceId(endpoint: pci.Endpoint) ?u32 {
     if (endpoint.vendor != 0x1af4) return null;
     return switch (endpoint.device) {
         0x1041 => 1,
         0x1042 => 2,
+        0x1044 => 4,
         else => null,
     };
 }
@@ -35,7 +36,7 @@ pub const Registers = struct {
     config: Access,
     original_command: u16,
     common: Access,
-    device: Access,
+    device: ?Access,
     isr: Access,
     notify_base: addr.PhysAddr,
     caps: layout.Capabilities,
@@ -46,26 +47,33 @@ pub const Registers = struct {
     /// DMA remains disabled until the driver has posted its own queues.
     pub fn init(ep: pci.Endpoint) !Registers {
         const id = deviceId(ep) orelse return error.Unsupported;
-        if (id == 1 and ep.irq == null) return error.NoInterrupt;
+        const use_intx = id == 1 or id == 4;
+        if (use_intx and ep.irq == null) return error.NoInterrupt;
         var buf: [256]u8 = undefined;
         ep.snapshot(&buf);
-        const device_bytes: u32 = if (id == 1) 6 else 8;
+        const device_bytes: u32 = switch (id) {
+            1 => 6,
+            2 => 8,
+            4 => 0,
+            else => unreachable,
+        };
         const caps = layout.Capabilities.parse(&buf, device_bytes) orelse return error.InvalidCapabilities;
         const bars = ep.memoryBars();
         const common = try regionBase(ep, &bars, caps.common);
-        const device = try regionBase(ep, &bars, caps.device);
+        const device = if (caps.device) |region| try regionBase(ep, &bars, region) else null;
         const isr = try regionBase(ep, &bars, caps.isr);
         const notify = try regionBase(ep, &bars, caps.notify);
-        if (!common.isAligned(4) or !device.isAligned(4) or !notify.isAligned(2)) return error.InvalidRegion;
+        if (!common.isAligned(4) or !notify.isAligned(2)) return error.InvalidRegion;
+        if (device) |base| if (!base.isAligned(4)) return error.InvalidRegion;
         const regs = Registers{
             .config = ep.config,
             .original_command = ep.config.read(u16, 4),
             .common = .{ .base = try kernel.mapMmio(common, 56) },
-            .device = .{ .base = try kernel.mapMmio(device, device_bytes) },
+            .device = if (device) |base| .{ .base = try kernel.mapMmio(base, device_bytes) } else null,
             .isr = .{ .base = try kernel.mapMmio(isr, 1) },
             .notify_base = notify,
             .caps = caps,
-            .use_intx = id == 1,
+            .use_intx = use_intx,
         };
         ep.config.write(u16, 4, (regs.original_command | memory_enable | disable_intx) & ~@as(u16, bus_master));
         return regs;
@@ -124,7 +132,7 @@ pub const Registers = struct {
         self.common.write(u16, 28, 1);
     }
 
-    /// Enable bus mastering after setup. Only RX requires line interrupts.
+    /// Enable bus mastering after setup. Poll-only devices keep INTx masked.
     pub fn enable(self: *const Registers) void {
         self.common.write(u16, 16, no_vector);
         const command = self.original_command | memory_enable | bus_master;

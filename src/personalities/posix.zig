@@ -16,6 +16,7 @@ const mm_usercopy = @import("../mm/usercopy.zig");
 const time = @import("../ke/time.zig");
 const scheduler = @import("../ke/sched/scheduler.zig");
 const vfs = @import("../subsystems/vfs/mod.zig");
+const entropy = @import("../subsystems/entropy.zig");
 const Socket = @import("../subsystems/net/socket.zig").Socket;
 const Address = @import("../subsystems/net/udp.zig").Address;
 const max_payload = @import("../abi/native.zig").udp_max_payload;
@@ -64,6 +65,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.getdents64 => sysGetdents64(proc, args[0], args[1], args[2]),
         posix.Sys.lseek => sysLseek(proc, args[0], args[1], args[2]),
         posix.Sys.read => sysRead(proc, args[0], args[1], args[2]),
+        posix.Sys.getrandom => sysGetrandom(proc, args[0], args[1], args[2]),
         posix.Sys.write => sysWrite(proc, args[0], args[1], args[2]),
         posix.Sys.readv, posix.Sys.writev, posix.Sys.sendmsg, posix.Sys.recvmsg, posix.Sys.sendmmsg, posix.Sys.recvmmsg => sysVector(proc, nr, args),
         posix.Sys.fstatat => sysFstatat(proc, args[0], args[1], args[2], args[3]),
@@ -173,9 +175,8 @@ fn sysFcntl(proc: *Process, raw: u64, cmd: u64, arg: u64) i64 {
     }
     const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
     defer file.release();
-    const node = file.vnode;
     const fixed = file.flags & (posix.O_ACCMODE | posix.O_APPEND | posix.O_DIRECTORY);
-    const mode = if (node.ops.nonblocking) |get| get(node) else null;
+    const mode = file.nonblockingFlag();
     if (cmd == posix.F_GETFL) {
         const enabled = if (mode) |bit| bit.load(.monotonic) else file.flags & posix.O_NONBLOCK != 0;
         return if (enabled) fixed | posix.O_NONBLOCK else fixed;
@@ -809,6 +810,30 @@ noinline fn sysSendfile(proc: *Process, out_raw: u64, in_raw: u64, offset_va: u6
     return @intCast(written);
 }
 
+noinline fn sysGetrandom(proc: *Process, buf_va: u64, count: u64, flags: u64) i64 {
+    const random = flags & posix.GRND_RANDOM != 0;
+    if (flags & ~@as(u64, posix.GRND_RANDOM | posix.GRND_NONBLOCK | posix.GRND_INSECURE) != 0 or
+        (random and flags & posix.GRND_INSECURE != 0)) return negErrno(.EINVAL);
+    if (count == 0) return 0;
+    if (!entropy.present()) return negErrno(.ENODEV);
+    const len: usize = @intCast(@min(count, if (random) @as(u64, 512) else mm_as.page_size));
+    // Check both pages of a crossing request before consuming any input.
+    const last = std.math.add(u64, buf_va, len - 1) catch return negErrno(.EFAULT);
+    if (buf_va < mm_as.user_va_min or last >= mm_as.user_va_max) return negErrno(.EFAULT);
+    const first_pa = proc.address_space.pinUserPageForCopy(buf_va, true) orelse return negErrno(.EFAULT);
+    _ = mm_frame.decRef(first_pa);
+    if (buf_va / mm_as.page_size != last / mm_as.page_size) {
+        const last_pa = proc.address_space.pinUserPageForCopy(last, true) orelse return negErrno(.EFAULT);
+        _ = mm_frame.decRef(last_pa);
+    }
+    const bounce = proc.ioBuffer() catch return negErrno(.ENOMEM);
+    defer std.crypto.secureZero(u8, bounce[0..len]);
+    const mode: entropy.Mode = if (flags & posix.GRND_NONBLOCK != 0) .nonblocking else if (len <= 256 and !random) .exact else .stream;
+    const n = entropy.read(bounce[0..len], mode) catch |err| return mapError(err);
+    mm_usercopy.copyToUser(proc.address_space, buf_va, bounce[0..n]) catch |err| return mapError(err);
+    return @intCast(n);
+}
+
 noinline fn sysRead(proc: *Process, fd_raw: u64, buf_va: u64, count: u64) i64 {
     const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
@@ -833,6 +858,7 @@ noinline fn sysRead(proc: *Process, fd_raw: u64, buf_va: u64, count: u64) i64 {
     const chunk_len: usize = @intCast(@min(count, 4096));
     const bounce = proc.ioBuffer() catch return negErrno(.ENOMEM);
     const n = file.read(bounce[0..chunk_len]) catch |e| return mapError(e);
+    defer if (file.vnode.kind == .char_dev) std.crypto.secureZero(u8, bounce[0..n]);
     if (n > 0) {
         mm_usercopy.copyToUser(proc.address_space, buf_va, bounce[0..n]) catch |e| return mapError(e);
     }

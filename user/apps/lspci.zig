@@ -8,6 +8,7 @@ fn describe(info: PciInfo) []const u8 {
     if (info.vendor == 0x1af4) switch (info.device) {
         0x1041 => return "VirtIO network",
         0x1042 => return "VirtIO block",
+        0x1044 => return "VirtIO entropy",
         else => {},
     };
     return switch (info.class_code) {

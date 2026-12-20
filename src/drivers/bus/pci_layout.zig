@@ -120,7 +120,7 @@ pub const Capabilities = struct {
     common: Region,
     notify: Region,
     isr: Region,
-    device: Region,
+    device: ?Region,
     multiplier: u32,
 
     /// Follows the conventional PCI list with cycle and extent checks. The
@@ -162,7 +162,7 @@ pub const Capabilities = struct {
             .common = regions[0] orelse return null,
             .notify = regions[1] orelse return null,
             .isr = regions[2] orelse return null,
-            .device = regions[3] orelse return null,
+            .device = if (device_bytes == 0) null else regions[3] orelse return null,
             .multiplier = multiplier,
         };
     }
@@ -240,4 +240,12 @@ test "VirtIO PCI capabilities check length, alignment, cycles, and doorbell boun
         broken[bad[0]] = bad[1];
         try testing.expect(Capabilities.parse(&broken, 8) == null);
     }
+    // Entropy has no device-specific configuration window. The common
+    // registers, notification area and ISR remain mandatory for all drivers.
+    cfg[0x69] = 0;
+    try testing.expect(Capabilities.parse(&cfg, 0).?.device == null);
+    try testing.expect(Capabilities.parse(&cfg, 8) == null);
+    try testing.expect(Capabilities.parse(&cfg, 6) == null);
+    cfg[0x55] = 0;
+    try testing.expect(Capabilities.parse(&cfg, 0) == null);
 }

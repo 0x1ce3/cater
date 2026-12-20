@@ -24,7 +24,7 @@ Boot registers each mounted root and its containing directory. Descending throug
 | :--- | :--- | :--- |
 | `/` | `tarfs` (`src/subsystems/vfs/tarfs.zig`) | Read-only USTAR archive backed by Limine `BootModule` (`/boot/initrd.tar`). Parsed via freestanding `std.tar.Iterator` over `std.Io.Reader.fixed` with **zero-copy** payload slices directly into HHDM memory (`fixed_reader.seek`). |
 | `/tmp` | `ramfs` (`src/subsystems/vfs/ramfs.zig`) | Writable heap-backed filesystem supporting `create`, `mkdir`, `write`, `truncate`, `readdir`, `rename`, `unlink` and `asVmo`. Rank-3 locks protect the tree and individual file contents. No blocking I/O occurs under these locks. |
-| `/dev` | `devfs` (`src/subsystems/vfs/devfs.zig`) | Pseudo-devices `/dev/null`, `/dev/zero`, and `/dev/console`. |
+| `/dev` | `devfs` (`src/subsystems/vfs/devfs.zig`) | `/dev/null`, `/dev/zero`, `/dev/console` and optional [random devices](#8-virtio-entropy). |
 | `/data` | `fatfs` (`src/subsystems/vfs/fatfs.zig`) | Writable FAT32 volume on an optional VirtIO disk. |
 | *(anonymous)* | `pipe` (`src/subsystems/vfs/pipe.zig`) | Connected `(read_file, write_file)` `FileObject` pair backed by a 4 KiB `RingBuffer` and paired `WaitQueue`s under a Rank-4 `IrqSpinLock` (`.ipc_channel < .scheduler_rq`). Delivers immediate EOF when all writers close and `error.BrokenPipe` (`-EPIPE`) when all readers close. |
 
@@ -211,7 +211,7 @@ Run `zig test src/subsystems/net/tcp.zig` for deterministic transport tests. A p
 
 ## 7. PCIe and VirtIO-PCI
 
-Use `zig build run -Dvirtio-pci=true` to attach both disks and the NIC as modern PCI devices. The default launcher keeps the MMIO configuration. Both modes use the same kernel image and interactive `cater-data.img`. Shut down the guest before switching modes.
+Use `zig build run -Dvirtio-pci=true` to attach both disks, the entropy source and the NIC as modern PCI devices. The default launcher keeps the MMIO configuration. Both modes use the same kernel image and interactive `cater-data.img`. Shut down the guest before switching modes.
 
 ### Enumeration and resource ownership
 
@@ -221,7 +221,7 @@ For supported VirtIO endpoints, the driver temporarily disables decoding and bus
 
 ### Transport
 
-The [VirtIO PCI transport](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html) in `virtio_pci.zig` recognizes modern device IDs `1af4:1041` (Ethernet) and `1af4:1042` (block). It uses the common configuration, notification, ISR and device-specific capabilities. Each queue gets a 16-bit notification register selected by its offset and the device multiplier. Bus mastering starts after queue setup. The NIC acknowledges INTx by reading its ISR byte. Block completions remain polled.
+The [VirtIO PCI transport](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html) in `virtio_pci.zig` recognizes modern device IDs `1af4:1041` (Ethernet), `1af4:1042` (block) and `1af4:1044` (entropy). The common configuration, notification and ISR capabilities are mandatory. Ethernet and block devices also require device-specific configuration space. Each queue gets a 16-bit notification register selected by its offset and the device multiplier. Bus mastering starts after queue setup. The NIC and entropy source each acknowledge INTx by reading their ISR byte. The IRQ dispatcher checks both devices before completing a shared line. Block completions remain polled.
 
 The current target is QEMU `virt` with coherent identity DMA, firmware-assigned memory BARs and a PLIC. PCI resource assignment, hotplug, legacy PCI I/O ports, MSI and MSI-X remain unsupported.
 
@@ -229,4 +229,12 @@ The current target is QEMU `virt` with coherent identity DMA, firmware-assigned 
 
 Both PCI boots also run the [storage recovery and paging checks](#verification).
 
-`zig build test-qemu -Dvirtio-pci=true` boots once with a root-bus NIC and again with the NIC behind a PCIe root port. Each boot checks driver transport markers, two PCI disks, one NIC, the expected bridge placement and ten ICMP replies. The second boot must also read the first boot's temporary FAT32 data. `zig build test-qemu` retains the MMIO v1 and v2 checks.
+`zig build test-qemu -Dvirtio-pci=true` boots once with a root-bus NIC and again with the NIC behind a PCIe root port. Each boot checks driver transport markers, two PCI disks, one NIC, the configured entropy device count, the expected bridge placement and ten ICMP replies. The second boot must also read the first boot's temporary FAT32 data. `zig build test-qemu` retains the MMIO v1 and v2 checks.
+
+## 8. VirtIO entropy
+
+The BSP claims the first usable [VirtIO entropy device](https://github.com/oasis-tcs/virtio-spec/blob/master/device-types/entropy/description.tex) with a routed interrupt. Device ID 4 has one request queue and no device-specific feature bits. The kernel relies on the host for entropy quality. It has no software pool or independent generator.
+
+The driver posts a single 1024-byte writable descriptor. The [service](../src/subsystems/entropy.zig) consumes the exact used length under its rank-3 lock, scrubs consumed bytes and reposts only after the last byte. A bad descriptor ID, unexpected index or length outside 1–1024 stops the stream. A timeout leaves the original transfer in flight. Its two DMA pages stay pinned.
+
+Readers register with the I/O waiter before checking readiness. The IRQ handler acknowledges the device and wakes subscribers after releasing the lock. Only the BSP's initial exec may need to poll before the idle thread can sleep. See [the userspace contract](userspace-and-syscalls.md#entropy-and-startup-data) for error handling and tests.

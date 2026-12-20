@@ -20,6 +20,7 @@ pub fn build(b: *std.Build) void {
     const udp_port = b.option(u16, "udp-port", "Forward a host loopback UDP port to guest port 2223");
     const echo_port = b.option(u16, "echo-port", "Forward a host loopback TCP port to guest port 2222");
     const virtio_pci = b.option(bool, "virtio-pci", "Use modern PCI VirtIO devices instead of MMIO in QEMU") orelse false;
+    const virtio_rng = b.option(bool, "virtio-rng", "Attach a VirtIO entropy source in QEMU") orelse true;
     const ktest = b.option(bool, "ktest", "Enable in-kernel QEMU integration self-test suite") orelse false;
     const fw_code = b.option([]const u8, "fw-code", "Override path to EDK2 UEFI code firmware");
     const fw_vars = b.option([]const u8, "fw-vars", "Override path to EDK2 UEFI vars firmware");
@@ -120,6 +121,7 @@ pub fn build(b: *std.Build) void {
     if (echo_port) |port| run_qemu.addArgs(&.{ "--echo-port", b.fmt("{d}", .{port}) });
     if (qemu) |path| run_qemu.addArgs(&.{ "--qemu", path });
     if (virtio_pci) run_qemu.addArg("--virtio-pci");
+    if (!virtio_rng) run_qemu.addArg("--no-rng");
     if (fw_code) |p| run_qemu.addArgs(&.{ "--fw-code", p });
     if (fw_vars) |p| run_qemu.addArgs(&.{ "--fw-vars", p });
     run_step.dependOn(&run_qemu.step);
@@ -133,6 +135,7 @@ pub fn build(b: *std.Build) void {
     run_qemu_test.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}), "--test" });
     if (qemu) |path| run_qemu_test.addArgs(&.{ "--qemu", path });
     if (virtio_pci) run_qemu_test.addArg("--virtio-pci");
+    if (!virtio_rng) run_qemu_test.addArg("--no-rng");
     if (fw_code) |p| run_qemu_test.addArgs(&.{ "--fw-code", p });
     if (fw_vars) |p| run_qemu_test.addArgs(&.{ "--fw-vars", p });
     test_qemu_step.dependOn(&run_qemu_test.step);

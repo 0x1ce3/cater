@@ -106,6 +106,8 @@ pub fn open(base: ?*Vnode, raw_path: []const u8, flags: u32, mode: u32) VfsError
         return error.NotADirectory;
     }
     const acc = flags & posix_abi.O_ACCMODE;
+    if (target.kind == .char_dev and acc != posix_abi.O_RDONLY and target.ops.write == null)
+        return error.PermissionDenied;
     if (target.kind == .directory and acc != posix_abi.O_RDONLY) {
         return error.IsADirectory;
     }

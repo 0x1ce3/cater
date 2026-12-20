@@ -215,6 +215,11 @@ pub fn shutdown(fd: i32, how: u32) i64 {
     return syscall2(posix.Sys.shutdown, @bitCast(@as(i64, fd)), how);
 }
 
+/// Request entropy. A positive result can be shorter than the supplied slice.
+pub fn getrandom(buf: []u8, flags: u32) i64 {
+    return syscall3(posix.Sys.getrandom, @intFromPtr(buf.ptr), buf.len, flags);
+}
+
 /// Reads up to `buf.len` bytes from file descriptor `fd`.
 pub fn read(fd: i32, buf: []u8) i64 {
     return syscall3(posix.Sys.read, @bitCast(@as(i64, fd)), @intFromPtr(buf.ptr), buf.len);
