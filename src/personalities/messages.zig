@@ -1,0 +1,357 @@
+//! Layer 4 scalar and vectored Linux I/O. A retained open description and
+//! one snapshot of the caller's vector table cover each operation. Reserved
+//! transport data stays available until all output copies have succeeded.
+
+const std = @import("std");
+const mem = std.mem;
+const mm_usercopy = @import("../mm/usercopy.zig");
+const posix = @import("../abi/posix.zig");
+const Process = @import("../subsystems/proc/process.zig").Process;
+const Socket = @import("../subsystems/net/socket.zig").Socket;
+const datagram = @import("../subsystems/net/udp.zig");
+const Address = datagram.Address;
+const ip_options = @import("../subsystems/net/ip_options.zig");
+const common = @import("posix_common.zig");
+const mapError = common.mapError;
+const castFd = common.castFd;
+const negErrno = posix.negErrno;
+const vfs = @import("../subsystems/vfs/mod.zig");
+const mm_as = @import("../mm/address_space.zig");
+const mm_frame = @import("../mm/frame.zig");
+const time = @import("../ke/time.zig");
+const max_payload = @import("../abi/native.zig").udp_max_payload;
+const sockets = @import("sockets.zig");
+const readAddress = sockets.readAddress;
+const writeAddress = sockets.writeAddress;
+
+/// Issue a scalar, vectored or batched transfer.
+pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
+    const fd = castFd(args[0]) orelse return negErrno(.EBADF);
+    const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
+    defer file.release();
+    return switch (nr) {
+        posix.Sys.read => sysRead(proc, file, args[1], args[2]),
+        posix.Sys.write => sysWrite(proc, file, args[1], args[2]),
+        posix.Sys.sendto, posix.Sys.recvfrom => sysSocketIo(proc, file, nr, args),
+        else => sysVector(proc, file, nr, args),
+    };
+}
+
+// Snapshot all vectors first. Publish payload, result fields and any batch
+// length while the transport still owns the packet or reserved byte prefix.
+const MessageDestination = struct {
+    proc: *Process,
+    vectors: []const posix.IoVec,
+    address: u64 = 0,
+    address_len: u64 = 0,
+    message: u64 = 0,
+    name_capacity: u32 = 0,
+    control: u64 = 0,
+    control_capacity: u64 = 0,
+    options: ip_options.Options = .{},
+    metadata: ?datagram.Metadata = null,
+    copied: usize = 0,
+    batch: ?*Batch = null,
+    full_length: bool = false,
+
+    fn deliver(self: *MessageDestination, packet: *const datagram.Packet) !void {
+        self.metadata = packet.metadata;
+        try self.publish(packet.source, packet.data[0..packet.len]);
+    }
+
+    fn deliverStream(self: *MessageDestination, bytes: []const u8) !void {
+        try self.publish(null, bytes);
+    }
+
+    fn publish(self: *MessageDestination, source: ?Address, bytes: []const u8) !void {
+        const space = self.proc.address_space;
+        for (self.vectors) |vec| {
+            if (self.copied == bytes.len) break;
+            const size = @min(bytes.len - self.copied, vec.iov_len);
+            if (size == 0) continue;
+            try mm_usercopy.copyToUser(space, vec.iov_base, bytes[self.copied..][0..size]);
+            self.copied += size;
+        }
+        if (self.message == 0) {
+            if (self.address != 0) {
+                if (source) |src| {
+                    try writeAddress(self.proc, self.address, self.address_len, src);
+                } else {
+                    const len: u32 = 0;
+                    try mm_usercopy.writeUserValue(u32, space, self.address_len, &len);
+                }
+            }
+        } else {
+            const len: u32 = if (self.address != 0 and source != null) @sizeOf(posix.SockAddrIn) else 0;
+            const size = @min(self.name_capacity, len);
+            if (size != 0) {
+                const address = posix.SockAddrIn.init(source.?.ip, source.?.port);
+                try mm_usercopy.copyToUser(space, self.address, mem.asBytes(&address)[0..size]);
+            }
+            try mm_usercopy.writeUserValue(u32, space, self.message + @offsetOf(posix.MsgHdr, "msg_namelen"), &len);
+            var control_len: u64 = 0;
+            var flags: u32 = if (self.copied < bytes.len) posix.MSG_TRUNC else 0;
+            if (self.metadata) |metadata| {
+                var bytes_out: [ip_options.max_receive]u8 = undefined;
+                const capacity = @min(bytes_out.len, self.control_capacity);
+                const controls = self.options.receive(metadata, bytes_out[0..capacity]);
+                if (controls.used != 0) try mm_usercopy.copyToUser(space, self.control, bytes_out[0..controls.used]);
+                if (controls.truncated) flags |= posix.MSG_CTRUNC;
+                control_len = controls.used;
+            }
+            try mm_usercopy.writeUserValue(u64, space, self.message + @offsetOf(posix.MsgHdr, "msg_controllen"), &control_len);
+            try mm_usercopy.writeUserValue(u32, space, self.message + @offsetOf(posix.MsgHdr, "msg_flags"), &flags);
+            // Publish the byte count before the queue head is released.
+            if (self.batch) |batch| {
+                const n: u32 = @intCast(if (self.full_length) bytes.len else self.copied);
+                try mm_usercopy.writeUserValue(u32, space, batch.result, &n);
+                batch.received = true;
+            }
+        }
+    }
+
+    fn receive(self: *MessageDestination, socket: *Socket, flags: u64) i64 {
+        const udp = socket.asDatagram();
+        const supported: u64 = posix.MSG_PEEK | posix.MSG_DONTWAIT | (if (udp != null) posix.MSG_TRUNC else @as(u32, 0));
+        if (flags & ~supported != 0) return negErrno(.EOPNOTSUPP);
+        var no_wait = socket.nonblocking.load(.monotonic) or flags & posix.MSG_DONTWAIT != 0;
+        var wait = socket.receive_timeout.load(.monotonic);
+        if (self.batch) |batch| {
+            if (batch.deadline) |deadline| {
+                const remaining = deadline -| time.uptimeUs();
+                if (remaining == 0) no_wait = true;
+                if (wait == 0 or remaining < wait) wait = remaining;
+            }
+        }
+        if (udp == null) {
+            const capacity = vectorLength(self.vectors);
+            const n = socket.receiveStream(capacity, wait, no_wait, flags & posix.MSG_PEEK != 0, self, deliverStream) catch |err| return mapError(err);
+            // EOF and zero-length reads have no reserved data to deliver.
+            if (n == 0) self.publish(null, "") catch |err| return mapError(err);
+            if (self.batch) |batch| batch.stop = n == 0;
+            return @intCast(n);
+        }
+        if (self.message != 0) self.options = socket.ipOptions();
+        self.full_length = flags & posix.MSG_TRUNC != 0;
+        const size = udp.?.receive(flags & posix.MSG_PEEK != 0, no_wait, wait, self, deliver) catch |err| return mapError(err);
+        // A drained SHUT_RD socket has no packet to publish. Do not expose
+        // stale header fields or count EOF as a zero-length batch member.
+        if (self.metadata == null and self.batch == null)
+            self.publish(null, "") catch |err| return mapError(err);
+        return @intCast(if (self.full_length) size else self.copied);
+    }
+};
+
+fn vectorLength(vectors: []const posix.IoVec) usize {
+    var length: usize = 0;
+    for (vectors) |vec| length +|= vec.iov_len;
+    return length;
+}
+
+const SendTarget = struct {
+    address: u64 = 0,
+    length: u64 = 0,
+    control: u64 = 0,
+    control_len: u64 = 0,
+};
+
+// A single transport operation can make short progress across vector
+// boundaries. Never skip a short suffix to send the next batch element.
+noinline fn sendMessage(proc: *Process, socket: *Socket, vectors: []const posix.IoVec, target: SendTarget, flags: u64, batch: ?*Batch) i64 {
+    if (flags & ~@as(u64, posix.MSG_DONTWAIT | posix.MSG_NOSIGNAL) != 0) return negErrno(.EOPNOTSUPP);
+    if (socket.asDatagram() != null) return sendPacket(proc, socket, vectors, target, flags);
+    if (target.control_len != 0) return negErrno(.EOPNOTSUPP);
+    if (target.address != 0 and target.length != 0) return negErrno(.EISCONN);
+    const payload = proc.ioBuffer() catch return negErrno(.ENOMEM);
+    var used: usize = 0;
+    for (vectors) |vec| {
+        const n = @min(payload.len - used, vec.iov_len);
+        if (n == 0) continue;
+        mm_usercopy.copyFromUser(proc.address_space, payload[used..][0..n], vec.iov_base) catch |err| return mapError(err);
+        used += n;
+        if (used == payload.len) break;
+    }
+    const no_wait = socket.nonblocking.load(.monotonic) or flags & posix.MSG_DONTWAIT != 0;
+    const count = socket.sendStream(payload[0..used], no_wait) catch |err| return mapError(err);
+    if (batch) |b| b.stop = count < vectorLength(vectors);
+    return @intCast(count);
+}
+
+noinline fn sendPacket(proc: *Process, socket: *Socket, vectors: []const posix.IoVec, target: SendTarget, flags: u64) i64 {
+    const peer = if (target.address == 0) null else readAddress(proc, target.address, target.length) catch |err| return mapError(err);
+    var control: [ip_options.max_send]u8 = undefined;
+    if (target.control_len > control.len) return negErrno(.EMSGSIZE);
+    const bytes = control[0..target.control_len];
+    if (bytes.len != 0) mm_usercopy.copyFromUser(proc.address_space, bytes, target.control) catch |err| return mapError(err);
+    const options = socket.ipOptions().transmit(bytes) catch |err| return mapError(err);
+    var payload: [max_payload]u8 = undefined;
+    var used: usize = 0;
+    for (vectors) |vec| {
+        if (vec.iov_len == 0) continue;
+        if (vec.iov_len > payload.len - used) return negErrno(.EMSGSIZE);
+        mm_usercopy.copyFromUser(proc.address_space, payload[used..][0..vec.iov_len], vec.iov_base) catch |err| return mapError(err);
+        used += vec.iov_len;
+    }
+    const no_wait = socket.nonblocking.load(.monotonic) or flags & posix.MSG_DONTWAIT != 0;
+    socket.asDatagram().?.send(peer, payload[0..used], options, no_wait) catch |err| return mapError(err);
+    return @intCast(used);
+}
+
+noinline fn sysSocketIo(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u64) i64 {
+    const socket = Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
+    const vector = posix.IoVec{ .iov_base = args[1], .iov_len = args[2] };
+    if (nr == posix.Sys.sendto) return sendMessage(proc, socket, &.{vector}, .{ .address = args[4], .length = args[5] }, args[3], null);
+    var dest = MessageDestination{ .proc = proc, .vectors = &.{vector}, .address = args[4], .address_len = args[5] };
+    return dest.receive(socket, args[3]);
+}
+
+noinline fn sysRead(proc: *Process, file: *vfs.FileObject, buf_va: u64, count: u64) i64 {
+    if (count == 0) return 0;
+    // Validate that the target user buffer is writable BEFORE potentially blocking on console/pipe I/O.
+    const check_end = std.math.add(u64, buf_va, count) catch return negErrno(.EFAULT);
+    if (buf_va < mm_as.user_va_min or check_end > mm_as.user_va_max) return negErrno(.EFAULT);
+    const first_pa = proc.address_space.pinUserPageForCopy(buf_va, true) orelse return negErrno(.EFAULT);
+    _ = mm_frame.decRef(first_pa);
+
+    if (Socket.fromFile(file)) |socket| {
+        if (socket.asDatagram() != null) {
+            var dest = MessageDestination{ .proc = proc, .vectors = &.{.{ .iov_base = buf_va, .iov_len = count }} };
+            return dest.receive(socket, 0);
+        }
+        // A usercopy fault must leave the receive cursor unchanged.
+        const dest = mm_usercopy.ReadDestination{ .space = proc.address_space, .address = buf_va };
+        return @intCast(socket.readInto(count, dest, mm_usercopy.ReadDestination.deliver) catch |err| return mapError(err));
+    }
+    const chunk_len: usize = @intCast(@min(count, 4096));
+    const bounce = proc.ioBuffer() catch return negErrno(.ENOMEM);
+    const n = file.read(bounce[0..chunk_len]) catch |e| return mapError(e);
+    defer if (file.vnode.kind == .char_dev) std.crypto.secureZero(u8, bounce[0..n]);
+    if (n > 0) {
+        mm_usercopy.copyToUser(proc.address_space, buf_va, bounce[0..n]) catch |e| return mapError(e);
+    }
+    return @intCast(n);
+}
+
+noinline fn sysWrite(proc: *Process, file: *vfs.FileObject, buf_va: u64, count: u64) i64 {
+    if (Socket.fromFile(file)) |socket| {
+        if (socket.asDatagram() != null) return sendPacket(proc, socket, &.{.{ .iov_base = buf_va, .iov_len = count }}, .{}, 0);
+    }
+    if (count == 0) return 0;
+
+    const bounce = proc.ioBuffer() catch return negErrno(.ENOMEM);
+    var total: usize = 0;
+    // A stream write which made progress must not sleep again waiting for
+    // window credit. Each bounce can already span several TCP segments.
+    const limit: usize = @intCast(@min(count, if (file.vnode.kind == .socket) bounce.len else 16 * 1024 * 1024));
+
+    while (total < limit) {
+        const chunk = @min(bounce.len, limit - total);
+        mm_usercopy.copyFromUser(proc.address_space, bounce[0..chunk], buf_va + total) catch |e| {
+            return if (total > 0) @intCast(total) else mapError(e);
+        };
+        const n = file.write(bounce[0..chunk]) catch |e| {
+            return if (total > 0) @intCast(total) else mapError(e);
+        };
+        total += n;
+        if (n < chunk) break;
+    }
+    return @intCast(total);
+}
+
+const Batch = struct {
+    deadline: ?u64 = null,
+    result: u64 = 0,
+    received: bool = false,
+    stop: bool = false,
+};
+
+// Retain one open description for the entire batch. A later failure reports
+// the completed prefix and leaves the failing input available for retry.
+noinline fn sysVector(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u64) i64 {
+    if (nr != posix.Sys.sendmmsg and nr != posix.Sys.recvmmsg) return vectorIo(proc, file, nr, args, null);
+    _ = Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
+    if (args[2] > 64) return negErrno(.EINVAL);
+    const sending = nr == posix.Sys.sendmmsg;
+    var batch: Batch = .{};
+    if (!sending and args[4] != 0) {
+        const ts = mm_usercopy.readUserValue(posix.Timespec, proc.address_space, args[4]) catch |err| return mapError(err);
+        batch.deadline = time.uptimeUs() +| (ts.waitMicros() catch return negErrno(.EINVAL));
+    }
+    const wait_one = !sending and args[3] & posix.MSG_WAITFORONE != 0;
+    var flags = if (wait_one) args[3] & ~@as(u64, posix.MSG_WAITFORONE) else args[3];
+    for (0..args[2]) |index| {
+        const done: i64 = @intCast(index);
+        const addr = args[1] +| index * @sizeOf(posix.MMsgHdr);
+        batch.result = addr +| @offsetOf(posix.MMsgHdr, "msg_len");
+        batch.received = false;
+        if (sending) {
+            // Validate both pages of a possibly unaligned output before sending.
+            for ([_]u64{ batch.result, batch.result +| 3 }) |va| {
+                const pa = proc.address_space.pinUserPageForCopy(va, true) orelse return if (done > 0) done else negErrno(.EFAULT);
+                _ = mm_frame.decRef(pa);
+            }
+        }
+        const rc = vectorIo(proc, file, if (sending) posix.Sys.sendmsg else posix.Sys.recvmsg, .{ args[0], addr, flags, 0, 0, 0 }, &batch);
+        if (rc < 0) return if (done != 0) done else rc;
+        if (sending) {
+            const len: u32 = @intCast(rc);
+            mm_usercopy.writeUserValue(u32, proc.address_space, batch.result, &len) catch |err| return if (done > 0) done else mapError(err);
+        } else if (!batch.received) return done;
+        if (batch.stop) return done + 1;
+        if (wait_one) flags |= posix.MSG_DONTWAIT;
+    }
+    return @intCast(args[2]);
+}
+
+// A single reusable vector array bounds kernel stack use for all batch sizes.
+noinline fn vectorIo(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u64, batch: ?*Batch) i64 {
+    const socket = Socket.fromFile(file);
+    const message = nr == posix.Sys.sendmsg or nr == posix.Sys.recvmsg;
+    const writing = nr == posix.Sys.writev or nr == posix.Sys.sendmsg;
+    var msg = posix.MsgHdr{ .msg_iov = args[1], .msg_iovlen = args[2] };
+    if (message) {
+        if (socket == null) return negErrno(.ENOTSOCK);
+        msg = mm_usercopy.readUserValue(posix.MsgHdr, proc.address_space, args[1]) catch |err| return mapError(err);
+    }
+    var table: [64]posix.IoVec = undefined;
+    if (msg.msg_iovlen > table.len) return negErrno(if (message) .EMSGSIZE else .EINVAL);
+    const vectors = table[0..msg.msg_iovlen];
+    if (vectors.len != 0) {
+        mm_usercopy.copyFromUser(proc.address_space, mem.sliceAsBytes(vectors), msg.msg_iov) catch |err| return mapError(err);
+    } else if (!message) return 0;
+    if (socket != null) {
+        const flags = if (message) args[2] else 0;
+        if (writing) return sendMessage(proc, socket.?, vectors, .{
+            .address = msg.msg_name,
+            .length = msg.msg_namelen,
+            .control = msg.msg_control,
+            .control_len = msg.msg_controllen,
+        }, flags, batch);
+        var dest = MessageDestination{
+            .proc = proc,
+            .vectors = vectors,
+            .address = msg.msg_name,
+            .name_capacity = msg.msg_namelen,
+            .control = msg.msg_control,
+            .control_capacity = msg.msg_controllen,
+            .batch = batch,
+            .message = if (message) args[1] else 0,
+        };
+        return dest.receive(socket.?, flags);
+    }
+    var total: i64 = 0;
+    for (vectors) |vec| {
+        if (vec.iov_len == 0) continue;
+        // Do not sleep on a second pipe read after making progress.
+        if (!writing and total > 0) {
+            if (file.vnode.ops.poll) |ready| {
+                if (ready(file.vnode, null) & posix.POLLIN == 0) break;
+            }
+        }
+        const n = if (writing) sysWrite(proc, file, vec.iov_base, vec.iov_len) else sysRead(proc, file, vec.iov_base, vec.iov_len);
+        if (n < 0) return if (total > 0) total else n;
+        total += n;
+        if (@as(u64, @intCast(n)) < vec.iov_len) break;
+    }
+    return total;
+}
