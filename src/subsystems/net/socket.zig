@@ -207,6 +207,18 @@ pub const Socket = struct {
         return stream.read(size, self.receive_timeout.load(.monotonic), self.nonblocking.load(.monotonic), context, deliver);
     }
 
+    /// Receive a byte prefix using the effective per-call deadline and flags.
+    pub fn receiveStream(self: *Socket, size: usize, timeout: u64, dont_wait: bool, peek: bool, context: anytype, comptime deliver: anytype) !usize {
+        const stream = try self.connected();
+        return stream.readMode(size, timeout, dont_wait, peek, context, deliver);
+    }
+
+    /// Per-call nonblocking sends preserve the shared file description flags.
+    pub fn sendStream(self: *Socket, bytes: []const u8, dont_wait: bool) !usize {
+        const stream = self.connected() catch return error.PeerClosed;
+        return stream.writeMode(bytes, dont_wait);
+    }
+
     /// Disable one or both transfer directions for all aliases of this socket.
     pub fn shutdown(self: *Socket, how: u64) !void {
         if (how > posix.SHUT_RDWR) return error.InvalidArgument;
@@ -239,8 +251,7 @@ pub const Socket = struct {
             d.send(null, data, self.nonblocking.load(.monotonic)) catch |err| return ioError(err);
             return data.len;
         }
-        const stream = self.connected() catch return error.BrokenPipe;
-        return stream.writeMode(data, self.nonblocking.load(.monotonic)) catch |err| return ioError(err);
+        return self.sendStream(data, self.nonblocking.load(.monotonic)) catch |err| return ioError(err);
     }
 
     fn ioError(err: anyerror) VfsError {

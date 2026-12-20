@@ -678,6 +678,11 @@ pub const TcpStream = struct {
     /// The retained handle pins the stream. RX can append while deliver
     /// copies the reserved prefix without the mutex. Faults leave it unread.
     pub fn read(self: *TcpStream, capacity: usize, socket_timeout: ?u64, dont_wait: bool, context: anytype, comptime deliver: anytype) !usize {
+        return self.readMode(capacity, socket_timeout, dont_wait, false, context, deliver);
+    }
+
+    /// A peek borrows the same stable prefix without granting receive credit.
+    pub fn readMode(self: *TcpStream, capacity: usize, socket_timeout: ?u64, dont_wait: bool, peek: bool, context: anytype, comptime deliver: anytype) !usize {
         const iface = self.iface;
         iface.lock.lock();
         defer iface.lock.unlock();
@@ -709,7 +714,7 @@ pub const TcpStream = struct {
             try deliver(context, data[0..count]);
         }
         // SHUT_RD may have discarded the logical queue during usercopy.
-        if (self.flow.client.read_shutdown) return count;
+        if (peek or self.flow.client.read_shutdown) return count;
         const size = self.flow.client.consume(count, iface.tx[34..]);
         // Bytes already reached userspace. A failed window update is visible
         // on the next operation via the interface's permanent failure flag.

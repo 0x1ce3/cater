@@ -54,9 +54,9 @@ pub const Sys = struct {
     pub const getsockname: u64 = 204;
     /// Query the default UDP peer or a connected TCP peer.
     pub const getpeername: u64 = 205;
-    /// Send one datagram to a specified address.
+    /// Send bytes on a stream or one addressed datagram.
     pub const sendto: u64 = 206;
-    /// Receive one datagram and optionally report its source.
+    /// Receive stream data or one datagram with an optional source.
     pub const recvfrom: u64 = 207;
     /// Set a socket option.
     pub const setsockopt: u64 = 208;
@@ -64,9 +64,9 @@ pub const Sys = struct {
     pub const getsockopt: u64 = 209;
     /// Disable one or both directions of a connected socket.
     pub const shutdown: u64 = 210;
-    /// Send a datagram from an array of buffers.
+    /// Send one message from an array of buffers.
     pub const sendmsg: u64 = 211;
-    /// Receive a datagram and its source and truncation status.
+    /// Receive a message and publish its result fields.
     pub const recvmsg: u64 = 212;
     pub const brk: u64 = 214;
     pub const munmap: u64 = 215;
@@ -75,10 +75,10 @@ pub const Sys = struct {
     pub const mmap: u64 = 222;
     /// Accept a connection with per-descriptor flags.
     pub const accept4: u64 = 242;
-    /// Receive several datagrams with an optional deadline.
+    /// Receive several messages with an optional deadline.
     pub const recvmmsg: u64 = 243;
     pub const wait4: u64 = 260;
-    /// Send several independent datagrams.
+    /// Send several messages and report each byte count.
     pub const sendmmsg: u64 = 269;
 };
 
@@ -171,13 +171,15 @@ pub const IPPROTO_TCP: u32 = 6;
 pub const IPPROTO_UDP: u32 = 17;
 /// Wildcard IPv4 local address.
 pub const INADDR_ANY: u32 = 0;
-/// Receive without consuming the packet.
+/// Receive without consuming the packet or byte prefix.
 pub const MSG_PEEK: u32 = 0x02;
 /// Return the complete packet size even if the buffer was shorter.
 pub const MSG_TRUNC: u32 = 0x20;
 /// Return immediately when the receive queue is empty.
 pub const MSG_DONTWAIT: u32 = 0x40;
-/// Block for the first message only, then drain packets already available.
+/// Suppress SIGPIPE on send. Cater currently reports EPIPE directly.
+pub const MSG_NOSIGNAL: u32 = 0x4000;
+/// Block for the first message only, then drain available input.
 pub const MSG_WAITFORONE: u32 = 0x10000;
 /// Stop receiving bytes.
 pub const SHUT_RD: u32 = 0;
@@ -495,6 +497,7 @@ test "ppoll deadlines round up, saturate and reject invalid timespecs" {
 test "Linux 64-bit datagram vectors and message layout" {
     const t = std.testing;
     try t.expectEqual(65, Sys.readv);
+    try t.expectEqual(0x4000, MSG_NOSIGNAL);
     try t.expectEqual(211, Sys.sendmsg);
     try t.expectEqual(212, Sys.recvmsg);
     try t.expectEqual(243, Sys.recvmmsg);

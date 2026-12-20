@@ -40,7 +40,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.socket => sysSocket(proc, args[0], args[1], args[2]),
         posix.Sys.getsockname, posix.Sys.getpeername, posix.Sys.getsockopt, posix.Sys.setsockopt => sysSocketInfo(proc, nr, args),
         posix.Sys.bind, posix.Sys.listen, posix.Sys.accept, posix.Sys.accept4 => sysServer(proc, nr, args),
-        posix.Sys.sendto, posix.Sys.recvfrom => sysDatagram(proc, nr, args),
+        posix.Sys.sendto, posix.Sys.recvfrom => sysSocketIo(proc, nr, args),
         posix.Sys.connect => sysConnect(proc, args[0], args[1], args[2]),
         posix.Sys.shutdown => sysShutdown(proc, args[0], args[1]),
         posix.Sys.getcwd => sysGetcwd(proc, args[0], args[1]),
@@ -304,9 +304,9 @@ fn writeOption(proc: *Process, addr: u64, len: u64, value: []const u8) !void {
     try mm_usercopy.writeUserValue(u32, space, len, &size);
 }
 
-// Each UDP syscall operates on one packet, even when its payload spans
-// several user buffers. Snapshot vector metadata before any output stores.
-const DatagramDestination = struct {
+// Snapshot all vectors first. Publish payload, result fields and any batch
+// length while the transport still owns the packet or reserved byte prefix.
+const MessageDestination = struct {
     proc: *Process,
     vectors: []const posix.IoVec,
     address: u64 = 0,
@@ -317,7 +317,15 @@ const DatagramDestination = struct {
     batch: ?*Batch = null,
     full_length: bool = false,
 
-    fn deliver(self: *DatagramDestination, source: Address, bytes: []const u8) !void {
+    fn deliver(self: *MessageDestination, source: Address, bytes: []const u8) !void {
+        try self.publish(source, bytes);
+    }
+
+    fn deliverStream(self: *MessageDestination, bytes: []const u8) !void {
+        try self.publish(null, bytes);
+    }
+
+    fn publish(self: *MessageDestination, source: ?Address, bytes: []const u8) !void {
         const space = self.proc.address_space;
         for (self.vectors) |vec| {
             if (self.copied == bytes.len) break;
@@ -327,12 +335,21 @@ const DatagramDestination = struct {
             self.copied += size;
         }
         if (self.message == 0) {
-            if (self.address != 0) try writeAddress(self.proc, self.address, self.address_len, source);
+            if (self.address != 0) {
+                if (source) |src| {
+                    try writeAddress(self.proc, self.address, self.address_len, src);
+                } else {
+                    const len: u32 = 0;
+                    try mm_usercopy.writeUserValue(u32, space, self.address_len, &len);
+                }
+            }
         } else {
-            const address = posix.SockAddrIn.init(source.ip, source.port);
-            const len: u32 = if (self.address != 0) @sizeOf(posix.SockAddrIn) else 0;
+            const len: u32 = if (self.address != 0 and source != null) @sizeOf(posix.SockAddrIn) else 0;
             const size = @min(self.name_capacity, len);
-            if (size != 0) try mm_usercopy.copyToUser(space, self.address, mem.asBytes(&address)[0..size]);
+            if (size != 0) {
+                const address = posix.SockAddrIn.init(source.?.ip, source.?.port);
+                try mm_usercopy.copyToUser(space, self.address, mem.asBytes(&address)[0..size]);
+            }
             try mm_usercopy.writeUserValue(u32, space, self.message + @offsetOf(posix.MsgHdr, "msg_namelen"), &len);
             const zero: u64 = 0;
             const flags: u32 = if (self.copied < bytes.len) posix.MSG_TRUNC else 0;
@@ -347,8 +364,9 @@ const DatagramDestination = struct {
         }
     }
 
-    fn receive(self: *DatagramDestination, socket: *Socket, flags: u64) i64 {
-        const supported: u64 = posix.MSG_PEEK | posix.MSG_TRUNC | posix.MSG_DONTWAIT;
+    fn receive(self: *MessageDestination, socket: *Socket, flags: u64) i64 {
+        const udp = socket.asDatagram();
+        const supported: u64 = posix.MSG_PEEK | posix.MSG_DONTWAIT | (if (udp != null) posix.MSG_TRUNC else @as(u32, 0));
         if (flags & ~supported != 0) return negErrno(.EOPNOTSUPP);
         var no_wait = socket.nonblocking.load(.monotonic) or flags & posix.MSG_DONTWAIT != 0;
         var wait = socket.receive_timeout.load(.monotonic);
@@ -359,14 +377,48 @@ const DatagramDestination = struct {
                 if (wait == 0 or remaining < wait) wait = remaining;
             }
         }
+        if (udp == null) {
+            const capacity = vectorLength(self.vectors);
+            const n = socket.receiveStream(capacity, wait, no_wait, flags & posix.MSG_PEEK != 0, self, deliverStream) catch |err| return mapError(err);
+            // EOF and zero-length reads have no reserved data to deliver.
+            if (n == 0) self.publish(null, "") catch |err| return mapError(err);
+            if (self.batch) |batch| batch.stop = n == 0;
+            return @intCast(n);
+        }
         self.full_length = flags & posix.MSG_TRUNC != 0;
-        const size = socket.asDatagram().?.receive(flags & posix.MSG_PEEK != 0, no_wait, wait, self, deliver) catch |err| return mapError(err);
+        const size = udp.?.receive(flags & posix.MSG_PEEK != 0, no_wait, wait, self, deliver) catch |err| return mapError(err);
         return @intCast(if (self.full_length) size else self.copied);
     }
 };
 
+fn vectorLength(vectors: []const posix.IoVec) usize {
+    var length: usize = 0;
+    for (vectors) |vec| length +|= vec.iov_len;
+    return length;
+}
+
+// A single transport operation can make short progress across vector
+// boundaries. Never skip a short suffix to send the next batch element.
+noinline fn sendMessage(proc: *Process, socket: *Socket, vectors: []const posix.IoVec, addr: u64, len: u64, flags: u64, batch: ?*Batch) i64 {
+    if (flags & ~@as(u64, posix.MSG_DONTWAIT | posix.MSG_NOSIGNAL) != 0) return negErrno(.EOPNOTSUPP);
+    if (socket.asDatagram() != null) return sendPacket(proc, socket, vectors, addr, len, flags);
+    if (addr != 0 and len != 0) return negErrno(.EISCONN);
+    var payload: [4096]u8 = undefined;
+    var used: usize = 0;
+    for (vectors) |vec| {
+        const n = @min(payload.len - used, vec.iov_len);
+        if (n == 0) continue;
+        mm_usercopy.copyFromUser(proc.address_space, payload[used..][0..n], vec.iov_base) catch |err| return mapError(err);
+        used += n;
+        if (used == payload.len) break;
+    }
+    const no_wait = socket.nonblocking.load(.monotonic) or flags & posix.MSG_DONTWAIT != 0;
+    const count = socket.sendStream(payload[0..used], no_wait) catch |err| return mapError(err);
+    if (batch) |b| b.stop = count < vectorLength(vectors);
+    return @intCast(count);
+}
+
 noinline fn sendPacket(proc: *Process, socket: *Socket, vectors: []const posix.IoVec, addr: u64, len: u64, flags: u64) i64 {
-    if (flags & ~@as(u64, posix.MSG_DONTWAIT) != 0) return negErrno(.EOPNOTSUPP);
     const peer = if (addr == 0) null else readAddress(proc, addr, len) catch |err| return mapError(err);
     var payload: [max_payload]u8 = undefined;
     var used: usize = 0;
@@ -420,15 +472,14 @@ fn acceptSocket(proc: *Process, socket: *Socket, address: u64, length: u64, flag
     return @intCast(fd);
 }
 
-noinline fn sysDatagram(proc: *Process, nr: u64, args: [6]u64) i64 {
+noinline fn sysSocketIo(proc: *Process, nr: u64, args: [6]u64) i64 {
     const fd = castFd(args[0]) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
     defer file.release();
     const socket = Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
-    if (socket.asDatagram() == null) return negErrno(.EOPNOTSUPP);
     const vector = posix.IoVec{ .iov_base = args[1], .iov_len = args[2] };
-    if (nr == posix.Sys.sendto) return sendPacket(proc, socket, &.{vector}, args[4], args[5], args[3]);
-    var dest = DatagramDestination{ .proc = proc, .vectors = &.{vector}, .address = args[4], .address_len = args[5] };
+    if (nr == posix.Sys.sendto) return sendMessage(proc, socket, &.{vector}, args[4], args[5], args[3], null);
+    var dest = MessageDestination{ .proc = proc, .vectors = &.{vector}, .address = args[4], .address_len = args[5] };
     return dest.receive(socket, args[3]);
 }
 
@@ -624,7 +675,7 @@ noinline fn sysRead(proc: *Process, fd_raw: u64, buf_va: u64, count: u64) i64 {
 
     if (Socket.fromFile(file)) |socket| {
         if (socket.asDatagram() != null) {
-            var dest = DatagramDestination{ .proc = proc, .vectors = &.{.{ .iov_base = buf_va, .iov_len = count }} };
+            var dest = MessageDestination{ .proc = proc, .vectors = &.{.{ .iov_base = buf_va, .iov_len = count }} };
             return dest.receive(socket, 0);
         }
         // A usercopy fault must leave the receive cursor unchanged.
@@ -674,17 +725,17 @@ const Batch = struct {
     deadline: ?u64 = null,
     result: u64 = 0,
     received: bool = false,
+    stop: bool = false,
 };
 
 // Retain one open description for the entire batch. A later failure reports
-// the completed prefix and leaves the failing datagram available for retry.
+// the completed prefix and leaves the failing input available for retry.
 noinline fn sysVector(proc: *Process, nr: u64, args: [6]u64) i64 {
     const fd = castFd(args[0]) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
     defer file.release();
     if (nr != posix.Sys.sendmmsg and nr != posix.Sys.recvmmsg) return vectorIo(proc, file, nr, args, null);
-    const socket = Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
-    if (socket.asDatagram() == null) return negErrno(.EOPNOTSUPP);
+    _ = Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
     if (args[2] > 64) return negErrno(.EINVAL);
     const sending = nr == posix.Sys.sendmmsg;
     var batch: Batch = .{};
@@ -712,6 +763,7 @@ noinline fn sysVector(proc: *Process, nr: u64, args: [6]u64) i64 {
             const len: u32 = @intCast(rc);
             mm_usercopy.writeUserValue(u32, proc.address_space, batch.result, &len) catch |err| return if (done > 0) done else mapError(err);
         } else if (!batch.received) return done;
+        if (batch.stop) return done + 1;
         if (wait_one) flags |= posix.MSG_DONTWAIT;
     }
     return @intCast(args[2]);
@@ -721,13 +773,11 @@ noinline fn sysVector(proc: *Process, nr: u64, args: [6]u64) i64 {
 noinline fn vectorIo(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u64, batch: ?*Batch) i64 {
     const fd: u32 = @intCast(args[0]);
     const socket = Socket.fromFile(file);
-    const udp = socket != null and socket.?.asDatagram() != null;
     const message = nr == posix.Sys.sendmsg or nr == posix.Sys.recvmsg;
     const writing = nr == posix.Sys.writev or nr == posix.Sys.sendmsg;
     var msg = posix.MsgHdr{ .msg_iov = args[1], .msg_iovlen = args[2] };
     if (message) {
         if (socket == null) return negErrno(.ENOTSOCK);
-        if (!udp) return negErrno(.EOPNOTSUPP);
         msg = mm_usercopy.readUserValue(posix.MsgHdr, proc.address_space, args[1]) catch |err| return mapError(err);
         if (writing and msg.msg_controllen != 0) return negErrno(.EOPNOTSUPP);
     }
@@ -737,10 +787,10 @@ noinline fn vectorIo(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u6
     if (vectors.len != 0) {
         mm_usercopy.copyFromUser(proc.address_space, mem.sliceAsBytes(vectors), msg.msg_iov) catch |err| return mapError(err);
     } else if (!message) return 0;
-    if (udp) {
+    if (socket != null) {
         const flags = if (message) args[2] else 0;
-        if (writing) return sendPacket(proc, socket.?, vectors, msg.msg_name, msg.msg_namelen, flags);
-        var dest = DatagramDestination{
+        if (writing) return sendMessage(proc, socket.?, vectors, msg.msg_name, msg.msg_namelen, flags, batch);
+        var dest = MessageDestination{
             .proc = proc,
             .vectors = vectors,
             .address = msg.msg_name,
@@ -753,7 +803,7 @@ noinline fn vectorIo(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u6
     var total: i64 = 0;
     for (vectors) |vec| {
         if (vec.iov_len == 0) continue;
-        // Do not sleep on a second pipe or stream read after making progress.
+        // Do not sleep on a second pipe read after making progress.
         if (!writing and total > 0) {
             if (file.vnode.ops.poll) |ready| {
                 if (ready(file.vnode, null) & posix.POLLIN == 0) break;
