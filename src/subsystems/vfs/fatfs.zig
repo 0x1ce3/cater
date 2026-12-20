@@ -10,10 +10,129 @@ const vnode = @import("vnode.zig");
 const Vnode = vnode.Vnode;
 const Error = vnode.VfsError;
 const mm = @import("../../mm/vmo.zig");
+const frame = @import("../../mm/frame.zig");
+const vm = @import("../../mm/address_space.zig");
+
+const Slot = struct {
+    offset: u64,
+    phys: vm.PhysAddr,
+
+    fn bytes(self: Slot) []u8 {
+        return self.phys.toManyPtr(u8)[0..mm.page_size];
+    }
+};
+
 const Cache = struct {
     link: std.DoublyLinkedList.Node = .{},
     record: *fat.Record,
     pages: vnode.FilePages,
+    // Bound memory per *file*, independently of file size, offsets and the
+    // number of aliases. Each occupied slot owns one physical reference.
+    slots: [64]?Slot = @splat(null),
+    hand: usize = 0,
+
+    fn find(self: *Cache, offset: u64) ?Slot {
+        const base = std.mem.alignBackward(u64, offset, mm.page_size);
+        for (self.slots) |slot| {
+            if (slot) |page| if (page.offset == base) return page;
+        }
+        return null;
+    }
+
+    fn flushPage(self: *Cache, page: Slot, start: u64, end: u64) Error!void {
+        const left = @max(page.offset, start);
+        const right = @min(page.offset + mm.page_size, self.record.size(), end);
+        if (left >= right) return;
+        const fs = Node.from(self.pages.owner).fs;
+        const n = right - left;
+        const bytes = fs.scratch[0..n];
+        @memcpy(bytes, page.bytes()[left - page.offset ..][0..n]);
+        if (try fs.volume.read(self.record, left, fs.saved[0..n]) != n) return error.IoError;
+        if (!std.mem.eql(u8, bytes, fs.saved[0..n])) _ = try fs.volume.write(self.record, left, bytes);
+    }
+
+    // Invalidate all translations before comparing the page with disk.
+    // A transient HHDM usercopy pin may still hold a reference. In that
+    // case the slot stays live and the clock hand tries another candidate.
+    fn recycle(self: *Cache) Error!?vm.PhysAddr {
+        for (0..self.slots.len) |_| {
+            const index = self.hand;
+            self.hand = (index + 1) % self.slots.len;
+            const page = self.slots[index] orelse continue;
+            self.pages.pager.revoke(page.offset);
+            if (frame.refCount(page.phys) != 1) continue;
+            try self.flushPage(page, page.offset, page.offset + mm.page_size);
+            self.slots[index] = null;
+            @memset(page.bytes(), 0);
+            return page.phys;
+        }
+        return null;
+    }
+
+    /// The MM calls this with the provider mutex held and no VM spinlock.
+    fn load(pager: *vm.Pager, offset: u64) ?vm.PhysAddr {
+        const pages: *vnode.FilePages = @fieldParentPtr("pager", pager);
+        const self: *Cache = @fieldParentPtr("pages", pages);
+        const fs = Node.from(pages.owner).fs;
+        if (fs.volume.failed or offset >= self.record.size()) return null;
+        if (self.find(offset)) |page| return page.phys;
+        var phys: ?vm.PhysAddr = null;
+        for (self.slots) |slot| {
+            if (slot == null) {
+                phys = frame.allocZeroedPage();
+                break;
+            }
+        }
+        const pa = phys orelse (self.recycle() catch return null) orelse return null;
+        const page = Slot{ .phys = pa, .offset = offset };
+        _ = fs.volume.read(self.record, offset, page.bytes()) catch {
+            _ = frame.decRef(pa);
+            return null;
+        };
+        for (&self.slots) |*slot| {
+            if (slot.* == null) {
+                slot.* = page;
+                return pa;
+            }
+        }
+        unreachable;
+    }
+
+    // Faults cannot reinsert pages until the volume lock is released.
+    // Refuse a racing usercopy before modifying either the FAT or cache.
+    fn prepareResize(self: *Cache, boundary: u64) Error!void {
+        for (self.slots) |slot| {
+            const page = slot orelse continue;
+            if (page.offset + mm.page_size <= boundary) continue;
+            self.pages.pager.revoke(page.offset);
+            if (frame.refCount(page.phys) != 1) return error.Busy;
+        }
+    }
+
+    fn resized(self: *Cache, old: u64) void {
+        const size = self.record.size();
+        const boundary = @min(old, size);
+        for (&self.slots) |*slot| {
+            const page = slot.* orelse continue;
+            if (page.offset >= size) {
+                _ = frame.decRef(page.phys);
+                slot.* = null;
+            } else if (page.offset + mm.page_size > boundary) {
+                // Stores into the last page's padding must never become
+                // file contents when a later operation advances EOF.
+                @memset(page.bytes()[boundary - page.offset ..], 0);
+            }
+        }
+    }
+
+    fn overlay(self: *Cache, offset: u64, src: []const u8) void {
+        for (self.slots) |slot| {
+            const page = slot orelse continue;
+            const start = @max(offset, page.offset);
+            const end = @min(offset + src.len, page.offset + mm.page_size);
+            if (start < end) @memcpy(page.bytes()[start - page.offset ..][0 .. end - start], src[start - offset .. end - offset]);
+        }
+    }
 
     fn release(pages: *vnode.FilePages) void {
         const cache: *Cache = @fieldParentPtr("pages", pages);
@@ -26,7 +145,10 @@ const Cache = struct {
         }
         fs.mappings.remove(&cache.link);
         fs.lock.unlock();
-        pages.vmo.release();
+        pages.pager.deinit();
+        for (cache.slots) |slot| {
+            if (slot) |page| _ = frame.decRef(page.phys);
+        }
         fs.volume.allocator.destroy(cache);
         owner.release();
     }
@@ -180,15 +302,8 @@ const Node = struct {
         defer fs.lock.unlock();
         if (self.record) |record| {
             if (fs.find(record)) |cache| {
-                const end = @min(record.size(), offset +| length);
-                var pos = offset;
-                while (pos < end) {
-                    const n = @min(end - pos, fs.scratch.len);
-                    const bytes = fs.scratch[0..n];
-                    cache.pages.vmo.readBytes(pos, bytes) catch unreachable;
-                    if (try fs.volume.read(record, pos, fs.saved[0..n]) != n) return error.IoError;
-                    if (!std.mem.eql(u8, bytes, fs.saved[0..n])) _ = try fs.volume.write(record, pos, bytes);
-                    pos += n;
+                for (cache.slots) |slot| {
+                    if (slot) |page| try cache.flushPage(page, offset, offset +| length);
                 }
             }
         }
@@ -200,7 +315,17 @@ const Node = struct {
         const record = self.record.?;
         if (self.fs.find(record)) |cache| {
             const n = @min(dst.len, record.size() -| offset);
-            if (n > 0) cache.pages.vmo.readBytes(offset, dst[0..n]) catch unreachable;
+            var done: usize = 0;
+            while (done < n) {
+                const pos = offset + done;
+                const skip = pos % mm.page_size;
+                const chunk = @min(n - done, mm.page_size - skip);
+                const dest = dst[done..][0..chunk];
+                if (cache.find(pos)) |page| {
+                    @memcpy(dest, page.bytes()[skip..][0..chunk]);
+                } else if (try self.fs.volume.read(record, pos, dest) != chunk) return error.IoError;
+                done += chunk;
+            }
             return n;
         }
         return self.fs.volume.read(record, offset, dst);
@@ -247,47 +372,64 @@ const Node = struct {
         }
         const allocator = fs.volume.allocator;
         const cache = try allocator.create(Cache);
-        errdefer allocator.destroy(cache);
         cache.* = .{
             .record = self.record.?,
-            .pages = .{ .owner = node, .vmo = try self.copyLocked(allocator), .release = Cache.release },
+            .pages = .{
+                .owner = node,
+                .pager = .{ .mutex = &fs.lock, .allocator = allocator, .load = Cache.load },
+                .release = Cache.release,
+            },
         };
         node.retain();
         fs.mappings.append(&cache.link);
         return &cache.pages;
     }
 
+    fn writeLocked(self: *Node, offset: u64, src: []const u8) Error!usize {
+        const record = self.record.?;
+        const old = record.size();
+        const mapped = self.fs.find(record);
+        if (mapped) |cache| {
+            if (src.len > old -| offset) try cache.prepareResize(old);
+        }
+        const n = try self.fs.volume.write(record, offset, src);
+        if (mapped) |cache| {
+            if (old != record.size()) cache.resized(old);
+            if (n != 0) cache.overlay(offset, src[0..n]);
+        }
+        return n;
+    }
+
     fn write(node: *Vnode, offset: u64, src: []const u8) Error!usize {
         const self = from(node);
         self.fs.lock.lock();
         defer self.fs.lock.unlock();
-        const record = self.record.?;
-        const mapped = self.fs.find(record);
-        if (mapped != null and src.len > record.size() -| offset) return error.Busy;
-        const n = try self.fs.volume.write(record, offset, src);
-        if (mapped) |cache| {
-            if (n > 0) cache.pages.vmo.writeBytes(offset, src[0..n]) catch unreachable;
-        }
-        return n;
+        return self.writeLocked(offset, src);
     }
 
     fn append(node: *Vnode, src: []const u8) Error!u64 {
         const self = from(node);
         self.fs.lock.lock();
         defer self.fs.lock.unlock();
-        if (src.len != 0 and self.fs.find(self.record.?) != null) return error.Busy;
         const offset = self.record.?.size();
-        const n = try self.fs.volume.write(self.record.?, offset, src);
+        const n = try self.writeLocked(offset, src);
         return offset + n;
     }
 
     fn truncate(node: *Vnode, new_size: u64) Error!void {
-        if (new_size != 0) return error.NotSupported;
         const self = from(node);
         self.fs.lock.lock();
         defer self.fs.lock.unlock();
-        if (self.fs.find(self.record.?) != null) return error.Busy;
-        try self.fs.volume.truncate(self.record.?);
+        const record = self.record.?;
+        const old = record.size();
+        const mapped = self.fs.find(record);
+        if (new_size != old) {
+            if (mapped) |cache| try cache.prepareResize(@min(old, new_size));
+        }
+        try self.fs.volume.resize(record, new_size);
+        if (new_size != old) {
+            if (mapped) |cache| cache.resized(old);
+        }
     }
 
     fn stat(node: *Vnode) vnode.NodeStat {

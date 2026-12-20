@@ -17,6 +17,8 @@ const vmo_mod = @import("vmo.zig");
 const kernel_space = @import("kernel_space.zig");
 const hal = @import("../hal/hal.zig");
 const align_util = @import("../lib/align.zig");
+const Mutex = @import("../ke/sync/mutex.zig").Mutex;
+const percpu = @import("../ke/percpu.zig");
 const spinlock = @import("../ke/sync/spinlock.zig");
 
 pub const PhysAddr = addr.PhysAddr;
@@ -35,6 +37,59 @@ pub const user_stack_top: u64 = 0x0000_003F_FFF0_0000;
 /// Default initial U-mode stack size (64 KiB).
 pub const user_stack_size: usize = 64 * 1024;
 
+/// File-backed fault source. The provider owns the pages and mutex. The
+/// mutex serializes page loads, reverse mappings, eviction and size changes.
+/// A process retains its provider until every VMA has been detached.
+pub const Pager = struct {
+    const Alias = struct { space: *AddressSpace, va: u64, offset: u64 };
+
+    mutex: *Mutex,
+    allocator: mem.Allocator,
+    load: *const fn (*Pager, u64) ?PhysAddr,
+    aliases: std.ArrayList(Alias) = .empty,
+
+    /// Release the registry after the last mapping has been detached.
+    pub fn deinit(self: *Pager) void {
+        std.debug.assert(self.aliases.items.len == 0);
+        self.aliases.deinit(self.allocator);
+    }
+
+    /// Before reusing a cache frame, revoke its translations on every hart.
+    /// The caller holds the provider mutex and keeps the frame alive.
+    pub fn revoke(self: *Pager, offset: u64) void {
+        var i: usize = 0;
+        while (i < self.aliases.items.len) {
+            if (self.aliases.items[i].offset == offset) {
+                drop(self.aliases.swapRemove(i), true);
+            } else i += 1;
+        }
+    }
+
+    /// The owning process is in the kernel and has only one user thread.
+    /// No remote CPU can use these addresses during unmap, exec or exit.
+    pub fn detach(self: *Pager, space: *AddressSpace, start: u64, end: u64) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        var i: usize = 0;
+        while (i < self.aliases.items.len) {
+            const alias = self.aliases.items[i];
+            if (alias.space == space and alias.va >= start and alias.va < end) {
+                drop(self.aliases.swapRemove(i), false);
+            } else i += 1;
+        }
+    }
+
+    fn drop(alias: Alias, remote: bool) void {
+        const va = VirtAddr.fromInt(alias.va);
+        const space = alias.space;
+        const guard = space.lock.lock();
+        const pa = space.pt_root.unmap4k(va) catch unreachable;
+        space.lock.unlock(guard);
+        if (remote) hal.Mmu.flushShared(va, page_size);
+        _ = frame.decRef(pa);
+    }
+};
+
 /// Tracked contiguous virtual memory area inside a user `AddressSpace`.
 pub const VmaRegion = struct {
     start: u64,
@@ -44,6 +99,8 @@ pub const VmaRegion = struct {
     executable: bool,
     /// Shared mappings (e.g. `vmo_map` / `MAP_SHARED`) stay shared RW across `fork`.
     shared: bool = false,
+    pager: ?*Pager = null,
+    file_offset: u64 = 0,
 
     /// Builds hardware `PageFlags` matching this VMA's permissions.
     pub fn toPageFlags(self: VmaRegion, cow: bool) PageFlags {
@@ -105,7 +162,8 @@ pub const AddressSpace = struct {
             defer self.lock.unlock(guard);
 
             for (self.vmas.items) |vma| {
-                self.unmapPagesRangeLocked(vma.start, vma.end);
+                // File ranges detach only their resident translations before teardown.
+                if (vma.pager == null) self.unmapPagesRangeLocked(vma.start, vma.end);
             }
             self.vmas.deinit(alloc);
             hal.Mmu.destroyUserRoot(self.pt_root, frame.freeSinglePage);
@@ -356,6 +414,39 @@ pub const AddressSpace = struct {
         return base_va;
     }
 
+    /// Reserve a sparse shared view. No page tables or file bytes are
+    /// allocated until the first CPU or usercopy access to each page.
+    pub fn reserveFile(self: *AddressSpace, pager: *Pager, offset: u64, length: usize, writable: bool) AddressSpaceError!u64 {
+        const limit: u64 = 1 << 32;
+        if (length == 0 or offset % page_size != 0 or offset >= limit or length > limit - offset) return error.InvalidRange;
+        const bytes = mem.alignForward(usize, length, page_size);
+        const guard = self.lock.lock();
+        defer self.lock.unlock(guard);
+        const base = self.findMmapGapLocked(bytes) orelse return error.OutOfVirtualSpace;
+        try self.vmas.append(self.allocator, .{
+            .start = base,
+            .end = base + bytes,
+            .readable = true,
+            .writable = writable,
+            .executable = false,
+            .shared = true,
+            .pager = pager,
+            .file_offset = offset,
+        });
+        return base;
+    }
+
+    /// Report per-process PTE residency without creating translations.
+    pub fn residency(self: *AddressSpace, start: u64, result: []u8) AddressSpaceError!void {
+        const guard = self.lock.lock();
+        defer self.lock.unlock(guard);
+        for (result, 0..) |*out, i| {
+            const va = start + i * page_size;
+            _ = self.findVmaLocked(va) orelse return error.NotMapped;
+            out.* = @intFromBool(self.pt_root.queryLeaf4k(VirtAddr.fromInt(va)) != null);
+        }
+    }
+
     /// Verify coverage without pinning any frames or performing I/O.
     pub fn covers(self: *AddressSpace, start: u64, end: u64) bool {
         const guard = self.lock.lock();
@@ -396,6 +487,8 @@ pub const AddressSpace = struct {
 
             for (self.vmas.items) |vma| {
                 try child.vmas.append(child.allocator, vma);
+                // A child acquires its own reverse mappings on first touch.
+                if (vma.pager != null) continue;
                 var va = vma.start;
                 while (va < vma.end) : (va += page_size) {
                     const leaf = self.pt_root.queryLeaf4k(VirtAddr.fromInt(va)) orelse continue;
@@ -429,44 +522,69 @@ pub const AddressSpace = struct {
         return child;
     }
 
-    /// Handles a user page fault at `fault_va` (resolving CoW write faults or demand-zero pages).
-    ///
-    /// Returns `true` if the fault was resolved and execution can resume, or `false` on SIGSEGV.
+    /// Kernel integration checks use the same path as user data faults.
     pub fn handlePageFault(self: *AddressSpace, fault_va: u64, is_write: bool) bool {
-        if (fault_va < user_va_min or fault_va >= user_va_max) return false;
-        const page_va = align_util.alignDown(@intCast(fault_va), page_size);
-
-        const guard = self.lock.lock();
-        defer self.lock.unlock(guard);
-        return self.resolveFaultLocked(page_va, is_write);
+        self.fault(fault_va, is_write, false) catch return false;
+        return true;
     }
 
-    /// Resolves `va` for kernel `usercopy` (with `SUM=0`), breaking CoW on writes, and returns a pinned frame (+1 ref).
-    ///
-    /// Caller MUST call `_ = frame.decRef(pa)` after finishing HHDM copy.
-    pub fn pinUserPageForCopy(self: *AddressSpace, va: u64, write_access: bool) ?PhysAddr {
-        if (va < user_va_min or va >= user_va_max) return null;
-        const page_va = align_util.alignDown(@intCast(va), page_size);
+    const FaultError = error{ InvalidAccess, BusError };
 
-        const guard = self.lock.lock();
-        defer self.lock.unlock(guard);
+    /// A missing file page gives SIGBUS. Permission and address faults give SIGSEGV.
+    pub fn fault(self: *AddressSpace, va: u64, write: bool, execute: bool) FaultError!void {
+        const pa = try self.pin(va, write, execute);
+        _ = frame.decRef(pa);
+    }
 
-        var leaf_opt = self.pt_root.queryLeaf4k(VirtAddr.fromInt(page_va));
-        if (leaf_opt == null or (write_access and leaf_opt.?.flags.cow)) {
-            if (!self.resolveFaultLocked(page_va, write_access)) return null;
-            leaf_opt = self.pt_root.queryLeaf4k(VirtAddr.fromInt(page_va));
+    /// Resolve a usercopy access with SUM clear. The caller releases the pin.
+    pub fn pinUserPageForCopy(self: *AddressSpace, va: u64, write: bool) ?PhysAddr {
+        return self.pin(va, write, false) catch null;
+    }
+
+    fn pin(self: *AddressSpace, va: u64, write: bool, execute: bool) FaultError!PhysAddr {
+        if (va < user_va_min or va >= user_va_max) return error.InvalidAccess;
+        const page = mem.alignBackward(u64, va, page_size);
+        const virt = VirtAddr.fromInt(page);
+        var pager: *Pager = undefined;
+        var offset: u64 = undefined;
+        {
+            const guard = self.lock.lock();
+            defer self.lock.unlock(guard);
+            const vma = self.findVmaLocked(page) orelse return error.InvalidAccess;
+            if (if (execute) !vma.executable else if (write) !vma.writable else !vma.readable) return error.InvalidAccess;
+            var leaf = self.pt_root.queryLeaf4k(virt);
+            if (vma.pager == null and (leaf == null or (write and leaf.?.flags.cow))) {
+                if (!self.resolveFaultLocked(page, write)) return error.InvalidAccess;
+                leaf = self.pt_root.queryLeaf4k(virt);
+            }
+            if (leaf) |pte| {
+                if (!pte.flags.user or (if (execute) !pte.flags.executable else if (write) !pte.flags.writable else !pte.flags.readable)) return error.InvalidAccess;
+                frame.incRef(pte.phys);
+                return pte.phys;
+            }
+            pager = vma.pager orelse return error.InvalidAccess;
+            offset = vma.file_offset + (page - vma.start);
         }
 
-        const leaf = leaf_opt orelse return null;
-        if (!leaf.flags.user) return null;
-        if (write_access) {
-            if (!leaf.flags.writable) return null;
-        } else {
-            if (!leaf.flags.readable) return null;
+        // One thread per address space keeps the provider alive while we
+        // drop the VM lock for potentially blocking filesystem I/O.
+        if (!hal.Cpu.irqEnabled() or percpu.current().spinlock_depth != 0) return error.InvalidAccess;
+        pager.mutex.lock();
+        defer pager.mutex.unlock();
+        const pa = pager.load(pager, offset) orelse return error.BusError;
+        {
+            pager.aliases.ensureUnusedCapacity(pager.allocator, 1) catch return error.BusError;
+            const guard = self.lock.lock();
+            defer self.lock.unlock(guard);
+            const vma = self.findVmaLocked(page) orelse return error.InvalidAccess;
+            if (vma.pager != pager or vma.file_offset + (page - vma.start) != offset) return error.InvalidAccess;
+            self.pt_root.map(virt, pa, .size_4k, vma.toPageFlags(false), frame.allocZeroedPage) catch return error.BusError;
+            frame.incRef(pa);
+            pager.aliases.appendAssumeCapacity(.{ .space = self, .va = page, .offset = offset });
+            hal.Mmu.flushLocal(virt);
+            frame.incRef(pa);
+            return pa;
         }
-
-        frame.incRef(leaf.phys);
-        return leaf.phys;
     }
 
     fn resolveFaultLocked(self: *AddressSpace, page_va: u64, is_write: bool) bool {
@@ -498,6 +616,7 @@ pub const AddressSpace = struct {
             return true;
         }
 
+        std.debug.assert(vma.pager == null);
         // Unmapped page inside a valid VMA: demand-allocate a zeroed frame.
         const pa = frame.allocZeroedPage() orelse return false;
         self.pt_root.map(virt, pa, .size_4k, vma.toPageFlags(false), frame.allocZeroedPage) catch {
@@ -601,10 +720,12 @@ pub const AddressSpace = struct {
                 continue;
             }
 
-            self.unmapPagesRangeLocked(@max(start_va, vma.start), @min(end_va, vma.end));
+            // FileMappings has detached the resident subset under the provider mutex.
+            if (vma.pager == null) self.unmapPagesRangeLocked(@max(start_va, vma.start), @min(end_va, vma.end));
             if (start_va <= vma.start and end_va >= vma.end) {
                 _ = self.vmas.swapRemove(idx);
             } else if (start_va <= vma.start and end_va < vma.end) {
+                if (vma.pager != null) self.vmas.items[idx].file_offset += end_va - vma.start;
                 self.vmas.items[idx].start = end_va;
                 idx += 1;
             } else if (start_va > vma.start and end_va >= vma.end) {
@@ -612,14 +733,9 @@ pub const AddressSpace = struct {
                 idx += 1;
             } else {
                 // Split VMA in the middle into left + right halves.
-                const right = VmaRegion{
-                    .start = end_va,
-                    .end = vma.end,
-                    .readable = vma.readable,
-                    .writable = vma.writable,
-                    .executable = vma.executable,
-                    .shared = vma.shared,
-                };
+                var right = vma;
+                right.start = end_va;
+                if (right.pager != null) right.file_offset += end_va - vma.start;
                 self.vmas.items[idx].end = start_va;
                 self.vmas.appendAssumeCapacity(right);
                 idx += 1;

@@ -15,6 +15,10 @@ pub const Sys = struct {
     pub const fcntl: u64 = 25;
     pub const mkdirat: u64 = 34;
     pub const unlinkat: u64 = 35;
+    /// Set the length of an existing file by path.
+    pub const truncate: u64 = 45;
+    /// Set the length through a writable file descriptor.
+    pub const ftruncate: u64 = 46;
     pub const chdir: u64 = 49;
     /// Change working directory using a retained descriptor.
     pub const fchdir: u64 = 50;
@@ -81,6 +85,8 @@ pub const Sys = struct {
     pub const mmap: u64 = 222;
     /// Write modified shared file pages to disk.
     pub const msync: u64 = 227;
+    /// Query page residency without faulting the input range.
+    pub const mincore: u64 = 232;
     /// Accept a connection with per-descriptor flags.
     pub const accept4: u64 = 242;
     /// Receive several messages with an optional deadline.
@@ -114,6 +120,7 @@ pub const Errno = enum(u16) {
     EISDIR = 21,
     EINVAL = 22,
     EMFILE = 24,
+    EFBIG = 27,
     ENOSPC = 28,
     ESPIPE = 29,
     EROFS = 30,
@@ -594,7 +601,10 @@ test "Linux file mapping, durability and rename wire values" {
     const t = std.testing;
     try t.expectEqual(82, Sys.fsync);
     try t.expectEqual(83, Sys.fdatasync);
+    try t.expectEqual(45, Sys.truncate);
+    try t.expectEqual(46, Sys.ftruncate);
     try t.expectEqual(227, Sys.msync);
+    try t.expectEqual(232, Sys.mincore);
     try t.expectEqual(276, Sys.renameat2);
     try t.expectEqual(4, MS_SYNC);
     try t.expectEqual(1, RENAME_NOREPLACE);

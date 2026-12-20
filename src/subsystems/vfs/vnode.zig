@@ -103,7 +103,7 @@ pub const VnodeOps = struct {
 /// the final range is released, independently of the originating descriptor.
 pub const FilePages = struct {
     owner: *Vnode,
-    vmo: *mm_vmo.VmObject,
+    pager: @import("../../mm/address_space.zig").Pager,
     refs: std.atomic.Value(usize) = .init(1),
     release: *const fn (*FilePages) void,
 

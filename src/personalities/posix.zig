@@ -49,6 +49,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.dup3 => sysDup3(proc, args[0], args[1], args[2]),
         posix.Sys.mkdirat => sysMkdirat(proc, args[0], args[1], args[2]),
         posix.Sys.renameat2 => sysRenameat2(proc, args),
+        posix.Sys.truncate, posix.Sys.ftruncate => sysResize(proc, nr, args[0], args[1]),
         posix.Sys.fsync, posix.Sys.fdatasync => sysFsync(proc, args[0]),
         posix.Sys.unlinkat => sysUnlinkat(proc, args[0], args[1], args[2]),
         posix.Sys.fchdir => sysFchdir(proc, args[0]),
@@ -79,6 +80,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.getppid => @intCast(proc.ppid),
         posix.Sys.gettid => @intCast(scheduler.currentThread().tid),
         posix.Sys.brk => @intCast(proc.address_space.sysBrk(args[0])),
+        posix.Sys.mincore => sysMincore(proc, args[0], args[1], args[2]),
         posix.Sys.msync => sysMsync(proc, args[0], args[1], args[2]),
         posix.Sys.munmap => sysMunmap(proc, args[0], args[1]),
         posix.Sys.clone => sysClone(proc, frame),
@@ -562,6 +564,33 @@ noinline fn sysRenameat2(proc: *Process, args: [6]u64) i64 {
     return 0;
 }
 
+fn resizeFile(node: *vfs.Vnode, size: u64) i64 {
+    if (node.kind == .directory) return negErrno(.EISDIR);
+    if (node.kind != .file) return negErrno(.EINVAL);
+    if (@as(i64, @bitCast(size)) < 0) return negErrno(.EINVAL);
+    if (size > std.math.maxInt(u32)) return negErrno(.EFBIG);
+    const resize = node.ops.truncate orelse return negErrno(.EROFS);
+    resize(node, size) catch |e| return mapError(e);
+    return 0;
+}
+
+fn sysResize(proc: *Process, nr: u64, target: u64, size: u64) i64 {
+    if (nr == posix.Sys.ftruncate) {
+        const fd = castFd(target) orelse return negErrno(.EBADF);
+        const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
+        defer file.release();
+        if (file.flags & posix.O_ACCMODE == posix.O_RDONLY) return negErrno(.EINVAL);
+        return resizeFile(file.vnode, size);
+    }
+    var buf: [256]u8 = undefined;
+    const path = mm_usercopy.copyStringFromUser(proc.address_space, target, &buf) catch |e| return mapError(e);
+    const cwd = proc.retainCwd();
+    defer if (cwd) |dir| dir.release();
+    const node = vfs.mount_mod.resolve(cwd, path) catch |e| return mapError(e);
+    defer node.release();
+    return resizeFile(node, size);
+}
+
 fn sysFsync(proc: *Process, fd_raw: u64) i64 {
     const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
@@ -931,6 +960,21 @@ fn sysUname(proc: *Process, uts_va: u64) i64 {
     copyZ(&uts.machine, "riscv64");
     copyZ(&uts.domainname, "(none)");
     mm_usercopy.writeUserValue(posix.UtsName, proc.address_space, uts_va, &uts) catch |e| return mapError(e);
+    return 0;
+}
+
+noinline fn sysMincore(proc: *Process, address: u64, length: u64, out: u64) i64 {
+    const end = mappings.endOf(address, length) catch return negErrno(.EINVAL);
+    const count = (end - address) / mm_as.page_size;
+    if (out < mm_as.user_va_min or out >= mm_as.user_va_max or count > mm_as.user_va_max - out) return negErrno(.EFAULT);
+    var vec: [128]u8 = undefined;
+    var done: usize = 0;
+    while (done < count) {
+        const chunk = vec[0..@min(vec.len, count - done)];
+        proc.address_space.residency(address + done * mm_as.page_size, chunk) catch return negErrno(.ENOMEM);
+        mm_usercopy.copyToUser(proc.address_space, out + done, chunk) catch |e| return mapError(e);
+        done += chunk.len;
+    }
     return 0;
 }
 

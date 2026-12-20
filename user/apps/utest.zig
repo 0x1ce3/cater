@@ -1963,7 +1963,7 @@ fn suite31Mappings() void {
         const ro: i32 = @intCast(api.open(original, posix.O_RDONLY, 0));
         assert(api.mmap(0, page, rw, posix.MAP_SHARED, ro, 0) == neg(.EACCES), "suite31: access");
         assert(api.mmap(0, page, rw, posix.MAP_PRIVATE, fd, 1) == neg(.EINVAL), "suite31: unaligned offset");
-        assert(api.mmap(0, page * 4, rw, posix.MAP_SHARED, fd, 0) == neg(.EINVAL), "suite31: overrun");
+        assert(api.mmap(0, page, rw, posix.MAP_SHARED, fd, 1 << 32) == neg(.EINVAL), "suite31: offset overflow");
         const rc = api.mmap(0, length, rw, posix.MAP_SHARED, fd, 0);
         assert(rc > 0, "suite31: shared");
         const base: u64 = @intCast(rc);
@@ -1976,8 +1976,8 @@ fn suite31Mappings() void {
         view[length] = 'X';
         assert(alias[0] == 'B' and view[length - 1] == '!', "suite31: page alias");
         assert(api.rename(original, mapped_path) == 0, "suite31: rename mapped");
-        assert(api.open(mapped_path, posix.O_WRONLY | posix.O_TRUNC, 0) == neg(.EBUSY), "suite31: resize guard");
-        assert(api.write(fd, "x") == neg(.EBUSY), "suite31: append guard");
+        assert(api.write(fd, "x") == 1 and view[length] == 'x', "suite31: grow through descriptor");
+        assert(api.ftruncate(fd, length) == 0 and view[length] == 0, "suite31: clear truncated tail");
         assert(api.lseek(fd, 1, posix.SEEK_SET) == 1 and api.write(fd, "D") == 1 and view[1] == 'D', "suite31: descriptor writes");
         var bytes: [2]u8 = undefined;
         assert(api.read(ro, &bytes) == 2 and mem.eql(u8, &bytes, "AD"), "suite31: descriptor reads");
