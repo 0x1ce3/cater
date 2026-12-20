@@ -1320,7 +1320,8 @@ fn suite18Poll() void {
     assert(api.syscall6(posix.Sys.ppoll, 0, 65, 0, 0, 0, 0) == neg(.EINVAL), "suite18: array limit");
     assert(api.syscall6(posix.Sys.ppoll, 0, 1, 0, 0, 0, 0) == neg(.EFAULT), "suite18: null array");
     assert(api.syscall6(posix.Sys.ppoll, 0, 0, 1, 0, 0, 0) == neg(.EFAULT), "suite18: bad timeout");
-    assert(api.syscall6(posix.Sys.ppoll, 0, 0, 0, 1, 8, 0) == neg(.EOPNOTSUPP), "suite18: signal mask");
+    assert(api.syscall6(posix.Sys.ppoll, 0, 0, 0, 1, 8, 0) == neg(.EFAULT), "suite18: signal mask");
+    assert(api.syscall6(posix.Sys.ppoll, 0, 0, 0, 1, 4, 0) == neg(.EINVAL), "suite18: signal mask size");
     assert(api.ppoll(&events, &.{ .tv_nsec = -1 }) == neg(.EINVAL), "suite18: negative timeout");
     const zero: posix.Timespec = .{};
     assert(api.syscall6(posix.Sys.ppoll, @intFromPtr(ro_sentinel.ptr), 1, @intFromPtr(&zero), 0, 0, 0) == neg(.EFAULT), "suite18: read-only revents");

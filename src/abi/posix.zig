@@ -333,6 +333,10 @@ pub const MS_SYNC: u32 = 4;
 
 /// `wait4` non-blocking flag.
 pub const WNOHANG: u32 = 1;
+/// Report a child stopped by a signal.
+pub const WUNTRACED: u32 = 2;
+/// Report a child resumed by SIGCONT.
+pub const WCONTINUED: u32 = 8;
 
 /// Directory entry type codes (`getdents64`).
 pub const DT_UNKNOWN: u8 = 0;

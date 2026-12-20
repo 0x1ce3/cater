@@ -23,6 +23,7 @@ const mappings = @import("../subsystems/proc/file_mappings.zig");
 const proc_mod = @import("../subsystems/proc/process.zig");
 const fd_table_mod = @import("../subsystems/proc/fd_table.zig");
 const posix = @import("../abi/posix.zig");
+const signals = @import("signals.zig");
 
 const Process = proc_mod.Process;
 const Errno = posix.Errno;
@@ -39,7 +40,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.fcntl => sysFcntl(proc, args[0], args[1], args[2]),
         posix.Sys.ioctl => sysIoctl(proc, args[0], args[1], args[2]),
         posix.Sys.sendfile => sysSendfile(proc, args[0], args[1], args[2], args[3]),
-        posix.Sys.rt_sigprocmask => sysSigprocmask(proc, args[0], args[1], args[2], args[3]),
+        posix.Sys.kill...posix.Sys.rt_sigreturn => signals.dispatch(proc, frame, nr, args),
         posix.Sys.ppoll => sysPpoll(proc, args),
         posix.Sys.socket => sysSocket(proc, args[0], args[1], args[2]),
         posix.Sys.getsockname, posix.Sys.getpeername, posix.Sys.getsockopt, posix.Sys.setsockopt => sysSocketInfo(proc, nr, args),
@@ -75,7 +76,8 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
             proc.clear_child_tid = args[0];
             break :blk proc.pid;
         },
-        posix.Sys.nanosleep => sysNanosleep(proc, args[0]),
+        posix.Sys.nanosleep => signals.sleep(proc, posix.CLOCK_MONOTONIC, 0, args[0], args[1]),
+        posix.Sys.clock_nanosleep => signals.sleep(proc, args[0], args[1], args[2], args[3]),
         posix.Sys.clock_gettime => sysClockGettime(proc, args[0], args[1]),
         posix.Sys.sched_yield => blk: {
             scheduler.yield();
@@ -90,7 +92,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         // Cater has one identity. Keep stat, auxv and the direct queries in sync.
         posix.Sys.getuid, posix.Sys.geteuid, posix.Sys.getgid, posix.Sys.getegid => 0,
         posix.Sys.getpid, posix.Sys.gettid => @intCast(proc.pid),
-        posix.Sys.getppid => @intCast(proc.ppid),
+        posix.Sys.getppid => @intCast(proc_mod.parentId(proc)),
         posix.Sys.brk => @intCast(proc.address_space.sysBrk(args[0])),
         posix.Sys.mincore => sysMincore(proc, args[0], args[1], args[2]),
         posix.Sys.msync => sysMsync(proc, args[0], args[1], args[2]),
@@ -148,19 +150,6 @@ fn mapError(err: anyerror) i64 {
     };
 }
 
-fn sysSigprocmask(proc: *Process, how: u64, set_va: u64, old_va: u64, size: u64) i64 {
-    if (size != @sizeOf(u64)) return negErrno(.EINVAL);
-    const old = proc.signal_mask;
-    // Snapshot first so a single buffer can serve as both input and output.
-    const next = if (set_va != 0) blk: {
-        const set = mm_usercopy.readUserValue(u64, proc.address_space, set_va) catch |e| return mapError(e);
-        break :blk posix.updateSignalMask(old, @truncate(how), set) catch return negErrno(.EINVAL);
-    } else old;
-    if (old_va != 0) mm_usercopy.writeUserValue(u64, proc.address_space, old_va, &old) catch |e| return mapError(e);
-    proc.signal_mask = next;
-    return 0;
-}
-
 fn sysIoctl(proc: *Process, raw: u64, request: u64, arg: u64) i64 {
     const fd = castFd(raw) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
@@ -211,8 +200,12 @@ fn pollOne(proc: *Process, entry: posix.PollFd, waiter: ?*io_wait.Waiter) u16 {
 // Reacquire descriptions on each wake so close and replacement are visible.
 noinline fn sysPpoll(proc: *Process, args: [6]u64) i64 {
     if (args[1] > fd_table_mod.max_fds) return negErrno(.EINVAL);
-    if (args[3] != 0) return negErrno(.EOPNOTSUPP);
     const space = proc.address_space;
+    if (args[3] != 0) {
+        if (args[4] != @sizeOf(u64)) return negErrno(.EINVAL);
+        const set = mm_usercopy.readUserValue(u64, space, args[3]) catch return negErrno(.EFAULT);
+        proc_mod.signal.setMask(proc, set, true);
+    }
     const deadline = if (args[2] != 0) blk: {
         const ts = mm_usercopy.readUserValue(posix.Timespec, space, args[2]) catch |err| return mapError(err);
         break :blk time.uptimeUs() +| (ts.waitMicros() catch return negErrno(.EINVAL));
@@ -997,18 +990,6 @@ fn sysFstatat(proc: *Process, dirfd_raw: u64, path_va: u64, stat_va: u64, flags:
     return 0;
 }
 
-fn sysNanosleep(proc: *Process, req_va: u64) i64 {
-    const ts = mm_usercopy.readUserValue(posix.Timespec, proc.address_space, req_va) catch |e| return mapError(e);
-    if (ts.tv_sec < 0 or ts.tv_nsec < 0 or ts.tv_nsec >= 1_000_000_000) return negErrno(.EINVAL);
-    const ms: u64 = @as(u64, @intCast(ts.tv_sec)) * 1000 + @as(u64, @intCast(ts.tv_nsec)) / 1_000_000;
-    if (ms > 0) {
-        scheduler.sleepMs(ms);
-    } else {
-        scheduler.yield();
-    }
-    return 0;
-}
-
 fn sysClockGettime(proc: *Process, clk_id: u64, tp_va: u64) i64 {
     if (clk_id != posix.CLOCK_REALTIME and clk_id != posix.CLOCK_MONOTONIC) return negErrno(.EINVAL);
     const us = time.uptimeUs();
@@ -1161,8 +1142,8 @@ noinline fn sysExecve(
 
 fn sysWait4(proc: *Process, pid_raw: u64, wstatus_va: u64, options_raw: u64) i64 {
     const target_pid: i32 = @truncate(@as(i64, @bitCast(pid_raw)));
-    const no_hang = (options_raw & posix.WNOHANG) != 0;
-    const res = proc_mod.wait4(proc, target_pid, no_hang) catch |e| return mapError(e);
+    if (options_raw & ~@as(u64, posix.WNOHANG | posix.WUNTRACED | posix.WCONTINUED) != 0) return negErrno(.EINVAL);
+    const res = proc_mod.wait4(proc, target_pid, @intCast(options_raw)) catch |e| return mapError(e);
 
     if (res.pid != 0 and wstatus_va != 0) {
         mm_usercopy.writeUserValue(i32, proc.address_space, wstatus_va, &res.wstatus) catch |e| return mapError(e);

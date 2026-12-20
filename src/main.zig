@@ -160,6 +160,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
         .on_external_irq = handleExternalIrq,
         .on_syscall = personalities.handleUserSyscall,
         .on_exception = subsystems.proc.process.handleTrapException,
+        .on_user_return = subsystems.proc.process.signal.onUserReturn,
         .on_irq_exit = scheduler.onIrqExit,
     });
     hal.Cpu.enableCoreInterruptSources();
@@ -175,6 +176,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
 
     // 9. Initialize Layer 3 Executive Subsystems and Layer 4 ABI Personalities.
     subsystems.initAll(info);
+    _ = scheduler.spawn("child-reaper", subsystems.proc.process.reapDetached, 0, 0) catch @panic("failed to spawn child reaper");
     if (data_disk) |disk| {
         subsystems.vfs.mountData(disk) catch |err| {
             log.warn(.vfs, "Skipping /data ({s})", .{@errorName(err)});
@@ -192,7 +194,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
         _ = scheduler.spawn("ktest-main", ktest.runAll, 0, 0) catch @panic("failed to spawn ktest thread");
     } else {
         const init_path = parseInitPath(info.cmdline);
-        const init_proc = subsystems.proc.process.spawnFromVfs(
+        const init_pid = subsystems.proc.process.spawnFromVfs(
             null,
             init_path,
             &.{init_path},
@@ -203,7 +205,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
         };
         log.info(.boot, "Cater Kernel ready on {d} CPUs; spawned PID {d} ({s}) in U-mode", .{
             online,
-            init_proc.pid,
+            init_pid,
             init_path,
         });
     }

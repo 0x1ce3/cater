@@ -47,6 +47,7 @@ pub fn handleUserSyscall(frame_opaque: *anyopaque) void {
         hal.Trap.setSyscallResult(frame, res);
     } else {
         if (posix.dispatch(proc, frame, nr, args)) |res| {
+            @import("signals.zig").finish(proc, nr, args, res);
             hal.Trap.setSyscallResult(frame, res);
         }
     }

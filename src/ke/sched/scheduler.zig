@@ -69,8 +69,8 @@ pub fn spawn(
     return t;
 }
 
-/// Spawns a U-mode thread attached to `process_ptr` and `pt_root` and enqueues it for scheduling.
-pub fn spawnUserThread(
+/// Prepare a user thread. Publish its process links before calling enqueueReady.
+pub fn createUserThread(
     name: []const u8,
     process_ptr: *anyopaque,
     pt_root: hal.Mmu.PageTableRoot,
@@ -83,7 +83,7 @@ pub fn spawnUserThread(
     else
         rr_cpu_cursor.fetchAdd(1, .monotonic) % total;
 
-    const t = try Thread.createUser(
+    return Thread.createUser(
         mm_slab.allocator(),
         name,
         process_ptr,
@@ -92,8 +92,6 @@ pub fn spawnUserThread(
         userThreadBootstrap,
         cpu_id,
     );
-    enqueueReady(t);
-    return t;
 }
 
 fn userThreadBootstrap(_: usize) void {
@@ -386,7 +384,8 @@ export fn kernelThreadBootstrap(entry_ptr: usize, arg: usize) callconv(.c) noret
     exitCurrentThread();
 }
 
-fn enqueueReady(t: *Thread) void {
+/// Publish a fully initialized new thread exactly once.
+pub fn enqueueReady(t: *Thread) void {
     const cpu_id = t.home_cpu;
     const rq = &run_queues[cpu_id];
     const guard = rq.lock.lock();
