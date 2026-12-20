@@ -47,6 +47,8 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.dup => sysDup(proc, args[0]),
         posix.Sys.dup3 => sysDup3(proc, args[0], args[1], args[2]),
         posix.Sys.mkdirat => sysMkdirat(proc, args[0], args[1], args[2]),
+        posix.Sys.renameat2 => sysRenameat2(proc, args),
+        posix.Sys.fsync, posix.Sys.fdatasync => sysFsync(proc, args[0]),
         posix.Sys.unlinkat => sysUnlinkat(proc, args[0], args[1], args[2]),
         posix.Sys.chdir => sysChdir(proc, args[0]),
         posix.Sys.openat => sysOpenat(proc, args[0], args[1], args[2], args[3]),
@@ -89,6 +91,7 @@ fn mapError(err: anyerror) i64 {
         error.BadUserPointer => negErrno(.EFAULT),
         error.NameTooLong => negErrno(.ENAMETOOLONG),
         error.NotFound => negErrno(.ENOENT),
+        error.CrossDevice => negErrno(.EXDEV),
         error.AlreadyExists => negErrno(.EEXIST),
         error.NotADirectory => negErrno(.ENOTDIR),
         error.IsADirectory => negErrno(.EISDIR),
@@ -527,6 +530,28 @@ fn sysMkdirat(proc: *Process, dirfd_raw: u64, path_va: u64, mode: u64) i64 {
     var cwd_buf: [256]u8 = undefined;
     const cwd = proc.getCwd(&cwd_buf);
     vfs.mkdir(cwd, path, @truncate(mode)) catch |e| return mapError(e);
+    return 0;
+}
+
+noinline fn sysRenameat2(proc: *Process, args: [6]u64) i64 {
+    if (!isSupportedDirFd(args[0]) or !isSupportedDirFd(args[2])) return negErrno(.EBADF);
+    if (args[4] & ~@as(u64, posix.RENAME_NOREPLACE) != 0) return negErrno(.EINVAL);
+    var src: [256]u8 = undefined;
+    var dst: [256]u8 = undefined;
+    var cwd: [256]u8 = undefined;
+    const old = mm_usercopy.copyStringFromUser(proc.address_space, args[1], &src) catch |e| return mapError(e);
+    const new = mm_usercopy.copyStringFromUser(proc.address_space, args[3], &dst) catch |e| return mapError(e);
+    vfs.rename(proc.getCwd(&cwd), old, new, args[4] != 0) catch |e| return if (e == error.NotSupported) negErrno(.EOPNOTSUPP) else mapError(e);
+    return 0;
+}
+
+fn sysFsync(proc: *Process, fd_raw: u64) i64 {
+    const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
+    const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
+    defer file.release();
+    const node = file.vnode;
+    if (node.kind != .file and node.kind != .directory) return negErrno(.EINVAL);
+    if (node.ops.sync) |sync| sync(node, 0, std.math.maxInt(u64)) catch |e| return mapError(e);
     return 0;
 }
 

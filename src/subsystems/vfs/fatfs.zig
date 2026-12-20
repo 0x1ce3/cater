@@ -26,6 +26,8 @@ const Node = struct {
         .create = create,
         .mkdir = mkdir,
         .unlink = unlink,
+        .rename = rename,
+        .sync = sync,
         .stat = stat,
         .destroy = destroy,
     };
@@ -35,6 +37,7 @@ const Node = struct {
         .write = write,
         .append = append,
         .truncate = truncate,
+        .sync = sync,
         .stat = stat,
         .destroy = destroy,
     };
@@ -101,6 +104,22 @@ const Node = struct {
         self.fs.lock.lock();
         defer self.fs.lock.unlock();
         try self.fs.volume.unlink(self.directory(), name, is_dir);
+    }
+
+    fn rename(src: *Vnode, old: []const u8, dest: *Vnode, name: []const u8, exclusive: bool) Error!void {
+        const a = from(src);
+        const b = from(dest);
+        if (a.fs != b.fs) return error.CrossDevice;
+        a.fs.lock.lock();
+        defer a.fs.lock.unlock();
+        try a.fs.volume.rename(a.directory(), old, b.directory(), name, exclusive);
+    }
+
+    fn sync(node: *Vnode, _: u64, _: u64) Error!void {
+        const self = from(node);
+        self.fs.lock.lock();
+        defer self.fs.lock.unlock();
+        try self.fs.volume.sync();
     }
 
     fn read(node: *Vnode, offset: u64, dst: []u8) Error!usize {

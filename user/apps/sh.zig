@@ -11,7 +11,7 @@ const posix = cater.abi.posix;
 
 const parser = @import("shell_parser.zig");
 const Output = parser.Output;
-const Builtin = enum { exit, help, pwd, cd, mkdir, rmdir, rm, sysinfo, clear, poweroff };
+const Builtin = enum { exit, help, pwd, cd, mkdir, rmdir, rm, mv, sync, sysinfo, clear, poweroff };
 
 /// Interactive shell entry point.
 pub fn main(_: []const [:0]const u8) u8 {
@@ -71,7 +71,7 @@ pub fn main(_: []const [:0]const u8) u8 {
             .help => cater.io.writeAll(
                 1,
                 "Built-ins: help, cd [dir], pwd, mkdir dir, rmdir dir, rm file\n" ++
-                    "           sysinfo, clear, poweroff, exit\n" ++
+                    "           mv [-n] old new, sync path, sysinfo, clear, poweroff, exit\n" ++
                     "Commands:  ls, cat, echo, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
                     "Usage:     cmd1 | cmd2, cmd > file, cmd >> file\n" ++
                     "Example:   echo hello > \"/data/my notes.txt\"\n",
@@ -85,6 +85,31 @@ pub fn main(_: []const [:0]const u8) u8 {
                 const dest: [:0]const u8 = if (argc > 1) tokens[1] else "/";
                 const rc = cater.posix.chdir(dest.ptr);
                 if (rc < 0) pathError("cd", dest, rc);
+            },
+            .mv => {
+                const exclusive = argc == 4 and std.mem.eql(u8, tokens[1], "-n");
+                if (argc != 3 and !exclusive) {
+                    cater.io.eprint("usage: mv [-n] old new\n", .{});
+                    continue;
+                }
+                const old = tokens[argc - 2];
+                const new = tokens[argc - 1];
+                const rc = cater.posix.renameat2(posix.AT_FDCWD, old.ptr, posix.AT_FDCWD, new.ptr, if (exclusive) posix.RENAME_NOREPLACE else 0);
+                if (rc < 0) pathError("mv", if (rc == posix.negErrno(.ENOENT)) old else new, rc);
+            },
+            .sync => {
+                if (argc != 2) {
+                    cater.io.eprint("usage: sync path\n", .{});
+                    continue;
+                }
+                const fd = cater.posix.open(tokens[1].ptr, posix.O_RDONLY, 0);
+                if (fd < 0) {
+                    pathError("sync", tokens[1], fd);
+                    continue;
+                }
+                defer _ = cater.posix.close(@intCast(fd));
+                const rc = cater.posix.fsync(@intCast(fd));
+                if (rc < 0) pathError("sync", tokens[1], rc);
             },
             .mkdir, .rmdir, .rm => {
                 if (argc != 2) {
@@ -117,6 +142,9 @@ fn pathError(command: []const u8, path: []const u8, rc: i64) void {
         posix.negErrno(.ENOTDIR) => "not a directory",
         posix.negErrno(.EISDIR) => "is a directory",
         posix.negErrno(.ENOTEMPTY) => "directory not empty",
+        posix.negErrno(.EXDEV) => "different filesystems",
+        posix.negErrno(.EOPNOTSUPP) => "unsupported operation",
+        posix.negErrno(.EIO) => "device I/O error",
         posix.negErrno(.EBUSY) => "in use",
         posix.negErrno(.ENAMETOOLONG) => "name too long",
         posix.negErrno(.EINVAL) => "invalid path",

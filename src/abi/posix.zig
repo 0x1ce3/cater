@@ -30,6 +30,10 @@ pub const Sys = struct {
     pub const ppoll: u64 = 73;
     pub const fstatat: u64 = 79;
     pub const fstat: u64 = 80;
+    /// Persist file data and metadata.
+    pub const fsync: u64 = 82;
+    /// Persist file data and metadata needed for subsequent reads.
+    pub const fdatasync: u64 = 83;
     pub const exit: u64 = 93;
     pub const exit_group: u64 = 94;
     pub const set_tid_address: u64 = 96;
@@ -80,6 +84,8 @@ pub const Sys = struct {
     pub const wait4: u64 = 260;
     /// Send several messages and report each byte count.
     pub const sendmmsg: u64 = 269;
+    /// Rename within a mount, optionally rejecting replacement.
+    pub const renameat2: u64 = 276;
 };
 
 /// Canonical POSIX error codes (returned negated in `a0` by syscall handlers).
@@ -98,6 +104,7 @@ pub const Errno = enum(u16) {
     EFAULT = 14,
     EBUSY = 16,
     EEXIST = 17,
+    EXDEV = 18,
     ENODEV = 19,
     ENOTDIR = 20,
     EISDIR = 21,
@@ -138,6 +145,8 @@ pub inline fn negErrno(e: Errno) i64 {
 
 /// Sentinel directory fd passed to `*at` syscalls to resolve paths relative to cwd.
 pub const AT_FDCWD: i32 = -100;
+/// Fail if the destination already exists.
+pub const RENAME_NOREPLACE: u32 = 1;
 /// `unlinkat` flag requesting removal of a directory.
 pub const AT_REMOVEDIR: u32 = 0x200;
 

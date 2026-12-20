@@ -11,6 +11,7 @@ const mm_vmo = @import("../../mm/vmo.zig");
 /// Unified errors returned by VFS node and mount operations.
 pub const VfsError = error{
     IoError,
+    CrossDevice,
     NoSpace,
     Busy,
     NotFound,
@@ -87,6 +88,8 @@ pub const VnodeOps = struct {
     create: ?*const fn (dir: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode = null,
     mkdir: ?*const fn (dir: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode = null,
     unlink: ?*const fn (dir: *Vnode, name: []const u8, is_dir: bool) VfsError!void = null,
+    rename: ?*const fn (*Vnode, []const u8, *Vnode, []const u8, bool) VfsError!void = null,
+    sync: ?*const fn (*Vnode, u64, u64) VfsError!void = null,
     truncate: ?*const fn (node: *Vnode, new_size: u64) VfsError!void = null,
     stat: *const fn (node: *Vnode) NodeStat,
     asVmo: ?*const fn (node: *Vnode, allocator: mem.Allocator) VfsError!*mm_vmo.VmObject = null,
