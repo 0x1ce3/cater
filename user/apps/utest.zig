@@ -1924,7 +1924,7 @@ fn suite30Moves() void {
         assert(api.rename(src, moved_path) == neg(.EBUSY) and api.close(target) == 0, "suite30: busy target");
         assert(api.rename(src, "/tmp/bad") == neg(.EXDEV), "suite30: cross mount");
         assert(api.renameat2(cwd, src, cwd, moved_path, 2) == neg(.EINVAL), "suite30: flags");
-        assert(api.renameat2(63, src, cwd, moved_path, 0) == neg(.EBADF), "suite30: directory base");
+        assert(api.renameat2(63, "source.tmp", cwd, moved_path, 0) == neg(.EBADF), "suite30: directory base");
         assert(api.rename("/data", archive) == neg(.EBUSY), "suite30: mount root");
         assert(api.rename(src, "/data/.") == neg(.EINVAL), "suite30: dot");
         assert(api.rename(src, moved_path) == 0, "suite30: replace");

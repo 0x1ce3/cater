@@ -1,8 +1,6 @@
-//! VFS mount table and canonical POSIX path normalization.
-//!
-//! Resolves absolute and relative paths against the longest matching mount
-//! prefix (`/` -> `tarfs`, `/tmp` -> `ramfs`, `/dev` -> `devfs`), collapsing
-//! `.`, `..`, and redundant `/` separators cleanly without escaping root `/`.
+//! Layer 3 VFS component walker. Mounts are installed during boot and
+//! immutable once userspace starts. Each step pins its next directory
+//! before dropping the previous one, including when crossing a mount.
 
 const std = @import("std");
 const mem = std.mem;
@@ -18,6 +16,8 @@ const MountEntry = struct {
     prefix_buf: [64]u8 = @splat(0),
     prefix_len: usize = 0,
     root: ?*Vnode = null,
+    parent: ?*Vnode = null,
+    leaf_start: usize = 0,
 
     fn prefix(self: *const MountEntry) []const u8 {
         return self.prefix_buf[0..self.prefix_len];
@@ -39,19 +39,16 @@ pub fn mount(mount_path: []const u8, root: *Vnode) VfsError!void {
         return error.InvalidPath;
     }
 
-    // Replace existing mount at exact path if already present.
     for (mounts[0..mount_count]) |*m| {
-        if (mem.eql(u8, m.prefix(), mount_path)) {
-            if (m.root) |old| old.release();
-            root.retain();
-            m.root = root;
-            return;
-        }
+        if (mem.eql(u8, m.prefix(), mount_path)) return error.AlreadyExists;
     }
-
     if (mount_count >= max_mounts) return error.OutOfMemory;
+    const slash = mem.lastIndexOfScalar(u8, mount_path, '/').?;
+    const parent = if (mount_path.len == 1) null else try resolve(null, mount_path[0 .. slash + 1]);
     root.retain();
     var entry = MountEntry{
+        .parent = parent,
+        .leaf_start = slash + 1,
         .prefix_len = mount_path.len,
         .root = root,
     };
@@ -110,91 +107,125 @@ pub fn normalizePath(cwd: []const u8, raw_path: []const u8, out_buf: []u8) VfsEr
     return out_buf[0..pos];
 }
 
-/// Resolves canonical absolute path `canon_path` to a retained `*Vnode`.
-pub fn lookupCanonical(canon_path: []const u8) VfsError!*Vnode {
-    const match = findBestMount(canon_path) orelse return error.NotFound;
-    var cur = match.root;
-    cur.retain();
+fn retained(node: *Vnode) *Vnode {
+    node.retain();
+    return node;
+}
+
+fn rootNode() VfsError!*Vnode {
+    if (mount_count == 0) return error.NotFound;
+    return mounts[0].root.?;
+}
+
+fn mountedChild(parent: *Vnode, leaf: []const u8) ?*Vnode {
+    for (mounts[0..mount_count]) |*m| {
+        const dir = m.parent orelse continue;
+        if (dir.ino == parent.ino and mem.eql(u8, m.prefix()[m.leaf_start..], leaf)) return m.root;
+    }
+    return null;
+}
+
+fn ascend(node: *Vnode, entry: ?*vnode_mod.DirEntry) VfsError!*Vnode {
+    for (mounts[0..mount_count]) |*m| {
+        if (node != m.root) continue;
+        const parent = m.parent orelse return retained(node);
+        if (entry) |out| out.* = vnode_mod.DirEntry.init(node.ino, .directory, m.prefix()[m.leaf_start..]);
+        return retained(parent);
+    }
+    const up = node.ops.parent orelse return error.NotFound;
+    return up(node, entry);
+}
+
+/// Resolve one component against a retained directory. A missing or
+/// non-directory prefix cannot disappear through lexical cancellation.
+pub fn child(parent: *Vnode, leaf: []const u8) VfsError!*Vnode {
+    if (parent.kind != .directory) return error.NotADirectory;
+    if (leaf.len > 128) return error.NameTooLong;
+    if (mem.eql(u8, leaf, ".")) return retained(parent);
+    if (mem.eql(u8, leaf, "..")) return ascend(parent, null);
+    if (mountedChild(parent, leaf)) |node| return retained(node);
+    const lookup = parent.ops.lookup orelse return error.NotSupported;
+    return lookup(parent, leaf);
+}
+
+/// Null denotes the namespace root. Absolute inputs ignore the supplied base.
+pub fn resolve(base: ?*Vnode, path: []const u8) VfsError!*Vnode {
+    if (path.len == 0) return error.NotFound;
+    var cur = retained(if (path[0] == '/') try rootNode() else base orelse try rootNode());
     errdefer cur.release();
-
-    if (match.rel_path.len == 0) return cur;
-
-    var it = mem.splitScalar(u8, match.rel_path, '/');
-    while (it.next()) |comp| {
-        if (comp.len == 0) continue;
-        if (cur.kind != .directory) return error.NotADirectory;
-        const lookup_fn = cur.ops.lookup orelse return error.NotSupported;
-        const next = try lookup_fn(cur, comp);
+    var parts = mem.tokenizeScalar(u8, path, '/');
+    while (parts.next()) |leaf| {
+        const next = try child(cur, leaf);
         cur.release();
         cur = next;
     }
+    if (path[path.len - 1] == '/' and cur.kind != .directory) return error.NotADirectory;
     return cur;
 }
 
-/// Resolves the parent directory of `canon_path` and returns `(retained parent, leaf_name)`.
-pub fn lookupParentCanonical(canon_path: []const u8) VfsError!ParentLookup {
-    if (canon_path.len <= 1 or canon_path[0] != '/') return error.InvalidPath;
-    const last_slash = mem.lastIndexOfScalar(u8, canon_path, '/') orelse return error.InvalidPath;
-    const parent_path = if (last_slash == 0) "/" else canon_path[0..last_slash];
-    const leaf = canon_path[last_slash + 1 ..];
-    if (leaf.len == 0) return error.InvalidPath;
+fn splitLeaf(path: []const u8) VfsError!struct { prefix: []const u8, leaf: []const u8 } {
+    if (path.len == 0) return error.NotFound;
+    const clean = mem.trimEnd(u8, path, "/");
+    if (clean.len == 0) return error.Busy;
+    const start = if (mem.lastIndexOfScalar(u8, clean, '/')) |i| i + 1 else 0;
+    const leaf = clean[start..];
+    if (mem.eql(u8, leaf, ".") or mem.eql(u8, leaf, "..")) return error.InvalidPath;
+    if (leaf.len > 128) return error.NameTooLong;
+    return .{ .prefix = if (start == 0) "." else clean[0..start], .leaf = leaf };
+}
 
-    const parent = try lookupCanonical(parent_path);
+/// Mutations cannot replace a mount point or interpret a final dot as a name.
+pub fn mutationParent(base: ?*Vnode, raw: []const u8) VfsError!ParentLookup {
+    const path = try splitLeaf(raw);
+    const parent = try resolve(base, path.prefix);
     errdefer parent.release();
     if (parent.kind != .directory) return error.NotADirectory;
-
-    return .{
-        .parent = parent,
-        .leaf_name = leaf,
-    };
+    if (mountedChild(parent, path.leaf) != null) return error.Busy;
+    return .{ .parent = parent, .leaf_name = path.leaf };
 }
 
-/// A rename may not move a mount root or cross filesystem boundaries.
-pub fn checkMove(old: []const u8, new: []const u8) VfsError!void {
-    const a = findBestMount(old) orelse return error.NotFound;
-    const b = findBestMount(new) orelse return error.NotFound;
-    if (a.rel_path.len == 0 or b.rel_path.len == 0) return error.Busy;
-    if (a.root != b.root) return error.CrossDevice;
-}
-
-const MountMatch = struct {
-    root: *Vnode,
-    rel_path: []const u8,
-};
-
-fn findBestMount(canon_path: []const u8) ?MountMatch {
-    var best_idx: ?usize = null;
-    var best_len: usize = 0;
-
-    for (mounts[0..mount_count], 0..) |*m, idx| {
-        if (m.root == null) continue;
-        const pfx = m.prefix();
-        const matches = if (mem.eql(u8, pfx, "/"))
-            canon_path.len >= 1 and canon_path[0] == '/'
-        else
-            mem.startsWith(u8, canon_path, pfx) and
-                (canon_path.len == pfx.len or canon_path[pfx.len] == '/');
-
-        if (matches and pfx.len >= best_len) {
-            best_len = pfx.len;
-            best_idx = idx;
-        }
+fn buildPath(base: ?*Vnode, buf: []u8) VfsError![]const u8 {
+    if (buf.len == 0) return error.NameTooLong;
+    const root = try rootNode();
+    var cur = retained(base orelse root);
+    defer cur.release();
+    var pos = buf.len;
+    while (cur != root) {
+        var entry: vnode_mod.DirEntry = undefined;
+        const next = try ascend(cur, &entry);
+        cur.release();
+        cur = next;
+        const name = entry.name();
+        if (pos < name.len + 1) return error.NameTooLong;
+        pos -= name.len + 1;
+        buf[pos] = '/';
+        @memcpy(buf[pos + 1 ..][0..name.len], name);
     }
+    if (pos == buf.len) return "/";
+    return buf[pos..];
+}
 
-    const idx = best_idx orelse return null;
-    const pfx = mounts[idx].prefix();
-    const root = mounts[idx].root.?;
-    const rel = if (mem.eql(u8, pfx, "/"))
-        canon_path[1..]
-    else if (canon_path.len == pfx.len)
-        ""
-    else
-        canon_path[pfx.len + 1 ..];
+/// Retry a parent walk that raced a directory move. An overlong displayed
+/// name does not affect relative I/O through the same directory reference.
+pub fn pathOf(base: ?*Vnode, buf: []u8) VfsError![]const u8 {
+    while (true) {
+        const generation = vnode_mod.move_generation.load(.acquire);
+        const result = buildPath(base, buf);
+        if (generation == vnode_mod.move_generation.load(.acquire)) return result;
+    }
+}
 
-    return .{
-        .root = root,
-        .rel_path = rel,
-    };
+test "mutation paths preserve prefixes, reject final dots and guard root" {
+    const t = std.testing;
+    const nested = try splitLeaf("/a//b/../long name///");
+    try t.expectEqualStrings("/a//b/../", nested.prefix);
+    try t.expectEqualStrings("long name", nested.leaf);
+    try t.expectEqualStrings(".", (try splitLeaf("relative")).prefix);
+    try t.expectError(error.NotFound, splitLeaf(""));
+    try t.expectError(error.Busy, splitLeaf("///"));
+    try t.expectError(error.InvalidPath, splitLeaf("dir/../"));
+    try t.expectError(error.InvalidPath, splitLeaf("./"));
+    try t.expectError(error.NameTooLong, splitLeaf(&@as([129]u8, @splat('x'))));
 }
 
 test "normalizePath handles absolute, relative, dot, dotdot, and root clamping" {

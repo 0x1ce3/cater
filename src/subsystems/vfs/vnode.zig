@@ -83,6 +83,8 @@ pub const VnodeOps = struct {
     write: ?*const fn (node: *Vnode, offset: u64, data: []const u8) VfsError!usize = null,
     /// Atomically append the complete buffer and return the new cursor.
     append: ?*const fn (node: *Vnode, data: []const u8) VfsError!u64 = null,
+    /// Return a retained parent and optionally snapshot the child name.
+    parent: ?*const fn (*Vnode, ?*DirEntry) VfsError!*Vnode = null,
     lookup: ?*const fn (dir: *Vnode, name: []const u8) VfsError!*Vnode = null,
     readdir: ?*const fn (dir: *Vnode, index: usize) VfsError!?DirEntry = null,
     create: ?*const fn (dir: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode = null,
@@ -115,6 +117,10 @@ pub const FilePages = struct {
         try self.owner.ops.sync.?(self.owner, offset, length);
     }
 };
+
+/// Changed under the filesystem namespace lock before a move becomes
+/// visible. A concurrent getcwd retries if two parent snapshots disagree.
+pub var move_generation: std.atomic.Value(u64) = .init(0);
 
 var next_ino: std.atomic.Value(u64) = .init(1);
 

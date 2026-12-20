@@ -232,7 +232,12 @@ pub fn writeRaw(fd: i32, buf_addr: u64, len: usize) i64 {
 
 /// Opens `path` relative to `AT_FDCWD` with POSIX `flags` and `mode`.
 pub fn open(path: [*:0]const u8, flags: u32, mode: u32) i64 {
-    return syscall4(posix.Sys.openat, @bitCast(@as(i64, posix.AT_FDCWD)), @intFromPtr(path), flags, mode);
+    return openat(posix.AT_FDCWD, path, flags, mode);
+}
+
+/// Like `open`, resolving relative paths from `dir` or `AT_FDCWD`.
+pub fn openat(dir: i32, path: [*:0]const u8, flags: u32, mode: u32) i64 {
+    return syscall4(posix.Sys.openat, @bitCast(@as(i64, dir)), @intFromPtr(path), flags, mode);
 }
 
 /// Closes file descriptor `fd`.
@@ -272,17 +277,37 @@ pub fn fstat(fd: i32, st: *posix.Stat) i64 {
 
 /// Queries metadata for `path` relative to `AT_FDCWD`.
 pub fn stat(path: [*:0]const u8, st: *posix.Stat) i64 {
-    return syscall4(posix.Sys.fstatat, @bitCast(@as(i64, posix.AT_FDCWD)), @intFromPtr(path), @intFromPtr(st), 0);
+    return fstatat(posix.AT_FDCWD, path, st, 0);
+}
+
+/// Like `stat`, resolving relative paths from `dir` or `AT_FDCWD`.
+pub fn fstatat(dir: i32, path: [*:0]const u8, st: *posix.Stat, flags: u32) i64 {
+    return syscall4(posix.Sys.fstatat, @bitCast(@as(i64, dir)), @intFromPtr(path), @intFromPtr(st), flags);
 }
 
 /// Creates directory `path` relative to `AT_FDCWD`.
 pub fn mkdir(path: [*:0]const u8, mode: u32) i64 {
-    return syscall3(posix.Sys.mkdirat, @bitCast(@as(i64, posix.AT_FDCWD)), @intFromPtr(path), mode);
+    return mkdirat(posix.AT_FDCWD, path, mode);
+}
+
+/// Like `mkdir`, resolving relative paths from `dir` or `AT_FDCWD`.
+pub fn mkdirat(dir: i32, path: [*:0]const u8, mode: u32) i64 {
+    return syscall3(posix.Sys.mkdirat, @bitCast(@as(i64, dir)), @intFromPtr(path), mode);
 }
 
 /// Unlinks file (or empty directory when `flags == AT_REMOVEDIR`) at `path`.
 pub fn unlink(path: [*:0]const u8, flags: u32) i64 {
-    return syscall3(posix.Sys.unlinkat, @bitCast(@as(i64, posix.AT_FDCWD)), @intFromPtr(path), flags);
+    return unlinkat(posix.AT_FDCWD, path, flags);
+}
+
+/// Like `unlink`, resolving relative paths from `dir` or `AT_FDCWD`.
+pub fn unlinkat(dir: i32, path: [*:0]const u8, flags: u32) i64 {
+    return syscall3(posix.Sys.unlinkat, @bitCast(@as(i64, dir)), @intFromPtr(path), flags);
+}
+
+/// Sets the working directory from an open directory descriptor.
+pub fn fchdir(dir: i32) i64 {
+    return syscall1(posix.Sys.fchdir, @bitCast(@as(i64, dir)));
 }
 
 /// Copies the process's current working directory into `buf`.
@@ -348,7 +373,7 @@ pub fn rename(old: [*:0]const u8, new: [*:0]const u8) i64 {
     return renameat2(posix.AT_FDCWD, old, posix.AT_FDCWD, new, 0);
 }
 
-/// Rename with optional RENAME_NOREPLACE. Cater accepts AT_FDCWD for both bases.
+/// Rename with optional RENAME_NOREPLACE. Each path has its own directory base.
 pub fn renameat2(old_dir: i32, old: [*:0]const u8, new_dir: i32, new: [*:0]const u8, flags: u32) i64 {
     return syscall6(posix.Sys.renameat2, @bitCast(@as(i64, old_dir)), @intFromPtr(old), @bitCast(@as(i64, new_dir)), @intFromPtr(new), flags, 0);
 }

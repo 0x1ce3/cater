@@ -51,6 +51,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.renameat2 => sysRenameat2(proc, args),
         posix.Sys.fsync, posix.Sys.fdatasync => sysFsync(proc, args[0]),
         posix.Sys.unlinkat => sysUnlinkat(proc, args[0], args[1], args[2]),
+        posix.Sys.fchdir => sysFchdir(proc, args[0]),
         posix.Sys.chdir => sysChdir(proc, args[0]),
         posix.Sys.openat => sysOpenat(proc, args[0], args[1], args[2], args[3]),
         posix.Sys.close => sysClose(proc, args[0]),
@@ -499,7 +500,9 @@ fn sysShutdown(proc: *Process, fd_raw: u64, how: u64) i64 {
 
 fn sysGetcwd(proc: *Process, buf_va: u64, size: u64) i64 {
     var cwd_buf: [256]u8 = undefined;
-    const cwd = proc.getCwd(&cwd_buf);
+    const dir = proc.retainCwd();
+    defer if (dir) |node| node.release();
+    const cwd = vfs.mount_mod.pathOf(dir, &cwd_buf) catch |e| return mapError(e);
     const need = cwd.len + 1;
     if (size < need) return negErrno(.ERANGE);
 
@@ -525,25 +528,39 @@ fn sysDup3(proc: *Process, old_fd_raw: u64, new_fd_raw: u64, flags: u64) i64 {
     return @intCast(res);
 }
 
+// Linux ignores the base descriptor for absolute paths. Relative walks
+// retain a vnode under the descriptor lock and drop the lock before I/O.
+fn pathBase(proc: *Process, raw: u64, path: []const u8) !?*vfs.Vnode {
+    if (path.len != 0 and path[0] == '/') return null;
+    if (@as(i32, @truncate(@as(i64, @bitCast(raw)))) == posix.AT_FDCWD) return proc.retainCwd();
+    const fd = castFd(raw) orelse return error.BadFd;
+    const file = try proc.fd_table.getRetained(fd);
+    defer file.release();
+    if (path.len != 0 and file.vnode.kind != .directory) return error.NotADirectory;
+    file.vnode.retain();
+    return file.vnode;
+}
+
 fn sysMkdirat(proc: *Process, dirfd_raw: u64, path_va: u64, mode: u64) i64 {
-    if (!isSupportedDirFd(dirfd_raw)) return negErrno(.EBADF);
     var path_buf: [256]u8 = undefined;
     const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
-    var cwd_buf: [256]u8 = undefined;
-    const cwd = proc.getCwd(&cwd_buf);
+    const cwd = pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
+    defer if (cwd) |dir| dir.release();
     vfs.mkdir(cwd, path, @truncate(mode)) catch |e| return mapError(e);
     return 0;
 }
 
 noinline fn sysRenameat2(proc: *Process, args: [6]u64) i64 {
-    if (!isSupportedDirFd(args[0]) or !isSupportedDirFd(args[2])) return negErrno(.EBADF);
     if (args[4] & ~@as(u64, posix.RENAME_NOREPLACE) != 0) return negErrno(.EINVAL);
     var src: [256]u8 = undefined;
     var dst: [256]u8 = undefined;
-    var cwd: [256]u8 = undefined;
     const old = mm_usercopy.copyStringFromUser(proc.address_space, args[1], &src) catch |e| return mapError(e);
     const new = mm_usercopy.copyStringFromUser(proc.address_space, args[3], &dst) catch |e| return mapError(e);
-    vfs.rename(proc.getCwd(&cwd), old, new, args[4] != 0) catch |e| return if (e == error.NotSupported) negErrno(.EOPNOTSUPP) else mapError(e);
+    const from = pathBase(proc, args[0], old) catch |e| return mapError(e);
+    defer if (from) |node| node.release();
+    const to = pathBase(proc, args[2], new) catch |e| return mapError(e);
+    defer if (to) |node| node.release();
+    vfs.rename(from, old, to, new, args[4] != 0) catch |e| return if (e == error.NotSupported) negErrno(.EOPNOTSUPP) else mapError(e);
     return 0;
 }
 
@@ -558,11 +575,11 @@ fn sysFsync(proc: *Process, fd_raw: u64) i64 {
 }
 
 fn sysUnlinkat(proc: *Process, dirfd_raw: u64, path_va: u64, flags: u64) i64 {
-    if (!isSupportedDirFd(dirfd_raw)) return negErrno(.EBADF);
     var path_buf: [256]u8 = undefined;
     const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
-    var cwd_buf: [256]u8 = undefined;
-    const cwd = proc.getCwd(&cwd_buf);
+    const cwd = pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
+    defer if (cwd) |dir| dir.release();
+    if (flags & ~@as(u64, posix.AT_REMOVEDIR) != 0) return negErrno(.EINVAL);
     const is_dir = (flags & posix.AT_REMOVEDIR) != 0;
     vfs.unlink(cwd, path, is_dir) catch |e| return mapError(e);
     return 0;
@@ -571,29 +588,40 @@ fn sysUnlinkat(proc: *Process, dirfd_raw: u64, path_va: u64, flags: u64) i64 {
 fn sysChdir(proc: *Process, path_va: u64) i64 {
     var path_buf: [256]u8 = undefined;
     const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
-    var cwd_buf: [256]u8 = undefined;
-    const cwd = proc.getCwd(&cwd_buf);
-    var canon_buf: [256]u8 = undefined;
-    const canon = vfs.normalizePath(cwd, path, &canon_buf) catch |e| return mapError(e);
-    const st = vfs.statPath("/", canon) catch |e| return mapError(e);
-    if (st.kind != .directory) return negErrno(.ENOTDIR);
-    proc.setCwd(canon);
+    const base = proc.retainCwd();
+    defer if (base) |dir| dir.release();
+    const dir = vfs.mount_mod.resolve(base, path) catch |e| return mapError(e);
+    defer dir.release();
+    if (dir.kind != .directory) return negErrno(.ENOTDIR);
+    proc.setCwd(dir);
+    return 0;
+}
+
+fn sysFchdir(proc: *Process, raw: u64) i64 {
+    const fd = castFd(raw) orelse return negErrno(.EBADF);
+    const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
+    defer file.release();
+    if (file.vnode.kind != .directory) return negErrno(.ENOTDIR);
+    proc.setCwd(file.vnode);
     return 0;
 }
 
 fn sysOpenat(proc: *Process, dirfd_raw: u64, path_va: u64, flags_raw: u64, mode_raw: u64) i64 {
-    if (!isSupportedDirFd(dirfd_raw)) return negErrno(.EBADF);
     var path_buf: [256]u8 = undefined;
     const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
-    var cwd_buf: [256]u8 = undefined;
-    const cwd = proc.getCwd(&cwd_buf);
+    const cwd = pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
+    defer if (cwd) |dir| dir.release();
     const flags: u32 = @truncate(flags_raw);
     const mode: u32 = @truncate(mode_raw);
 
-    const file = vfs.open(cwd, path, flags, mode) catch |e| return mapError(e);
+    // EMFILE must not leave a created or truncated file behind.
+    const fd = proc.fd_table.reserveFd() catch |e| return mapError(e);
+    const file = vfs.open(cwd, path, flags, mode) catch |e| {
+        proc.fd_table.finishReservation(fd, null, false);
+        return mapError(e);
+    };
     defer file.release();
-
-    const fd = proc.fd_table.allocFd(file, 0, (flags & posix.O_CLOEXEC) != 0) catch |e| return mapError(e);
+    proc.fd_table.finishReservation(fd, file, (flags & posix.O_CLOEXEC) != 0);
     return @intCast(fd);
 }
 
@@ -639,17 +667,18 @@ noinline fn sysGetdents64(proc: *Process, fd_raw: u64, dirp_va: u64, count: u64)
     var kbuf: [4096]u8 = undefined;
     var pos: usize = 0;
 
+    const read_entry = file.vnode.ops.readdir orelse return negErrno(.ENOTDIR);
+    file.dir_lock.lock();
+    defer file.dir_lock.unlock();
+    var cursor = file.dir_cursor;
     while (true) {
-        const prev_cursor = file.dir_cursor.load(.acquire);
-        const maybe_ent = file.nextDirEntry() catch |e| return mapError(e);
+        const maybe_ent = read_entry(file.vnode, cursor) catch |e| return mapError(e);
         const ent = maybe_ent orelse break;
 
         const name_slice = ent.name();
         const raw_len = @sizeOf(posix.Dirent64Header) + name_slice.len + 1;
         const rec_len = (raw_len + 7) & ~@as(usize, 7);
         if (pos + rec_len > max_bytes) {
-            // Rewind cursor so the caller receives this entry on its next `getdents64` call.
-            file.dir_cursor.store(prev_cursor, .release);
             // A long name that cannot fit even once must not look like EOF.
             if (pos == 0) return negErrno(.EINVAL);
             break;
@@ -657,7 +686,7 @@ noinline fn sysGetdents64(proc: *Process, fd_raw: u64, dirp_va: u64, count: u64)
 
         const hdr = posix.Dirent64Header{
             .d_ino = ent.ino,
-            .d_off = @intCast(prev_cursor + 1),
+            .d_off = @intCast(cursor + 1),
             .d_reclen = @intCast(rec_len),
             .d_type = switch (ent.kind) {
                 .file => posix.DT_REG,
@@ -671,10 +700,13 @@ noinline fn sysGetdents64(proc: *Process, fd_raw: u64, dirp_va: u64, count: u64)
         @memcpy(kbuf[pos .. pos + @sizeOf(posix.Dirent64Header)], mem.asBytes(&hdr));
         @memcpy(kbuf[pos + @sizeOf(posix.Dirent64Header) ..][0..name_slice.len], name_slice);
         pos += rec_len;
+        cursor += 1;
     }
 
     if (pos > 0) {
         mm_usercopy.copyToUser(proc.address_space, dirp_va, kbuf[0..pos]) catch |e| return mapError(e);
+        // Publish only records successfully delivered to the caller.
+        file.dir_cursor = cursor;
     }
     return @intCast(pos);
 }
@@ -854,13 +886,16 @@ fn sysFstat(proc: *Process, fd_raw: u64, stat_va: u64) i64 {
     return 0;
 }
 
-fn sysFstatat(proc: *Process, dirfd_raw: u64, path_va: u64, stat_va: u64, _: u64) i64 {
-    if (!isSupportedDirFd(dirfd_raw)) return negErrno(.EBADF);
+fn sysFstatat(proc: *Process, dirfd_raw: u64, path_va: u64, stat_va: u64, flags: u64) i64 {
+    if (flags & ~@as(u64, posix.AT_EMPTY_PATH | posix.AT_SYMLINK_NOFOLLOW) != 0) return negErrno(.EINVAL);
     var path_buf: [256]u8 = undefined;
     const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
-    var cwd_buf: [256]u8 = undefined;
-    const cwd = proc.getCwd(&cwd_buf);
-    const node_st = vfs.statPath(cwd, path) catch |e| return mapError(e);
+    const cwd = pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
+    defer if (cwd) |dir| dir.release();
+    const node_st = if (path.len == 0 and flags & posix.AT_EMPTY_PATH != 0) blk: {
+        if (cwd) |node| break :blk node.ops.stat(node);
+        break :blk vfs.statPath(null, "/") catch |e| return mapError(e);
+    } else vfs.statPath(cwd, path) catch |e| return mapError(e);
     const st = buildPosixStat(node_st);
     mm_usercopy.writeUserValue(posix.Stat, proc.address_space, stat_va, &st) catch |e| return mapError(e);
     return 0;
@@ -1064,11 +1099,6 @@ fn castFd(raw: u64) ?u32 {
     const signed: i64 = @bitCast(raw);
     if (signed < 0 or signed >= fd_table_mod.max_fds) return null;
     return @intCast(signed);
-}
-
-fn isSupportedDirFd(raw: u64) bool {
-    const signed: i32 = @truncate(@as(i64, @bitCast(raw)));
-    return signed == posix.AT_FDCWD;
 }
 
 fn copyZ(dst: []u8, src: []const u8) void {

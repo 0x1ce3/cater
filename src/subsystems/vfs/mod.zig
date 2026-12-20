@@ -78,28 +78,28 @@ pub fn isReady() bool {
     return vfs_ready;
 }
 
-/// Normalizes `raw_path` relative to `cwd` into `out_buf`.
-pub fn normalizePath(cwd: []const u8, raw_path: []const u8, out_buf: []u8) VfsError![]const u8 {
-    return mount_mod.normalizePath(cwd, raw_path, out_buf);
-}
-
-/// Opens `raw_path` (resolved relative to `cwd`) with POSIX `flags` and optional creation `mode`.
-pub fn open(cwd: []const u8, raw_path: []const u8, flags: u32, mode: u32) VfsError!*FileObject {
-    var path_buf: [256]u8 = undefined;
-    const canon = try mount_mod.normalizePath(cwd, raw_path, &path_buf);
-
-    var target: *Vnode = undefined;
-    if (mount_mod.lookupCanonical(canon)) |existing| {
-        target = existing;
-    } else |err| {
-        if (err != error.NotFound or (flags & posix_abi.O_CREAT) == 0) {
-            return err;
+/// Open relative to an optional directory. A null base selects the root.
+pub fn open(base: ?*Vnode, raw_path: []const u8, flags: u32, mode: u32) VfsError!*FileObject {
+    const create = flags & posix_abi.O_CREAT != 0;
+    const exclusive = create and flags & posix_abi.O_EXCL != 0;
+    if (flags & posix_abi.O_ACCMODE == posix_abi.O_ACCMODE or
+        (create and flags & posix_abi.O_DIRECTORY != 0)) return error.InvalidPath;
+    const target = if (mount_mod.resolve(base, raw_path)) |existing| blk: {
+        if (exclusive) {
+            existing.release();
+            return error.AlreadyExists;
         }
-        const parent_info = try mount_mod.lookupParentCanonical(canon);
-        defer parent_info.parent.release();
-        const create_fn = parent_info.parent.ops.create orelse return error.ReadOnlyFs;
-        target = try create_fn(parent_info.parent, parent_info.leaf_name, mode);
-    }
+        break :blk existing;
+    } else |err| blk: {
+        if (err != error.NotFound or !create or raw_path.len == 0 or raw_path[raw_path.len - 1] == '/') return err;
+        const info = try mount_mod.mutationParent(base, raw_path);
+        defer info.parent.release();
+        const create_fn = info.parent.ops.create orelse return error.ReadOnlyFs;
+        break :blk create_fn(info.parent, info.leaf_name, mode) catch |e| {
+            if (e != error.AlreadyExists or exclusive) return e;
+            break :blk try mount_mod.child(info.parent, info.leaf_name);
+        };
+    };
     defer target.release();
 
     if ((flags & posix_abi.O_DIRECTORY) != 0 and target.kind != .directory) {
@@ -117,80 +117,62 @@ pub fn open(cwd: []const u8, raw_path: []const u8, flags: u32, mode: u32) VfsErr
     return FileObject.create(mm_slab.allocator(), target, flags);
 }
 
-/// Queries metadata (`NodeStat`) for `raw_path` resolved relative to `cwd`.
-pub fn statPath(cwd: []const u8, raw_path: []const u8) VfsError!NodeStat {
-    var path_buf: [256]u8 = undefined;
-    const canon = try mount_mod.normalizePath(cwd, raw_path, &path_buf);
-    const node = try mount_mod.lookupCanonical(canon);
+/// Return metadata for the object reached from the selected directory.
+pub fn statPath(base: ?*Vnode, raw_path: []const u8) VfsError!NodeStat {
+    const node = try mount_mod.resolve(base, raw_path);
     defer node.release();
     return node.ops.stat(node);
 }
 
-/// Creates a new directory at `raw_path` resolved relative to `cwd`.
-pub fn mkdir(cwd: []const u8, raw_path: []const u8, mode: u32) VfsError!void {
-    var path_buf: [256]u8 = undefined;
-    const canon = try mount_mod.normalizePath(cwd, raw_path, &path_buf);
-    const parent_info = try mount_mod.lookupParentCanonical(canon);
-    defer parent_info.parent.release();
-    const mkdir_fn = parent_info.parent.ops.mkdir orelse return error.ReadOnlyFs;
-    const created = try mkdir_fn(parent_info.parent, parent_info.leaf_name, mode);
+/// Create the final directory without creating missing parents.
+pub fn mkdir(base: ?*Vnode, raw_path: []const u8, mode: u32) VfsError!void {
+    const info = try mount_mod.mutationParent(base, raw_path);
+    defer info.parent.release();
+    const mkdir_fn = info.parent.ops.mkdir orelse return error.ReadOnlyFs;
+    const created = try mkdir_fn(info.parent, info.leaf_name, mode);
     created.release();
 }
 
-/// Removes a file or empty directory at `raw_path` resolved relative to `cwd`.
-pub fn unlink(cwd: []const u8, raw_path: []const u8, is_dir: bool) VfsError!void {
-    // Preserve the final component until we know it is safe to remove.
-    const path = mem.trimEnd(u8, raw_path, "/");
-    const leaf = if (mem.lastIndexOfScalar(u8, path, '/')) |i| path[i + 1 ..] else path;
-    if (mem.eql(u8, leaf, ".") or mem.eql(u8, leaf, "..")) return error.InvalidPath;
-    if (!is_dir and path.len != raw_path.len) return error.NotADirectory;
-    var path_buf: [256]u8 = undefined;
-    const canon = try mount_mod.normalizePath(cwd, raw_path, &path_buf);
-    const parent_info = try mount_mod.lookupParentCanonical(canon);
-    defer parent_info.parent.release();
-    const unlink_fn = parent_info.parent.ops.unlink orelse return error.ReadOnlyFs;
-    try unlink_fn(parent_info.parent, parent_info.leaf_name, is_dir);
+/// Remove a file or an empty directory relative to a retained base.
+pub fn unlink(base: ?*Vnode, raw_path: []const u8, is_dir: bool) VfsError!void {
+    const info = try mount_mod.mutationParent(base, raw_path);
+    defer info.parent.release();
+    if (!is_dir and raw_path[raw_path.len - 1] == '/') return error.NotADirectory;
+    const unlink_fn = info.parent.ops.unlink orelse return error.ReadOnlyFs;
+    try unlink_fn(info.parent, info.leaf_name, is_dir);
 }
 
-fn movePath(cwd: []const u8, raw: []const u8, buf: []u8) VfsError![]const u8 {
-    if (raw.len == 0) return error.NotFound;
-    const path = mem.trimEnd(u8, raw, "/");
-    const leaf = if (mem.lastIndexOfScalar(u8, path, '/')) |i| path[i + 1 ..] else path;
-    if (mem.eql(u8, leaf, ".") or mem.eql(u8, leaf, "..")) return error.InvalidPath;
-    const canon = try mount_mod.normalizePath(cwd, raw, buf);
-    if (path.len != raw.len) {
-        const dir = try mount_mod.lookupCanonical(canon);
-        defer dir.release();
-        if (dir.kind != .directory) return error.NotADirectory;
+fn moveParent(base: ?*Vnode, path: []const u8) VfsError!mount_mod.ParentLookup {
+    const info = try mount_mod.mutationParent(base, path);
+    errdefer info.parent.release();
+    if (path[path.len - 1] == '/') {
+        const node = try mount_mod.child(info.parent, info.leaf_name);
+        defer node.release();
+        if (node.kind != .directory) return error.NotADirectory;
     }
-    return canon;
+    return info;
 }
 
-/// Resolve both parents before asking the filesystem to publish a move.
-pub fn rename(cwd: []const u8, old: []const u8, new: []const u8, exclusive: bool) VfsError!void {
-    var a: [256]u8 = undefined;
-    var b: [256]u8 = undefined;
-    const source = try movePath(cwd, old, &a);
-    const dest = try movePath(cwd, new, &b);
-    try mount_mod.checkMove(source, dest);
-    const from = try mount_mod.lookupParentCanonical(source);
+/// Resolve both parents independently and publish a single filesystem move.
+pub fn rename(old_base: ?*Vnode, old: []const u8, new_base: ?*Vnode, new: []const u8, exclusive: bool) VfsError!void {
+    const from = try moveParent(old_base, old);
     defer from.parent.release();
-    const to = try mount_mod.lookupParentCanonical(dest);
+    const to = try moveParent(new_base, new);
     defer to.parent.release();
-    const move = from.parent.ops.rename orelse return if (from.parent.ops.create == null) error.ReadOnlyFs else error.NotSupported;
     if (from.parent.ops != to.parent.ops) return error.CrossDevice;
+    const move = from.parent.ops.rename orelse return error.ReadOnlyFs;
     try move(from.parent, from.leaf_name, to.parent, to.leaf_name, exclusive);
 }
 
 /// Returns true if `path` exists in the VFS.
 pub fn exists(path: []const u8) bool {
-    _ = statPath("/", path) catch return false;
+    _ = statPath(null, path) catch return false;
     return true;
 }
 
 /// Reads an entire regular file at `raw_path` into a newly allocated buffer owned by `allocator`.
-pub fn readFileAlloc(allocator: mem.Allocator, cwd: []const u8, raw_path: []const u8) VfsError![]u8 {
-    const file = try open(cwd, raw_path, posix_abi.O_RDONLY, 0);
+pub fn readFileAlloc(allocator: mem.Allocator, base: ?*Vnode, raw_path: []const u8) VfsError![]u8 {
+    const file = try open(base, raw_path, posix_abi.O_RDONLY, 0);
     defer file.release();
 
     const st = file.stat();

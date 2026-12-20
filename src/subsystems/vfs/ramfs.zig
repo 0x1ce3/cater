@@ -1,8 +1,8 @@
 //! Writable in-memory filesystem (`ramfs`) mounted at `/tmp`.
 //!
 //! Stores directories and dynamically resizable byte-buffer files in Cater's
-//! kernel slab heap. Protected by a Rank-3 `IrqSpinLock` (`.object_handle`)
-//! with zero blocking I/O inside critical sections (`Rank 3 < Rank 5 slab`).
+//! kernel slab heap. One rank-3 lock protects directory links and moves.
+//! Each file has a separate rank-3 data lock. Neither lock nests the other.
 
 const std = @import("std");
 const mem = std.mem;
@@ -16,6 +16,8 @@ const VfsError = vnode_mod.VfsError;
 const DirEntry = vnode_mod.DirEntry;
 const NodeStat = vnode_mod.NodeStat;
 
+var tree_lock = spinlock.IrqSpinLock.init(.object_handle);
+
 const RamChild = struct {
     name: []u8,
     node: *RamNode,
@@ -26,6 +28,8 @@ const RamNode = struct {
     allocator: mem.Allocator,
     lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.object_handle),
     data: std.ArrayList(u8) = .empty,
+    parent: ?*RamNode = null,
+    name: []const u8 = "",
     children: std.ArrayList(RamChild) = .empty,
 
     fn fromVnode(v: *Vnode) *RamNode {
@@ -37,6 +41,8 @@ const ram_vnode_ops = VnodeOps{
     .read = ramRead,
     .write = ramWrite,
     .lookup = ramLookup,
+    .parent = ramParent,
+    .rename = ramRename,
     .readdir = ramReaddir,
     .create = ramCreate,
     .mkdir = ramMkdir,
@@ -112,12 +118,77 @@ fn ramTruncate(v: *Vnode, new_size: u64) VfsError!void {
     }
 }
 
+fn ramParent(v: *Vnode, entry: ?*DirEntry) VfsError!*Vnode {
+    const guard = tree_lock.lock();
+    defer tree_lock.unlock(guard);
+    const self = RamNode.fromVnode(v);
+    const parent = self.parent orelse return error.NotFound;
+    if (entry) |out| out.* = DirEntry.init(v.ino, .directory, self.name);
+    parent.vnode.retain();
+    return &parent.vnode;
+}
+
+fn childIndex(dir: *RamNode, name: []const u8) ?usize {
+    for (dir.children.items, 0..) |entry, i| {
+        if (mem.eql(u8, entry.name, name)) return i;
+    }
+    return null;
+}
+
+fn ramRename(from_v: *Vnode, old: []const u8, to_v: *Vnode, name: []const u8, exclusive: bool) VfsError!void {
+    if (name.len > 128) return error.NameTooLong;
+    const from = RamNode.fromVnode(from_v);
+    const to = RamNode.fromVnode(to_v);
+    var victim: ?RamChild = null;
+    defer if (victim) |target| {
+        to.allocator.free(target.name);
+        target.node.vnode.release();
+    };
+    const guard = tree_lock.lock();
+    defer tree_lock.unlock(guard);
+    const index = childIndex(from, old) orelse return error.NotFound;
+    const source = from.children.items[index];
+    const dest = childIndex(to, name);
+    if (dest != null and exclusive) return error.AlreadyExists;
+    if (from == to and dest == index) return;
+    var ancestor: ?*RamNode = to;
+    while (ancestor) |dir| : (ancestor = dir.parent) {
+        if (dir == source.node) return error.InvalidPath;
+    }
+    if (dest) |i| {
+        const target = to.children.items[i].node;
+        if (target.vnode.kind == .directory) {
+            if (source.node.vnode.kind != .directory) return error.IsADirectory;
+            if (target.children.items.len != 0) return error.NotEmpty;
+            if (target.vnode.ref_count.load(.acquire) != 1) return error.Busy;
+        } else if (source.node.vnode.kind == .directory) return error.NotADirectory;
+    } else if (from != to) try to.children.ensureUnusedCapacity(to.allocator, 1);
+    const owned = try to.allocator.dupe(u8, name);
+    const moved = RamChild{ .name = owned, .node = source.node };
+    if (dest) |i| {
+        victim = to.children.items[i];
+        victim.?.node.parent = null;
+        victim.?.node.name = "";
+        to.children.items[i] = moved;
+        _ = from.children.orderedRemove(index);
+    } else if (from == to) {
+        from.children.items[index] = moved;
+    } else {
+        _ = from.children.orderedRemove(index);
+        to.children.appendAssumeCapacity(moved);
+    }
+    source.node.parent = to;
+    source.node.name = owned;
+    from.allocator.free(source.name);
+    _ = vnode_mod.move_generation.fetchAdd(1, .release);
+}
+
 fn ramLookup(dir_v: *Vnode, name: []const u8) VfsError!*Vnode {
     const dir = RamNode.fromVnode(dir_v);
     if (dir_v.kind != .directory) return error.NotADirectory;
 
-    const guard = dir.lock.lock();
-    defer dir.lock.unlock(guard);
+    const guard = tree_lock.lock();
+    defer tree_lock.unlock(guard);
 
     for (dir.children.items) |entry| {
         if (mem.eql(u8, entry.name, name)) {
@@ -132,8 +203,8 @@ fn ramReaddir(dir_v: *Vnode, index: usize) VfsError!?DirEntry {
     const dir = RamNode.fromVnode(dir_v);
     if (dir_v.kind != .directory) return error.NotADirectory;
 
-    const guard = dir.lock.lock();
-    defer dir.lock.unlock(guard);
+    const guard = tree_lock.lock();
+    defer tree_lock.unlock(guard);
 
     if (index >= dir.children.items.len) return null;
     const entry = dir.children.items[index];
@@ -151,10 +222,10 @@ fn ramMkdir(dir_v: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode {
 fn ramCreateChild(dir_v: *Vnode, name: []const u8, kind: vnode_mod.NodeKind, mode: u32) VfsError!*Vnode {
     const dir = RamNode.fromVnode(dir_v);
     if (dir_v.kind != .directory) return error.NotADirectory;
-    if (name.len == 0 or name.len > 127) return error.NameTooLong;
+    if (name.len == 0 or name.len > 128) return error.NameTooLong;
 
-    const guard = dir.lock.lock();
-    defer dir.lock.unlock(guard);
+    const guard = tree_lock.lock();
+    defer tree_lock.unlock(guard);
 
     for (dir.children.items) |entry| {
         if (mem.eql(u8, entry.name, name)) return error.AlreadyExists;
@@ -166,6 +237,8 @@ fn ramCreateChild(dir_v: *Vnode, name: []const u8, kind: vnode_mod.NodeKind, mod
     errdefer dir.allocator.free(owned_name);
 
     try dir.children.append(dir.allocator, .{ .name = owned_name, .node = child });
+    child.parent = dir;
+    child.name = owned_name;
     // Directory owns 1 ref, caller receives a second retained ref.
     child.vnode.retain();
     return &child.vnode;
@@ -179,20 +252,20 @@ fn ramUnlink(dir_v: *Vnode, name: []const u8, is_dir: bool) VfsError!void {
     var removed_name: []u8 = &.{};
 
     {
-        const guard = dir.lock.lock();
-        defer dir.lock.unlock(guard);
+        const guard = tree_lock.lock();
+        defer tree_lock.unlock(guard);
 
         for (dir.children.items, 0..) |entry, idx| {
             if (!mem.eql(u8, entry.name, name)) continue;
             if (is_dir) {
                 if (entry.node.vnode.kind != .directory) return error.NotADirectory;
-                const child_guard = entry.node.lock.lock();
-                const empty = entry.node.children.items.len == 0;
-                entry.node.lock.unlock(child_guard);
-                if (!empty) return error.NotEmpty;
+                if (entry.node.children.items.len != 0) return error.NotEmpty;
+                if (entry.node.vnode.ref_count.load(.acquire) != 1) return error.Busy;
             } else {
                 if (entry.node.vnode.kind == .directory) return error.IsADirectory;
             }
+            entry.node.parent = null;
+            entry.node.name = "";
             removed_name = entry.name;
             removed_node = entry.node;
             _ = dir.children.swapRemove(idx);
