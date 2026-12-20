@@ -75,9 +75,26 @@ pub fn socket(domain: u32, kind: u32, protocol: u32) i64 {
     return syscall3(posix.Sys.socket, domain, kind, protocol);
 }
 
-/// Binds an IPv4 UDP socket. A zero port selects an ephemeral port.
+/// Binds an IPv4 socket. A zero port selects an ephemeral port.
 pub fn bind(fd: i32, local: *const posix.SockAddrIn) i64 {
     return syscall3(posix.Sys.bind, @bitCast(@as(i64, fd)), @intFromPtr(local), @sizeOf(posix.SockAddrIn));
+}
+
+/// Enables passive TCP opens with a bounded queue.
+pub fn listen(fd: i32, backlog: u32) i64 {
+    return syscall2(posix.Sys.listen, @bitCast(@as(i64, fd)), backlog);
+}
+
+/// Receives the next TCP connection and optionally copies the peer address.
+pub fn accept(fd: i32, peer: ?*posix.SockAddrIn) i64 {
+    var len: u32 = @sizeOf(posix.SockAddrIn);
+    return syscall3(posix.Sys.accept, @bitCast(@as(i64, fd)), @intFromPtr(peer), if (peer == null) 0 else @intFromPtr(&len));
+}
+
+/// Accepts a TCP connection with optional SOCK_CLOEXEC.
+pub fn accept4(fd: i32, peer: ?*posix.SockAddrIn, flags: u32) i64 {
+    var len: u32 = @sizeOf(posix.SockAddrIn);
+    return syscall4(posix.Sys.accept4, @bitCast(@as(i64, fd)), @intFromPtr(peer), if (peer == null) 0 else @intFromPtr(&len), flags);
 }
 
 /// Returns the local IPv4 endpoint, including an automatically assigned port.

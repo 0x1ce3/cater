@@ -14,6 +14,8 @@ const WaitQueue = @import("../../ke/sync/wait_queue.zig").WaitQueue;
 const Stack = @import("ipv4.zig").Stack;
 const tcp = @import("tcp.zig");
 const TcpFlow = @import("ipv4.zig").TcpFlow;
+/// A bound TCP socket. Only the interface mutex may mutate its queues.
+pub const TcpListener = @import("ipv4.zig").TcpListener;
 const udp = @import("udp.zig");
 const ObjectHeader = @import("../../ob/object.zig").ObjectHeader;
 
@@ -81,6 +83,28 @@ const Interface = struct {
         if (size != 0) try self.transmit(self.stack.wrapTcp(flow, size, &self.tx));
     }
 
+    fn newStream(self: *Interface, target: u32, port: u16, local: u16) !*TcpStream {
+        const stream = try self.allocator.create(TcpStream);
+        stream.iface = self;
+        stream.flow = .{ .client = .{ .target = target, .port = port, .local = local, .buffers = &stream.buffers } };
+        stream.reading = false;
+        stream.writing = false;
+        stream.retire_at = 0;
+        stream.dropped = .init(false);
+        return stream;
+    }
+
+    fn incoming(stack: *Stack, target: u32, request: tcp.Opening) ?*TcpFlow {
+        const iface: *Interface = @fieldParentPtr("stack", stack);
+        const stream = iface.newStream(target, request.remote, request.local) catch return null;
+        return &stream.flow;
+    }
+
+    fn hasBindings(self: *Interface) bool {
+        for (self.stack.bindings) |slot| if (slot != null) return true;
+        return false;
+    }
+
     // Final handle release can happen under a spinlock. Only this thread or
     // a new connect, under the interface mutex, may retire the backing store.
     fn serviceTcp(self: *Interface, now: u64) net.Error!void {
@@ -88,12 +112,28 @@ const Interface = struct {
             const flow = slot.* orelse continue;
             try self.serviceFlow(flow, now);
         }
+        for (&self.stack.bindings) |*slot| {
+            const server = slot.* orelse continue;
+            if (server.dropped.load(.acquire) and server.pending == 0) {
+                slot.* = null;
+                self.allocator.destroy(server);
+            }
+        }
     }
 
     fn serviceFlow(self: *Interface, flow: *TcpFlow, now: u64) net.Error!void {
         const client = &flow.client;
         const stream: *TcpStream = @fieldParentPtr("flow", flow);
-        if (stream.dropped.load(.acquire)) {
+        if (flow.listener) |server| {
+            // Pending children are owned exclusively by the interface.
+            // Only accept transfers ownership to a reference-counted file.
+            if (server.dropped.load(.acquire) or client.failed != null or self.failed) {
+                if (!self.failed and client.failed == null) try self.sendTcp(flow, client.abort(self.tx[34..]));
+                self.stack.detachTcp(flow, now);
+                self.allocator.destroy(stream);
+                return;
+            }
+        } else if (stream.dropped.load(.acquire)) {
             if (!self.failed and client.failed == null and !client.complete()) {
                 if (stream.retire_at == 0) stream.retire_at = now + stream_timeout_us;
                 if (now >= stream.retire_at or client.buffered != 0) {
@@ -128,7 +168,7 @@ const Interface = struct {
             };
             // Keep servicing deferred frees after a device failure.
             self.stack.ports.reap(self.allocator);
-            const stop = self.failed and self.stack.tcpCount() == 0 and self.stack.ports.empty();
+            const stop = self.failed and self.stack.tcpCount() == 0 and self.stack.ports.empty() and !self.hasBindings();
             // A missed initial RX notification can leave a level-triggered
             // device asserted through multiple DHCP retries. Re-arm it and
             // request one ring drain without inflating the IRQ statistics.
@@ -173,7 +213,7 @@ pub fn start(device: net.Device, allocator: std.mem.Allocator, controller: @impo
     iface.* = .{
         .device = device,
         .allocator = allocator,
-        .stack = .{ .mac = device.mac, .client_state = .{ .xid = std.mem.readInt(u32, device.mac[2..6], .big) } },
+        .stack = .{ .mac = device.mac, .allocate_flow = Interface.incoming, .client_state = .{ .xid = std.mem.readInt(u32, device.mac[2..6], .big) } },
     };
     _ = try scheduler.spawn("net-rx", Interface.worker, @intFromPtr(iface), 0);
     primary.store(iface, .release);
@@ -368,7 +408,7 @@ pub const Datagram = struct {
 
 /// Default TCP read timeout, also used for bounded transport waits.
 pub const stream_timeout_us = 8_000_000;
-const StreamError = tcp.Failure || error{ NoDevice, InvalidAddress, Busy, NoBufferSpace, IoError, OutOfMemory, PeerClosed };
+const StreamError = tcp.Failure || error{ NoDevice, InvalidAddress, Busy, NoBufferSpace, IoError, OutOfMemory, PeerClosed, AddressNotAvailable, InvalidArgument, AddressInUse };
 
 /// One retained capability identifies one active connection. Protocol state
 /// and the reader/writer reservations live under the interface mutex.
@@ -483,8 +523,73 @@ pub const TcpStream = struct {
     }
 };
 
+/// Reserves a port and optionally enables passive opens in the same lock scope.
+pub fn tcpBind(local: udp.Address, backlog: ?usize) !*TcpListener {
+    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    iface.lock.lock();
+    defer iface.lock.unlock();
+    if (iface.failed) return error.IoError;
+    const now = time.uptimeUs();
+    try iface.serviceTcp(now);
+    const binding = try iface.allocator.create(TcpListener);
+    errdefer iface.allocator.destroy(binding);
+    try iface.stack.bindTcp(binding, local, now);
+    if (backlog) |limit| binding.listen(limit);
+    return binding;
+}
+
+/// Enables or resizes a listener without dropping previously queued peers.
+pub fn tcpListen(binding: *TcpListener, backlog: usize) !void {
+    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    iface.lock.lock();
+    defer iface.lock.unlock();
+    if (iface.failed) return error.IoError;
+    binding.listen(backlog);
+}
+
+/// Reads the listener state under the same mutex as backlog changes.
+pub fn isListening(binding: *TcpListener) bool {
+    const iface = primary.load(.acquire) orelse return false;
+    iface.lock.lock();
+    defer iface.lock.unlock();
+    return binding.backlog != 0;
+}
+
+/// Accepts in handshake completion order. The caller pins the listening file
+/// across waits. Timeout and copy failures must not publish a partial file.
+pub fn tcpAccept(binding: *TcpListener, wait_us: u64) !*TcpStream {
+    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    iface.lock.lock();
+    defer iface.lock.unlock();
+    if (binding.backlog == 0) return error.InvalidArgument;
+    const start_us = time.uptimeUs();
+    while (true) {
+        if (iface.failed) return error.IoError;
+        if (binding.count != 0) {
+            const flow = binding.ready[0];
+            if (flow.client.failed != null) {
+                try iface.serviceFlow(flow, time.uptimeUs());
+                continue;
+            }
+            const stream: *TcpStream = @fieldParentPtr("flow", flow);
+            binding.unlink(flow);
+            stream.header = ObjectHeader.init(.tcp_stream, &.{ .destroy = TcpStream.destroy });
+            return stream;
+        }
+        if (wait_us != 0 and time.uptimeUs() -| start_us >= wait_us) return error.WouldBlock;
+        iface.lock.unlock();
+        scheduler.sleepMs(1);
+        iface.lock.lock();
+    }
+}
+
 /// Opens one active stream and transfers its initial reference to the caller.
 pub fn tcpConnect(target: u32, port: u16) StreamError!*TcpStream {
+    return tcpConnectBound(target, port, null);
+}
+
+/// Uses an optional explicit local port while preserving the reservation on failure.
+pub fn tcpConnectBound(target: u32, port: u16, binding: ?*TcpListener) StreamError!*TcpStream {
     const iface = primary.load(.acquire) orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
@@ -492,14 +597,20 @@ pub fn tcpConnect(target: u32, port: u16) StreamError!*TcpStream {
     if (iface.stack.address == 0) return error.WouldBlock;
     try iface.serviceTcp(time.uptimeUs());
     if (iface.stack.tcpCount() == native.tcp_capacity) return error.NoBufferSpace;
-    const stream = try iface.allocator.create(TcpStream);
+    if (binding) |bound| {
+        if (bound.backlog != 0) return error.InvalidArgument;
+        if (bound.local.ip != 0 and bound.local.ip != iface.stack.address) return error.AddressNotAvailable;
+        for (iface.stack.flows) |entry| {
+            const other = entry orelse continue;
+            if (other.client.local == bound.local.port) return error.AddressInUse;
+        }
+        for (iface.stack.recent) |entry| {
+            const old = entry orelse continue;
+            if (old.local == bound.local.port and old.target == target and old.port == port and time.uptimeUs() < old.expires) return error.AddressInUse;
+        }
+    }
+    const stream = try iface.newStream(target, port, if (binding) |bound| bound.local.port else 0);
     errdefer iface.allocator.destroy(stream);
-    stream.iface = iface;
-    stream.flow = .{ .client = .{ .target = target, .port = port, .local = 0, .buffers = &stream.buffers } };
-    stream.reading = false;
-    stream.writing = false;
-    stream.retire_at = 0;
-    stream.dropped = .init(false);
     const len = try iface.stack.beginTcp(&stream.flow, time.uptimeUs(), &iface.tx);
     errdefer iface.stack.detachTcp(&stream.flow, time.uptimeUs());
     try iface.transmit(len);

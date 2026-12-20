@@ -10,7 +10,7 @@ Cater is a 64-bit operating system kernel written in Zig 0.17.1. It runs on RISC
 
 - The **preemptive scheduler** runs across four harts by default. User programs can use a subset of the Linux RISC-V syscall ABI or the native Cater API for capability handles, shared memory and channel IPC.
 - The **virtual filesystem** provides a read-only boot archive at `/`, temporary storage at `/tmp`, devices at `/dev` and a separate FAT32 disk at `/data`.
-- The **userspace** image includes `init`, `sh`, `ls`, `cat`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `lspci` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm` and `sysinfo`.
+- The **userspace** image includes `init`, `sh`, `ls`, `cat`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `lspci` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm` and `sysinfo`.
 - A **buddy allocator** manages physical frames and a slab allocator backs the kernel heap. Each process has its own page tables with copy-on-write support, W^X mappings and user copies that keep `SUM=0`.
 - **Limine** supplies boot information. The kernel discovers the UART, PLIC, PCIe host and VirtIO-MMIO devices through the device tree and uses Flanterm for framebuffer output. The HAL isolates CPU-specific code.
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 12 U-mode ELF apps, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 13 U-mode ELF apps, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 15 userspace suites twice on 4 harts to check storage and networking
+# 4. Run 8 kernel and 17 userspace suites twice on 4 harts to check storage and networking
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -71,14 +71,26 @@ ping example.com
 
 `netinfo` shows the DHCP lease, address, gateway, DNS server and frame counters. The default setup typically assigns `10.0.2.15/24`. With no argument, `ping` probes the virtual gateway. `nslookup`, `ping` and `httpget` resolve hostnames through [IPv4 UDP sockets](docs/userspace-and-syscalls.md#ipv4-datagram-sockets). External lookups and ICMP replies depend on the host network.
 
-`httpget` uses a [blocking IPv4 socket](docs/userspace-and-syscalls.md#ipv4-stream-sockets) to send a plain HTTP/1.0 request and prints the status line, headers and body. It accepts IPv4 addresses and hostnames. The kernel supports up to 16 simultaneous TCP clients. [`netstat`](docs/userspace-and-syscalls.md#network-diagnostics) lists TCP connections, queue sizes and bound UDP ports. To try it locally, run `python -m http.server 8080 --bind 127.0.0.1 --directory docs` from the repository root in a second host terminal. In the guest, fetch the roadmap through QEMU's default gateway.
+`httpget` uses a [blocking IPv4 socket](docs/userspace-and-syscalls.md#ipv4-stream-sockets) to send a plain HTTP/1.0 request and prints the status line, headers and body. It accepts IPv4 addresses and hostnames. Inbound and outbound connections share 16 TCP slots. [`netstat`](docs/userspace-and-syscalls.md#network-diagnostics) lists listeners, TCP connections, queue sizes and bound UDP ports. To try it locally, run `python -m http.server 8080 --bind 127.0.0.1 --directory docs` from the repository root in a second host terminal. In the guest, fetch the roadmap through QEMU's default gateway.
 
 ```sh
 httpget http://10.0.2.2:8080/roadmap.md > /data/roadmap.txt
 cat /data/roadmap.txt
 ```
 
-The [network tests](docs/vfs-and-drivers.md#network-tests) use two DHCP subnets and local UDP and TCP servers on host loopback port 53535. Run QEMU tests sequentially on the same host. They need no public DNS access.
+The [network tests](docs/vfs-and-drivers.md#network-tests) use two DHCP subnets and local UDP and TCP servers on host loopback port 53535. QEMU also forwards host loopback TCP port 53536 to guest port 2222. Run QEMU tests sequentially on the same host. They need no public DNS access.
+
+### TCP echo server
+
+Start QEMU with `zig build run -Decho-port=53536` to forward `127.0.0.1:53536` on the host to guest TCP port 2222. Interactive runs disable forwarding by default.
+
+Run `echod 2222 1` in the guest. Once it reports that it is listening, run this in a second host terminal.
+
+```sh
+python -c "import socket; s = socket.create_connection(('127.0.0.1', 53536)); s.sendall(b'Cater'); s.shutdown(socket.SHUT_WR); print(s.makefile('rb').read()); s.close()"
+```
+
+The client prints `b'Cater'` and the guest returns to the shell. [`echod [port [connections]]`](docs/vfs-and-drivers.md#tcp-servers) defaults to port 2222. Omit the connection count to keep serving in the foreground. Up to eight workers can handle clients concurrently, each with a 30-second receive timeout.
 
 ## Saving files
 

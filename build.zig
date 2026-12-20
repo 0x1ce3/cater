@@ -17,6 +17,7 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const smp_count = b.option(u32, "smp", "Number of QEMU virtual CPUs (default: 4)") orelse 4;
     const qemu = b.option([]const u8, "qemu", "Override the QEMU executable used for run and test-qemu");
+    const echo_port = b.option(u16, "echo-port", "Forward a host loopback TCP port to guest port 2222");
     const virtio_pci = b.option(bool, "virtio-pci", "Use modern PCI VirtIO devices instead of MMIO in QEMU") orelse false;
     const ktest = b.option(bool, "ktest", "Enable in-kernel QEMU integration self-test suite") orelse false;
     const fw_code = b.option([]const u8, "fw-code", "Override path to EDK2 UEFI code firmware");
@@ -74,6 +75,7 @@ pub fn build(b: *std.Build) void {
     run_qemu.addFileArg(normal_img.disk_img);
     run_qemu.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}) });
     if (ktest) run_qemu.addArg("--test");
+    if (echo_port) |port| run_qemu.addArgs(&.{ "--echo-port", b.fmt("{d}", .{port}) });
     if (qemu) |path| run_qemu.addArgs(&.{ "--qemu", path });
     if (virtio_pci) run_qemu.addArg("--virtio-pci");
     if (fw_code) |p| run_qemu.addArgs(&.{ "--fw-code", p });
@@ -181,6 +183,7 @@ fn buildInitrd(
         "netstat",
         "nslookup",
         "httpget",
+        "echod",
         "lspci",
         "utest",
     };

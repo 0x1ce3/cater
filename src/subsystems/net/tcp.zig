@@ -1,4 +1,4 @@
-//! Layer 3 active TCP open and ordered byte stream. The interface mutex
+//! Layer 3 TCP handshakes and ordered byte streams. The interface mutex
 //! serializes all transitions. IPv4 validates the pseudo-header checksum.
 //! A single outstanding segment bounds memory and keeps retransmits exact.
 
@@ -115,6 +115,32 @@ pub const TimeWait = struct {
     }
 };
 
+/// Validated passive open. No allocation occurs until the segment passes
+/// option, flag, length and port checks and the listener has capacity.
+pub const Opening = struct {
+    remote: u16,
+    local: u16,
+    next: u32,
+    mss: u16,
+    window: u16,
+
+    /// Extracts a plain SYN. TCP Fast Open is not negotiated.
+    pub fn parse(packet: []const u8) ?Opening {
+        if (packet.len < 20) return null;
+        const remote = get16(packet);
+        const local = get16(packet[2..]);
+        if (remote == 0 or local == 0) return null;
+        const seg = Segment.parse(packet, remote, local) orelse return null;
+        if (seg.flags & (syn | fin | ack | rst) != syn or seg.data.len != 0) return null;
+        return .{ .remote = remote, .local = local, .next = seg.seq +% 1, .mss = seg.mss, .window = seg.window };
+    }
+
+    /// Reject a SYN to a closed port without reserving a stream.
+    pub fn refuse(self: Opening, out: []u8) usize {
+        return header(out, self.local, self.remote, 0, self.next, rst | ack, 0);
+    }
+};
+
 /// The two FIN directions are independent. A peer may send more bytes
 /// after our write shutdown, or accept data after sending its own FIN.
 pub const Client = struct {
@@ -122,6 +148,7 @@ pub const Client = struct {
     port: u16,
     local: u16,
     buffers: *Buffers,
+    passive: bool = false,
     connected: bool = false,
     failed: ?Failure = null,
     peer_fin: bool = false,
@@ -163,7 +190,7 @@ pub const Client = struct {
     }
 
     fn transmit(self: *const Client, out: []u8) usize {
-        if (!self.connected) return self.emit(self.una, syn, out);
+        if (!self.connected) return self.emit(self.una, if (self.passive) syn | ack else syn, out);
         if (self.sent_fin) return self.emit(self.una, fin | ack, out);
         const n = self.snd -% self.una;
         const offset = self.emit(self.una, psh | ack, out);
@@ -184,6 +211,15 @@ pub const Client = struct {
         self.una = iss;
         self.snd = iss;
         return self.start(1, now, out);
+    }
+
+    /// Enters SYN-RECEIVED. Retransmission uses the original SYN-ACK.
+    pub fn answer(self: *Client, request: Opening, iss: u32, now: u64, out: []u8) usize {
+        self.passive = true;
+        self.rcv = request.next;
+        self.peer_mss = request.mss;
+        self.peer_window = request.window;
+        return self.open(iss, now, out);
     }
 
     /// Largest write currently possible without exceeding the advertised window.
@@ -263,7 +299,21 @@ pub const Client = struct {
         if (self.failed != null) return 0;
         const seg = Segment.parse(packet, self.port, self.local) orelse return 0;
         var reply = false;
-        if (!self.connected) {
+        if (self.passive and !self.connected) {
+            if (seg.flags & rst != 0) {
+                if (seg.seq == self.rcv) self.failed = error.ConnectionReset;
+                return 0;
+            }
+            if (seg.flags & syn != 0) {
+                if (seg.seq +% 1 == self.rcv and Opening.parse(packet) != null) return self.transmit(out);
+                return 0;
+            }
+            if (seg.flags & ack == 0 or seg.next != self.snd or seg.seq != self.rcv) return 0;
+            self.connected = true;
+            self.una = self.snd;
+            self.peer_window = seg.window;
+            // The third handshake packet may already carry data or FIN.
+        } else if (!self.connected) {
             if (!self.outstanding() or seg.flags & ack == 0 or seg.next != self.snd) return 0;
             if (seg.flags & rst != 0) {
                 self.failed = error.ConnectionRefused;
@@ -443,4 +493,51 @@ test "read shutdown preserves a reserved prefix, discards future bytes and permi
     try t.expect(c.peer_fin and c.buffered == 0);
     try t.expectEqual(512, c.writable());
     try t.expectEqual(23, c.write("abc", 30, &out));
+}
+
+test "passive open retries SYN-ACK and validates final ACK with data and FIN" {
+    var buffers: Buffers = undefined;
+    var c = testClient(&buffers);
+    var rx: [1480]u8 = undefined;
+    var tx: [1480]u8 = undefined;
+    const size = header(&rx, c.port, c.local, 0xffffffff, 0, syn, 1024);
+    const opening = Opening.parse(rx[0..size]).?;
+    try t.expectEqual(24, c.answer(opening, 200, 0, &tx));
+    try t.expectEqual(0, c.rcv);
+    try t.expectEqual(syn | ack, tx[13]);
+    const first = tx[0..24].*;
+    try t.expectEqual(24, c.receive(rx[0..size], 10, &tx));
+    try t.expectEqualSlices(u8, &first, tx[0..24]);
+    try t.expectEqual(24, c.tick(1_000_000, &tx));
+    try t.expectEqualSlices(u8, &first, tx[0..24]);
+    _ = header(&rx, c.port, c.local, 0, 200, ack, 512);
+    _ = c.receive(rx[0..20], 1_000_001, &tx);
+    _ = header(&rx, c.port, c.local, 1, 201, ack, 512);
+    _ = c.receive(rx[0..20], 1_000_002, &tx);
+    try t.expect(!c.connected);
+    _ = header(&rx, c.port, c.local, 0, 201, ack | fin, 512);
+    @memcpy(rx[20..23], "abc");
+    try t.expectEqual(20, c.receive(rx[0..23], 1_000_003, &tx));
+    try t.expect(c.connected and c.peer_fin and !c.outstanding());
+    try t.expectEqual(4, c.rcv);
+    try t.expectEqualStrings("abc", buffers.recv[0..c.buffered]);
+    try t.expectEqual(512, c.writable());
+}
+
+test "passive SYN rejects malformed options and reset only cancels a matching sequence" {
+    var buffers: Buffers = undefined;
+    var c = testClient(&buffers);
+    var rx: [64]u8 = undefined;
+    var tx: [64]u8 = undefined;
+    _ = header(&rx, c.port, c.local, 99, 0, syn, 1024);
+    const request = Opening.parse(rx[0..24]).?;
+    rx[21] = 1;
+    try t.expect(Opening.parse(rx[0..24]) == null);
+    _ = c.answer(request, 500, 0, &tx);
+    _ = header(&rx, c.port, c.local, 101, 0, rst, 0);
+    _ = c.receive(rx[0..20], 1, &tx);
+    try t.expect(c.failed == null);
+    put32(rx[4..], 100);
+    _ = c.receive(rx[0..20], 2, &tx);
+    try t.expectEqual(error.ConnectionReset, c.failed.?);
 }

@@ -93,7 +93,8 @@ High Address (user_stack_top)
 | `uname` | `160` | Report `Cater 0.2.0 riscv64` system identification |
 | `getpid` / `getppid` / `gettid` | `172` / `173` / `178` | Process and thread identifiers |
 | `socket` | `198` | Create a blocking IPv4 stream or datagram socket |
-| `bind` | `200` | Bind an IPv4 datagram socket |
+| `bind` | `200` | Reserve a local TCP or UDP port |
+| `listen` / `accept` / `accept4` | `201` / `202` / `242` | Listen for incoming TCP connections and accept a new descriptor |
 | `getsockname` / `getpeername` | `204` / `205` | Query a local IPv4 endpoint or connected TCP peer |
 | `setsockopt` / `getsockopt` | `208` / `209` | Set or query the receive timeout and query the socket type |
 | `connect` / `shutdown` | `203` / `210` | Connect a TCP stream or close one or both directions |
@@ -103,7 +104,7 @@ High Address (user_stack_top)
 
 ### IPv4 stream sockets
 
-The [POSIX SDK](../user/lib/posix.zig) exposes a blocking TCP client. The syscall numbers follow the [Linux generic syscall table](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/unistd.h). See [httpget](../user/apps/httpget.zig) for a complete caller.
+The [POSIX SDK](../user/lib/posix.zig) supports blocking IPv4 TCP clients and [servers](#tcp-listeners). The syscall numbers follow the [Linux generic syscall table](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/unistd.h). See [httpget](../user/apps/httpget.zig) for a complete caller.
 
 1. Call [`socket`](https://man7.org/linux/man-pages/man2/socket.2.html) with `AF_INET`, `SOCK_STREAM` and protocol `0` or `IPPROTO_TCP`. Add `SOCK_CLOEXEC` to close this descriptor on a successful `execve`. `SOCK_NONBLOCK` returns `EOPNOTSUPP`.
 2. Build the peer with `SockAddrIn.init(address, port)` and pass its address to [`connect`](https://man7.org/linux/man-pages/man2/connect.2.html). Both constructor inputs use host byte order. The 16-byte [IPv4 address structure](https://man7.org/linux/man-pages/man7/ip.7.html) contains a native-endian family, a big-endian port and address, and eight padding bytes. The raw syscall copies 16 to 128 bytes and decodes the first 16.
@@ -112,17 +113,29 @@ The [POSIX SDK](../user/lib/posix.zig) exposes a blocking TCP client. The syscal
 
 `dup`, `dup3` and `fork` share one open file description. Close-on-exec belongs to each descriptor individually. The final file reference releases the [TCP stream](vfs-and-drivers.md#tcp-client). `fstat` reports `S_IFSOCK`. Seeking returns `ESPIPE` and file-backed `mmap` returns `ENODEV`.
 
-The interface supports up to 16 concurrent TCP clients across native handles and POSIX descriptors. Unconnected sockets use no slots. A full table returns `ENOBUFS` and the same descriptor can retry after a slot becomes available. Repeating `connect` on a connected socket returns `EISCONN`. A second attempt during an active open returns `EALREADY`. An unconnected read or shutdown returns `ENOTCONN`, and an unconnected write returns `EPIPE`. `connect` and `shutdown` distinguish a closed descriptor (`EBADF`) from an open file of another kind (`ENOTSOCK`).
+The interface supports up to 16 TCP flows across native clients, POSIX clients and inbound connections. Unconnected sockets use no slots. A full table returns `ENOBUFS` and the same descriptor can retry after a slot becomes available. Repeating `connect` on a connected socket returns `EISCONN`. A second attempt during an active open returns `EALREADY`. An unconnected read or shutdown returns `ENOTCONN`, and an unconnected write returns `EPIPE`. `connect` and `shutdown` distinguish a closed descriptor (`EBADF`) from an open file of another kind (`ENOTSOCK`).
+
+### TCP listeners
+
+The [echo server](../user/apps/echod.zig) demonstrates the complete passive open path. The syscall numbers follow the [Linux generic table](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/unistd.h). The SDK uses the same `SockAddrIn` representation for active and passive opens.
+
+1. Open `socket(AF_INET, SOCK_STREAM, 0)`. Use `bind` to select the interface address or `INADDR_ANY`. Port zero requests an ephemeral port. A nonlocal address returns `EADDRNOTAVAIL` and a conflicting binding returns `EADDRINUSE`. TCP and UDP have separate port spaces. A client can also bind before `connect`.
+2. Call `listen(fd, backlog)`. An unbound socket gets an ephemeral port automatically. Cater supports eight explicit TCP bindings and clamps the queue limit to 1–16. A new limit leaves existing children queued. Use `getsockname` to discover the port.
+3. Call [`accept` or `accept4`](https://man7.org/linux/man-pages/man2/accept.2.html) to get a new socket for the oldest completed handshake. Pass a null peer pointer to omit the address. Otherwise supply a 32-bit length pointer as for `getpeername`. `accept4` accepts zero or `SOCK_CLOEXEC`. Other flags return `EINVAL`. Each accepted file inherits the receive timeout. Close-on-exec is set only when requested on the accepted descriptor.
+4. Use ordinary stream I/O on each child. Closing the last listener reference discards pending handshakes and unaccepted children. Already accepted streams continue to work and the server port can be rebound.
+
+The listener's `SO_RCVTIMEO` controls the wait for a connection. Expiry returns `EAGAIN`. A full descriptor table returns `EMFILE` before dequeue. The kernel reserves an invisible descriptor before waiting and publishes it after copying the optional peer address. A failed address copy releases the new file and reservation. A datagram socket cannot listen or accept (`EOPNOTSUPP`).
 
 ### Socket addresses and options
 
-`getsockname` returns the local address and port of a TCP or UDP socket. Both fields are zero before a TCP open. `getpeername` returns the remote TCP endpoint or `ENOTCONN` for an unconnected socket. Both syscalls accept a `SockAddrIn` buffer and a pointer to its 32-bit capacity. A short buffer receives a prefix and the returned length is still 16.
+`getsockname` returns the local address and port of a TCP or UDP socket. Both fields are zero before a TCP bind or open. `getpeername` returns the remote TCP endpoint or `ENOTCONN` for an unconnected socket. Both syscalls accept a `SockAddrIn` buffer and a pointer to its 32-bit capacity. A short buffer receives a prefix and the returned length is still 16.
 
-The [socket options](https://man7.org/linux/man-pages/man7/socket.7.html) use `SOL_SOCKET`. `getsockopt` returns the actual number of bytes copied. Unknown options and attempts to set `SO_TYPE` return `ENOPROTOOPT`.
+The [socket options](https://man7.org/linux/man-pages/man7/socket.7.html) use `SOL_SOCKET`. `getsockopt` returns the actual number of bytes copied. Unknown options and attempts to set `SO_TYPE` or `SO_ACCEPTCONN` return `ENOPROTOOPT`.
 
 | Option | Value | Behavior |
 | --- | --- | --- |
 | `SO_TYPE` | 32-bit integer | Read-only `SOCK_STREAM` or `SOCK_DGRAM` |
+| `SO_ACCEPTCONN` | 32-bit integer | Read-only, 1 for a listening socket and 0 otherwise |
 | `SO_RCVTIMEO` | 16-byte `Timeval` | Seconds and microseconds as signed 64-bit integers. Defaults to eight seconds for TCP and one second for UDP. Zero disables the receive deadline. |
 
 `setReceiveTimeout(fd, us)` accepts microseconds. Each receive samples the shared socket setting at entry, including reads through duplicated or inherited descriptors. An idle read returns `EAGAIN` on expiry and can be retried. The transport has separate handshake and retransmission deadlines. A terminal TCP timeout returns `ETIMEDOUT`.
@@ -174,7 +187,7 @@ Both dispatchers and handlers with large scratch buffers use separate stack fram
 
 ### Network diagnostics
 
-[`netstat`](../user/apps/netstat.zig) calls `netEndpoints` to list TCP connections and UDP bindings across processes. The kernel snapshots up to 32 [`EndpointInfo`](../src/abi/native.zig) records under the interface mutex and releases it before copying the occupied prefix to user memory. Each 24-byte record contains numeric addresses and ports in host byte order, queue byte counts, peer window, queued UDP packet count, state and retry count. No packet contents, kernel pointers or process handles are exported. The TCP send queue excludes SYN and FIN. UDP packet counts include zero-length datagrams.
+[`netstat`](../user/apps/netstat.zig) calls `netEndpoints` to list TCP listeners, connections and UDP bindings across processes. The kernel snapshots up to 40 [`EndpointInfo`](../src/abi/native.zig) records under the interface mutex and releases it before copying the occupied prefix to user memory. Each 24-byte record contains numeric addresses and ports in host byte order, queue byte counts, peer window, queued UDP packet count, state and retry count. No packet contents, kernel pointers or process handles are exported. The TCP send queue excludes SYN and FIN. UDP packet counts include zero-length datagrams. For a `LISTEN` row, `Recv-Q` shows completed connections waiting for acceptance and `Send-Q` shows the backlog limit. The snapshot also reports total pending handshakes and ready children in `rx_packets`. A `SYN_RECV` row denotes a handshake awaiting its final ACK.
 
 ### TCP stream handles
 
