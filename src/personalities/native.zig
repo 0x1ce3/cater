@@ -157,7 +157,7 @@ noinline fn tcpIo(proc: *Process, nr: u64, args: [6]u64) i64 {
     const stream = hdr.downcast(net.TcpStream, .tcp_stream) orelse return negErrno(.EBADF);
     if (read) {
         const dest = ReadDestination{ .space = proc.address_space, .address = args[1] };
-        return @intCast(stream.read(args[2], null, dest, ReadDestination.deliver) catch |err| return mapNativeError(err));
+        return @intCast(stream.read(args[2], null, false, dest, ReadDestination.deliver) catch |err| return mapNativeError(err));
     }
     if (nr == native.Sys.tcp_shutdown) {
         _ = stream.write(null) catch |err| return mapNativeError(err);

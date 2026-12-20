@@ -21,9 +21,18 @@ pub const Endpoint = struct {
     local: Address,
     dropped: std.atomic.Value(bool) = .init(false),
     reading: bool = false,
+    // A nonblocking send on a cold route retains no caller payload.
+    resolving: ?u32 = null,
+    retry_us: u64 = 0,
+
     packets: [4]Packet = undefined,
     first: usize = 0,
     count: usize = 0,
+
+    /// A lost reply permits another attempt after the ARP retry interval.
+    pub fn writable(self: *const Endpoint, now: u64) bool {
+        return self.resolving == null or now >= self.retry_us;
+    }
 
     fn push(self: *Endpoint, source: Address, bytes: []const u8) void {
         // Drop a new arrival on overflow. The oldest packet may be in use

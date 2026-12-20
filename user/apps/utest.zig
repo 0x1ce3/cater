@@ -634,7 +634,7 @@ fn checkSocketErrors(fd: i32, peer: *const posix.SockAddrIn) void {
     assert(api.socket(10, posix.SOCK_STREAM, 0) == neg(.EAFNOSUPPORT), "suite12: address family");
     assert(api.socket(posix.AF_INET, 3, 0) == neg(.ESOCKTNOSUPPORT), "suite12: raw socket type");
     assert(api.socket(posix.AF_INET, posix.SOCK_STREAM, 17) == neg(.EPROTONOSUPPORT), "suite12: protocol");
-    assert(api.socket(posix.AF_INET, posix.SOCK_STREAM | posix.SOCK_NONBLOCK, 0) == neg(.EOPNOTSUPP), "suite12: blocking fallback");
+    assert(api.socket(posix.AF_INET, posix.SOCK_STREAM | 0x40000000, 0) == neg(.EINVAL), "suite12: unknown flags");
     assert(api.socket(posix.AF_INET, posix.SOCK_STREAM | 0x100, 0) == neg(.EINVAL), "suite12: unknown flags");
     assert(api.connect(-1, peer) == neg(.EBADF), "suite12: invalid fd");
     assert(api.connect(0, peer) == neg(.ENOTSOCK), "suite12: console connect");
@@ -1194,7 +1194,7 @@ fn suite16Listeners() void {
     var size: u32 = 4;
     assert(api.getsockopt(fd, posix.SOL_SOCKET, posix.SO_ACCEPTCONN, mem.asBytes(&enabled), &size) == 0 and enabled == 1, "suite16: SO_ACCEPTCONN");
     assert(api.setReceiveTimeout(fd, 30000) == 0 and api.accept(fd, null) == neg(.EAGAIN), "suite16: accept deadline");
-    assert(api.accept4(fd, null, posix.SOCK_NONBLOCK) == neg(.EINVAL), "suite16: accept flags");
+    assert(api.accept4(fd, null, 0x40000000) == neg(.EINVAL), "suite16: accept flags");
     assert(api.setReceiveTimeout(fd, 4000000) == 0 and api.listen(fd, 2) == 0, "suite16: resize");
     const alias: i32 = @intCast(api.dup(fd));
     assert(alias >= 0 and api.close(fd) == 0, "suite16: duplicate listener");

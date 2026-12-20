@@ -101,6 +101,7 @@ fn mapError(err: anyerror) i64 {
         error.InvalidSeek => negErrno(.ESPIPE),
         error.BrokenPipe, error.PeerClosed => negErrno(.EPIPE),
         error.AlreadyConnected => negErrno(.EISCONN),
+        error.InProgress => negErrno(.EINPROGRESS),
         error.AlreadyConnecting => negErrno(.EALREADY),
         error.NotConnected => negErrno(.ENOTCONN),
         error.SocketOperationUnsupported => negErrno(.EOPNOTSUPP),
@@ -199,9 +200,9 @@ fn sysSocket(proc: *Process, domain: u64, kind: u64, protocol: u64) i64 {
         else => return negErrno(.ESOCKTNOSUPPORT),
     };
     if (protocol != 0 and protocol != expected) return negErrno(.EPROTONOSUPPORT);
-    if (kind & posix.SOCK_NONBLOCK != 0) return negErrno(.EOPNOTSUPP);
     const file = Socket.create(mm_slab.allocator(), expected == posix.IPPROTO_UDP) catch |err| return mapError(err);
     defer file.release();
+    Socket.fromFile(file).?.nonblocking.store(kind & posix.SOCK_NONBLOCK != 0, .monotonic);
     const fd = proc.fd_table.allocFd(file, 0, kind & posix.SOCK_CLOEXEC != 0) catch |err| return mapError(err);
     return @intCast(fd);
 }
@@ -260,18 +261,31 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
     const kind: u32 = if (socket.asDatagram() != null) posix.SOCK_DGRAM else posix.SOCK_STREAM;
     const timeout = posix.Timeval.fromMicros(socket.receive_timeout.load(.monotonic));
     const listening: u32 = @intFromBool(args[2] == posix.SO_ACCEPTCONN and socket.isListening());
+    var pending: u32 = 0;
+    if (args[2] == posix.SO_ERROR) {
+        if (socket.takeError()) |err| pending = @intCast(-mapError(err));
+    }
     const value: []const u8 = switch (args[2]) {
+        posix.SO_ERROR => mem.asBytes(&pending),
         posix.SO_ACCEPTCONN => mem.asBytes(&listening),
         posix.SO_TYPE => mem.asBytes(&kind),
         posix.SO_RCVTIMEO => mem.asBytes(&timeout),
         else => return negErrno(.ENOPROTOOPT),
     };
-    const capacity = mm_usercopy.readUserValue(i32, space, args[4]) catch |err| return mapError(err);
-    if (capacity < 0) return negErrno(.EINVAL);
-    const size: u32 = @intCast(@min(@as(u32, @intCast(capacity)), value.len));
-    if (size != 0) mm_usercopy.copyToUser(space, args[3], value[0..size]) catch |err| return mapError(err);
-    mm_usercopy.writeUserValue(u32, space, args[4], &size) catch |err| return mapError(err);
+    writeOption(proc, args[3], args[4], value) catch |err| {
+        if (pending != 0) socket.restoreError();
+        return mapError(err);
+    };
     return 0;
+}
+
+fn writeOption(proc: *Process, addr: u64, len: u64, value: []const u8) !void {
+    const space = proc.address_space;
+    const capacity = try mm_usercopy.readUserValue(i32, space, len);
+    if (capacity < 0) return error.InvalidArgument;
+    const size: u32 = @intCast(@min(@as(u32, @intCast(capacity)), value.len));
+    if (size != 0) try mm_usercopy.copyToUser(space, addr, value[0..size]);
+    try mm_usercopy.writeUserValue(u32, space, len, &size);
 }
 
 const DatagramDestination = struct {
@@ -310,17 +324,17 @@ fn sysServer(proc: *Process, nr: u64, args: [6]u64) i64 {
         return 0;
     }
     const flags = if (nr == posix.Sys.accept4) args[3] else 0;
-    if (flags & ~@as(u64, posix.SOCK_CLOEXEC) != 0) return negErrno(.EINVAL);
+    if (flags & ~@as(u64, posix.SOCK_CLOEXEC | posix.SOCK_NONBLOCK) != 0) return negErrno(.EINVAL);
     if (args[1] != 0) {
         const len = mm_usercopy.readUserValue(i32, proc.address_space, args[2]) catch |err| return mapError(err);
         if (len < 0) return negErrno(.EINVAL);
     }
-    return acceptSocket(proc, socket, args[1], args[2], flags & posix.SOCK_CLOEXEC != 0) catch |err| mapError(err);
+    return acceptSocket(proc, socket, args[1], args[2], flags) catch |err| mapError(err);
 }
 
 // Reserve before dequeuing so EMFILE leaves the connection available. The
 // descriptor becomes visible only after the peer copy has succeeded.
-fn acceptSocket(proc: *Process, socket: *Socket, address: u64, length: u64, cloexec: bool) !i64 {
+fn acceptSocket(proc: *Process, socket: *Socket, address: u64, length: u64, flags: u64) !i64 {
     const fd = try proc.fd_table.reserveFd();
     errdefer proc.fd_table.finishReservation(fd, null, false);
     const child = try socket.accept();
@@ -329,7 +343,8 @@ fn acceptSocket(proc: *Process, socket: *Socket, address: u64, length: u64, cloe
         const peer = try Socket.fromFile(child).?.endpoint(true);
         try writeAddress(proc, address, length, peer);
     }
-    proc.fd_table.finishReservation(fd, child, cloexec);
+    Socket.fromFile(child).?.nonblocking.store(flags & posix.SOCK_NONBLOCK != 0, .monotonic);
+    proc.fd_table.finishReservation(fd, child, flags & posix.SOCK_CLOEXEC != 0);
     return @intCast(fd);
 }
 
@@ -341,19 +356,19 @@ noinline fn sysDatagram(proc: *Process, nr: u64, args: [6]u64) i64 {
     const d = socket.asDatagram() orelse return negErrno(.EOPNOTSUPP);
     switch (nr) {
         posix.Sys.sendto => {
-            if (args[3] != 0) return negErrno(.EOPNOTSUPP);
+            if (args[3] & ~@as(u64, posix.MSG_DONTWAIT) != 0) return negErrno(.EOPNOTSUPP);
             if (args[4] == 0) return negErrno(.EDESTADDRREQ);
             if (args[2] > max_payload) return negErrno(.EMSGSIZE);
             const peer = readAddress(proc, args[4], args[5]) catch |err| return mapError(err);
             var payload: [max_payload]u8 = undefined;
             const bytes = payload[0..args[2]];
             if (bytes.len != 0) mm_usercopy.copyFromUser(proc.address_space, bytes, args[1]) catch |err| return mapError(err);
-            d.send(peer, bytes) catch |err| return mapError(err);
+            d.send(peer, bytes, socket.nonblocking.load(.monotonic) or args[3] & posix.MSG_DONTWAIT != 0) catch |err| return mapError(err);
             return @intCast(bytes.len);
         },
         posix.Sys.recvfrom => {
             const dest = DatagramDestination{ .proc = proc, .buf = args[1], .capacity = args[2], .address = args[4], .address_len = args[5] };
-            return dest.receive(d, args[3], socket.receive_timeout.load(.monotonic));
+            return dest.receive(d, args[3] | (if (socket.nonblocking.load(.monotonic)) posix.MSG_DONTWAIT else 0), socket.receive_timeout.load(.monotonic));
         },
         else => unreachable,
     }
@@ -552,7 +567,7 @@ noinline fn sysRead(proc: *Process, fd_raw: u64, buf_va: u64, count: u64) i64 {
     if (Socket.fromFile(file)) |socket| {
         if (socket.asDatagram()) |d| {
             const dest = DatagramDestination{ .proc = proc, .buf = buf_va, .capacity = count };
-            return dest.receive(d, 0, socket.receive_timeout.load(.monotonic));
+            return dest.receive(d, if (socket.nonblocking.load(.monotonic)) posix.MSG_DONTWAIT else 0, socket.receive_timeout.load(.monotonic));
         }
         // A usercopy fault must leave the receive cursor unchanged.
         const dest = mm_usercopy.ReadDestination{ .space = proc.address_space, .address = buf_va };

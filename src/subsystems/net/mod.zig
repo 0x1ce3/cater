@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const native = @import("../../abi/native.zig");
+const posix = @import("../../abi/posix.zig");
 const net = @import("../../drivers/net/device.zig");
 const log = @import("../../ke/log.zig");
 const scheduler = @import("../../ke/sched/scheduler.zig");
@@ -88,6 +89,7 @@ const Interface = struct {
         stream.iface = self;
         stream.flow = .{ .client = .{ .target = target, .port = port, .local = local, .buffers = &stream.buffers } };
         stream.reading = false;
+        stream.error_reported = false;
         stream.writing = false;
         stream.retire_at = 0;
         stream.dropped = .init(false);
@@ -134,6 +136,13 @@ const Interface = struct {
                 return;
             }
         } else if (stream.dropped.load(.acquire)) {
+            // An active open can lose its last fd before ARP or SYN completes.
+            // No FIN is possible until the stream has entered ESTABLISHED.
+            if (!client.connected) {
+                self.stack.detachTcp(flow, now);
+                self.allocator.destroy(stream);
+                return;
+            }
             if (!self.failed and client.failed == null and !client.complete()) {
                 if (stream.retire_at == 0) stream.retire_at = now + stream_timeout_us;
                 if (now >= stream.retire_at or client.buffered != 0) {
@@ -348,18 +357,33 @@ pub const Datagram = struct {
         return if (self.endpoint) |ep| ep.local else .{ .ip = 0, .port = 0 };
     }
 
-    /// Waits for ARP if necessary, never for an application reply.
-    pub fn send(self: *Datagram, peer: udp.Address, bytes: []const u8) !void {
+    /// A zero-length packet is readable. A cold route needs an ARP reply
+    /// or an expired retry interval before a nonblocking send can retry.
+    pub fn poll(self: *Datagram) u16 {
+        const iface = lockInterface() catch return posix.POLLERR;
+        defer iface.lock.unlock();
+        const ep = self.endpoint orelse return if (iface.stack.address != 0) posix.POLLOUT else 0;
+        var ready: u16 = if (ep.peek() != null and !ep.reading) posix.POLLIN else 0;
+        if (iface.stack.address != 0 and ep.writable(time.uptimeUs())) ready |= posix.POLLOUT;
+        return ready;
+    }
+
+    /// A nonblocking ARP miss only sends a probe and leaves the payload with the caller.
+    pub fn send(self: *Datagram, peer: udp.Address, bytes: []const u8, dont_wait: bool) !void {
         const iface = try lockInterface();
         defer iface.lock.unlock();
         if (iface.stack.address == 0) return error.WouldBlock;
         const ep = try self.bound(iface);
         const start_us = time.uptimeUs();
-        const tx = try iface.stack.beginDatagram(ep.local, peer, bytes, start_us, &iface.tx);
+        const tx = try iface.stack.beginDatagram(ep, peer, bytes, dont_wait, start_us, &iface.tx);
         const arp_len = switch (tx) {
             .packet => |len| return iface.transmit(len),
             .arp => |len| len,
         };
+        if (dont_wait) {
+            try iface.transmit(arp_len);
+            return error.WouldBlock;
+        }
         defer iface.stack.finish();
         try iface.transmit(arp_len);
         while (iface.stack.pending.?.sent_us == null) {
@@ -408,7 +432,7 @@ pub const Datagram = struct {
 
 /// Default TCP read timeout, also used for bounded transport waits.
 pub const stream_timeout_us = 8_000_000;
-const StreamError = tcp.Failure || error{ NoDevice, InvalidAddress, Busy, NoBufferSpace, IoError, OutOfMemory, PeerClosed, AddressNotAvailable, InvalidArgument, AddressInUse };
+const StreamError = tcp.Failure || error{ NoDevice, InvalidAddress, Busy, NoBufferSpace, IoError, OutOfMemory, PeerClosed, NotConnected, AddressNotAvailable, InvalidArgument, AddressInUse };
 
 /// One retained capability identifies one active connection. Protocol state
 /// and the reader/writer reservations live under the interface mutex.
@@ -419,6 +443,7 @@ pub const TcpStream = struct {
     buffers: tcp.Buffers,
     reading: bool,
     writing: bool,
+    error_reported: bool,
     retire_at: u64,
     dropped: std.atomic.Value(bool),
 
@@ -433,6 +458,52 @@ pub const TcpStream = struct {
         if (self.flow.client.failed) |err| return err;
     }
 
+    /// Snapshot active-open completion without exposing the mutable flow.
+    pub fn established(self: *TcpStream) bool {
+        self.iface.lock.lock();
+        defer self.iface.lock.unlock();
+        return self.flow.client.connected;
+    }
+
+    /// SO_ERROR is consumed once across aliases. Transport failures remain
+    /// terminal for data transfers even after their notification is consumed.
+    pub fn takeError(self: *TcpStream) ?StreamError {
+        self.iface.lock.lock();
+        defer self.iface.lock.unlock();
+        if (self.error_reported) return null;
+        self.check() catch |err| {
+            self.error_reported = true;
+            return err;
+        };
+        return null;
+    }
+
+    /// Undo an SO_ERROR reservation if the caller's output buffer faulted.
+    pub fn restoreError(self: *TcpStream) void {
+        self.iface.lock.lock();
+        defer self.iface.lock.unlock();
+        self.error_reported = false;
+    }
+
+    /// Observe only transitions that can make a nonblocking operation progress.
+    pub fn poll(self: *TcpStream) u16 {
+        self.iface.lock.lock();
+        defer self.iface.lock.unlock();
+        const c = &self.flow.client;
+        if (self.iface.failed or c.failed != null) {
+            var ready: u16 = posix.POLLHUP | posix.POLLOUT;
+            if (!self.error_reported) ready |= posix.POLLERR;
+            return ready;
+        }
+        if (!c.connected) return 0;
+        var ready: u16 = 0;
+        if (c.peer_fin or c.read_shutdown) ready |= posix.POLLIN | posix.POLLRDHUP;
+        if (!self.reading and c.buffered != 0) ready |= posix.POLLIN;
+        if (!self.writing and c.writable() != 0) ready |= posix.POLLOUT;
+        if ((c.sent_fin or c.fin_pending) and (c.peer_fin or c.read_shutdown)) ready |= posix.POLLHUP;
+        return ready;
+    }
+
     fn pause(self: *TcpStream, deadline: u64) StreamError!void {
         if (time.uptimeUs() >= deadline) return error.TimedOut;
         self.iface.lock.unlock();
@@ -444,17 +515,24 @@ pub const TcpStream = struct {
     /// Waits for acknowledgment of one MSS-bounded write. A null slice
     /// requests an orderly FIN without discarding the receive direction.
     pub fn write(self: *TcpStream, bytes: ?[]const u8) StreamError!usize {
+        return self.writeMode(bytes, false);
+    }
+
+    /// Nonblocking writes return after retaining at most one segment for retransmission.
+    pub fn writeMode(self: *TcpStream, bytes: ?[]const u8, dont_wait: bool) StreamError!usize {
         const iface = self.iface;
         iface.lock.lock();
         defer iface.lock.unlock();
         try self.check();
-        if (self.writing) return error.Busy;
-        if (self.flow.client.sent_fin) return if (bytes == null) 0 else error.PeerClosed;
+        if (self.writing) return if (dont_wait) error.WouldBlock else error.Busy;
+        if (!self.flow.client.connected and bytes == null) return error.NotConnected;
+        if (self.flow.client.sent_fin or self.flow.client.fin_pending) return if (bytes == null) 0 else error.PeerClosed;
         self.writing = true;
         defer self.writing = false;
         var count: usize = 0;
         if (bytes) |data| {
             if (data.len == 0) return 0;
+            if (dont_wait and self.flow.client.writable() == 0) return error.WouldBlock;
             const wait_window = time.uptimeUs() + stream_timeout_us;
             while (self.flow.client.writable() == 0) try self.pause(wait_window);
             count = @min(data.len, self.flow.client.writable());
@@ -462,8 +540,9 @@ pub const TcpStream = struct {
         } else {
             try iface.sendTcp(&self.flow, self.flow.client.shutdown(time.uptimeUs(), iface.tx[34..]));
         }
+        if (dont_wait) return count;
         const deadline = time.uptimeUs() + stream_timeout_us;
-        while (self.flow.client.outstanding()) {
+        while (self.flow.client.outstanding() or self.flow.client.fin_pending) {
             self.pause(deadline) catch |err| {
                 // Do not let a retry by userspace duplicate unconfirmed bytes.
                 if (err == error.TimedOut and self.flow.client.failed == null) {
@@ -482,24 +561,26 @@ pub const TcpStream = struct {
         iface.lock.lock();
         defer iface.lock.unlock();
         try self.check();
+        if (!self.flow.client.connected) return error.NotConnected;
         try iface.sendTcp(&self.flow, self.flow.client.shutdownRead(iface.tx[34..]));
     }
 
     /// The retained handle pins the stream. RX can append while deliver
     /// copies the reserved prefix without the mutex. Faults leave it unread.
-    pub fn read(self: *TcpStream, capacity: usize, socket_timeout: ?u64, context: anytype, comptime deliver: anytype) !usize {
+    pub fn read(self: *TcpStream, capacity: usize, socket_timeout: ?u64, dont_wait: bool, context: anytype, comptime deliver: anytype) !usize {
         const iface = self.iface;
         iface.lock.lock();
         defer iface.lock.unlock();
         try self.check();
         if (capacity == 0) return 0;
-        if (self.reading) return error.Busy;
+        if (self.reading) return if (dont_wait) error.WouldBlock else error.Busy;
         self.reading = true;
         defer self.reading = false;
         const wait_us = socket_timeout orelse stream_timeout_us;
         const deadline = if (wait_us == 0) std.math.maxInt(u64) else time.uptimeUs() +| wait_us;
         while (self.flow.client.buffered == 0) {
             if (self.flow.client.peer_fin or self.flow.client.read_shutdown) return 0;
+            if (dont_wait) return error.WouldBlock;
             self.pause(deadline) catch |err| {
                 // An idle POSIX read is retryable. A failed transport keeps
                 // its terminal error, including a retransmission timeout.
@@ -555,9 +636,22 @@ pub fn isListening(binding: *TcpListener) bool {
     return binding.backlog != 0;
 }
 
+/// A listener becomes readable only when accept can take a live connection.
+pub fn pollBinding(binding: *TcpListener) u16 {
+    const iface = primary.load(.acquire) orelse return posix.POLLERR;
+    iface.lock.lock();
+    defer iface.lock.unlock();
+    if (iface.failed) return posix.POLLERR;
+    if (binding.backlog == 0) return posix.POLLHUP;
+    for (binding.ready[0..binding.count]) |flow| {
+        if (flow.client.failed == null) return posix.POLLIN;
+    }
+    return 0;
+}
+
 /// Accepts in handshake completion order. The caller pins the listening file
 /// across waits. Timeout and copy failures must not publish a partial file.
-pub fn tcpAccept(binding: *TcpListener, wait_us: u64) !*TcpStream {
+pub fn tcpAccept(binding: *TcpListener, wait_us: u64, dont_wait: bool) !*TcpStream {
     const iface = primary.load(.acquire) orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
@@ -576,7 +670,7 @@ pub fn tcpAccept(binding: *TcpListener, wait_us: u64) !*TcpStream {
             stream.header = ObjectHeader.init(.tcp_stream, &.{ .destroy = TcpStream.destroy });
             return stream;
         }
-        if (wait_us != 0 and time.uptimeUs() -| start_us >= wait_us) return error.WouldBlock;
+        if (dont_wait or (wait_us != 0 and time.uptimeUs() -| start_us >= wait_us)) return error.WouldBlock;
         iface.lock.unlock();
         scheduler.sleepMs(1);
         iface.lock.lock();
@@ -585,11 +679,11 @@ pub fn tcpAccept(binding: *TcpListener, wait_us: u64) !*TcpStream {
 
 /// Opens one active stream and transfers its initial reference to the caller.
 pub fn tcpConnect(target: u32, port: u16) StreamError!*TcpStream {
-    return tcpConnectBound(target, port, null);
+    return tcpConnectBound(target, port, null, false);
 }
 
 /// Uses an optional explicit local port while preserving the reservation on failure.
-pub fn tcpConnectBound(target: u32, port: u16, binding: ?*TcpListener) StreamError!*TcpStream {
+pub fn tcpConnectBound(target: u32, port: u16, binding: ?*TcpListener, dont_wait: bool) StreamError!*TcpStream {
     const iface = primary.load(.acquire) orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
@@ -615,7 +709,7 @@ pub fn tcpConnectBound(target: u32, port: u16, binding: ?*TcpListener) StreamErr
     errdefer iface.stack.detachTcp(&stream.flow, time.uptimeUs());
     try iface.transmit(len);
     const deadline = time.uptimeUs() + stream_timeout_us + 2_000_000;
-    while (!stream.flow.client.connected) try stream.pause(deadline);
+    while (!dont_wait and !stream.flow.client.connected) try stream.pause(deadline);
     stream.header = ObjectHeader.init(.tcp_stream, &.{ .destroy = TcpStream.destroy });
     return stream;
 }

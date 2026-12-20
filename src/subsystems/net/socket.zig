@@ -22,9 +22,12 @@ pub const Socket = struct {
     stream: ?*net.TcpStream = null,
     datagram: ?net.Datagram = null,
     receive_timeout: std.atomic.Value(u64),
+    nonblocking: std.atomic.Value(bool) = .init(false),
 
     const ops = vnode.VnodeOps{
         .read = read,
+        .nonblocking = mode,
+        .poll = poll,
         .write = write,
         .stat = stat,
         .destroy = destroy,
@@ -106,6 +109,36 @@ pub const Socket = struct {
         return net.isListening(self.bound() orelse return false);
     }
 
+    fn mode(node: *Vnode) *std.atomic.Value(bool) {
+        const self: *Socket = @fieldParentPtr("node", node);
+        return &self.nonblocking;
+    }
+
+    fn poll(node: *Vnode) u16 {
+        const self: *Socket = @fieldParentPtr("node", node);
+        if (self.asDatagram()) |d| return d.poll();
+        const guard = self.lock.lock();
+        const stream = self.stream;
+        const binding = self.binding;
+        const changing = self.connecting;
+        self.lock.unlock(guard);
+        if (stream) |s| return s.poll();
+        if (binding) |b| return net.pollBinding(b);
+        return if (changing) 0 else posix.POLLHUP;
+    }
+
+    /// Consume the pending asynchronous error shared by duplicates.
+    pub fn takeError(self: *Socket) ?anyerror {
+        const stream = self.connected() catch return null;
+        return stream.takeError();
+    }
+
+    /// Let another getsockopt attempt recover a failed error copy.
+    pub fn restoreError(self: *Socket) void {
+        const stream = self.connected() catch return;
+        stream.restoreError();
+    }
+
     /// A new file gets the connected stream and inherits the receive timeout.
     pub fn accept(self: *Socket) !*FileObject {
         if (self.asDatagram() != null) return error.SocketOperationUnsupported;
@@ -114,7 +147,7 @@ pub const Socket = struct {
         errdefer file.release();
         const child = fromFile(file).?;
         const timeout = self.receive_timeout.load(.monotonic);
-        child.stream = try net.tcpAccept(listener, timeout);
+        child.stream = try net.tcpAccept(listener, timeout, self.nonblocking.load(.monotonic));
         child.receive_timeout.store(timeout, .monotonic);
         return file;
     }
@@ -123,12 +156,20 @@ pub const Socket = struct {
     /// descriptor or vnode lock across ARP, TCP or scheduler waits.
     pub fn connect(self: *Socket, address: u32, port: u16) !void {
         if (self.asDatagram() != null) return error.SocketOperationUnsupported;
-        const old = try self.beginChange();
-        const result = net.tcpConnectBound(address, port, old);
+        const old = self.beginChange() catch |err| {
+            if (err == error.AlreadyConnected) {
+                const stream = try self.connected();
+                if (!stream.established()) return error.AlreadyConnecting;
+            }
+            return err;
+        };
+        const async_open = self.nonblocking.load(.monotonic);
+        const result = net.tcpConnectBound(address, port, old, async_open);
         const guard = self.lock.lock();
         defer self.lock.unlock(guard);
         self.connecting = false;
         self.stream = try result;
+        if (async_open) return error.InProgress;
     }
 
     fn connected(self: *Socket) error{NotConnected}!*net.TcpStream {
@@ -149,6 +190,7 @@ pub const Socket = struct {
             return .{ .ip = 0, .port = 0 };
         };
         const flow = &stream.flow;
+        if (peer and !stream.established()) return error.NotConnected;
         if (peer) return .{ .ip = flow.client.target, .port = flow.client.port };
         return .{ .ip = flow.source, .port = flow.client.local };
     }
@@ -156,7 +198,7 @@ pub const Socket = struct {
     /// A user copy must complete before TCP consumes its reserved prefix.
     pub fn readInto(self: *Socket, size: usize, context: anytype, comptime deliver: anytype) !usize {
         const stream = try self.connected();
-        return stream.read(size, self.receive_timeout.load(.monotonic), context, deliver);
+        return stream.read(size, self.receive_timeout.load(.monotonic), self.nonblocking.load(.monotonic), context, deliver);
     }
 
     /// Disable one or both stream directions for all aliases of this socket.
@@ -165,7 +207,7 @@ pub const Socket = struct {
         if (how > posix.SHUT_RDWR) return error.InvalidArgument;
         const stream = try self.connected();
         if (how != posix.SHUT_WR) try stream.shutdownRead();
-        if (how != posix.SHUT_RD) _ = try stream.write(null);
+        if (how != posix.SHUT_RD) _ = try stream.writeMode(null, self.nonblocking.load(.monotonic));
     }
 
     fn copy(buf: []u8, data: []const u8) error{}!void {
@@ -179,7 +221,7 @@ pub const Socket = struct {
     fn read(node: *Vnode, _: u64, buf: []u8) VfsError!usize {
         const self: *Socket = @fieldParentPtr("node", node);
         if (self.asDatagram()) |d| {
-            const n = d.receive(false, false, self.receive_timeout.load(.monotonic), buf, copyPacket) catch |err| return ioError(err);
+            const n = d.receive(false, self.nonblocking.load(.monotonic), self.receive_timeout.load(.monotonic), buf, copyPacket) catch |err| return ioError(err);
             return @min(n, buf.len);
         }
         return self.readInto(buf.len, buf, copy) catch |err| return ioError(err);
@@ -189,7 +231,7 @@ pub const Socket = struct {
         const self: *Socket = @fieldParentPtr("node", node);
         if (self.asDatagram() != null) return error.DestinationRequired;
         const stream = self.connected() catch return error.BrokenPipe;
-        return stream.write(data) catch |err| return ioError(err);
+        return stream.writeMode(data, self.nonblocking.load(.monotonic)) catch |err| return ioError(err);
     }
 
     fn ioError(err: anyerror) VfsError {
