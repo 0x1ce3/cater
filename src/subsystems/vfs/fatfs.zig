@@ -9,10 +9,47 @@ const Mutex = @import("../../ke/sync/mutex.zig").Mutex;
 const vnode = @import("vnode.zig");
 const Vnode = vnode.Vnode;
 const Error = vnode.VfsError;
+const mm = @import("../../mm/vmo.zig");
+const Cache = struct {
+    link: std.DoublyLinkedList.Node = .{},
+    record: *fat.Record,
+    pages: vnode.FilePages,
+
+    fn release(pages: *vnode.FilePages) void {
+        const cache: *Cache = @fieldParentPtr("pages", pages);
+        const owner = pages.owner;
+        const fs = Node.from(owner).fs;
+        fs.lock.lock();
+        if (pages.refs.fetchSub(1, .acq_rel) != 1) {
+            fs.lock.unlock();
+            return;
+        }
+        fs.mappings.remove(&cache.link);
+        fs.lock.unlock();
+        pages.vmo.release();
+        fs.volume.allocator.destroy(cache);
+        owner.release();
+    }
+};
+
 const Mount = struct {
     root: Node,
     volume: *fat.Volume,
     lock: Mutex = .{},
+    mappings: std.DoublyLinkedList = .{},
+    // Both buffers are protected by the volume mutex. Freeze each page
+    // before checksumming it so concurrent user stores cannot tear the log.
+    scratch: [mm.page_size]u8 = undefined,
+    saved: [mm.page_size]u8 = undefined,
+
+    fn find(self: *Mount, record: *fat.Record) ?*Cache {
+        var cursor = self.mappings.first;
+        while (cursor) |link| : (cursor = link.next) {
+            const cache: *Cache = @fieldParentPtr("link", link);
+            if (cache.record == record) return cache;
+        }
+        return null;
+    }
 };
 
 const Node = struct {
@@ -36,6 +73,8 @@ const Node = struct {
         .read = read,
         .write = write,
         .append = append,
+        .asVmo = snapshot,
+        .share = share,
         .truncate = truncate,
         .sync = sync,
         .stat = stat,
@@ -115,31 +154,109 @@ const Node = struct {
         try a.fs.volume.rename(a.directory(), old, b.directory(), name, exclusive);
     }
 
-    fn sync(node: *Vnode, _: u64, _: u64) Error!void {
+    fn sync(node: *Vnode, offset: u64, length: u64) Error!void {
         const self = from(node);
-        self.fs.lock.lock();
-        defer self.fs.lock.unlock();
-        try self.fs.volume.sync();
+        const fs = self.fs;
+        fs.lock.lock();
+        defer fs.lock.unlock();
+        if (self.record) |record| {
+            if (fs.find(record)) |cache| {
+                const end = @min(record.size(), offset +| length);
+                var pos = offset;
+                while (pos < end) {
+                    const n = @min(end - pos, fs.scratch.len);
+                    const bytes = fs.scratch[0..n];
+                    cache.pages.vmo.readBytes(pos, bytes) catch unreachable;
+                    if (try fs.volume.read(record, pos, fs.saved[0..n]) != n) return error.IoError;
+                    if (!std.mem.eql(u8, bytes, fs.saved[0..n])) _ = try fs.volume.write(record, pos, bytes);
+                    pos += n;
+                }
+            }
+        }
+        try fs.volume.sync();
+    }
+
+    fn readLocked(self: *Node, offset: u64, dst: []u8) Error!usize {
+        if (self.fs.volume.failed) return error.IoError;
+        const record = self.record.?;
+        if (self.fs.find(record)) |cache| {
+            const n = @min(dst.len, record.size() -| offset);
+            if (n > 0) cache.pages.vmo.readBytes(offset, dst[0..n]) catch unreachable;
+            return n;
+        }
+        return self.fs.volume.read(record, offset, dst);
     }
 
     fn read(node: *Vnode, offset: u64, dst: []u8) Error!usize {
         const self = from(node);
         self.fs.lock.lock();
         defer self.fs.lock.unlock();
-        return self.fs.volume.read(self.record.?, offset, dst);
+        return self.readLocked(offset, dst);
+    }
+
+    fn copyLocked(self: *Node, allocator: std.mem.Allocator) Error!*mm.VmObject {
+        const size = self.record.?.size();
+        if (size == 0) return error.InvalidPath;
+        const vmo = mm.VmObject.createAnonymous(allocator, size) catch return error.OutOfMemory;
+        errdefer vmo.release();
+        var pos: usize = 0;
+        while (pos < size) {
+            const bytes = self.fs.scratch[0..@min(size - pos, mm.page_size)];
+            if (try self.readLocked(pos, bytes) != bytes.len) return error.IoError;
+            vmo.writeBytes(pos, bytes) catch unreachable;
+            pos += bytes.len;
+        }
+        return vmo;
+    }
+
+    fn snapshot(node: *Vnode, allocator: std.mem.Allocator) Error!*mm.VmObject {
+        const self = from(node);
+        self.fs.lock.lock();
+        defer self.fs.lock.unlock();
+        return self.copyLocked(allocator);
+    }
+
+    fn share(node: *Vnode) Error!*vnode.FilePages {
+        const self = from(node);
+        const fs = self.fs;
+        fs.lock.lock();
+        defer fs.lock.unlock();
+        if (fs.volume.failed) return error.IoError;
+        if (fs.find(self.record.?)) |cache| {
+            cache.pages.retain();
+            return &cache.pages;
+        }
+        const allocator = fs.volume.allocator;
+        const cache = try allocator.create(Cache);
+        errdefer allocator.destroy(cache);
+        cache.* = .{
+            .record = self.record.?,
+            .pages = .{ .owner = node, .vmo = try self.copyLocked(allocator), .release = Cache.release },
+        };
+        node.retain();
+        fs.mappings.append(&cache.link);
+        return &cache.pages;
     }
 
     fn write(node: *Vnode, offset: u64, src: []const u8) Error!usize {
         const self = from(node);
         self.fs.lock.lock();
         defer self.fs.lock.unlock();
-        return self.fs.volume.write(self.record.?, offset, src);
+        const record = self.record.?;
+        const mapped = self.fs.find(record);
+        if (mapped != null and src.len > record.size() -| offset) return error.Busy;
+        const n = try self.fs.volume.write(record, offset, src);
+        if (mapped) |cache| {
+            if (n > 0) cache.pages.vmo.writeBytes(offset, src[0..n]) catch unreachable;
+        }
+        return n;
     }
 
     fn append(node: *Vnode, src: []const u8) Error!u64 {
         const self = from(node);
         self.fs.lock.lock();
         defer self.fs.lock.unlock();
+        if (src.len != 0 and self.fs.find(self.record.?) != null) return error.Busy;
         const offset = self.record.?.size();
         const n = try self.fs.volume.write(self.record.?, offset, src);
         return offset + n;
@@ -150,6 +267,7 @@ const Node = struct {
         const self = from(node);
         self.fs.lock.lock();
         defer self.fs.lock.unlock();
+        if (self.fs.find(self.record.?) != null) return error.Busy;
         try self.fs.volume.truncate(self.record.?);
     }
 

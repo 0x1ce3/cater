@@ -77,6 +77,8 @@ pub const Sys = struct {
     pub const clone: u64 = 220;
     pub const execve: u64 = 221;
     pub const mmap: u64 = 222;
+    /// Write modified shared file pages to disk.
+    pub const msync: u64 = 227;
     /// Accept a connection with per-descriptor flags.
     pub const accept4: u64 = 242;
     /// Receive several messages with an optional deadline.
@@ -269,6 +271,8 @@ pub const MAP_SHARED: u32 = 0x01;
 pub const MAP_PRIVATE: u32 = 0x02;
 pub const MAP_FIXED: u32 = 0x10;
 pub const MAP_ANONYMOUS: u32 = 0x20;
+/// Wait for file writeback and the device cache barrier.
+pub const MS_SYNC: u32 = 4;
 
 /// `wait4` non-blocking flag.
 pub const WNOHANG: u32 = 1;

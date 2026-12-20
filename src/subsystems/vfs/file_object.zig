@@ -145,6 +145,7 @@ pub const FileObject = struct {
     /// Exports this file's contents as a retained `VmObject` for `mmap` and `file_as_vmo`.
     pub fn asVmo(self: *FileObject) VfsError!*mm_vmo.VmObject {
         if (self.vnode.kind != .file) return error.NotSupported;
+        if (self.flags & posix_abi.O_ACCMODE == posix_abi.O_WRONLY) return error.PermissionDenied;
         const vmo_fn = self.vnode.ops.asVmo orelse return error.NotSupported;
         return vmo_fn(self.vnode, self.allocator);
     }

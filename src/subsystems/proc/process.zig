@@ -61,6 +61,7 @@ pub const Process = struct {
     /// Linux-encoded `wait4` exit/signal status (`(code & 0xFF) << 8` or `sig & 0x7F`).
     wait_status: i32 = 0,
     address_space: *mm_as.AddressSpace,
+    file_mappings: @import("file_mappings.zig").FileMappings = .{},
     fd_table: FdTable,
     handle_table: ob_handle.HandleTable,
     cwd_lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.object_handle),
@@ -320,7 +321,10 @@ pub fn forkCow(parent: *Process, parent_frame: *const hal.Trap.TrapFrame) ProcEr
     };
     child.setName(parent.name());
     child.setCwd(parent_cwd);
+    try child.file_mappings.clone(gpa, &parent.file_mappings);
+    errdefer child.file_mappings.clear(gpa);
     child.fd_table.cloneFrom(&parent.fd_table);
+    errdefer child.fd_table.closeAll();
 
     try registerProcess(child);
     errdefer unregisterProcess(child);
@@ -361,6 +365,9 @@ pub fn execveFromVfs(
     const effective_argv: []const []const u8 = if (argv.len > 0) argv else &.{path};
     const loaded = try elf_loader.loadIntoAddressSpace(new_as, elf_bytes, effective_argv, envp);
 
+    try proc.file_mappings.sync(0, mm_as.user_va_max);
+    proc.file_mappings.clear(gpa);
+
     // Point of no return: swap address space, activate new satp, close O_CLOEXEC fds, reset trap frame.
     const old_as = proc.address_space;
     proc.address_space = new_as;
@@ -389,6 +396,13 @@ pub fn exitCurrentSignal(sig: i32) noreturn {
 
 fn terminateCurrent(wstatus: i32) noreturn {
     const proc = current() orelse @panic("exitCurrent called from non-user kernel thread");
+
+    // A fatal U-mode exception enters with IRQs masked. The user context
+    // cannot resume, so writeback may run as ordinary preemptible work.
+    if (proc.file_mappings.ranges.items.len != 0) {
+        hal.Cpu.enableIrq();
+        proc.file_mappings.finish(proc.allocator);
+    }
 
     // Release all user resources before transitioning to zombie.
     proc.fd_table.closeAll();

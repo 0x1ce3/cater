@@ -363,6 +363,11 @@ pub fn fdatasync(fd: i32) i64 {
     return syscall1(posix.Sys.fdatasync, @bitCast(@as(i64, fd)));
 }
 
+/// Synchronously write a mapped range back to its file with MS_SYNC.
+pub fn msync(addr: u64, length: usize, flags: u32) i64 {
+    return syscall3(posix.Sys.msync, addr, length, flags);
+}
+
 /// Unmaps a virtual memory range previously mapped by `mmap`.
 pub fn munmap(addr: u64, length: usize) i64 {
     return syscall2(posix.Sys.munmap, addr, length);

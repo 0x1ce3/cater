@@ -92,8 +92,28 @@ pub const VnodeOps = struct {
     sync: ?*const fn (*Vnode, u64, u64) VfsError!void = null,
     truncate: ?*const fn (node: *Vnode, new_size: u64) VfsError!void = null,
     stat: *const fn (node: *Vnode) NodeStat,
+    share: ?*const fn (*Vnode) VfsError!*FilePages = null,
     asVmo: ?*const fn (node: *Vnode, allocator: mem.Allocator) VfsError!*mm_vmo.VmObject = null,
     destroy: *const fn (node: *Vnode) void,
+};
+
+/// One shared backing per file identity. The provider pins its owner until
+/// the final range is released, independently of the originating descriptor.
+pub const FilePages = struct {
+    owner: *Vnode,
+    vmo: *mm_vmo.VmObject,
+    refs: std.atomic.Value(usize) = .init(1),
+    release: *const fn (*FilePages) void,
+
+    /// Called only while another mapping still owns a reference.
+    pub fn retain(self: *FilePages) void {
+        _ = self.refs.fetchAdd(1, .monotonic);
+    }
+
+    /// Write the requested file interval without any address-space lock.
+    pub fn sync(self: *FilePages, offset: u64, length: u64) VfsError!void {
+        try self.owner.ops.sync.?(self.owner, offset, length);
+    }
 };
 
 var next_ino: std.atomic.Value(u64) = .init(1);
