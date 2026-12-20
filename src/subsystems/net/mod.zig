@@ -32,8 +32,15 @@ const Interface = struct {
 
     event_lock: IrqSpinLock = IrqSpinLock.init(.ipc_channel),
     waiters: WaitQueue = .{},
-    pending: bool = true,
+    pending: bool = false,
     interrupts: std.atomic.Value(u64) = .init(0),
+
+    fn signal(self: *Interface) void {
+        const guard = self.event_lock.lock();
+        self.pending = true;
+        _ = self.waiters.wakeOne();
+        self.event_lock.unlock(guard);
+    }
 
     fn waitForWork(self: *Interface) void {
         while (true) {
@@ -99,9 +106,11 @@ const Interface = struct {
 
     fn protocolTimer(arg: usize) void {
         const self: *Interface = @ptrFromInt(arg);
+        var next_check = time.uptimeUs() + timeout_us;
         while (true) {
             self.lock.lock();
-            const len = self.stack.tick(time.uptimeUs(), &self.tx);
+            const now = time.uptimeUs();
+            const len = self.stack.tick(now, &self.tx);
             if (!self.failed and len > 0) self.transmit(len) catch {
                 log.err(.net, "DHCP transmission failed", .{});
             };
@@ -111,7 +120,16 @@ const Interface = struct {
             // Keep servicing deferred frees after a device failure.
             self.stack.ports.reap(self.allocator);
             const stop = self.failed and self.stack.stream == null and self.stack.ports.empty();
+            // A missed initial RX notification can leave a level-triggered
+            // device asserted through multiple DHCP retries. Re-arm it and
+            // request one ring drain without inflating the IRQ statistics.
+            const check_rx = !self.failed and self.stack.address == 0 and now >= next_check;
+            if (check_rx) {
+                self.device.acknowledge();
+                next_check = now + timeout_us;
+            }
             self.lock.unlock();
+            if (check_rx) self.signal();
             if (stop) return;
             scheduler.sleepMs(250);
         }
@@ -119,6 +137,9 @@ const Interface = struct {
 
     fn worker(arg: usize) void {
         const self: *Interface = @ptrFromInt(arg);
+        // An AP may run this worker immediately after spawn. Do not start
+        // DHCP until the BSP has published the interface and enabled its IRQ.
+        self.waitForWork();
         _ = scheduler.spawn("net-timer", protocolTimer, arg, 0) catch {
             self.lock.lock();
             self.failed = true;
@@ -127,17 +148,17 @@ const Interface = struct {
             return;
         };
         while (true) {
-            self.waitForWork();
             while (self.drain() catch {
                 log.err(.net, "Stopped processing packets after a device failure", .{});
                 return;
             }) scheduler.yield();
+            self.waitForWork();
         }
     }
 };
 
-/// Publishes the interface before the BSP enables the IRQ. DHCP runs in thread context.
-pub fn start(device: net.Device, allocator: std.mem.Allocator) !void {
+/// Publish the interface, arm its interrupt and only then start DHCP.
+pub fn start(device: net.Device, allocator: std.mem.Allocator, controller: @import("../../drivers/irq/controller.zig").IrqController, hart_id: u32) !void {
     const iface = try allocator.create(Interface);
     errdefer allocator.destroy(iface);
     iface.* = .{
@@ -147,6 +168,8 @@ pub fn start(device: net.Device, allocator: std.mem.Allocator) !void {
     };
     _ = try scheduler.spawn("net-rx", Interface.worker, @intFromPtr(iface), 0);
     primary.store(iface, .release);
+    controller.enableIrq(hart_id, device.irq, 1);
+    iface.signal();
     log.info(.net, "eth0 up, requesting an IPv4 lease", .{});
 }
 
@@ -156,10 +179,7 @@ pub fn handleIrq(irq: u32) bool {
     if (irq != iface.device.irq) return false;
     iface.device.acknowledge();
     _ = iface.interrupts.fetchAdd(1, .monotonic);
-    const guard = iface.event_lock.lock();
-    iface.pending = true;
-    _ = iface.waiters.wakeOne();
-    iface.event_lock.unlock(guard);
+    iface.signal();
     return true;
 }
 
