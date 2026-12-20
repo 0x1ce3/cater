@@ -145,7 +145,11 @@ pub fn sleep(p: *Process, clock: u64, flags: u64, request: u64, remaining: u64) 
 /// Record only restartable calls with no committed bytes. The actual
 /// handler disposition is selected later, under the process lock.
 pub fn finish(p: *Process, nr: u64, args: [6]u64, result: i64) void {
-    if (nr == abi.Sys.ppoll and result != neg(.EINTR)) {
+    const masked_wait = switch (nr) {
+        abi.Sys.ppoll, abi.Sys.pselect6, abi.Sys.epoll_pwait, abi.Sys.epoll_pwait2 => true,
+        else => false,
+    };
+    if (masked_wait and result != neg(.EINTR)) {
         // A readiness result or error ends the temporary mask immediately.
         // An interrupted wait saves the original mask in its signal frame.
         if (proc.currentTask().signals.restore_mask) |mask| {

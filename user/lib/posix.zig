@@ -120,6 +120,14 @@ pub fn epollPwait2(set: i32, output: []posix.EpollEvent, timeout: ?*const posix.
     return syscall6(posix.Sys.epoll_pwait2, @bitCast(@as(i64, set)), @intFromPtr(output.ptr), output.len, @intFromPtr(timeout), @intFromPtr(mask), @sizeOf(u64));
 }
 
+/// Wait on Linux read, write and exception sets. Protect the caller's
+/// relative timeout from the raw syscall's remaining-time writeback.
+pub fn pselect(nfds: usize, read_set: ?*posix.FdSet, write_set: ?*posix.FdSet, except_set: ?*posix.FdSet, timeout: ?*const posix.Timespec, mask: ?*const u64) i64 {
+    var remaining = if (timeout) |ts| ts.* else posix.Timespec{};
+    const sig = posix.PselectMask{ .address = @intFromPtr(mask) };
+    return syscall6(posix.Sys.pselect6, nfds, @intFromPtr(read_set), @intFromPtr(write_set), @intFromPtr(except_set), if (timeout != null) @intFromPtr(&remaining) else 0, if (mask != null) @intFromPtr(&sig) else 0);
+}
+
 /// Waits for descriptor readiness. Null means indefinite, zero is a snapshot.
 pub fn ppoll(fds: []posix.PollFd, timeout: ?*const posix.Timespec) i64 {
     return ppollMasked(fds, timeout, null);
