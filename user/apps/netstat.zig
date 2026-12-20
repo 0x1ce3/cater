@@ -22,6 +22,8 @@ fn stateName(state: native.EndpointState) []const u8 {
         .closed => "CLOSED",
         .failed => "FAILED",
         .udp_bound => "BOUND",
+        .listen => "LISTEN",
+        .syn_received => "SYN_RECV",
     };
 }
 
@@ -43,8 +45,8 @@ pub fn main(args: []const [:0]const u8) u8 {
         var peer: [21]u8 = undefined;
         const udp = row.state == .udp_bound;
         cater.io.print("{s}   {d:>6} {d:>6} {s:<21} {s:<21} {s}\n", .{
-            if (udp) @as([]const u8, "udp") else "tcp",          row.rx_bytes,                                                             row.tx_bytes,
-            endpoint(&local, row.local_address, row.local_port), if (udp) "*:*" else endpoint(&peer, row.remote_address, row.remote_port), stateName(row.state),
+            if (udp) @as([]const u8, "udp") else "tcp",          row.rx_bytes,                                                                                     row.tx_bytes,
+            endpoint(&local, row.local_address, row.local_port), if (udp or row.state == .listen) "*:*" else endpoint(&peer, row.remote_address, row.remote_port), stateName(row.state),
         });
     }
     if (n == 0) cater.io.writeAll(1, "No active sockets\n");

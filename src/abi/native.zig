@@ -111,8 +111,11 @@ pub const tcp_capacity = 16;
 /// Maximum bound UDP endpoints on the primary interface.
 pub const udp_capacity = 16;
 
+/// Maximum bound TCP listener sockets, independent of established flows.
+pub const listener_capacity = 8;
+
 /// One snapshot can hold every registered TCP and UDP endpoint.
-pub const endpoint_capacity = tcp_capacity + udp_capacity;
+pub const endpoint_capacity = tcp_capacity + udp_capacity + listener_capacity;
 
 /// Observable transport states. A closing stream can still own buffered bytes.
 pub const EndpointState = enum(u8) {
@@ -126,10 +129,13 @@ pub const EndpointState = enum(u8) {
     closed,
     failed,
     udp_bound,
+    listen,
+    syn_received,
 };
 
 /// Pointer-free diagnostic record. Addresses and ports use host byte order.
 /// Byte counts exclude TCP control flags. UDP queues also count empty packets.
+/// LISTEN rows report ready, backlog and total pending in the queue fields.
 pub const EndpointInfo = extern struct {
     local_address: u32,
     remote_address: u32 = 0,

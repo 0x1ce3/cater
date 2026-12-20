@@ -74,10 +74,12 @@ pub const TcpFlow = struct {
     source: u32 = 0,
     hop: u32 = 0,
     mac: ?Mac = null,
+    listener: ?*TcpListener = null,
 
     fn state(self: *const TcpFlow) native.EndpointState {
         const c = &self.client;
         if (c.failed != null) return .failed;
+        if (c.passive and !c.connected) return .syn_received;
         if (!c.connected) return if (c.outstanding()) .syn_sent else .resolving;
         if (c.complete()) return .closed;
         if (c.sent_fin and c.peer_fin) return .closing;
@@ -87,6 +89,45 @@ pub const TcpFlow = struct {
 };
 
 const tcp_capacity = native.tcp_capacity;
+
+/// A bound port outlives its file until the interface reaps all pending
+/// children. Accepted flows immediately become independent of the listener.
+pub const TcpListener = struct {
+    local: udp.Address,
+    dropped: std.atomic.Value(bool) = .init(false),
+    backlog: usize = 0,
+    pending: usize = 0,
+    ready: [tcp_capacity]*TcpFlow = undefined,
+    count: usize = 0,
+
+    /// Existing children keep their reservations when the backlog shrinks.
+    pub fn listen(self: *TcpListener, limit: usize) void {
+        self.backlog = std.math.clamp(limit, 1, tcp_capacity);
+    }
+
+    fn enqueue(self: *TcpListener, flow: *TcpFlow) void {
+        std.debug.assert(self.count < self.pending);
+        self.ready[self.count] = flow;
+        self.count += 1;
+    }
+
+    /// Unlinks a failed handshake, abandoned child or accepted connection.
+    pub fn unlink(self: *TcpListener, flow: *TcpFlow) void {
+        std.debug.assert(flow.listener == self);
+        if (flow.client.connected) {
+            const i = mem.indexOfScalar(*TcpFlow, self.ready[0..self.count], flow) orelse unreachable;
+            self.count -= 1;
+            mem.copyForwards(*TcpFlow, self.ready[i..self.count], self.ready[i + 1 .. self.count + 1]);
+        }
+        self.pending -= 1;
+        flow.listener = null;
+    }
+
+    /// Last file release can occur in a non-sleepable context.
+    pub fn release(self: *TcpListener) void {
+        self.dropped.store(true, .release);
+    }
+};
 
 /// One pending probe and independent TCP clients share the interface.
 /// Each table entry is pinned until the interface owner detaches it.
@@ -102,6 +143,8 @@ pub const Stack = struct {
     ports: udp.Table = .{},
     sequence: u16 = 0,
     flows: [tcp_capacity]?*TcpFlow = @splat(null),
+    bindings: [native.listener_capacity]?*TcpListener = @splat(null),
+    allocate_flow: ?*const fn (*Stack, u32, tcp.Opening) ?*TcpFlow = null,
     tcp_port: u16 = 49152,
     recent: [2 * tcp_capacity]?tcp.TimeWait = @splat(null),
     recent_index: usize = 0,
@@ -310,12 +353,65 @@ pub const Stack = struct {
         return self.wrapTcp(flow, stream.open(iss, now, out[34..]), out);
     }
 
+    fn binding(self: *const Stack, port: u16) ?*TcpListener {
+        for (self.bindings) |slot| {
+            const listener = slot orelse continue;
+            if (listener.local.port == port) return listener;
+        }
+        return null;
+    }
+
+    /// Reserves a wildcard or interface-local port for a stream socket.
+    pub fn bindTcp(self: *Stack, listener: *TcpListener, local: udp.Address, now: u64) !void {
+        if (local.ip != 0 and local.ip != self.address) return error.AddressNotAvailable;
+        if (local.port != 0) {
+            if (self.binding(local.port) != null) return error.AddressInUse;
+            for (self.flows) |entry| {
+                const flow = entry orelse continue;
+                // An accepted child may survive a server restart.
+                if (!flow.client.passive and flow.client.local == local.port) return error.AddressInUse;
+            }
+        }
+        for (&self.bindings) |*slot| {
+            if (slot.* != null) continue;
+            listener.* = .{ .local = .{ .ip = local.ip, .port = if (local.port == 0) self.freeTcpPort(now) else local.port } };
+            slot.* = listener;
+            return;
+        }
+        return error.NoBufferSpace;
+    }
+
+    fn incomingTcp(self: *Stack, src: Mac, sender: u32, body: []const u8, now: u64, out: *Frame) usize {
+        const request = tcp.Opening.parse(body) orelse return 0;
+        const server = self.binding(request.local) orelse
+            return self.tcpFrame(src, sender, request.refuse(out[34..]), out);
+        if (server.backlog == 0 or server.dropped.load(.acquire) or
+            (server.local.ip != 0 and server.local.ip != self.address))
+            return self.tcpFrame(src, sender, request.refuse(out[34..]), out);
+        // A full queue silently drops the SYN so a peer can retry later.
+        if (server.pending >= server.backlog) return 0;
+        const allocate = self.allocate_flow orelse return 0;
+        for (&self.flows) |*slot| {
+            if (slot.* != null) continue;
+            const flow = allocate(self, sender, request) orelse return 0;
+            flow.source = self.address;
+            flow.mac = src;
+            flow.listener = server;
+            server.pending += 1;
+            slot.* = flow;
+            const iss = @as(u32, @truncate(now)) +% (@as(u32, request.local) << 16) +% request.remote;
+            return self.wrapTcp(flow, flow.client.answer(request, iss, now, out[34..]), out);
+        }
+        return 0;
+    }
+
     fn freeTcpPort(self: *Stack, now: u64) u16 {
         // Active and recently closed endpoints occupy only a small fraction
         // of the ephemeral range. TCP must never advance the ICMP sequence.
         next: while (true) {
             const port = self.tcp_port;
             self.tcp_port = if (port == 65535) 49152 else port + 1;
+            if (self.binding(port) != null) continue;
             for (self.flows) |entry| {
                 const flow = entry orelse continue;
                 if (flow.client.local == port) continue :next;
@@ -336,7 +432,7 @@ pub const Stack = struct {
         const hop = try self.route(stream.target);
         for (&self.flows) |*slot| {
             if (slot.* != null) continue;
-            stream.local = self.freeTcpPort(now);
+            if (stream.local == 0) stream.local = self.freeTcpPort(now);
             flow.source = self.address;
             flow.hop = hop;
             flow.mac = self.cachedMac(hop, now);
@@ -372,6 +468,7 @@ pub const Stack = struct {
     pub fn detachTcp(self: *Stack, flow: *TcpFlow, now: u64) void {
         for (&self.flows) |*slot| {
             if (slot.* != flow) continue;
+            if (flow.listener) |listener| listener.unlink(flow);
             if (flow.client.complete()) {
                 self.recent[self.recent_index] = flow.client.timeWait(now);
                 self.recent_index = (self.recent_index + 1) % self.recent.len;
@@ -407,6 +504,20 @@ pub const Stack = struct {
                 .state = flow.state(),
                 .retries = c.retries,
                 .peer_window = c.peer_window,
+            };
+            count += 1;
+        }
+        for (self.bindings) |slot| {
+            const server = slot orelse continue;
+            if (server.backlog == 0 or server.dropped.load(.acquire)) continue;
+            if (count == records.len) return count;
+            records[count] = .{
+                .local_address = server.local.ip,
+                .local_port = server.local.port,
+                .state = .listen,
+                .rx_bytes = @intCast(server.count),
+                .tx_bytes = @intCast(server.backlog),
+                .rx_packets = @intCast(server.pending),
             };
             count += 1;
         }
@@ -497,7 +608,12 @@ pub const Stack = struct {
                 const stream = &flow.client;
                 if (flow.mac == null or flow.source != dest or stream.target != sender or
                     stream.local != get16(body[2..]) or stream.port != get16(body)) continue;
-                return self.wrapTcp(flow, stream.receive(body, now, out[34..]), out);
+                const was_connected = stream.connected;
+                const size = stream.receive(body, now, out[34..]);
+                if (!was_connected and stream.connected) {
+                    if (flow.listener) |server| server.enqueue(flow);
+                }
+                return self.wrapTcp(flow, size, out);
             }
             for (&self.recent) |*entry| {
                 if (entry.*) |*old| {
@@ -505,7 +621,7 @@ pub const Stack = struct {
                     if (size != 0) return self.tcpFrame(src, sender, size, out);
                 }
             }
-            return 0;
+            return self.incomingTcp(src, sender, body, now, out);
         }
         if (ip[9] == 17) {
             if (get16(body[4..]) != body.len or (get16(body[6..]) != 0 and udpChecksum(sender, dest, body) != 0)) return 0;
@@ -934,4 +1050,103 @@ test "TCP table skips occupied and recently closed ports and wraps without colli
     try testing.expectEqual(tcp_capacity, a.tcpCount());
     for (flows[1..]) |*flow| a.detachTcp(flow, 5);
     try testing.expectEqual(0, a.tcpCount());
+}
+
+const PassiveTest = struct {
+    stack: Stack = client,
+    flows: [3]TcpFlow = undefined,
+    buffers: [3]tcp.Buffers = undefined,
+    used: usize = 0,
+    tx: Frame = undefined,
+
+    fn allocate(stack: *Stack, target: u32, request: tcp.Opening) ?*TcpFlow {
+        const self: *PassiveTest = @fieldParentPtr("stack", stack);
+        const i = self.used;
+        if (i == self.flows.len) return null;
+        self.used += 1;
+        self.flows[i] = .{ .client = .{
+            .target = target,
+            .port = request.remote,
+            .local = request.local,
+            .buffers = &self.buffers[i],
+        } };
+        return &self.flows[i];
+    }
+
+    fn send(self: *PassiveTest, remote: u16, flags: u8, next: u32) usize {
+        var rx: Frame = undefined;
+        _ = peerTcp(&rx, &router, &self.stack, 2222, if (flags == 2) 10 else 11, next, flags, "");
+        put16(rx[34..], remote);
+        put16(rx[50..], 0);
+        const len = router.tcpFrame(self.stack.mac, self.stack.address, 20, &rx);
+        return self.stack.receive(rx[0..len], 1, &self.tx);
+    }
+};
+
+test "listener limits half-open and ready peers and accepts in completion order" {
+    var sim = PassiveTest{};
+    sim.stack.allocate_flow = PassiveTest.allocate;
+    var server: TcpListener = undefined;
+    try sim.stack.bindTcp(&server, .{ .ip = 0, .port = 2222 }, 0);
+    try testing.expectEqual(60, sim.send(80, 2, 0));
+    try testing.expectEqual(0x14, sim.tx[47]);
+    try testing.expectEqual(0, sim.used);
+    server.listen(2);
+    try testing.expectEqual(60, sim.send(80, 2, 0));
+    try testing.expectEqual(0x12, sim.tx[47]);
+    try testing.expectEqual(0, transportChecksum(client.address, router.address, 6, sim.tx[34..58]));
+    try testing.expectEqual(60, sim.send(80, 2, 0));
+    try testing.expectEqual(60, sim.send(81, 2, 0));
+    try testing.expectEqual(0, sim.send(82, 2, 0));
+    try testing.expectEqual(2, sim.used);
+    try testing.expectEqual(2, server.pending);
+    try testing.expectEqual(0, server.count);
+    _ = sim.send(81, 0x10, sim.flows[1].client.snd);
+    _ = sim.send(80, 0x10, sim.flows[0].client.snd);
+    _ = sim.send(81, 0x10, sim.flows[1].client.snd);
+    try testing.expectEqual(2, server.count);
+    try testing.expectEqual(81, server.ready[0].client.port);
+    try testing.expectEqual(0, sim.send(82, 2, 0));
+    server.unlink(server.ready[0]);
+    try testing.expectEqual(1, server.pending);
+    try testing.expectEqual(80, server.ready[0].client.port);
+    try testing.expectEqual(60, sim.send(82, 2, 0));
+    server.release();
+    try testing.expectEqual(60, sim.send(83, 2, 0));
+    try testing.expectEqual(0x14, sim.tx[47]);
+    sim.stack.detachTcp(&sim.flows[2], 5);
+    sim.stack.detachTcp(&sim.flows[0], 6);
+    try testing.expectEqual(0, server.pending);
+    try testing.expectEqual(1, sim.stack.tcpCount());
+    try testing.expect(sim.flows[1].listener == null);
+}
+
+test "expired passive handshake releases its queue slot and bound ports stay exclusive" {
+    var sim = PassiveTest{};
+    sim.stack.allocate_flow = PassiveTest.allocate;
+    var server: TcpListener = undefined;
+    var other: TcpListener = undefined;
+    try sim.stack.bindTcp(&server, .{ .ip = client.address, .port = 2222 }, 0);
+    try testing.expectError(error.AddressInUse, sim.stack.bindTcp(&other, .{ .ip = 0, .port = 2222 }, 0));
+    try sim.stack.bindTcp(&other, .{ .ip = 0, .port = 49152 }, 0);
+    try testing.expectEqual(49153, sim.stack.freeTcpPort(0));
+    server.listen(1);
+    try testing.expectEqual(60, sim.send(80, 2, 0));
+    const flow = &sim.flows[0];
+    try testing.expectEqual(.syn_received, flow.state());
+    for ([_]u64{ 1_000_001, 3_000_001 }) |now| {
+        try testing.expectEqual(60, sim.stack.tickTcp(flow, now, &sim.tx));
+        try testing.expectEqual(0x12, sim.tx[47]);
+    }
+    _ = sim.stack.tickTcp(flow, 7_000_001, &sim.tx);
+    try testing.expectEqual(error.TimedOut, flow.client.failed.?);
+    sim.stack.detachTcp(flow, 7_000_002);
+    try testing.expectEqual(0, server.pending);
+    try testing.expectEqual(60, sim.send(81, 2, 0));
+    _ = sim.send(81, 0x10, sim.flows[1].client.snd);
+    _ = sim.send(81, 0x04, 0);
+    try testing.expectEqual(error.ConnectionReset, sim.flows[1].client.failed.?);
+    sim.stack.detachTcp(&sim.flows[1], 7_000_003);
+    try testing.expectEqual(0, server.count);
+    try testing.expectEqual(0, server.pending);
 }
