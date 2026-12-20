@@ -24,6 +24,7 @@ pub const VfsError = error{
     InvalidSeek,
     BrokenPipe,
     NotConnected,
+    DestinationRequired,
     ConnectionReset,
     TimedOut,
     WouldBlock,

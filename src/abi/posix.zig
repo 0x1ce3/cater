@@ -36,8 +36,16 @@ pub const Sys = struct {
     pub const gettid: u64 = 178;
     /// Allocate a socket descriptor.
     pub const socket: u64 = 198;
+    /// Bind a UDP socket to a local address and port.
+    pub const bind: u64 = 200;
     /// Connect a socket to a remote address.
     pub const connect: u64 = 203;
+    /// Query the local address of a datagram socket.
+    pub const getsockname: u64 = 204;
+    /// Send one datagram to a specified address.
+    pub const sendto: u64 = 206;
+    /// Receive one datagram and optionally report its source.
+    pub const recvfrom: u64 = 207;
     /// Disable one or both directions of a connected socket.
     pub const shutdown: u64 = 210;
     pub const brk: u64 = 214;
@@ -78,11 +86,16 @@ pub const Errno = enum(u16) {
     ENOSYS = 38,
     ENOTEMPTY = 39,
     ENOTSOCK = 88,
+    EDESTADDRREQ = 89,
+    EMSGSIZE = 90,
     EPROTONOSUPPORT = 93,
     ESOCKTNOSUPPORT = 94,
     EOPNOTSUPP = 95,
     EAFNOSUPPORT = 97,
+    EADDRINUSE = 98,
+    EADDRNOTAVAIL = 99,
     ECONNRESET = 104,
+    ENOBUFS = 105,
     EISCONN = 106,
     ENOTCONN = 107,
     ETIMEDOUT = 110,
@@ -116,12 +129,24 @@ pub const O_CLOEXEC: u32 = 0o2000000;
 pub const AF_INET: u16 = 2;
 /// Reliable byte stream socket type.
 pub const SOCK_STREAM: u32 = 1;
+/// Message-oriented datagram socket type.
+pub const SOCK_DGRAM: u32 = 2;
 /// Set the per-descriptor close-on-exec flag at creation.
 pub const SOCK_CLOEXEC: u32 = O_CLOEXEC;
 /// Request nonblocking I/O, currently unsupported.
 pub const SOCK_NONBLOCK: u32 = O_NONBLOCK;
 /// TCP protocol number.
 pub const IPPROTO_TCP: u32 = 6;
+/// UDP protocol number.
+pub const IPPROTO_UDP: u32 = 17;
+/// Wildcard IPv4 local address.
+pub const INADDR_ANY: u32 = 0;
+/// Receive without consuming the packet.
+pub const MSG_PEEK: u32 = 0x02;
+/// Return the complete packet size even if the buffer was shorter.
+pub const MSG_TRUNC: u32 = 0x20;
+/// Return immediately when the receive queue is empty.
+pub const MSG_DONTWAIT: u32 = 0x40;
 /// Stop receiving bytes.
 pub const SHUT_RD: u32 = 0;
 /// Send FIN after all previously written bytes.
@@ -277,6 +302,10 @@ test "Linux IPv4 sockaddr layout and RISC-V socket numbers" {
     try t.expectEqual(0x0a2a012a, endpoint.addressValue());
     try t.expectEqual(0x1234, endpoint.portValue());
     try t.expectEqual(198, Sys.socket);
+    try t.expectEqual(200, Sys.bind);
     try t.expectEqual(203, Sys.connect);
+    try t.expectEqual(204, Sys.getsockname);
+    try t.expectEqual(206, Sys.sendto);
+    try t.expectEqual(207, Sys.recvfrom);
     try t.expectEqual(210, Sys.shutdown);
 }

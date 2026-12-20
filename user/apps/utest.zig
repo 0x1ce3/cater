@@ -634,7 +634,7 @@ fn checkSocketErrors(fd: i32, peer: *const posix.SockAddrIn) void {
     const api = cater.posix;
     const neg = posix.negErrno;
     assert(api.socket(10, posix.SOCK_STREAM, 0) == neg(.EAFNOSUPPORT), "suite12: address family");
-    assert(api.socket(posix.AF_INET, 2, 0) == neg(.ESOCKTNOSUPPORT), "suite12: datagram type");
+    assert(api.socket(posix.AF_INET, 3, 0) == neg(.ESOCKTNOSUPPORT), "suite12: raw socket type");
     assert(api.socket(posix.AF_INET, posix.SOCK_STREAM, 17) == neg(.EPROTONOSUPPORT), "suite12: protocol");
     assert(api.socket(posix.AF_INET, posix.SOCK_STREAM | posix.SOCK_NONBLOCK, 0) == neg(.EOPNOTSUPP), "suite12: blocking fallback");
     assert(api.socket(posix.AF_INET, posix.SOCK_STREAM | 0x100, 0) == neg(.EINVAL), "suite12: unknown flags");

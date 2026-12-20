@@ -70,9 +70,31 @@ pub inline fn syscall6(nr: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5:
         : .{ .memory = true });
 }
 
-/// Creates an IPv4 stream socket. The returned fd uses ordinary close and dup.
+/// Creates an IPv4 stream or datagram socket. The returned fd uses ordinary close and dup.
 pub fn socket(domain: u32, kind: u32, protocol: u32) i64 {
     return syscall3(posix.Sys.socket, domain, kind, protocol);
+}
+
+/// Binds an IPv4 UDP socket. A zero port selects an ephemeral port.
+pub fn bind(fd: i32, local: *const posix.SockAddrIn) i64 {
+    return syscall3(posix.Sys.bind, @bitCast(@as(i64, fd)), @intFromPtr(local), @sizeOf(posix.SockAddrIn));
+}
+
+/// Returns the local UDP endpoint, including an automatically assigned port.
+pub fn getsockname(fd: i32, local: *posix.SockAddrIn) i64 {
+    var len: u32 = @sizeOf(posix.SockAddrIn);
+    return syscall3(posix.Sys.getsockname, @bitCast(@as(i64, fd)), @intFromPtr(local), @intFromPtr(&len));
+}
+
+/// Sends one complete UDP packet to the specified peer.
+pub fn sendto(fd: i32, bytes: []const u8, flags: u32, peer: *const posix.SockAddrIn) i64 {
+    return syscall6(posix.Sys.sendto, @bitCast(@as(i64, fd)), @intFromPtr(bytes.ptr), bytes.len, flags, @intFromPtr(peer), @sizeOf(posix.SockAddrIn));
+}
+
+/// Receives one UDP packet, optionally copying its source address.
+pub fn recvfrom(fd: i32, bytes: []u8, flags: u32, source: ?*posix.SockAddrIn) i64 {
+    var len: u32 = @sizeOf(posix.SockAddrIn);
+    return syscall6(posix.Sys.recvfrom, @bitCast(@as(i64, fd)), @intFromPtr(bytes.ptr), bytes.len, flags, @intFromPtr(source), if (source == null) 0 else @intFromPtr(&len));
 }
 
 /// Opens a blocking TCP connection to an IPv4 socket address.
