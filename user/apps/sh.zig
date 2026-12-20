@@ -72,7 +72,7 @@ pub fn main(_: []const [:0]const u8) u8 {
                 1,
                 "Built-ins: help, cd [dir], pwd, mkdir dir, rmdir dir, rm file\n" ++
                     "           sysinfo, clear, poweroff, exit\n" ++
-                    "Commands:  ls, cat, echo, lspci, netinfo, netstat, nslookup, ping, httpget, echod\n" ++
+                    "Commands:  ls, cat, echo, lspci, netinfo, netstat, nslookup, ping, httpget, echod, udp, udpechod\n" ++
                     "Usage:     cmd1 | cmd2, cmd > file, cmd >> file\n" ++
                     "Example:   echo hello > \"/data/my notes.txt\"\n",
             ),

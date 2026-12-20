@@ -48,6 +48,7 @@ pub fn main(init: std.process.Init) !void {
     var expect_marker: []const u8 = "[KTEST] ALL TESTS PASSED";
     var timeout_sec: u64 = 60;
     var echo_port: ?u16 = null;
+    var udp_port: ?u16 = null;
 
     var idx: usize = 1;
     while (idx < args.len) : (idx += 1) {
@@ -79,6 +80,10 @@ pub fn main(init: std.process.Init) !void {
         } else if (mem.eql(u8, arg, "--qemu") and idx + 1 < args.len) {
             idx += 1;
             executable = args[idx];
+        } else if (mem.eql(u8, arg, "--udp-port") and idx + 1 < args.len) {
+            idx += 1;
+            udp_port = try std.fmt.parseInt(u16, args[idx], 10);
+            if (udp_port == 0) return error.InvalidArguments;
         } else if (mem.eql(u8, arg, "--echo-port") and idx + 1 < args.len) {
             idx += 1;
             echo_port = try std.fmt.parseInt(u16, args[idx], 10);
@@ -166,10 +171,12 @@ pub fn main(init: std.process.Init) !void {
     const netdev_index = argv.items.len + 1;
     // Test and opt-in interactive listeners are visible on host loopback only.
     const forward = if (test_mode) @as(?u16, 53536) else echo_port;
-    const network = if (forward) |port|
+    var network: []const u8 = if (forward) |port|
         try std.fmt.allocPrint(arena, "user,id=net0,ipv6=off,hostfwd=tcp:127.0.0.1:{d}-10.0.2.15:2222", .{port})
     else
         "user,id=net0,ipv6=off";
+    const udp_forward = if (test_mode) @as(?u16, 53537) else udp_port;
+    if (udp_forward) |port| network = try std.fmt.allocPrint(arena, "{s},hostfwd=udp:127.0.0.1:{d}-10.0.2.15:2223", .{ network, port });
     try argv.appendSlice(arena, &.{ "-netdev", network });
     const mmio_net = "virtio-net-device,netdev=net0,mac=52:54:00:ca:7e:15";
     const pci_net = "virtio-net-pci,disable-legacy=on,netdev=net0,mac=52:54:00:ca:7e:15";
@@ -201,6 +208,12 @@ pub fn main(init: std.process.Init) !void {
     var dns = try io.concurrent(serveDns, .{ io, socket });
     defer dns.cancel(io);
 
+    const other: Io.net.IpAddress = .{ .ip4 = .loopback(53536) };
+    const echo = try other.bind(io, .{ .mode = .dgram, .protocol = .udp });
+    defer echo.close(io);
+    var datagrams = try io.concurrent(serveUdp, .{ io, echo });
+    defer datagrams.cancel(io);
+
     var server = address.listen(io, .{ .reuse_address = true }) catch |err| {
         std.debug.print("Cannot listen on TCP 127.0.0.1:53535 ({s})\n", .{@errorName(err)});
         return err;
@@ -212,7 +225,7 @@ pub fn main(init: std.process.Init) !void {
     if (!pci) try argv.appendSlice(arena, &.{ "-global", "virtio-mmio.force-legacy=true" });
     try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, .first);
     // A different lease and prefix expose a guest that still hardcodes SLIRP defaults.
-    argv.items[netdev_index] = "user,id=net0,ipv6=off,net=10.42.0.0/16,host=10.42.0.2,dns=10.42.0.3,dhcpstart=10.42.1.42,hostfwd=tcp:127.0.0.1:53536-10.42.1.42:2222";
+    argv.items[netdev_index] = "user,id=net0,ipv6=off,net=10.42.0.0/16,host=10.42.0.2,dns=10.42.0.3,dhcpstart=10.42.1.42,hostfwd=tcp:127.0.0.1:53536-10.42.1.42:2222,hostfwd=udp:127.0.0.1:53537-10.42.1.42:2223";
     if (pci) {
         // The second boot must find the NIC behind a firmware-configured
         // bridge and route its INTx pin through a different root slot.
@@ -308,6 +321,54 @@ fn eventClients(io: Io) !void {
     try checkEcho(io, idle, "last");
 }
 
+fn serveUdp(io: Io, socket: Io.net.Socket) void {
+    var buf: [1472]u8 = undefined;
+    while (true) {
+        const msg = socket.receive(io, &buf) catch return;
+        socket.send(io, &msg.from, msg.data) catch return;
+    }
+}
+
+fn udpClient(io: Io, socket: Io.net.Socket, bytes: []const u8) !void {
+    const address: Io.net.IpAddress = .{ .ip4 = .loopback(53537) };
+    try socket.send(io, &address, bytes);
+    var buf: [1472]u8 = undefined;
+    const reply = try socket.receive(io, &buf);
+    if (!mem.eql(u8, reply.data, bytes)) return error.BadEcho;
+}
+
+fn testUdpService(io: Io) !void {
+    const local: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    const first = try local.bind(io, .{ .mode = .dgram, .protocol = .udp });
+    defer first.close(io);
+    const second = try local.bind(io, .{ .mode = .dgram, .protocol = .udp });
+    defer second.close(io);
+    var packet: [1472]u8 = undefined;
+    for (&packet, 0..) |*byte, i| byte.* = @truncate(i * 17);
+    try udpClient(io, first, "first");
+    try udpClient(io, second, &packet);
+    try udpClient(io, first, "end\x00");
+}
+
+const dns_large = "\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05large\x04test\x00\x00\x01\x00\x01";
+const dns_answer = "\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\xc0\x00\x02\x11";
+
+fn replyDnsTcp(io: Io, stream: Io.net.Stream, request: []const u8) !void {
+    // Put a large NULL record before the A record so success requires
+    // reading across TCP segments. Split the length field across writes.
+    var response: [2 + 28 + 12 + 1600 + dns_answer.len]u8 = @splat(0);
+    mem.writeInt(u16, response[0..2], response.len - 2, .big);
+    @memcpy(response[2..30], request);
+    response[4] = 0x81;
+    response[5] = 0x80;
+    response[9] = 2;
+    @memcpy(response[30..42], "\xc0\x0c\x00\x0a\x00\x01\x00\x00\x00\x3c\x06\x40");
+    @memcpy(response[1642..], dns_answer);
+    try sendAll(io, stream, response[0..1]);
+    try sendAll(io, stream, response[1..]);
+    try stream.shutdown(io, .send);
+}
+
 fn replyTcp(io: Io, stream: Io.net.Stream) !void {
     var request: [3002]u8 = undefined;
     var count: usize = 0;
@@ -318,6 +379,8 @@ fn replyTcp(io: Io, stream: Io.net.Stream) !void {
         const n = try stream.read(io, &parts);
         if (n == 0) break;
         count += n;
+        if (count == 30 and mem.readInt(u16, request[0..2], .big) == 28 and mem.eql(u8, request[4..count], dns_large))
+            return replyDnsTcp(io, stream, request[2..count]);
         if (count == 4 and mem.eql(u8, request[0..4], "FILL")) {
             // Send more than one guest window while other clients run.
             const block: [1024]u8 = @splat(0x6b);
@@ -359,6 +422,12 @@ fn replyTcp(io: Io, stream: Io.net.Stream) !void {
         return;
     }
     // The guest signals readiness over its existing outbound test channel.
+    if (mem.eql(u8, request[0..count], "UDP-SERVER")) {
+        try testUdpService(io);
+        try sendAll(io, stream, "OK");
+        try stream.shutdown(io, .send);
+        return;
+    }
     if (mem.eql(u8, request[0..count], "POLL")) {
         try eventClients(io);
         try sendAll(io, stream, "OK");
@@ -394,7 +463,7 @@ fn replyTcp(io: Io, stream: Io.net.Stream) !void {
 
 fn serveDns(io: Io, socket: Io.net.Socket) void {
     const question = "\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05cater\x04test\x00\x00\x01\x00\x01";
-    const answer = "\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\xc0\x00\x02\x11";
+    const answer = dns_answer;
     var buffer: [1472]u8 = undefined;
     while (true) {
         const msg = socket.receive(io, &buffer) catch |err| {
@@ -403,6 +472,12 @@ fn serveDns(io: Io, socket: Io.net.Socket) void {
         };
         // Exercise both ends of the unfragmented UDP size range.
         if (msg.data.len == 0 or (msg.data.len == buffer.len and mem.allEqual(u8, msg.data, 0x5a))) {
+            socket.send(io, &msg.from, msg.data) catch return;
+            continue;
+        }
+        if (msg.data.len == dns_large.len + 2 and mem.eql(u8, msg.data[2..], dns_large)) {
+            buffer[2] = 0x83;
+            buffer[3] = 0x80;
             socket.send(io, &msg.from, msg.data) catch return;
             continue;
         }
@@ -494,20 +569,27 @@ fn runTestBoot(
 
     const found_marker = mem.indexOf(u8, captured.items, expect_marker) != null;
     const storage_ok = mem.indexOf(u8, captured.items, storage_marker) != null;
-    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/20] VirtIO Ethernet, ARP and ICMP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 10/20] DHCP, UDP and DNS") != null and
-        mem.indexOf(u8, captured.items, "[PASS 11/20] TCP streams") != null and
-        mem.indexOf(u8, captured.items, "[PASS 12/20] POSIX socket descriptors") != null and
-        mem.indexOf(u8, captured.items, "[PASS 13/20] UDP sockets") != null and
-        mem.indexOf(u8, captured.items, "[PASS 14/20] Parallel TCP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 15/20] TCP capacity") != null and
+    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/25] VirtIO Ethernet, ARP and ICMP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 10/25] DHCP, UDP and DNS") != null and
+        mem.indexOf(u8, captured.items, "[PASS 11/25] TCP streams") != null and
+        mem.indexOf(u8, captured.items, "[PASS 12/25] POSIX socket descriptors") != null and
+        mem.indexOf(u8, captured.items, "[PASS 13/25] UDP sockets") != null and
+        mem.indexOf(u8, captured.items, "[PASS 14/25] Parallel TCP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 15/25] TCP capacity") != null and
         mem.indexOf(u8, captured.items, "Recv-Q Send-Q Local address") != null and
         mem.indexOf(u8, captured.items, "ESTABLISHED") != null and
-        mem.indexOf(u8, captured.items, "[PASS 16/20] TCP listeners") != null and
-        mem.indexOf(u8, captured.items, "[PASS 17/20] Echo server") != null and
-        mem.indexOf(u8, captured.items, "[PASS 18/20] Descriptor readiness") != null and
-        mem.indexOf(u8, captured.items, "[PASS 19/20] Nonblocking sockets") != null and
-        mem.indexOf(u8, captured.items, "[PASS 20/20] Event-driven echo") != null and
+        mem.indexOf(u8, captured.items, "[PASS 16/25] TCP listeners") != null and
+        mem.indexOf(u8, captured.items, "[PASS 17/25] Echo server") != null and
+        mem.indexOf(u8, captured.items, "[PASS 18/25] Descriptor readiness") != null and
+        mem.indexOf(u8, captured.items, "[PASS 19/25] Nonblocking sockets") != null and
+        mem.indexOf(u8, captured.items, "[PASS 20/25] Event-driven echo") != null and
+        mem.indexOf(u8, captured.items, "[PASS 21/25] Connected UDP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 22/25] UDP messages") != null and
+        mem.indexOf(u8, captured.items, "[PASS 23/25] UDP echo service") != null and
+        mem.indexOf(u8, captured.items, "[PASS 24/25] DNS TCP fallback and UDP client") != null and
+        mem.indexOf(u8, captured.items, "[PASS 25/25] UDP batches") != null and
+        mem.indexOf(u8, captured.items, "CONNECTED") != null and
+        mem.indexOf(u8, captured.items, "udpechod: listening on 0.0.0.0:2223") != null and
         mem.indexOf(u8, captured.items, "(ppoll)") != null and
         mem.indexOf(u8, captured.items, "(fork)") != null and
         mem.indexOf(u8, captured.items, "LISTEN") != null and

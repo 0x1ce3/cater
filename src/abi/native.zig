@@ -131,6 +131,7 @@ pub const EndpointState = enum(u8) {
     udp_bound,
     listen,
     syn_received,
+    udp_connected,
 };
 
 /// Pointer-free diagnostic record. Addresses and ports use host byte order.
@@ -147,7 +148,8 @@ pub const EndpointInfo = extern struct {
     rx_packets: u16 = 0,
     state: EndpointState,
     retries: u8 = 0,
-    _reserved: u16 = 0,
+    /// Saturating count of packets discarded by this UDP endpoint.
+    udp_drops: u16 = 0,
 };
 
 /// Maximum unfragmented UDP payload on an Ethernet link with MTU 1500.

@@ -85,7 +85,7 @@ High Address (user_stack_top)
 | `openat` / `close` | `56` / `57` | Open VFS `FileObject` into `FdTable` / close descriptor |
 | `pipe2` | `59` | Create connected POSIX anonymous pipe pair |
 | `getdents64` | `61` | Read Linux `linux_dirent64` directory entries |
-| `lseek` / `read` / `write` / `writev` | `62` / `63` / `64` / `66` | File, pipe, socket and console I/O. Only regular files support seeking. |
+| `lseek` / `read` / `write` / `readv` / `writev` | `62` / `63` / `64` / `65` / `66` | File, pipe, socket and console I/O. Only regular files support seeking. |
 | `ppoll` | `73` | Wait for descriptor readiness with an optional timeout |
 | `fstatat` / `fstat` | `79` / `80` | Populate 128-byte Linux generic `Stat` |
 | `exit` / `exit_group` | `93` / `94` | Terminate process, reparent orphans to PID 1, wake parent |
@@ -97,10 +97,12 @@ High Address (user_stack_top)
 | `socket` | `198` | Create an IPv4 stream or datagram socket with optional nonblocking I/O |
 | `bind` | `200` | Reserve a local TCP or UDP port |
 | `listen` / `accept` / `accept4` | `201` / `202` / `242` | Listen for incoming TCP connections and accept a new descriptor |
-| `getsockname` / `getpeername` | `204` / `205` | Query a local IPv4 endpoint or connected TCP peer |
+| `getsockname` / `getpeername` | `204` / `205` | Query a local IPv4 endpoint or the TCP or UDP peer |
 | `setsockopt` / `getsockopt` | `208` / `209` | Manage the receive timeout and query type, listener state or pending error |
-| `connect` / `shutdown` | `203` / `210` | Connect a TCP stream or close one or both directions |
+| `connect` / `shutdown` | `203` / `210` | Select a TCP or UDP peer or shut down one or both directions |
 | `sendto` / `recvfrom` | `206` / `207` | Send or receive one IPv4 datagram |
+| `sendmsg` / `recvmsg` | `211` / `212` | Gather or scatter one UDP datagram with optional address metadata |
+| `recvmmsg` / `sendmmsg` | `243` / `269` | Receive or send a batch of independent datagrams |
 | `brk` / `munmap` / `mmap` | `214` / `215` / `222` | Dynamic heap, anonymous & file-backed W^X mappings |
 | `clone` / `execve` / `wait4` | `220` / `221` / `260` | CoW `fork`, atomic ELF image replacement, and SMP-safe zombie reaping |
 
@@ -152,14 +154,14 @@ An empty nonblocking listener returns `EAGAIN` immediately. On a blocking listen
 
 ### Socket addresses and options
 
-`getsockname` returns the local address and port of a TCP or UDP socket. Both fields are zero before a TCP bind or open. `getpeername` returns the remote TCP endpoint or `ENOTCONN` for an unconnected socket. Both syscalls accept a `SockAddrIn` buffer and a pointer to its 32-bit capacity. A short buffer receives a prefix and the returned length is still 16.
+`getsockname` returns the local address and port of a TCP or UDP socket. Both fields are zero before a TCP bind or open. `getpeername` returns the remote TCP or UDP endpoint or `ENOTCONN` for an unconnected socket. Both syscalls accept a `SockAddrIn` buffer and a pointer to its 32-bit capacity. A short buffer receives a prefix and the returned length is still 16.
 
 The [socket options](https://man7.org/linux/man-pages/man7/socket.7.html) use `SOL_SOCKET`. `getsockopt` returns the actual number of bytes copied. Unknown options and attempts to set `SO_TYPE`, `SO_ERROR` or `SO_ACCEPTCONN` return `ENOPROTOOPT`.
 
 | Option | Value | Behavior |
 | --- | --- | --- |
 | `SO_TYPE` | 32-bit integer | Read-only `SOCK_STREAM` or `SOCK_DGRAM` |
-| `SO_ERROR` | 32-bit integer | Read and clear the pending TCP error shared by all aliases. A failed user copy preserves the error for retry. |
+| `SO_ERROR` | 32-bit integer | Read and clear the pending TCP error or UDP port refusal shared by all aliases. A failed user copy preserves the error for retry. |
 | `SO_ACCEPTCONN` | 32-bit integer | Read-only, 1 for a listening socket and 0 otherwise |
 | `SO_RCVTIMEO` | 16-byte `Timeval` | Seconds and microseconds as signed 64-bit integers. Defaults to eight seconds for TCP and one second for UDP. Zero disables the receive deadline. |
 
@@ -169,12 +171,29 @@ The [socket options](https://man7.org/linux/man-pages/man7/socket.7.html) use `S
 
 Use `socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP)` to open a UDP socket. Protocol `0` selects UDP as well. See the [SDK wrappers](../user/lib/posix.zig) and [DNS lookup](../user/lib/native.zig) for a working caller. Cater implements a subset of the [Linux UDP interface](https://man7.org/linux/man-pages/man7/udp.7.html).
 
-- `bind` accepts `INADDR_ANY` or the current interface address. A zero port requests an ephemeral port. `getsockname` returns the local address and port, both zero before binding. The first send or receive automatically binds an unbound socket. The binding and receive queue survive `dup` and `fork` until the final file reference is released.
-- [`sendto`](https://man7.org/linux/man-pages/man2/sendto.2.html) takes a destination `SockAddrIn` and either zero or `MSG_DONTWAIT`. A successful call sends one complete datagram of 0 to 1472 bytes. Larger messages return `EMSGSIZE`. A blocking ARP miss may wait up to one second for the next hop. With `O_NONBLOCK` or `MSG_DONTWAIT`, a cold route triggers an ARP request and returns `EAGAIN` without queuing the payload. Wait for `POLLOUT` before retrying. Sending never waits for the peer's application to respond.
+- `bind` accepts `INADDR_ANY` or the current interface address. A zero port requests an ephemeral port. `getsockname` returns the local address and port, both zero before binding. The first successful `connect`, explicit send or receive can bind an unbound socket. The binding and receive queue survive `dup` and `fork` until the final file reference is released.
+- [`sendto`](https://man7.org/linux/man-pages/man2/sendto.2.html) takes an optional destination `SockAddrIn` and either zero or `MSG_DONTWAIT`. A successful call sends one complete datagram of 0 to 1472 bytes. Larger messages return `EMSGSIZE`. A blocking ARP miss may wait up to one second for the next hop. With `O_NONBLOCK` or `MSG_DONTWAIT`, a cold route triggers an ARP request and returns `EAGAIN` without queuing the payload. Wait for `POLLOUT` before retrying. Sending never waits for the peer's application to respond.
 - [`recvfrom`](https://man7.org/linux/man-pages/man2/recvfrom.2.html) returns one packet, including a possible empty packet. A short buffer receives a prefix and discards the tail. `MSG_TRUNC` returns the original packet length. `MSG_PEEK` leaves the packet queued. `MSG_DONTWAIT` or `O_NONBLOCK` returns `EAGAIN` immediately for an empty queue. Otherwise the [receive timeout](#socket-addresses-and-options) applies. A nonempty `read` buffer receives one datagram without source metadata.
 - The raw receive syscall accepts a null source pointer. If supplied, the source address uses the same layout as TCP. Pass its capacity through a 32-bit length pointer. The kernel writes at most that many address bytes and returns the full length of 16 through the pointer. A copy fault leaves the packet available for retry.
 
-The [port table](vfs-and-drivers.md#udp-sockets) rejects conflicting bindings and DHCP port 68 with `EADDRINUSE`, foreign addresses with `EADDRNOTAVAIL` and a full table with `ENOBUFS`. A repeated bind on the same socket returns `EINVAL`. UDP `connect`, multicast and broadcast remain unsupported. Supply a destination with each send. A nonempty `write` without a peer returns `EDESTADDRREQ`.
+The [port table](vfs-and-drivers.md#udp-sockets) rejects conflicting bindings and DHCP port 68 with `EADDRINUSE`, foreign addresses with `EADDRNOTAVAIL` and a full table with `ENOBUFS`. A repeated bind on the same socket returns `EINVAL`. Multicast and broadcast remain unsupported. A send with neither a default peer nor an explicit destination returns `EDESTADDRREQ`.
+
+#### Connected UDP
+
+The [`udp` client](../user/apps/udp.zig) makes a request with `connect`, `write` and `read`. See the [two-way demo](../README.md#udp-client-and-server) for host and guest commands.
+
+1. Use [`connect`](https://man7.org/linux/man-pages/man2/connect.2.html) with a unicast IPv4 address and nonzero port. This operation selects a peer without sending a handshake. A wildcard binding reports the interface address while connected. `getpeername` returns the selected peer.
+2. `write`, `writev`, or a send without a destination uses the selected peer. An explicit `sendto` or `sendmsg` destination overrides it for that packet alone. Only incoming datagrams matching both peer address and port enter the receive queue. A valid empty packet is readable and consumes one receive operation.
+3. Call `connect` again to change peers. `disconnect(fd)` passes `AF_UNSPEC` and retains the bound port. A change of peer discards stale queued packets and resets direction and error state. A failed change preserves the old association. A reserved packet or error being copied can temporarily return `EBUSY`. Both `dup` and `fork` share the association.
+4. On a connected endpoint, `SHUT_RD` lets the reader drain existing packets and then returns EOF. `SHUT_WR` prevents further sends with `EPIPE`. `SHUT_RDWR` reports a hangup. `POLLERR` indicates a pending [ICMP port refusal](vfs-and-drivers.md#udp-sockets). `SO_ERROR` or the next transfer consumes it.
+
+#### Vectors and batches
+
+Each [`MsgHdr`](../src/abi/posix.zig) contains a pointer to at most 64 `IoVec` entries. `IoVec.input` and `IoVec.output` wrap user buffers. [`sendmsg`](https://man7.org/linux/man-pages/man2/sendmsg.2.html) gathers one datagram. The combined payload must fit 1472 bytes. [`recvmsg`](https://man7.org/linux/man-pages/man2/recvmsg.2.html) scatters one packet and updates the optional source length. Short buffers set `msg_flags` to `MSG_TRUNC`. Pass `MSG_TRUNC` as an input flag to return the original length. `MSG_PEEK` retains the packet. A fault copying a later vector or result field also retains the packet. Ancillary sends are unsupported. Receive calls return zero control bytes.
+
+[`sendmmsg`](https://man7.org/linux/man-pages/man2/sendmmsg.2.html) and [`recvmmsg`](https://man7.org/linux/man-pages/man2/recvmmsg.2.html) process up to 64 `MMsgHdr` entries in order. Each entry represents a separate datagram. The return value counts completed messages, including empty ones. Each `msg_len` records a byte count. On partial success retry only the unprocessed suffix. An error on the first message returns a negative errno.
+
+The optional relative `Timespec` is an input shared by the entire receive batch. `MSG_WAITFORONE` waits for the first packet and then drains available packets. `MSG_DONTWAIT` or `O_NONBLOCK` disables waiting. An empty queue at the deadline returns `EAGAIN` if there has been no progress. The four-packet queue still limits how many packets can arrive before a reader must drain it. These message calls currently support UDP only.
 
 ### Cater Native Capability Personality (`a7 >= 0xCA7E_0000`, `src/personalities/native.zig`)
 
@@ -212,7 +231,7 @@ Both dispatchers and handlers with large scratch buffers use separate stack fram
 
 ### Network diagnostics
 
-[`netstat`](../user/apps/netstat.zig) calls `netEndpoints` to list TCP listeners, connections and UDP bindings across processes. The kernel snapshots up to 40 [`EndpointInfo`](../src/abi/native.zig) records under the interface mutex and releases it before copying the occupied prefix to user memory. Each 24-byte record contains numeric addresses and ports in host byte order, queue byte counts, peer window, queued UDP packet count, state and retry count. No packet contents, kernel pointers or process handles are exported. The TCP send queue excludes SYN and FIN. UDP packet counts include zero-length datagrams. For a `LISTEN` row, `Recv-Q` shows completed connections waiting for acceptance and `Send-Q` shows the backlog limit. The snapshot also reports total pending handshakes and ready children in `rx_packets`. A `SYN_RECV` row denotes a handshake awaiting its final ACK.
+[`netstat`](../user/apps/netstat.zig) calls `netEndpoints` to list TCP listeners, connections and UDP bindings across processes. The kernel snapshots up to 40 [`EndpointInfo`](../src/abi/native.zig) records under the interface mutex and releases it before copying the occupied prefix to user memory. Each 24-byte record contains numeric addresses and ports in host byte order, queue byte counts, peer window, queued UDP packet count, state and retry count. No packet contents, kernel pointers or process handles are exported. The TCP send queue excludes SYN and FIN. UDP packet counts include zero-length datagrams. For a `LISTEN` row, `Recv-Q` shows completed connections waiting for acceptance and `Send-Q` shows the backlog limit. The snapshot also reports total pending handshakes and ready children in `rx_packets`. A `SYN_RECV` row denotes a handshake awaiting its final ACK. UDP rows show `BOUND` or `CONNECTED` and the selected remote address. The final two bytes of the record hold the saturating `udp_drops` counter. It includes peer mismatches, queue overflow, packets rejected after read shutdown and stale packets discarded on peer changes. TCP rows show zero in this column.
 
 ### TCP stream handles
 

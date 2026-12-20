@@ -22,6 +22,7 @@ fn stateName(state: native.EndpointState) []const u8 {
         .closed => "CLOSED",
         .failed => "FAILED",
         .udp_bound => "BOUND",
+        .udp_connected => "CONNECTED",
         .listen => "LISTEN",
         .syn_received => "SYN_RECV",
     };
@@ -39,14 +40,15 @@ pub fn main(args: []const [:0]const u8) u8 {
         cater.io.eprint("netstat: cannot read endpoints ({d})\n", .{n});
         return 1;
     }
-    cater.io.writeAll(1, "Proto Recv-Q Send-Q Local address         Remote address        State\n");
+    cater.io.writeAll(1, "Proto Recv-Q Send-Q Local address         Remote address        State       Drops\n");
     for (records[0..@intCast(n)]) |row| {
         var local: [21]u8 = undefined;
         var peer: [21]u8 = undefined;
-        const udp = row.state == .udp_bound;
-        cater.io.print("{s}   {d:>6} {d:>6} {s:<21} {s:<21} {s}\n", .{
-            if (udp) @as([]const u8, "udp") else "tcp",          row.rx_bytes,                                                                                     row.tx_bytes,
-            endpoint(&local, row.local_address, row.local_port), if (udp or row.state == .listen) "*:*" else endpoint(&peer, row.remote_address, row.remote_port), stateName(row.state),
+        const udp = row.state == .udp_bound or row.state == .udp_connected;
+        cater.io.print("{s}   {d:>6} {d:>6} {s:<21} {s:<21} {s:<11} {d:>5}\n", .{
+            if (udp) @as([]const u8, "udp") else "tcp",          row.rx_bytes,                                                                                                         row.tx_bytes,
+            endpoint(&local, row.local_address, row.local_port), if (row.state == .udp_bound or row.state == .listen) "*:*" else endpoint(&peer, row.remote_address, row.remote_port), stateName(row.state),
+            row.udp_drops,
         });
     }
     if (n == 0) cater.io.writeAll(1, "No active sockets\n");

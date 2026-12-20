@@ -67,20 +67,22 @@ Cater is a **64-bit, multi-architecture operating system kernel** written in **Z
 
 | Command | Purpose |
 | :--- | :--- |
-| `zig build` | Compile `cater.elf`, all 13 U-mode ELF apps, `initrd.tar`, and GPT+FAT32 UEFI disk image (`zig-out/img/cater-riscv64.img`). |
+| `zig build` | Compile `cater.elf`, all 15 U-mode ELF apps, `initrd.tar`, and GPT+FAT32 UEFI disk image (`zig-out/img/cater-riscv64.img`). |
 | `zig build fmt` | Format all Zig files in place (`build.zig`, `src/`, `tools/`, `user/`). |
 | `zig build fmt-check` | Verify zero formatting diffs (CI & pre-commit gate). |
-| `zig build test` | Run native host unit tests (`tools/mkimage.zig`, `tools/mktar.zig`, `src/abi/*`, `src/lib/*`, Buddy PMM, Slab, `HandleTable`, VFS path normalization, FAT32, IPv4, UDP, DHCP, DNS, TCP, IPv4 socket addresses, UDP port allocation and receive queues, TCP flow isolation, passive handshakes, listener backlogs, deferred FIN, nonblocking UDP resolution, socket timeouts, poll events and deadlines, HTTP request parsing and PCI resources). |
-| `zig build test-qemu` | Boot 4-hart QEMU twice on a temporary data disk. Verify 8 kernel suites, 20 user suites, persistent storage, VirtIO-MMIO v1/v2, two DHCP subnets, DNS, 16 concurrent TCP clients, `netstat` and POSIX TCP and UDP sockets on host loopback port 53535, nonblocking I/O, `fcntl`, `ppoll`, inbound TCP and both `echod` modes on port 53536, and clean `sifive_test` exits. |
+| `zig build test` | Run native host unit tests (`tools/mkimage.zig`, `tools/mktar.zig`, `src/abi/*`, `src/lib/*`, Buddy PMM, Slab, `HandleTable`, VFS path normalization, FAT32, IPv4, UDP, DHCP, DNS, TCP, IPv4 socket addresses, UDP port allocation, peer filtering, packet queues, ICMP error matching and message layouts, TCP flow isolation, passive handshakes, listener backlogs, deferred FIN, nonblocking UDP resolution, socket timeouts, poll events and deadlines, HTTP request parsing and PCI resources). |
+| `zig build test-qemu` | Boot 4-hart QEMU twice on a temporary data disk. Verify 8 kernel suites, 25 user suites, persistent storage, VirtIO-MMIO v1/v2, two DHCP subnets, DNS, 16 concurrent TCP clients, `netstat` and POSIX TCP and UDP sockets on host loopback port 53535, nonblocking I/O, `fcntl`, `ppoll`, inbound TCP and both `echod` modes on TCP port 53536, connected and batched UDP, TCP DNS fallback, the UDP client and echo service on UDP ports 53536 and 53537, and clean `sifive_test` exits. |
 | `zig build test-qemu -Dvirtio-pci=true` | Run both boots with modern VirtIO-PCI disks and direct then bridged PCI Ethernet. Check the userspace PCI inventory. |
 | `zig build run -Decho-port=53536` | Forward host loopback port 53536 to guest TCP port 2222 for `echod`. |
+| `zig build run -Dudp-port=53537` | Forward host loopback port 53537 to guest UDP port 2223 for `udpechod`. |
 | `zig build run` | Launch interactive QEMU (`-machine virt,acpi=off -smp 4`) booting PID 1 `/bin/init` -> `/bin/sh` with `bochs-display` Flanterm output and interrupt-driven stdio serial. |
 | `zig build setup-hooks` | Point Git `core.hooksPath` to `scripts/git-hooks` so `pre-commit` checks formatting automatically. |
 
 ## 4. Git Development Workflow
 
 - **Maintain [docs/roadmap.md](docs/roadmap.md) after every task.** Update it in the same branch before merging any feature, fix, documentation change or milestone. Record the implemented scope, verification performed, pending checks and remaining limitations. Mark a milestone complete only after the applicable gates pass. Keep partially implemented and planned work separate, and link related documentation instead of duplicating the roadmap.
-- Plan milestones around a usable feature. Where practical, include the related SDK, user commands, error handling and end-to-end tests in the same milestone.
+- Plan each milestone around a complete area of functionality. Group closely related work into one deliverable covering the kernel, ABI, SDK, practical commands, diagnostics, error handling, documentation and end-to-end tests as applicable. Keep the individual changes as atomic commits on the same branch.
+- Run incremental checks locally. Merge the complete milestone into `main` once after verification. When a push is authorized, publish the accumulated changes together to avoid triggering CI for each small step. Keep the existing CI checks enabled.
 - Develop every feature or documentation milestone on a dedicated branch created from `main` (e.g., `docs/...`, `feat/...`, `fix/...`, `refactor/...`).
 - Keep commits atomic and follow **Conventional Commits** in English:
   - `feat(mm): implement intrusive buddy physical frame allocator`

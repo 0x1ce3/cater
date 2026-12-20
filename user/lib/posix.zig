@@ -120,7 +120,7 @@ pub fn getsockname(fd: i32, local: *posix.SockAddrIn) i64 {
     return syscall3(posix.Sys.getsockname, @bitCast(@as(i64, fd)), @intFromPtr(local), @intFromPtr(&len));
 }
 
-/// Returns the remote IPv4 endpoint of a connected stream.
+/// Returns the remote IPv4 endpoint of a connected socket.
 pub fn getpeername(fd: i32, peer: *posix.SockAddrIn) i64 {
     var len: u32 = @sizeOf(posix.SockAddrIn);
     return syscall3(posix.Sys.getpeername, @bitCast(@as(i64, fd)), @intFromPtr(peer), @intFromPtr(&len));
@@ -143,9 +143,39 @@ pub fn setReceiveTimeout(fd: i32, us: u64) i64 {
     return setsockopt(fd, posix.SOL_SOCKET, posix.SO_RCVTIMEO, @import("std").mem.asBytes(&timeout));
 }
 
-/// Sends one complete UDP packet to the specified peer.
-pub fn sendto(fd: i32, bytes: []const u8, flags: u32, peer: *const posix.SockAddrIn) i64 {
-    return syscall6(posix.Sys.sendto, @bitCast(@as(i64, fd)), @intFromPtr(bytes.ptr), bytes.len, flags, @intFromPtr(peer), @sizeOf(posix.SockAddrIn));
+/// Gather all vectors into one UDP datagram or write a file or stream.
+pub fn writev(fd: i32, vectors: []const posix.IoVec) i64 {
+    return syscall3(posix.Sys.writev, @bitCast(@as(i64, fd)), @intFromPtr(vectors.ptr), vectors.len);
+}
+
+/// Scatter input across multiple writable ranges.
+pub fn readv(fd: i32, vectors: []const posix.IoVec) i64 {
+    return syscall3(posix.Sys.readv, @bitCast(@as(i64, fd)), @intFromPtr(vectors.ptr), vectors.len);
+}
+
+/// Send a UDP datagram with optional address override and vector payload.
+pub fn sendmsg(fd: i32, message: *const posix.MsgHdr, flags: u32) i64 {
+    return syscall3(posix.Sys.sendmsg, @bitCast(@as(i64, fd)), @intFromPtr(message), flags);
+}
+
+/// Receive one UDP datagram. A short buffer sets MSG_TRUNC in msg_flags.
+pub fn recvmsg(fd: i32, message: *posix.MsgHdr, flags: u32) i64 {
+    return syscall3(posix.Sys.recvmsg, @bitCast(@as(i64, fd)), @intFromPtr(message), flags);
+}
+
+/// Send independent UDP messages. Retry only the suffix after a short count.
+pub fn sendmmsg(fd: i32, messages: []posix.MMsgHdr, flags: u32) i64 {
+    return syscall4(posix.Sys.sendmmsg, @bitCast(@as(i64, fd)), @intFromPtr(messages.ptr), messages.len, flags);
+}
+
+/// Receive several UDP messages against one relative timeout.
+pub fn recvmmsg(fd: i32, messages: []posix.MMsgHdr, flags: u32, timeout: ?*const posix.Timespec) i64 {
+    return syscall6(posix.Sys.recvmmsg, @bitCast(@as(i64, fd)), @intFromPtr(messages.ptr), messages.len, flags, @intFromPtr(timeout), 0);
+}
+
+/// Sends one complete UDP packet to the specified or default peer.
+pub fn sendto(fd: i32, bytes: []const u8, flags: u32, peer: ?*const posix.SockAddrIn) i64 {
+    return syscall6(posix.Sys.sendto, @bitCast(@as(i64, fd)), @intFromPtr(bytes.ptr), bytes.len, flags, @intFromPtr(peer), if (peer == null) 0 else @sizeOf(posix.SockAddrIn));
 }
 
 /// Receives one UDP packet, optionally copying its source address.
@@ -154,7 +184,13 @@ pub fn recvfrom(fd: i32, bytes: []u8, flags: u32, source: ?*posix.SockAddrIn) i6
     return syscall6(posix.Sys.recvfrom, @bitCast(@as(i64, fd)), @intFromPtr(bytes.ptr), bytes.len, flags, @intFromPtr(source), if (source == null) 0 else @intFromPtr(&len));
 }
 
-/// Opens a blocking TCP connection to an IPv4 socket address.
+/// Disconnects a UDP peer while keeping the local port.
+pub fn disconnect(fd: i32) i64 {
+    const family: u16 = posix.AF_UNSPEC;
+    return syscall3(posix.Sys.connect, @bitCast(@as(i64, fd)), @intFromPtr(&family), @sizeOf(u16));
+}
+
+/// Starts a TCP connection or selects the default UDP peer.
 pub fn connect(fd: i32, peer: *const posix.SockAddrIn) i64 {
     return syscall3(posix.Sys.connect, @bitCast(@as(i64, fd)), @intFromPtr(peer), @sizeOf(posix.SockAddrIn));
 }

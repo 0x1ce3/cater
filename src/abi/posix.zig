@@ -23,6 +23,8 @@ pub const Sys = struct {
     pub const lseek: u64 = 62;
     pub const read: u64 = 63;
     pub const write: u64 = 64;
+    /// Scatter one read across multiple output buffers.
+    pub const readv: u64 = 65;
     pub const writev: u64 = 66;
     /// Wait for a set of descriptors with a timespec timeout.
     pub const ppoll: u64 = 73;
@@ -50,7 +52,7 @@ pub const Sys = struct {
     pub const connect: u64 = 203;
     /// Query the local address of a socket.
     pub const getsockname: u64 = 204;
-    /// Query the remote address of a connected stream.
+    /// Query the default UDP peer or a connected TCP peer.
     pub const getpeername: u64 = 205;
     /// Send one datagram to a specified address.
     pub const sendto: u64 = 206;
@@ -62,6 +64,10 @@ pub const Sys = struct {
     pub const getsockopt: u64 = 209;
     /// Disable one or both directions of a connected socket.
     pub const shutdown: u64 = 210;
+    /// Send a datagram from an array of buffers.
+    pub const sendmsg: u64 = 211;
+    /// Receive a datagram and its source and truncation status.
+    pub const recvmsg: u64 = 212;
     pub const brk: u64 = 214;
     pub const munmap: u64 = 215;
     pub const clone: u64 = 220;
@@ -69,7 +75,11 @@ pub const Sys = struct {
     pub const mmap: u64 = 222;
     /// Accept a connection with per-descriptor flags.
     pub const accept4: u64 = 242;
+    /// Receive several datagrams with an optional deadline.
+    pub const recvmmsg: u64 = 243;
     pub const wait4: u64 = 260;
+    /// Send several independent datagrams.
+    pub const sendmmsg: u64 = 269;
 };
 
 /// Canonical POSIX error codes (returned negated in `a0` by syscall handlers).
@@ -145,6 +155,8 @@ pub const O_CLOEXEC: u32 = 0o2000000;
 
 /// IPv4 socket address family.
 pub const AF_INET: u16 = 2;
+/// Remove a UDP default peer without binding a new port.
+pub const AF_UNSPEC: u16 = 0;
 /// Reliable byte stream socket type.
 pub const SOCK_STREAM: u32 = 1;
 /// Message-oriented datagram socket type.
@@ -165,6 +177,8 @@ pub const MSG_PEEK: u32 = 0x02;
 pub const MSG_TRUNC: u32 = 0x20;
 /// Return immediately when the receive queue is empty.
 pub const MSG_DONTWAIT: u32 = 0x40;
+/// Block for the first message only, then drain packets already available.
+pub const MSG_WAITFORONE: u32 = 0x10000;
 /// Stop receiving bytes.
 pub const SHUT_RD: u32 = 0;
 /// Send FIN after all previously written bytes.
@@ -330,10 +344,46 @@ pub const Timespec = extern struct {
     }
 };
 
-/// POSIX scatter/gather I/O vector (`writev`).
+/// Linux 64-bit msghdr. Addresses are user virtual addresses. Explicit
+/// padding keeps the layout independent of the host compiler's ABI.
+pub const MsgHdr = extern struct {
+    msg_name: u64 = 0,
+    msg_namelen: u32 = 0,
+    _pad0: u32 = 0,
+    msg_iov: u64 = 0,
+    msg_iovlen: u64 = 0,
+    msg_control: u64 = 0,
+    msg_controllen: u64 = 0,
+    msg_flags: u32 = 0,
+    _pad1: u32 = 0,
+
+    /// Borrow a vector table for a synchronous message operation.
+    pub fn init(iov: []const IoVec) MsgHdr {
+        return .{ .msg_iov = @intFromPtr(iov.ptr), .msg_iovlen = iov.len };
+    }
+};
+
+/// Linux mmsghdr. Each completed message gets its own byte count.
+pub const MMsgHdr = extern struct {
+    msg_hdr: MsgHdr = .{},
+    msg_len: u32 = 0,
+    _pad: u32 = 0,
+};
+
+/// POSIX scatter/gather I/O vector.
 pub const IoVec = extern struct {
     iov_base: u64 = 0,
     iov_len: u64 = 0,
+
+    /// Borrow a read-only range for writev or sendmsg.
+    pub fn input(bytes: []const u8) IoVec {
+        return .{ .iov_base = @intFromPtr(bytes.ptr), .iov_len = bytes.len };
+    }
+
+    /// Borrow a writable range for readv or recvmsg.
+    pub fn output(bytes: []u8) IoVec {
+        return input(bytes);
+    }
 };
 
 /// Linux `utsname` structure populated by `uname` (`6 * 65 = 390` bytes).
@@ -440,4 +490,23 @@ test "ppoll deadlines round up, saturate and reject invalid timespecs" {
     try t.expectEqual(std.math.maxInt(u64), try (Timespec{ .tv_sec = std.math.maxInt(i64) }).waitMicros());
     try t.expectError(error.InvalidArgument, (Timespec{ .tv_nsec = 1_000_000_000 }).waitMicros());
     try t.expectError(error.InvalidArgument, (Timespec{ .tv_sec = -1 }).waitMicros());
+}
+
+test "Linux 64-bit datagram vectors and message layout" {
+    const t = std.testing;
+    try t.expectEqual(65, Sys.readv);
+    try t.expectEqual(211, Sys.sendmsg);
+    try t.expectEqual(212, Sys.recvmsg);
+    try t.expectEqual(243, Sys.recvmmsg);
+    try t.expectEqual(269, Sys.sendmmsg);
+    try t.expectEqual(64, @sizeOf(MMsgHdr));
+    try t.expectEqual(56, @offsetOf(MMsgHdr, "msg_len"));
+    try t.expectEqual(56, @sizeOf(MsgHdr));
+    try t.expectEqual(16, @offsetOf(MsgHdr, "msg_iov"));
+    try t.expectEqual(40, @offsetOf(MsgHdr, "msg_controllen"));
+    try t.expectEqual(48, @offsetOf(MsgHdr, "msg_flags"));
+    const vectors = [_]IoVec{ IoVec.input("abc"), IoVec.input("") };
+    const header = MsgHdr.init(&vectors);
+    try t.expectEqual(2, header.msg_iovlen);
+    try t.expectEqual(@intFromPtr(&vectors), header.msg_iov);
 }

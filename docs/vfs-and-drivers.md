@@ -30,7 +30,7 @@ POSIX file descriptors and native handles can refer to the same open `FileObject
 
 ## 3. Deterministic USTAR Initrd Pipeline
 
-1. `build.zig` cross-compiles all standalone userspace applications under `user/apps/{init,sh,ls,cat,echo,ping,netinfo,netstat,nslookup,httpget,echod,lspci,utest}.zig` for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.
+1. `build.zig` cross-compiles all standalone userspace applications under `user/apps/{init,sh,ls,cat,echo,ping,netinfo,netstat,nslookup,httpget,echod,udp,udpechod,lspci,utest}.zig` for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.
 2. `tools/mktar.zig` packs `/bin/*`, `/etc/motd`, and mountpoint directories (`bin`, `etc`, `tmp`, `dev`, `data`) into `zig-out/img/initrd.tar` using Zig 0.17.1's `std.tar.Writer` with `mtime = 0`.
 3. `tools/mkimage.zig --initrd` places `initrd.tar` at `/boot/initrd.tar` inside the 64 MiB GPT+FAT32 UEFI image alongside `/boot/cater.elf`, `/limine.conf`, and `/EFI/BOOT/BOOTRISCV64.EFI`.
 4. Limine v11 loads `/boot/initrd.tar` via `LimineModuleRequest` (`src/boot/limine.zig`), exposing it cleanly through `BootInfo.modules`. `mm/kernel_space.zig` maps all boot modules in HHDM before `vfs.initFromBootInfo` mounts `tarfs`.
@@ -99,7 +99,7 @@ The BSP publishes the interface and enables its interrupt before waking the work
 - `ping` defaults to the virtual gateway. It also accepts a dotted address or hostname. The service resolves the on-link destination or gateway with ARP and caches one next hop for 60 seconds. The timeout includes ARP. The reported RTT starts at ICMP transmission. External ICMP replies depend on host networking.
 - The receive worker independently answers ARP and IPv4 echo requests. It checks lengths, addresses and checksums and drops fragments and IPv4 options. Echo replies must match the source, identifier, sequence and timestamp.
 - [UDP](https://www.rfc-editor.org/rfc/rfc768.html) uses a 1500-byte IP MTU, leaving 1472 bytes per datagram. Transmit checksums include the IPv4 pseudo-header. Incoming nonzero checksums are validated. The [native API](userspace-and-syscalls.md) matches both ports and the remote address. One native ICMP or UDP exchange can be pending at a time. DHCP uses a separate state machine.
-- `nslookup`, `httpget` and `ping` use the [userspace resolver](../user/lib/dns.zig) to request an IN A record. It verifies the transaction, question and answer owner, follows bounded compression pointers and accepts up to eight CNAME hops in the same response. Truncated replies report an error. See [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035.html) and the [open work](roadmap.md#open-work).
+- `nslookup`, `httpget` and `ping` use the [userspace resolver](../user/lib/dns.zig) to request an IN A record. It verifies the transaction, question and answer owner, follows bounded compression pointers and accepts up to eight CNAME hops in the same response. A connected UDP socket filters the source. When a matching question has the truncation flag, the [resolver](../user/lib/native.zig) retries the original query once over TCP to the same server and port. It reads the two-byte length and complete response across partial reads, accepting up to 4096 bytes. See [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035.html) and [RFC 7766](https://www.rfc-editor.org/rfc/rfc7766.html).
 
 ### UDP sockets
 
@@ -107,7 +107,11 @@ Each [datagram socket](userspace-and-syscalls.md#ipv4-datagram-sockets) can own 
 
 Each endpoint holds four complete datagrams in arrival order. A full queue drops new arrivals. One reader reserves the head while copying data and the source address outside the interface mutex. Only a successful consuming read advances the queue. Final file release publishes an atomic flag. The network timer or the next bind reclaims the endpoint under the interface mutex, so an immediate rebind can reuse the port.
 
-A cached next hop allows socket sends during a native exchange. A blocking send with a cache miss uses the shared probe slot until ARP completes and can return `EBUSY` if another operation owns it. A [nonblocking send](userspace-and-syscalls.md#ipv4-datagram-sockets) reserves only a next-hop address and retry deadline in its own endpoint. It returns `EAGAIN`. The caller retains the payload and can retry after a matching ARP response or a one-second retry interval. The DNS resolver checks the reply source and transaction ID before parsing the answer.
+A cached next hop allows socket sends during a native exchange. A blocking send with a cache miss uses the shared probe slot until ARP completes and can return `EBUSY` if another operation owns it. A [nonblocking send](userspace-and-syscalls.md#ipv4-datagram-sockets) reserves only a next-hop address and retry deadline in its own endpoint. It returns `EAGAIN`. The caller retains the payload and can retry after a matching ARP response or a one-second retry interval. The DNS resolver checks the transaction ID before parsing the answer.
+
+A [connected UDP endpoint](userspace-and-syscalls.md#connected-udp) filters source address and port before reserving queue space. The interface mutex serializes peer changes with reception. During user copy, a reservation pins the head until payload, address, flags and any batch length have been delivered. The peer, local port, shutdown state and error notifications are shared by descriptor aliases.
+
+For a direct ICMP port-unreachable reply the stack checks the ICMP checksum, quoted IPv4 header and addresses, then compares the quoted UDP header with the latest send to the current peer. A matching quote raises a single `ECONNREFUSED` notification and consumes the stored header. A peer change clears the match. This handles a limited subset of asynchronous errors and does not provide an extended error queue.
 
 ### TCP client
 
@@ -137,7 +141,7 @@ Half-open and ready connections share the backlog. A full backlog or flow table 
 
 `zig build test` covers malformed frames, checksums, wrong endpoints, stale responses, DHCP transitions and DNS parsing. `zig build test-qemu` uses MMIO v1 then v2, or direct then bridged PCI with `-Dvirtio-pci=true`. The two boots must obtain `10.0.2.15/24` and `10.42.1.42/16` respectively. Each checks ten gateway echoes, ring wraparound, interrupts and invalid user pointers.
 
-The test runner binds UDP and TCP on `127.0.0.1:53535` and forwards `127.0.0.1:53536` to TCP port 2222 at each guest lease address. Run these tests sequentially on a host. The guest queries `cater.test` through the virtual gateway and must receive `192.0.2.17`. This exercises DNS over the actual VirtIO path without a public resolver. Interactive lookups use port 53 on the DHCP-provided server.
+The test runner binds UDP and TCP on `127.0.0.1:53535` and a second UDP service on `127.0.0.1:53536`. It forwards host loopback TCP port 53536 to guest TCP port 2222 and UDP port 53537 to guest UDP port 2223 at each lease address. Run these tests sequentially on a host. The guest queries `cater.test` through the virtual gateway and must receive `192.0.2.17`. This exercises DNS over the actual VirtIO path without a public resolver. Interactive lookups use port 53 on the DHCP-provided server.
 
 The TCP fixture verifies a 3001-byte request, waits for EOF and sends two copies back. The guest checks all 6002 bytes across receive-window updates, including a failed usercopy retry. Additional connections exercise last-handle cleanup, peer-first FIN and slot reuse. Host tests cover dropped SYN and data acknowledgments, retransmission deadlines, reset handling, malformed segments, sequence wraparound, checksum rejection, route changes and duplicate FINs.
 
@@ -154,6 +158,10 @@ The sixteenth suite checks the listener backlog, aliases, accept timeout, descri
 The eighteenth suite covers per-descriptor flags, pipe capacity and EOF, timeout duration, invalid descriptors and read-only result buffers. The nineteenth suite starts and cancels a TCP open on an unused address on the guest subnet. A second open times out and reports `SO_ERROR` once, even after a failed user copy. A successful connection transfers 3001 bytes using short writes and verifies 6002 reply bytes after shutdown. A mixed 64-entry poll includes an empty UDP datagram, a file, the console and a pipe.
 
 The twentieth suite runs `/bin/echod 2222 3`. The host holds the first connection idle until two later clients finish, then verifies that the first can still exchange data. The 8193-byte binary transfer spans several receive windows. Both echo modes must exit cleanly and release their sockets.
+
+Suites 21 and 22 switch peers across `dup` and `fork`, verify that an override reply from the wrong port is discarded, and check the peer and drop count in `netstat`. They cover disconnect, rebind, shutdown, empty packets, multiple vectors and retry after a failed receive copy.
+
+Suites 23 and 24 launch [`udpechod`](../user/apps/udpechod.zig) and [`udp`](../user/apps/udp.zig). Two host sockets take turns sending binary packets through the forwarding rule. A truncated `large.test` reply forces TCP fallback. The fixture splits the length prefix and places the answer after a 1600-byte record. The guest also checks the client's stdout through a pipe. Suite 25 checks batch byte counts, a zero-length packet in the middle, deadlines, partial completion and resuming after an invalid vector.
 
 ## 7. PCIe and VirtIO-PCI
 
