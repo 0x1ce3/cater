@@ -129,12 +129,15 @@ pub const Socket = struct {
 
     /// Consume the pending asynchronous error shared by duplicates.
     pub fn takeError(self: *Socket) ?anyerror {
+        if (self.asDatagram()) |d| return d.takeError();
         const stream = self.connected() catch return null;
         return stream.takeError();
     }
 
-    /// Let another getsockopt attempt recover a failed error copy.
-    pub fn restoreError(self: *Socket) void {
+    /// Release a reserved error and preserve it on a failed user copy.
+    pub fn finishError(self: *Socket, success: bool) void {
+        if (self.asDatagram()) |d| return d.finishError(success);
+        if (success) return;
         const stream = self.connected() catch return;
         stream.restoreError();
     }
@@ -155,7 +158,7 @@ pub const Socket = struct {
     /// Reserves a single active open across aliases, without holding a
     /// descriptor or vnode lock across ARP, TCP or scheduler waits.
     pub fn connect(self: *Socket, address: u32, port: u16) !void {
-        if (self.asDatagram() != null) return error.SocketOperationUnsupported;
+        if (self.asDatagram()) |d| return d.connect(.{ .ip = address, .port = port });
         const old = self.beginChange() catch |err| {
             if (err == error.AlreadyConnected) {
                 const stream = try self.connected();
@@ -181,8 +184,7 @@ pub const Socket = struct {
     /// A retained file pins the immutable addresses after a successful open.
     pub fn endpoint(self: *Socket, peer: bool) !udp.Address {
         if (self.asDatagram()) |d| {
-            if (peer) return error.NotConnected;
-            return d.localAddress();
+            return if (peer) d.peerAddress() else d.localAddress();
         }
         const stream = self.connected() catch {
             if (peer) return error.NotConnected;
@@ -201,10 +203,10 @@ pub const Socket = struct {
         return stream.read(size, self.receive_timeout.load(.monotonic), self.nonblocking.load(.monotonic), context, deliver);
     }
 
-    /// Disable one or both stream directions for all aliases of this socket.
+    /// Disable one or both transfer directions for all aliases of this socket.
     pub fn shutdown(self: *Socket, how: u64) !void {
-        if (self.asDatagram() != null) return error.NotConnected;
         if (how > posix.SHUT_RDWR) return error.InvalidArgument;
+        if (self.asDatagram()) |d| return d.shutdown(how);
         const stream = try self.connected();
         if (how != posix.SHUT_WR) try stream.shutdownRead();
         if (how != posix.SHUT_RD) _ = try stream.writeMode(null, self.nonblocking.load(.monotonic));
@@ -229,7 +231,10 @@ pub const Socket = struct {
 
     fn write(node: *Vnode, _: u64, data: []const u8) VfsError!usize {
         const self: *Socket = @fieldParentPtr("node", node);
-        if (self.asDatagram() != null) return error.DestinationRequired;
+        if (self.asDatagram()) |d| {
+            d.send(null, data, self.nonblocking.load(.monotonic)) catch |err| return ioError(err);
+            return data.len;
+        }
         const stream = self.connected() catch return error.BrokenPipe;
         return stream.writeMode(data, self.nonblocking.load(.monotonic)) catch |err| return ioError(err);
     }
@@ -237,6 +242,7 @@ pub const Socket = struct {
     fn ioError(err: anyerror) VfsError {
         return switch (err) {
             error.NotConnected => error.NotConnected,
+            error.DestinationRequired => error.DestinationRequired,
             error.ConnectionReset => error.ConnectionReset,
             error.PeerClosed => error.BrokenPipe,
             error.WouldBlock => error.WouldBlock,

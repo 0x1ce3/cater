@@ -7,7 +7,15 @@ const native = @import("../../abi/native.zig");
 const max_payload = native.udp_max_payload;
 
 /// IPv4 socket address in host byte order.
-pub const Address = struct { ip: u32, port: u16 };
+pub const Address = struct {
+    ip: u32,
+    port: u16,
+
+    /// Both address and port must match a connected peer.
+    pub fn eql(self: Address, other: Address) bool {
+        return self.ip == other.ip and self.port == other.port;
+    }
+};
 
 /// One complete datagram. A zero length is distinct from an empty queue.
 pub const Packet = struct {
@@ -21,6 +29,15 @@ pub const Endpoint = struct {
     local: Address,
     dropped: std.atomic.Value(bool) = .init(false),
     reading: bool = false,
+    copying: bool = false,
+    peer: ?Address = null,
+    read_closed: bool = false,
+    write_closed: bool = false,
+    drops: u16 = 0,
+    // Match a port-unreachable quote against the last transmitted UDP header.
+    last_tx: ?[8]u8 = null,
+    refused: bool = false,
+    reporting: bool = false,
     // A nonblocking send on a cold route retains no caller payload.
     resolving: ?u32 = null,
     retry_us: u64 = 0,
@@ -29,15 +46,56 @@ pub const Endpoint = struct {
     first: usize = 0,
     count: usize = 0,
 
+    /// Preserve the explicit binding and discard packets from a previous
+    /// association. Never recycle a head pinned by an unlocked user copy.
+    pub fn setPeer(self: *Endpoint, peer: ?Address) !void {
+        if (self.copying or self.reporting) return error.Busy;
+        if (self.peer) |old| {
+            if (peer != null and old.eql(peer.?)) return;
+        } else if (peer == null) return;
+        self.drops +|= @intCast(self.count);
+        self.count = 0;
+        self.first = 0;
+        self.peer = peer;
+        self.resolving = null;
+        self.last_tx = null;
+        self.refused = false;
+        self.read_closed = false;
+        self.write_closed = false;
+    }
+
+    /// Wildcard binds select the interface address while connected.
+    pub fn localAddress(self: *const Endpoint, interface: u32) Address {
+        return .{ .ip = if (self.local.ip == 0 and self.peer != null) interface else self.local.ip, .port = self.local.port };
+    }
+
+    /// A destination override applies to one datagram only.
+    pub fn destination(self: *const Endpoint, override: ?Address) !Address {
+        if (self.write_closed) return error.PeerClosed;
+        return override orelse self.peer orelse error.DestinationRequired;
+    }
+
+    /// One queued error is consumed by SO_ERROR or the next transfer.
+    pub fn takeRefusal(self: *Endpoint) bool {
+        if (!self.refused) return false;
+        self.refused = false;
+        return true;
+    }
+
     /// A lost reply permits another attempt after the ARP retry interval.
     pub fn writable(self: *const Endpoint, now: u64) bool {
-        return self.resolving == null or now >= self.retry_us;
+        return !self.write_closed and (self.resolving == null or now >= self.retry_us);
     }
 
     fn push(self: *Endpoint, source: Address, bytes: []const u8) void {
         // Drop a new arrival on overflow. The oldest packet may be in use
         // by a reader copying to userspace without the interface mutex.
-        if (self.count == self.packets.len or bytes.len > max_payload) return;
+        if (self.read_closed or (self.peer != null and !self.peer.?.eql(source)) or
+            self.count == self.packets.len or bytes.len > max_payload)
+        {
+            self.drops +|= 1;
+            return;
+        }
         const packet = &self.packets[(self.first + self.count) % self.packets.len];
         packet.source = source;
         packet.len = bytes.len;
@@ -126,6 +184,23 @@ pub const Table = struct {
         }
     }
 
+    /// Only the default peer can report a refusal for a connected port.
+    pub fn noteSend(self: *const Table, dest: Address, local: u16, header: [8]u8) void {
+        const ep = self.find(local) orelse return;
+        const peer = ep.peer orelse return;
+        if (peer.eql(dest)) ep.last_tx = header;
+    }
+
+    /// A stale quote after a peer change or a duplicate ICMP error is ignored.
+    pub fn refuse(self: *const Table, dest: Address, local: u16, header: [8]u8) void {
+        const ep = self.find(local) orelse return;
+        const peer = ep.peer orelse return;
+        const sent = ep.last_tx orelse return;
+        if (!dest.eql(peer) or !std.mem.eql(u8, &sent, &header)) return;
+        ep.last_tx = null;
+        ep.refused = true;
+    }
+
     /// Delivers a validated local datagram to its port, if bound.
     pub fn deliver(self: *const Table, dest: Address, source: Address, bytes: []const u8) void {
         const ep = self.find(dest.port) orelse return;
@@ -190,4 +265,48 @@ test "UDP endpoint count is bounded and reusable" {
     for (table.slots) |slot| slot.?.release();
     table.reap(t.allocator);
     for (table.slots) |slot| try t.expect(slot == null);
+}
+
+test "connected UDP filters both peer fields and protects the borrowed head" {
+    const t = std.testing;
+    const local = Address{ .ip = 0, .port = 3210 };
+    const first = Address{ .ip = 2, .port = 9 };
+    const other = Address{ .ip = 2, .port = 10 };
+    var ep: Endpoint = .{ .local = local };
+    try ep.setPeer(first);
+    try t.expectEqual(@as(u32, 1), ep.localAddress(1).ip);
+    try t.expectEqual(other, try ep.destination(other));
+    try t.expectEqual(first, try ep.destination(null));
+    ep.push(other, "wrong port");
+    ep.push(.{ .ip = 3, .port = 9 }, "wrong address");
+    ep.push(first, "good");
+    try t.expectEqual(2, ep.drops);
+    try t.expectEqual(4, ep.queuedBytes());
+    ep.copying = true;
+    try t.expectError(error.Busy, ep.setPeer(other));
+    ep.copying = false;
+    try ep.setPeer(first);
+    try t.expectEqual(1, ep.count);
+    try ep.setPeer(other);
+    try t.expect(ep.peek() == null);
+    try t.expectEqual(3, ep.drops);
+    ep.write_closed = true;
+    try t.expectError(error.PeerClosed, ep.destination(first));
+    try ep.setPeer(null);
+    try t.expectError(error.DestinationRequired, ep.destination(null));
+    try t.expectEqual(local, ep.localAddress(1));
+    ep.push(first, "");
+    try t.expect(ep.peek() != null);
+}
+
+test "UDP drop counter saturates and shutdown stops queue growth" {
+    const t = std.testing;
+    const addr = Address{ .ip = 1, .port = 8080 };
+    var ep: Endpoint = .{ .local = addr, .drops = 65534 };
+    ep.push(addr, "queued");
+    ep.read_closed = true;
+    ep.push(addr, "discard");
+    ep.push(addr, "discard");
+    try t.expectEqual(65535, ep.drops);
+    try t.expectEqual(1, ep.count);
 }

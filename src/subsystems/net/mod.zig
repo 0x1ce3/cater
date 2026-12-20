@@ -350,11 +350,61 @@ pub const Datagram = struct {
         _ = try self.attach(iface, address);
     }
 
+    /// Set the default peer atomically. Disconnect keeps the local port.
+    pub fn connect(self: *Datagram, target: ?udp.Address) !void {
+        const iface = try lockInterface();
+        defer iface.lock.unlock();
+        if (target) |peer| {
+            if (iface.stack.address == 0) return error.WouldBlock;
+            try iface.stack.validatePeer(peer);
+            const ep = try self.bound(iface);
+            if (ep.local.ip != 0 and ep.local.ip != iface.stack.address) return error.AddressNotAvailable;
+            try ep.setPeer(peer);
+        } else if (self.endpoint) |ep| try ep.setPeer(null);
+    }
+
+    /// Read the shared default peer under the interface mutex.
+    pub fn peerAddress(self: *Datagram) !udp.Address {
+        const iface = try lockInterface();
+        defer iface.lock.unlock();
+        const ep = self.endpoint orelse return error.NotConnected;
+        return ep.peer orelse error.NotConnected;
+    }
+
+    /// Drain buffered data after SHUT_RD and reject future writes after SHUT_WR.
+    pub fn shutdown(self: *Datagram, how: u64) !void {
+        const iface = try lockInterface();
+        defer iface.lock.unlock();
+        const ep = self.endpoint orelse return error.NotConnected;
+        if (ep.peer == null) return error.NotConnected;
+        if (how != posix.SHUT_WR) ep.read_closed = true;
+        if (how != posix.SHUT_RD) ep.write_closed = true;
+    }
+
+    /// Reserve an error until SO_ERROR finishes copying it to the caller.
+    pub fn takeError(self: *Datagram) ?anyerror {
+        const iface = lockInterface() catch |err| return err;
+        defer iface.lock.unlock();
+        const ep = self.endpoint orelse return null;
+        if (ep.reporting or !ep.takeRefusal()) return null;
+        ep.reporting = true;
+        return error.ConnectionRefused;
+    }
+
+    /// Restore a failed error copy without losing a newer refusal.
+    pub fn finishError(self: *Datagram, success: bool) void {
+        const iface = lockInterface() catch return;
+        defer iface.lock.unlock();
+        const ep = self.endpoint orelse return;
+        if (!success and ep.reporting) ep.refused = true;
+        ep.reporting = false;
+    }
+
     /// An unbound socket reports the wildcard address and port zero.
     pub fn localAddress(self: *Datagram) !udp.Address {
         const iface = try lockInterface();
         defer iface.lock.unlock();
-        return if (self.endpoint) |ep| ep.local else .{ .ip = 0, .port = 0 };
+        return if (self.endpoint) |ep| ep.localAddress(iface.stack.address) else .{ .ip = 0, .port = 0 };
     }
 
     /// A zero-length packet is readable. A cold route needs an ARP reply
@@ -364,16 +414,22 @@ pub const Datagram = struct {
         defer iface.lock.unlock();
         const ep = self.endpoint orelse return if (iface.stack.address != 0) posix.POLLOUT else 0;
         var ready: u16 = if (ep.peek() != null and !ep.reading) posix.POLLIN else 0;
+        if (ep.refused) ready |= posix.POLLERR;
+        if (ep.read_closed) ready |= posix.POLLIN | posix.POLLRDHUP;
+        if (ep.read_closed and ep.write_closed) ready |= posix.POLLHUP;
         if (iface.stack.address != 0 and ep.writable(time.uptimeUs())) ready |= posix.POLLOUT;
         return ready;
     }
 
     /// A nonblocking ARP miss only sends a probe and leaves the payload with the caller.
-    pub fn send(self: *Datagram, peer: udp.Address, bytes: []const u8, dont_wait: bool) !void {
+    pub fn send(self: *Datagram, override: ?udp.Address, bytes: []const u8, dont_wait: bool) !void {
         const iface = try lockInterface();
         defer iface.lock.unlock();
         if (iface.stack.address == 0) return error.WouldBlock;
+        if (self.endpoint == null and override == null) return error.DestinationRequired;
         const ep = try self.bound(iface);
+        if (ep.takeRefusal()) return error.ConnectionRefused;
+        const peer = try ep.destination(override);
         const start_us = time.uptimeUs();
         const tx = try iface.stack.beginDatagram(ep, peer, bytes, dont_wait, start_us, &iface.tx);
         const arp_len = switch (tx) {
@@ -407,6 +463,8 @@ pub const Datagram = struct {
         defer ep.reading = false;
         const start_us = time.uptimeUs();
         while (ep.peek() == null) {
+            if (ep.takeRefusal()) return error.ConnectionRefused;
+            if (ep.read_closed) return 0;
             if (dont_wait or (wait_us != 0 and time.uptimeUs() -| start_us >= wait_us)) return error.WouldBlock;
             iface.lock.unlock();
             scheduler.sleepMs(1);
@@ -415,6 +473,8 @@ pub const Datagram = struct {
         }
         const packet = ep.peek().?;
         const len = packet.len;
+        ep.copying = true;
+        defer ep.copying = false;
         {
             iface.lock.unlock();
             defer iface.lock.lock();

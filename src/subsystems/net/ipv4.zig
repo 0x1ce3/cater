@@ -208,6 +208,7 @@ pub const Stack = struct {
         put16(packet[6..], 0);
         const sum = udpChecksum(source, target, packet);
         put16(packet[6..], if (sum == 0) 0xffff else sum);
+        self.ports.noteSend(.{ .ip = target, .port = port }, local, packet[0..8].*);
         const end = 42 + size;
         if (end < 60) @memset(out[end..60], 0);
         return @max(60, end);
@@ -224,7 +225,10 @@ pub const Stack = struct {
         self.mask = mask;
         self.neighbor = null;
         for (self.ports.slots) |slot| {
-            if (slot) |ep| ep.resolving = null;
+            if (slot) |ep| {
+                ep.resolving = null;
+                ep.last_tx = null;
+            }
         }
         if (self.pending) |*probe| probe.invalidated = true;
         for (self.flows) |entry| {
@@ -330,6 +334,12 @@ pub const Stack = struct {
         @memcpy(self.payload[0..data.len], data);
         if (self.cachedMac(hop, now)) |mac| return self.sendProbe(mac, now, out);
         return self.arp(hop, null, out);
+    }
+
+    /// Validate before changing the peer or reserving a local port.
+    pub fn validatePeer(self: *const Stack, peer: udp.Address) !void {
+        if (peer.port == 0) return error.InvalidAddress;
+        _ = try self.route(peer.ip);
     }
 
     fn route(self: *const Stack, target: u32) error{InvalidAddress}!u32 {
@@ -535,9 +545,12 @@ pub const Stack = struct {
             if (ep.dropped.load(.acquire)) continue;
             if (count == records.len) return count;
             records[count] = .{
-                .local_address = ep.local.ip,
+                .local_address = ep.localAddress(self.address).ip,
                 .local_port = ep.local.port,
-                .state = .udp_bound,
+                .remote_address = if (ep.peer) |peer| peer.ip else 0,
+                .remote_port = if (ep.peer) |peer| peer.port else 0,
+                .state = if (ep.peer == null) .udp_bound else .udp_connected,
+                .udp_drops = ep.drops,
                 .rx_bytes = ep.queuedBytes(),
                 .rx_packets = @intCast(ep.count),
             };
@@ -665,7 +678,20 @@ pub const Stack = struct {
         }
         if (!local or ip[9] != 1) return 0;
         const icmp = body;
-        if (icmp[1] != 0 or checksum(icmp) != 0) return 0;
+        if (checksum(icmp) != 0) return 0;
+        if (icmp[0] == 3 and icmp[1] == 3) {
+            // A port-unreachable message quotes the original IP and UDP
+            // headers. Only accept a direct reply from the addressed peer.
+            if (icmp.len < 36) return 0;
+            const quote = icmp[8..28];
+            const header_bytes = icmp[28..36];
+            if (quote[0] != 0x45 or quote[9] != 17 or checksum(quote) != 0 or
+                get16(quote[6..]) & 0xbfff != 0 or get32(quote[12..]) != dest or get32(quote[16..]) != sender or
+                @as(usize, get16(header_bytes[4..])) + 20 != get16(quote[2..])) return 0;
+            self.ports.refuse(.{ .ip = sender, .port = get16(header_bytes[2..]) }, get16(header_bytes), header_bytes.*);
+            return 0;
+        }
+        if (icmp[1] != 0) return 0;
         if (icmp[0] == 8) {
             self.ipHeader(src, sender, icmp.len, out);
             const reply = out[34..][0..icmp.len];
@@ -1188,4 +1214,42 @@ test "nonblocking UDP resolves ARP without queuing or duplicating payload" {
     try testing.expectEqual(60, (try a.beginDatagram(ep, peer, "send", true, 5, &x)).packet);
     try testing.expectEqualStrings("send", x[42..46]);
     try testing.expect(a.pending == null);
+}
+
+test "UDP errors require an intact ICMP quote and a matching connected datagram" {
+    var a = client;
+    var b = router;
+    var tx: Frame = undefined;
+    var rx: Frame = undefined;
+    const peer = udp.Address{ .ip = b.address, .port = 53535 };
+    const ep = try a.ports.bind(testing.allocator, .{ .ip = 0, .port = 0 }, a.address, 0);
+    defer {
+        ep.release();
+        a.ports.reap(testing.allocator);
+    }
+    try a.validatePeer(peer);
+    try testing.expectError(error.InvalidAddress, a.validatePeer(.{ .ip = b.address, .port = 0 }));
+    try ep.setPeer(peer);
+    a.neighbor = .{ .ip = b.address, .mac = b.mac, .learned_us = 0 };
+    _ = try a.beginDatagram(ep, peer, "probe", false, 1, &tx);
+    b.ipHeader(a.mac, a.address, 36, &rx);
+    const icmp = rx[34..70];
+    @memset(icmp[0..8], 0);
+    icmp[0] = 3;
+    icmp[1] = 3;
+    @memcpy(icmp[8..], tx[14..42]);
+    for ([_]usize{ 9, 29, 31, 35 }) |index| {
+        icmp[index] ^= 1;
+        put16(icmp[2..], 0);
+        put16(icmp[2..], checksum(icmp));
+        _ = a.receive(rx[0..70], 2, &tx);
+        try testing.expect(!ep.refused);
+        icmp[index] ^= 1;
+    }
+    put16(icmp[2..], 0);
+    put16(icmp[2..], checksum(icmp));
+    _ = a.receive(rx[0..70], 3, &tx);
+    try testing.expect(ep.takeRefusal());
+    _ = a.receive(rx[0..70], 4, &tx);
+    try testing.expect(!ep.takeRefusal());
 }

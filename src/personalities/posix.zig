@@ -212,16 +212,25 @@ fn sysConnect(proc: *Process, fd_raw: u64, address: u64, len: u64) i64 {
     const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
     defer file.release();
     const socket = Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
-    const peer = readAddress(proc, address, len) catch |err| return mapError(err);
+    const peer = (readPeer(proc, address, len, socket.asDatagram() != null) catch |err| return mapError(err)) orelse {
+        socket.asDatagram().?.connect(null) catch |err| return mapError(err);
+        return 0;
+    };
     socket.connect(peer.ip, peer.port) catch |err| return mapError(err);
     return 0;
 }
 
 fn readAddress(proc: *Process, address: u64, len: u64) !Address {
-    // Linux accepts a sockaddr_storage-sized envelope for an IPv4 address.
-    if (len < @sizeOf(posix.SockAddrIn) or len > 128) return error.InvalidArgument;
+    return (try readPeer(proc, address, len, false)).?;
+}
+
+fn readPeer(proc: *Process, address: u64, len: u64, allow_disconnect: bool) !?Address {
+    // A family-only AF_UNSPEC address disconnects an IPv4 datagram socket.
+    if (len < 2 or len > 128 or (!allow_disconnect and len < @sizeOf(posix.SockAddrIn))) return error.InvalidArgument;
     var storage: [128]u8 = undefined;
     try mm_usercopy.copyFromUser(proc.address_space, storage[0..len], address);
+    if (allow_disconnect and mem.bytesToValue(u16, storage[0..2]) == posix.AF_UNSPEC) return null;
+    if (len < @sizeOf(posix.SockAddrIn)) return error.InvalidArgument;
     const peer = mem.bytesToValue(posix.SockAddrIn, storage[0..@sizeOf(posix.SockAddrIn)]);
     if (peer.sin_family != posix.AF_INET) return error.AddressFamilyUnsupported;
     return .{ .ip = peer.addressValue(), .port = peer.portValue() };
@@ -273,9 +282,10 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
         else => return negErrno(.ENOPROTOOPT),
     };
     writeOption(proc, args[3], args[4], value) catch |err| {
-        if (pending != 0) socket.restoreError();
+        if (pending != 0) socket.finishError(false);
         return mapError(err);
     };
+    if (pending != 0) socket.finishError(true);
     return 0;
 }
 
@@ -357,9 +367,8 @@ noinline fn sysDatagram(proc: *Process, nr: u64, args: [6]u64) i64 {
     switch (nr) {
         posix.Sys.sendto => {
             if (args[3] & ~@as(u64, posix.MSG_DONTWAIT) != 0) return negErrno(.EOPNOTSUPP);
-            if (args[4] == 0) return negErrno(.EDESTADDRREQ);
             if (args[2] > max_payload) return negErrno(.EMSGSIZE);
-            const peer = readAddress(proc, args[4], args[5]) catch |err| return mapError(err);
+            const peer = if (args[4] == 0) null else readAddress(proc, args[4], args[5]) catch |err| return mapError(err);
             var payload: [max_payload]u8 = undefined;
             const bytes = payload[0..args[2]];
             if (bytes.len != 0) mm_usercopy.copyFromUser(proc.address_space, bytes, args[1]) catch |err| return mapError(err);
@@ -587,6 +596,9 @@ noinline fn sysWrite(proc: *Process, fd_raw: u64, buf_va: u64, count: u64) i64 {
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
     defer file.release();
 
+    if (Socket.fromFile(file)) |socket| {
+        if (socket.asDatagram() != null) return sysDatagram(proc, posix.Sys.sendto, .{ fd_raw, buf_va, count, 0, 0, 0 });
+    }
     if (count == 0) return 0;
 
     var bounce: [4096]u8 = undefined;

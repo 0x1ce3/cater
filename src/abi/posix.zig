@@ -50,7 +50,7 @@ pub const Sys = struct {
     pub const connect: u64 = 203;
     /// Query the local address of a socket.
     pub const getsockname: u64 = 204;
-    /// Query the remote address of a connected stream.
+    /// Query the default UDP peer or a connected TCP peer.
     pub const getpeername: u64 = 205;
     /// Send one datagram to a specified address.
     pub const sendto: u64 = 206;
@@ -145,6 +145,8 @@ pub const O_CLOEXEC: u32 = 0o2000000;
 
 /// IPv4 socket address family.
 pub const AF_INET: u16 = 2;
+/// Remove a UDP default peer without binding a new port.
+pub const AF_UNSPEC: u16 = 0;
 /// Reliable byte stream socket type.
 pub const SOCK_STREAM: u32 = 1;
 /// Message-oriented datagram socket type.

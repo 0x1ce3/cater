@@ -120,7 +120,7 @@ pub fn getsockname(fd: i32, local: *posix.SockAddrIn) i64 {
     return syscall3(posix.Sys.getsockname, @bitCast(@as(i64, fd)), @intFromPtr(local), @intFromPtr(&len));
 }
 
-/// Returns the remote IPv4 endpoint of a connected stream.
+/// Returns the remote IPv4 endpoint of a connected socket.
 pub fn getpeername(fd: i32, peer: *posix.SockAddrIn) i64 {
     var len: u32 = @sizeOf(posix.SockAddrIn);
     return syscall3(posix.Sys.getpeername, @bitCast(@as(i64, fd)), @intFromPtr(peer), @intFromPtr(&len));
@@ -143,9 +143,9 @@ pub fn setReceiveTimeout(fd: i32, us: u64) i64 {
     return setsockopt(fd, posix.SOL_SOCKET, posix.SO_RCVTIMEO, @import("std").mem.asBytes(&timeout));
 }
 
-/// Sends one complete UDP packet to the specified peer.
-pub fn sendto(fd: i32, bytes: []const u8, flags: u32, peer: *const posix.SockAddrIn) i64 {
-    return syscall6(posix.Sys.sendto, @bitCast(@as(i64, fd)), @intFromPtr(bytes.ptr), bytes.len, flags, @intFromPtr(peer), @sizeOf(posix.SockAddrIn));
+/// Sends one complete UDP packet to the specified or default peer.
+pub fn sendto(fd: i32, bytes: []const u8, flags: u32, peer: ?*const posix.SockAddrIn) i64 {
+    return syscall6(posix.Sys.sendto, @bitCast(@as(i64, fd)), @intFromPtr(bytes.ptr), bytes.len, flags, @intFromPtr(peer), if (peer == null) 0 else @sizeOf(posix.SockAddrIn));
 }
 
 /// Receives one UDP packet, optionally copying its source address.
@@ -154,7 +154,13 @@ pub fn recvfrom(fd: i32, bytes: []u8, flags: u32, source: ?*posix.SockAddrIn) i6
     return syscall6(posix.Sys.recvfrom, @bitCast(@as(i64, fd)), @intFromPtr(bytes.ptr), bytes.len, flags, @intFromPtr(source), if (source == null) 0 else @intFromPtr(&len));
 }
 
-/// Opens a blocking TCP connection to an IPv4 socket address.
+/// Disconnects a UDP peer while keeping the local port.
+pub fn disconnect(fd: i32) i64 {
+    const family: u16 = posix.AF_UNSPEC;
+    return syscall3(posix.Sys.connect, @bitCast(@as(i64, fd)), @intFromPtr(&family), @sizeOf(u16));
+}
+
+/// Starts a TCP connection or selects the default UDP peer.
 pub fn connect(fd: i32, peer: *const posix.SockAddrIn) i64 {
     return syscall3(posix.Sys.connect, @bitCast(@as(i64, fd)), @intFromPtr(peer), @sizeOf(posix.SockAddrIn));
 }

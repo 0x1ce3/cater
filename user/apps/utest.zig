@@ -786,7 +786,7 @@ fn checkDatagramErrors(fd: i32, peer: *const posix.SockAddrIn) void {
     assert(api.syscall3(posix.Sys.bind, raw, 0, 16) == neg(.EFAULT), "suite13: invalid bind pointer");
     assert(api.syscall3(posix.Sys.bind, raw, @intFromPtr(peer), 15) == neg(.EINVAL), "suite13: short address");
     assert(api.getsockname(fd, &local) == 0 and local.portValue() == 0 and local.addressValue() == 0, "suite13: unbound local address");
-    assert(api.connect(fd, peer) == neg(.EOPNOTSUPP), "suite13: datagram connect");
+    assert(api.connect(fd, &posix.SockAddrIn.init(peer.addressValue(), 0)) == neg(.EINVAL), "suite13: invalid UDP peer");
     assert(api.shutdown(fd, posix.SHUT_WR) == neg(.ENOTCONN), "suite13: datagram shutdown");
     assert(api.write(fd, "x") == neg(.EDESTADDRREQ), "suite13: missing destination");
     assert(api.sendto(fd, "x", posix.MSG_PEEK, peer) == neg(.EOPNOTSUPP), "suite13: send flags");
