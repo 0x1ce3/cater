@@ -8,6 +8,7 @@ comptime {
     _ = @import("abi/cmsg.zig");
     _ = @import("personalities/local_controls.zig");
     _ = @import("subsystems/net/local_index.zig");
+    _ = @import("subsystems/vfs/event_state.zig");
     _ = @import("drivers/bus/pci_layout.zig");
     _ = @import("drivers/entropy/virtio_rng.zig");
     _ = @import("lib/align.zig");

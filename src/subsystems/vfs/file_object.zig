@@ -180,7 +180,7 @@ pub const FileObject = struct {
 
     /// Repositions a regular file or restores a directory entry offset.
     pub fn seek(self: *FileObject, delta: i64, whence: u32) VfsError!u64 {
-        if (self.vnode.kind == .fifo or self.vnode.kind == .char_dev or self.vnode.kind == .socket) {
+        if (self.vnode.kind != .file and self.vnode.kind != .directory) {
             return error.InvalidSeek;
         }
         self.cursor_lock.lock();

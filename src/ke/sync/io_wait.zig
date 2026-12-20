@@ -18,6 +18,7 @@ pub const Waiter = struct {
     used: usize = 0,
     node: std.DoublyLinkedList.Node = .{},
     notified: bool = false,
+    wake_at: u64 = std.math.maxInt(u64),
     parked: ?*scheduler.Thread = null,
 
     /// Subscribe before sampling readiness. A later event either invalidates
@@ -34,6 +35,12 @@ pub const Waiter = struct {
         if (self.used == 0) active.append(&self.node);
         self.keys[self.used] = key;
         self.used += 1;
+    }
+
+    /// A polled source can become readable from the passage of time alone.
+    /// Each scan starts fresh and carries the earliest deadline into park.
+    pub fn limit(self: *Waiter, deadline: u64) void {
+        self.wake_at = @min(self.wake_at, deadline);
     }
 
     /// Remove every key at once, including on immediate readiness or error.
@@ -58,7 +65,8 @@ pub const Waiter = struct {
 
     /// Park once and recheck the original predicate on return, even after
     /// timeout. A concurrent event can become visible at the same deadline.
-    pub fn wait(self: *Waiter, deadline: u64) void {
+    pub fn wait(self: *Waiter, requested: u64) void {
+        const deadline = @min(requested, self.wake_at);
         const thread = scheduler.currentThread();
         const guard = lock.lock();
         if (self.notified or time.uptimeUs() >= deadline) {

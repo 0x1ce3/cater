@@ -43,6 +43,8 @@ pub const NodeKind = enum(u8) {
     char_dev = 3,
     fifo = 4,
     socket = 5,
+    /// Anonymous event counter, timer or readiness set.
+    anonymous = 6,
 };
 
 /// Single directory entry returned by `VnodeOps.readdir`.
