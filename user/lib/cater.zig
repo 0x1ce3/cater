@@ -8,6 +8,8 @@
 pub const abi = @import("cater_abi");
 /// POSIX system calls.
 pub const posix = @import("posix.zig");
+/// Counter and timer records and fixed-capacity epoll loops.
+pub const events = @import("events.zig");
 /// Joinable freestanding user threads with guarded stacks.
 pub const Thread = @import("thread.zig").Thread;
 /// Native capability operations.
