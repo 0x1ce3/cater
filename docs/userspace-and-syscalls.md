@@ -73,7 +73,7 @@ High Address (user_stack_top)
 
 ### Static Linux programs
 
-[Try the shell commands](../README.md#static-linux-programs) with the ordinary boot image. Two Linux executables share the initrd with 22 Cater programs. Both enter through their own Linux startup code and use the standard Linux syscall numbers.
+[Try the shell commands](../README.md#static-linux-programs) with the ordinary boot image. Two static Linux executables share the initrd with [two dynamic programs](#dynamic-linux-programs) and 22 Cater programs. Both enter through their own Linux startup code and use the standard Linux syscall numbers.
 
 | Executable | Source and build | Exercised behavior |
 | --- | --- | --- |
@@ -84,7 +84,7 @@ High Address (user_stack_top)
 
 #### Startup contract
 
-The loader accepts a file-backed executable entry and a complete, readable, mapped program header table. It rejects `PT_INTERP`, W+X, incompatible page offsets, overlapping load pages, out-of-range segments and incomplete tables with `ENOEXEC` before replacing the old address space or closing descriptors. Static PIE uses a fixed load bias of `0x400000`. The runtime locates `PT_TLS` through the program headers and initializes its own TLS and user `tp`.
+The loader accepts a file-backed executable entry and a complete, readable, mapped program header table. It validates [the optional interpreter](#dynamic-linux-programs) and rejects W+X, incompatible page offsets, overlapping load pages, out-of-range segments and incomplete tables with `ENOEXEC` before replacing the old address space or closing descriptors. A PIE uses a fixed load bias of `0x400000`. The runtime locates `PT_TLS` through the program headers and initializes its own TLS and user `tp`.
 
 The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `AT_FLAGS`, `AT_ENTRY`, the real and effective user and group IDs, `AT_CLKTCK`, `AT_SECURE`, `AT_EXECFN` and `AT_NULL`. `AT_EXECFN` names the supplied path even when `argv[0]` is an alias. Each vector can contain up to 32 strings of up to 255 bytes excluding NUL. Oversized vectors and strings fail with `E2BIG`. When a device is available, `AT_RANDOM` points to a fresh 16-byte block on the new stack.
 
@@ -96,7 +96,23 @@ The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `A
 - musl and `ls` use `ioctl(TIOCGWINSZ)` for terminal detection. The serial console reports 80 columns and 24 rows. Pipes, other devices and unknown requests return `ENOTTY`. A bad descriptor returns `EBADF`.
 - `cat` and `cp` probed `sendfile` and fell back to `read` and `write` before the syscall was available. Each call can move up to 4096 bytes from a regular file. A supplied signed offset advances independently of the descriptor. With a null offset, duplicates and fork share the input position. Only bytes accepted by the destination advance it. Callers loop on short results. A nonregular source, a self-copy, an append destination or a negative offset returns `EINVAL`. An invalid offset pointer gives `EFAULT` before output.
 
-Suites 36–40 run on both boots of `zig build test-qemu`. The C probe also attempts five invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Dynamically linked programs and multithreaded processes remain outside this acceptance scope.
+Suites 36–42 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Multithreaded programs remain outside this acceptance scope.
+
+### Dynamic Linux programs
+
+The [interactive examples](../README.md#dynamic-linux-programs) use a RISC-V 64 musl interpreter. The [build manifest](../build.zig.zon) pins [Alpine 3.24.4](https://github.com/alpinelinux/docker-alpine/tree/0c9af76133a2dd9a31dedf3600e423087b29a879/riscv64). The initrd packer copies the two named regular files after checking their sizes and SHA-256 digests. It never follows rootfs links. The kernel has no build-time dependency on a host Linux loader.
+
+| Guest path | Purpose |
+| --- | --- |
+| `/lib/ld-musl-riscv64.so.1` | Alpine musl 1.2.6-r3, the interpreter and C runtime. The initrd also includes the musl notice under `/etc/musl-COPYRIGHT`. |
+| `/usr/bin/busybox` | Alpine BusyBox 1.37.0-r31. Guest tests run `echo`, `cat` and `sh -c` with a pipeline and a second dynamic program. |
+| `/bin/dynamic-test` | A [Linux PIE](../user/linux/dynamic_test.c) built with Zig. It checks auxiliary vectors, relocation, TLS, protected RELRO data, symbol lookup and fork isolation. |
+| `/lib/libcounter.so` | A [startup dependency](../user/linux/counter.c) with a constructor and thread-local state. |
+| `/lib/libplugin.so` | A [runtime dependency](../user/linux/plugin.c) with TLS and multiple zero-filled pages. Tests cover `dlopen`, `dlsym`, `dlerror` and `dlclose`. |
+
+The [ELF loader](../src/subsystems/proc/elf_loader.zig) maps the program and the interpreter in a new address space before replacing the calling image. The kernel accepts one absolute, NUL-terminated `PT_INTERP` path of at most 255 bytes excluding NUL. A missing path returns `ENOENT`. A malformed, repeated or nested interpreter, an out-of-range dynamic table or a table without a terminating entry returns `ENOEXEC`. The interpreter must be an `ET_DYN` image with its program headers at the expected offset. The HAL provides the machine identifier. The old process and close-on-exec descriptors survive validation errors.
+
+[Dynamic linking](https://gabi.xinuos.com/elf/08-dynamic.html) starts at the interpreter entry. `AT_BASE` holds its load bias, 256 MiB below the mmap window. `AT_PHDR`, `AT_PHNUM`, `AT_PHENT`, `AT_ENTRY` and the initial program break refer to the main program. The [musl runtime linker](https://github.com/ifduyue/musl/blob/v1.2.6/ldso/dynlink.c) opens libraries, applies relocations, establishes TLS and requests read-only protection for RELRO. Static images retain an `AT_BASE` of zero. Fixed load biases provide no address randomization. Other runtime linkers are untested.
 
 ### Entropy and startup data
 
@@ -146,6 +162,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `pipe2` | `59` | Create connected POSIX anonymous pipe pair |
 | `getdents64` | `61` | Read Linux `linux_dirent64` directory entries |
 | `lseek` / `read` / `write` / `readv` / `writev` | `62` / `63` / `64` / `65` / `66` | File, pipe, socket and console I/O. Seek by byte on regular files or by entry on directories. |
+| `pread64` | `67` | Read up to one page at a supplied offset without changing the file position |
 | `sendfile` | `71` | Copy a regular file to an output descriptor with an optional input offset |
 | `ppoll` | `73` | Wait for descriptor readiness with an optional timeout |
 | `fstatat` / `fstat` | `79` / `80` | Populate 128-byte Linux generic `Stat` |
@@ -172,6 +189,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `sendmsg` / `recvmsg` | `211` / `212` | Gather or scatter a TCP prefix or one UDP datagram |
 | `recvmmsg` / `sendmmsg` | `243` / `269` | Receive or send a batch of socket messages |
 | `brk` / `munmap` / `mmap` | `214` / `215` / `222` | Dynamic heap, anonymous & file-backed W^X mappings |
+| `mprotect` | `226` | Change a [private mapping](#file-mappings-and-writeback) under W^X |
 | `clone` / `execve` / `wait4` | `220` / `221` / `260` | CoW `fork`, atomic ELF image replacement, and SMP-safe zombie reaping |
 
 ### Directory descriptors
@@ -195,12 +213,14 @@ A successful move retains the source inode, offset and any open views. A closed 
 
 ### File mappings and writeback
 
-Use a readable regular file, a nonzero length, a page-aligned byte offset and exactly one of `MAP_PRIVATE` and `MAP_SHARED`. Fixed file mappings are unsupported.
+Use a readable regular file, a nonzero length, a page-aligned byte offset and exactly one of `MAP_PRIVATE` and `MAP_SHARED`. `MAP_FIXED` is available for private mappings. Overwriting a shared file range fails with `EBUSY`.
 
-- `MAP_PRIVATE` and native `file_as_vmo` make eager snapshots, including pending shared edits. Private mappings must fit the page-rounded snapshot. A private store stays local and follows copy-on-write across `fork`. Resizing the original leaves a snapshot unchanged.
+- `MAP_PRIVATE` and native `file_as_vmo` make eager snapshots, including pending shared edits. Only the requested private pages are copied. The final partial page is zero-filled. Access to a whole page beyond the snapshot raises `SIGBUS`. A private store stays local and follows copy-on-write across `fork`. Resizing the original leaves a snapshot unchanged.
 - `MAP_SHARED` on `/data` reserves the requested address range. The file interval must fit the 32-bit FAT32 offset space. Empty files and ranges extending beyond EOF are allowed. The [pager](memory-management.md#shared-file-pages) loads pages on first access from either userspace or a kernel user copy. Shared writes require `O_RDWR`. Shared executable views are rejected.
 
-Independent opens, aliases and children share file contents. Descriptor reads see mapped stores. Descriptor writes and appends update resident pages. The mapping pins the file after `close`. Unlinking a mapped file or replacing it as a rename destination returns `EBUSY`.
+[`mprotect`](https://man7.org/linux/man-pages/man2/mprotect.2.html) checks a page-aligned private range before changing permissions. An unmapped gap returns `ENOMEM`, an invalid mask or alignment returns `EINVAL`, and writable executable pages or shared mappings return `EACCES`. `PROT_NONE` retains the underlying frames and rejects both user instructions and kernel copies. See [private page protections](memory-management.md#private-page-protections).
+
+For shared mappings, independent opens, aliases and children share file contents. Descriptor reads see mapped stores. Descriptor writes and appends update resident pages. The mapping pins the file after `close`. Unlinking a mapped file or replacing it as a rename destination returns `EBUSY`.
 
 #### Changing the file size
 

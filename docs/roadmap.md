@@ -1,10 +1,10 @@
 # Cater Kernel roadmap
 
-Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M33**. The Linux userspace series is in progress. Each verified merge is published to `main`. Hosted CI runs at module acceptance. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
+Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M34**. The Linux userspace series is in progress. Each verified merge is published to `main`. Hosted CI runs at module acceptance. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
 
 | Status | Meaning | Current scope |
 | --- | --- | --- |
-| Complete | The milestone passed the required local checks. | M1–M33 |
+| Complete | The milestone passed the required local checks. | M1–M34 |
 | Implemented, awaiting verification | Code exists and a named acceptance check remains open. | None |
 | In progress | Part of a larger feature works. The remaining scope is listed below. | Networking, PCI and Linux compatibility |
 | Planned | Work has yet to start. Unnumbered items have no committed order. | [Backlog](#open-work) |
@@ -34,11 +34,12 @@ flowchart LR
     offline --> linux["✓ M31<br/>Static musl and BusyBox programs"]
     linux --> signals["✓ M32<br/>Linux signals and BusyBox shell"]
     signals --> entropy["✓ M33<br/>VirtIO entropy and Linux startup"]
-    entropy -.-> linking["Proposed M34<br/>Dynamic Linux programs"]
+    entropy --> linking["✓ M34<br/>Dynamic Linux programs"]
+    linking -.-> threads["Proposed M35<br/>Linux threads and futexes"]
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
     classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
-    class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals,entropy complete
-    class linking planned
+    class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals,entropy,linking complete
+    class threads planned
 ```
 
 ## Completed milestones
@@ -90,6 +91,8 @@ flowchart LR
 
 - [x] **M33 — VirtIO entropy and Linux startup.** The [VirtIO driver](vfs-and-drivers.md#8-virtio-entropy) supports MMIO v1, MMIO v2 and PCI. [Linux entropy calls](userspace-and-syscalls.md#entropy-and-startup-data) include `getrandom`, read-only random devices, nonblocking reads, readiness and a fresh `AT_RANDOM` block on exec.
 
+- [x] **M34 — Dynamic Linux programs.** The [ELF loader and Linux ABI](userspace-and-syscalls.md#dynamic-linux-programs) launch the musl interpreter, a PIE with a startup dependency and a runtime plugin, and Alpine's dynamic BusyBox. The SDK adds positional reads and private page protection. The QEMU runner checks every suite marker in order.
+
 ## Current capabilities
 
 | Area | Try it now | Current boundary |
@@ -99,7 +102,7 @@ flowchart LR
 | [TCP transfers](../README.md#tcp-transfers) | Run `zig build tcp-echo` on the host and `tcp --bench 10.0.2.2 53538 262147 4` in Cater. | Up to 16 streams, subject to available slots. Cumulative ACKs, no SACK, window scaling or timestamps. |
 | [TCP server](vfs-and-drivers.md#tcp-servers) | [Forward a host port](../README.md#tcp-echo-server), then run `echod 2222 1` in Cater. | Eight TCP bindings. Each listener queues 1–16 pending connections, including incomplete handshakes. `echod` serves eight clients at a time. |
 | [Socket descriptors](userspace-and-syscalls.md#ipv4-stream-sockets) | Use `SOCK_STREAM` with `AF_INET`. Run `zig build test-qemu` to exercise `dup`, `fork`, `execve`, `CLOEXEC` and half-close. | Blocking and nonblocking IPv4 clients and servers. Handshakes, queued connections and closing streams count toward the 16 slots. |
-| [Descriptor readiness](userspace-and-syscalls.md#descriptor-flags-and-readiness) | Use `poll` or `ppoll` on sockets, pipes, files and the console. Run `muxd` to mix TCP, UDP and stdin. | Up to 64 entries. Matching events and the original deadline trigger a rescan. Timeout precision depends on the scheduler tick. No signal masks. |
+| [Descriptor readiness](userspace-and-syscalls.md#descriptor-flags-and-readiness) | Use `poll` or `ppoll` on sockets, pipes, files and the console. Run `muxd` to mix TCP, UDP and stdin. | Up to 64 entries. Matching events and the original deadline trigger a rescan. Timeout precision depends on the scheduler tick. `ppoll` accepts a temporary signal mask. |
 | [Stream messages](userspace-and-syscalls.md#stream-messages) | Use `send`, `recv`, `sendmsg`, `recvmsg`, `sendmmsg` and `recvmmsg`. | Up to 64 messages and 64 vectors per message. TCP sends accept at most 4096 bytes per entry. Retry a short suffix before later entries. No ancillary data. |
 | [Network diagnostics](userspace-and-syscalls.md#network-diagnostics) | Run `netstat` for endpoints, TCP state and queue sizes. Use `netstat -t` for flow timing, windows and loss, and `netinfo` for DHCP and device counters. | Each call snapshots the primary interface across processes. Per-flow TCP statistics end at teardown. |
 | [UDP sockets](vfs-and-drivers.md#udp-sockets) | Try [`udp` and `udpechod`](../README.md#udp-client-and-server) or use `SOCK_DGRAM` with `AF_INET`. | IPv4 unicast, 16 ports, four queued packets per port and 1472 bytes per datagram. Up to 64 messages per batch and 64 vectors per message. No ancillary data. |
@@ -111,15 +114,16 @@ flowchart LR
 | [PCIe](vfs-and-drivers.md#7-pcie-and-virtio-pci) | Start with `zig build run -Dvirtio-pci=true` and run `lspci`. | The firmware assigns BARs and configures bridges. Device interrupts use INTx. |
 | [Userspace](userspace-and-syscalls.md) | Run `ls /bin`, `sysinfo` or `echo hello \| cat`. | The SDK covers a subset of Linux calls and a separate native ABI. |
 | [Static Linux programs](../README.md#static-linux-programs) | Run `musl-test`, then `busybox echo hello Cater \| busybox cat`. | RISC-V 64 static ELF with one user thread. Verified BusyBox applets include `sh -c`, `echo`, `cat`, `ls` and `cp`. Signals target individual positive IDs. Interactive job control remains open. |
+| [Dynamic Linux programs](../README.md#dynamic-linux-programs) | Run `dynamic-test`, list dependencies with `/lib/ld-musl-riscv64.so.1 --list /bin/dynamic-test` and try `/usr/bin/busybox sh -c 'echo hello'`. | RISC-V 64 musl, fixed load biases, private mappings with W^X. Shared mapping protection changes remain unsupported. |
 | [Entropy](userspace-and-syscalls.md#entropy-and-startup-data) | Run `musl-test --entropy` or [read 16 bytes through BusyBox](../README.md#entropy). | One host-supplied source, no software pool. A missing device leaves both device files and the startup block absent. |
 
 ## Open work
 
-**Proposed M34 — Dynamic Linux programs.** Load the ELF interpreter and support the virtual memory and file operations used by the musl runtime linker. Run a dynamically linked program with a shared library, verify relocation and TLS, reject malformed interpreters and check memory permissions across both boots and both optimization modes.
+**Proposed M35 — Linux threads and futexes.** Implement shared process resources, per-thread TLS, signal masks and TIDs, thread creation and exit, futex waits, wakes, timeouts and join. Exercise musl pthread synchronization and process cleanup, then run combined Linux compatibility acceptance on MMIO and PCI in debug and release-safe builds.
 
 - [ ] **Sockets.** Add ancillary data support and define control-message truncation behavior.
 - [ ] **Network expansion.** Add IPv6, multicast, broadcast and support for multiple interfaces.
-- [ ] **Userspace compatibility.** Track the remaining [Linux ABI gaps](userspace-and-syscalls.md#system-calls-used-by-the-fixtures). Plan separate checks for runtime linking, threads and futex waits. Keep the combined Linux acceptance run and hosted CI pending.
+- [ ] **Userspace compatibility.** Track the remaining [Linux ABI gaps](userspace-and-syscalls.md#system-calls-used-by-the-fixtures). Verify threads and futex waits with both static and dynamic programs. Keep the combined Linux acceptance run and hosted CI pending.
 - [ ] **PCIe.** Add resource assignment, MSI/MSI-X and hotplug.
 - [ ] **Architecture ports.** Bring up x86_64 and AArch64 with the shared `BootInfo` contract. LoongArch64 is a longer-term HAL target.
 
@@ -127,9 +131,9 @@ flowchart LR
 
 | Check | Evidence |
 | --- | --- |
-| Formatting and build | `zig build fmt-check` and `zig build` produce the `fatcheck` executable and a bootable image with 24 user programs. |
-| Host tests | `zig build test` covers the ABI, signal masks, BusyBox payload validation, directory record validation, component walks, memory, file sizing, storage fault injection, recovery projections, malformed images, CLI error handling, packet handling, lease transitions, DNS parsing, TCP loss, congestion control, RTT estimation, reassembly, passive opens, listener backlog limits, deferred FIN, nonblocking ARP resolution, connection isolation, socket timeouts, notification filtering, poll masks and deadlines, IPv4 socket layout, UDP peer filtering, queue limits, ICMP error matching, message layouts and HTTP request parsing. |
-| QEMU | `zig build test-qemu` runs eight kernel and 39 user suites on each of two four-hart boots. Both boots verify musl startup and signal delivery, BusyBox file operations, shell traps and exit status. Offline checks surround the staged transaction. The second boot recovers it, reads the first boot's files and uses a different DHCP subnet. Both verify DNS over UDP and TCP and exchange TCP streams and UDP datagrams with loopback clients and servers. |
+| Formatting and build | `zig build fmt-check` and `zig build` produce the `fatcheck` executable and a bootable image with 26 user programs, a musl interpreter and two shared libraries. |
+| Host tests | `zig build test` covers the ABI, ELF interpreter paths and dynamic tables, entropy ownership, signal masks, Linux payload validation, directory record validation, component walks, memory, file sizing, storage fault injection, recovery projections, malformed images, CLI error handling, packet handling, lease transitions, DNS parsing, TCP loss, congestion control, RTT estimation, reassembly, passive opens, listener backlog limits, deferred FIN, nonblocking ARP resolution, connection isolation, socket timeouts, notification filtering, poll masks and deadlines, IPv4 socket layout, UDP peer filtering, queue limits, ICMP error matching, message layouts and HTTP request parsing. |
+| QEMU | `zig build test-qemu` runs eight kernel and 42 user suites on each of two four-hart boots. Both boots verify static and dynamic musl startup, guarded private mappings, entropy availability and signal delivery, BusyBox file operations, shell traps and exit status. Offline checks surround the staged transaction. The second boot recovers it, reads the first boot's files and uses a different DHCP subnet. Both verify DNS over UDP and TCP and exchange TCP streams and UDP datagrams with loopback clients and servers. |
 | PCI and optimization | Repeat with `-Dvirtio-pci=true`, `-Doptimize=safe` and both together to cover direct and bridged PCI NICs and optimized kernel stacks. |
 
 The [Actions history](https://github.com/0x1ce3/cater/actions/workflows/ci.yml) records remote results per commit. The [Ubuntu runner repair](https://github.com/0x1ce3/cater/actions/runs/50580752408) verified the explicit RISC-V emulator and Bochs ROM dependencies on the M16 baseline. [M17 CI](https://github.com/0x1ce3/cater/actions/runs/50582012325) passed the Windows and Linux host tests and the QEMU job.
@@ -194,6 +198,10 @@ Separate PCI boots on a temporary disk ran `musl-test --signals` and the [README
 The [build cleanup command](../tools/prune.zig) retained the two newest copies per output name. A preview and a real run agreed on 13 obsolete artifacts (742885376 bytes). A repeated preview found zero and the normal build succeeded again. The interactive disk retained its checksum. The [publication rules](../AGENTS.md#4-git-development-workflow) now reserve hosted CI for major module acceptance.
 
 **M33 local verification.** Formatting, the 24-program image, 93 host tests and Linux cross-compilation of all three host tools passed. All four combinations of MMIO or PCI with debug or release-safe builds passed both boots. Two additional runs without entropy passed on MMIO debug and PCI release-safe. Each of 12 boots passed 8 kernel and 40 userspace suites. All 18 offline disk checks passed. The first release-safe compilation encountered a transient Windows read error on Zig's `fnv.zig`. An unchanged retry succeeded. Suite 40 checks flags, invalid destinations, short completions, descriptor aliases, four concurrent readers and fork and exec through musl. Separate PCI shell checks ran the [BusyBox sample](../README.md#entropy) and `musl-test --entropy` with a seven-byte quota every 30 ms. The interactive data disk retained its checksum. Pruning removed nine obsolete images and archives (485452800 bytes).
+
+**M34 local verification.** Formatting, 98 host tests, image construction and cross-compilation of the three host tools for Linux passed. Debug and release-safe builds passed on MMIO and PCI. Without a random device, MMIO debug and PCI release-safe passed as well. All 12 boots passed 8 kernel and 42 user suites. All 18 offline disk checks passed. The [two new suites](../user/apps/linux_tests.zig) cover library constructors, TLS, dynamic loading, RELRO, Alpine shell pipelines, private file mapping, protection changes, copy-on-write, guard pages, EOF signals and heap splits. Six additional invalid interpreter cases preserve the original image and descriptor flags. On a separate PCI shell the interpreter listed the expected startup libraries, the dynamic probe loaded its plugin and Alpine BusyBox piped output to Cater's cat. A fresh package directory restored all six pinned dependencies from the global cache. A transient Windows toolchain read failure cleared on retry.
+
+The [cache cleaner](../tools/prune.zig) also covers project binaries, objects and debug files. A rebuild exposed five cached test steps pointing to missing executables. After refreshing their manifests, the cleaner now protects compiler outputs referenced by any local manifest and invalidates a retired archive's run record before removing the archive. Tests cover companion files, unrelated files and retained manifests. The corrected preview and deletion agreed on 15 files (72342521 bytes). The next preview was empty. Host tests and the normal image rebuilt successfully. Four more boots on MMIO debug and PCI release-safe passed all suites and six disk checks after cleanup. The interactive disk retained its checksum.
 
 **M25 watch item.** An earlier optimized bridged PCI boot faulted during a context switch in the forked echo test. The exit path now keeps interrupts masked until the final switch and invalidates shared stack translations before reuse. The precise trigger remains unconfirmed. Suite 17 now runs four rounds per boot. The fault did not recur in the final matrix, a second pair of optimized PCI boots or the separate 32-connection run.
 

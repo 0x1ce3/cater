@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、24 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、26 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 40 组用户态测试，验证文件持久化和网络收发
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 42 组用户态测试，验证文件持久化和网络收发
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -44,7 +44,7 @@ zig build run
 
 > `tools/qemu_runner.zig` 会自动探测 Windows（`C:\Program Files\qemu\share\`）和常见 Linux（`/usr/share/qemu-efi-riscv64/`、`/usr/share/qemu/`）的 EDK2 固件路径。如需手动指定，可传入 `-Dfw-code=<路径>` 与 `-Dfw-vars=<路径>`。
 
-构建和 QEMU 结束后，可以用 `zig build prune -- --dry-run` 预览旧镜像，再用 `zig build prune` 清理。`.zig-cache/o` 内的启动镜像和 initrd 归档按文件名各保留最近两份。已安装镜像、交互数据盘和下载的依赖都会保留。
+构建和 QEMU 结束后，可以用 `zig build prune -- --dry-run` 预览过期文件，再用 `zig build prune` 清理。`.zig-cache/o` 内的启动镜像、initrd、内核、用户程序和主机工具按文件名各保留至少两份。测试程序按测试入口总数保留最近的若干份。构建清单仍引用的编译产物会额外保留。清理旧程序时只会带走同目录下的配套调试文件和目标文件。清理旧镜像和归档时还会移除对应的生成记录，确保 Zig 能重新构建。已安装镜像、交互数据盘和下载的依赖都会保留。
 
 ## 静态 Linux 程序
 
@@ -66,6 +66,18 @@ busybox sh -c "trap 'echo caught' USR1; kill -USR1 $$; /bin/echo hello Cater | /
 ```
 
 镜像包含一个[用 musl 编译的 C 程序](user/linux/musl_test.c)和固定版本的 RISC-V 64 BusyBox 1.37.0。Zig 会自动构建测试程序并提取 BusyBox，无需安装 Docker 或额外的交叉编译器。直接输入 `cp`、`cat` 和 `ls` 仍会运行 Cater 自带的命令。已验证的功能和限制见 [Linux 用户态兼容性说明](docs/userspace-and-syscalls.md#static-linux-programs)。
+
+## 动态链接的 Linux 程序
+
+在 Cater 终端执行以下命令，可以检查共享库，并试用 Alpine 的动态链接版 BusyBox。
+
+```sh
+dynamic-test
+/lib/ld-musl-riscv64.so.1 --list /bin/dynamic-test
+/usr/bin/busybox sh -c 'echo dynamic | /bin/cat'
+```
+
+第一条会输出 `musl dynamic linking passed`。第二条会列出启动依赖 `libcounter.so` 和 `libc.so`。测试程序还会在运行时打开 `libplugin.so`。最后一条输出 `dynamic`。直接输入 `busybox` 仍会运行 `/bin` 下的静态版本。已验证的功能和限制见[动态链接说明](docs/userspace-and-syscalls.md#dynamic-linux-programs)。
 
 ## 随机数
 
