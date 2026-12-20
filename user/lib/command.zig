@@ -42,3 +42,9 @@ pub fn exec(args: []const [:0]const u8, env: Environment) i64 {
     }
     return failure;
 }
+
+/// Decode a final wait status using the usual shell signal convention.
+pub fn statusCode(status: i32) u8 {
+    const sig = status & 127;
+    return @intCast(if (sig == 0) (status >> 8) & 255 else 128 + sig);
+}
