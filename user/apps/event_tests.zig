@@ -20,4 +20,60 @@ pub fn run() void {
     cater.io.writeAll(1, passed(59) ++ "Linux epoll, edge and one-shot delivery, fd reuse and fairness\n");
     both("--epoll-wait", "musl epoll wait passed\n");
     cater.io.writeAll(1, passed(60) ++ "Linux epoll waits, nested timers, cross-process wake, signal masks and pthreads\n");
+    transfer();
+    cater.io.writeAll(1, passed(61) ++ "Event SDK, epoll and counter transfer, timer state and close-on-exec\n");
+    commands();
+    cater.io.writeAll(1, passed(62) ++ "Event tools, timer overruns, thread round trips and invalid arguments\n");
+}
+
+const assert = support.assert;
+const p = cater.abi.posix;
+const api = cater.posix;
+const events = cater.events;
+const local = cater.local;
+
+fn transfer() void {
+    var pair: [2]i32 = undefined;
+    assert(local.pair(p.SOCK_SEQPACKET | p.SOCK_CLOEXEC, &pair) == 0, "suite61: socketpair");
+    defer _ = api.close(pair[0]);
+    defer _ = api.close(pair[1]);
+    const set: i32 = @intCast(api.epollCreate1(p.O_CLOEXEC));
+    const counter: i32 = @intCast(api.eventfd(5, p.O_CLOEXEC | p.O_NONBLOCK));
+    const timer: i32 = @intCast(api.timerfdCreate(p.CLOCK_BOOTTIME, p.O_CLOEXEC));
+    assert(set >= 0 and counter >= 0 and timer >= 0, "suite61: open");
+    const tag = 0x1234_5678_abcd_ef00;
+    assert(api.epollCtl(set, p.EPOLL_CTL_ADD, counter, &.{ .events = p.POLLIN | p.EPOLLONESHOT, .data = tag }) == 0, "suite61: register counter");
+    assert(api.epollCtl(set, p.EPOLL_CTL_ADD, timer, &.{ .events = p.POLLIN, .data = tag + 1 }) == 0, "suite61: register timer");
+    // Passing a set down a socket it watches cannot keep that socket alive.
+    assert(api.epollCtl(set, p.EPOLL_CTL_ADD, pair[1], &.{ .events = p.POLLIN }) == 0, "suite61: register socket");
+    assert(local.send(pair[0], "x", &.{ set, counter, timer }, 0) == 1, "suite61: queue rights");
+    assert(api.close(set) == 0 and api.close(timer) == 0 and api.close(counter) == 0, "suite61: close send copies");
+
+    var received: local.Received = .{};
+    defer received.close();
+    var byte: [1]u8 = undefined;
+    assert(local.receive(pair[1], &byte, &received, p.MSG_CMSG_CLOEXEC) == 1 and received.count == 3, "suite61: receive");
+    for (received.descriptors[0..received.count]) |fd| assert(api.fcntl(fd, p.F_GETFD, 0) == p.FD_CLOEXEC, "suite61: cloexec");
+    const group = received.descriptors[0];
+    const source = received.descriptors[1];
+    const clock = received.descriptors[2];
+    const timeout = p.Timespec{ .tv_sec = 2 };
+    var output: [3]p.EpollEvent = undefined;
+    assert(api.epollPwait2(group, &output, &timeout, &@as(u64, 0)) == 1 and output[0].data == tag, "suite61: preserved counter watch");
+    assert(events.signal(source, 2) == 0 and api.epollWait(group, &output, 0) == 0, "suite61: disabled watch");
+    var value: u64 = undefined;
+    assert(events.read(source, &value) == 0 and value == 7, "suite61: counter value");
+    var old: p.ItimerSpec = undefined;
+    const spec = p.ItimerSpec{ .value = .{ .tv_nsec = 1_000_000 }, .interval = .{ .tv_sec = 1 } };
+    assert(api.timerfdSettime(clock, 0, &spec, &old) == 0 and old.value.tv_sec == 0 and old.value.tv_nsec == 0, "suite61: arm");
+    assert(api.timerfdGettime(clock, &old) == 0 and old.interval.tv_sec == 1, "suite61: interval");
+    assert(api.epollPwait(group, &output, 2000, null) == 1 and output[0].data == tag + 1, "suite61: preserved timer watch");
+    assert(events.read(clock, &value) == 0 and value > 0, "suite61: expiration");
+}
+
+fn commands() void {
+    support.tool(&.{ "/bin/events", "4", "3" }, 0, "events: samples=4 period_ms=3 missed=");
+    support.tool(&.{ "/bin/events", "1", "0" }, 2, "usage: events");
+    support.tool(&.{ "/bin/events", "1001" }, 2, "usage: events");
+    support.tool(&.{ "/bin/events", "bad" }, 2, "usage: events");
 }

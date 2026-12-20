@@ -347,10 +347,38 @@ static void epoll_streams(void) {
     CHECK(!close(s[0]) && !close(s[1]) && !close(p[0]) && !close(set));
 }
 
+static void epoll_capacity(void) {
+    int set = epoll_create1(0), alias[32];
+    CHECK(set >= 0);
+    for (int i = 0; i < 32; ++i) {
+        int fd = eventfd(1, 0);
+        alias[i] = dup(fd);
+        CHECK(fd >= 0 && alias[i] >= 0);
+        watch(set, EPOLL_CTL_ADD, fd, EPOLLIN, i * 2);
+        watch(set, EPOLL_CTL_ADD, alias[i], EPOLLIN, i * 2 + 1);
+        CHECK(!close(fd));
+    }
+    int extra = eventfd(1, 0);
+    struct epoll_event e[64] = {{ .events = EPOLLIN }};
+    CHECK(extra >= 0 && epoll_ctl(set, EPOLL_CTL_ADD, extra, e) < 0 && errno == ENOSPC);
+    CHECK(epoll_wait(set, e, 64, 0) == 64);
+    uint64_t seen = 0;
+    for (int i = 0; i < 64; ++i) {
+        CHECK(e[i].events == EPOLLIN && e[i].data.u64 < 64);
+        seen |= 1ULL << e[i].data.u64;
+    }
+    CHECK(seen == UINT64_MAX);
+    for (int i = 0; i < 32; ++i) CHECK(!close(alias[i]));
+    watch(set, EPOLL_CTL_ADD, extra, EPOLLIN, 65);
+    only(set, 0, EPOLLIN, 65);
+    CHECK(!close(extra) && !close(set));
+}
+
 int test_epoll(void) {
     epoll_errors();
     epoll_delivery();
     epoll_reuse();
+    epoll_capacity();
     epoll_streams();
     puts("musl epoll passed");
     return 0;

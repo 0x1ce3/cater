@@ -68,6 +68,8 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Linux timerfd",
         "Linux epoll",
         "Linux epoll waits",
+        "Event SDK",
+        "Event tools",
     };
     return check(output, &titles);
 }
