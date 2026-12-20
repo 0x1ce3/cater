@@ -5,8 +5,8 @@ Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M
 | Status | Meaning | Current scope |
 | --- | --- | --- |
 | Complete | The milestone passed the required local checks. | M1–M38 |
-| Implemented, awaiting verification | Code exists and a named acceptance check remains open. | M36–M38 hosted CI pending publication |
-| In progress | Part of a larger feature works. The remaining scope is listed below. | Networking and PCI |
+| Implemented, awaiting verification | Code exists and a named acceptance check remains open. | None |
+| In progress | Part of a larger feature works. The remaining scope is listed below. | Networking, event descriptors and PCI |
 | Planned | Work has yet to start. Unnumbered items have no committed order. | [Backlog](#open-work) |
 
 ## Milestone map
@@ -39,7 +39,7 @@ flowchart LR
     threads --> control["✓ M36<br/>IPv4 control messages"]
     control --> local["✓ M37<br/>Local socket pairs"]
     local --> named["✓ M38<br/>Named local sockets"]
-    named -.-> eventfds["Proposed M39<br/>Linux event descriptors"]
+    named -.-> eventfds["In progress M39<br/>Linux event descriptors"]
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
     classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
     class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals,entropy,linking,threads,control,local,named complete
@@ -135,7 +135,7 @@ flowchart LR
 
 The next milestone brings Linux event-driven I/O to the existing descriptor table.
 
-- [ ] **M39 — Linux event descriptors.** Plan for `eventfd`, `timerfd` and `epoll`. Verify blocking, nonblocking and timed waits, descriptor reuse, simultaneous socket and pipe activity, and shutdown under both musl runtimes.
+- [ ] **M39 — Linux event descriptors (in progress).** Counter and timer state, the Linux ABI, guarded reads and poll deadlines passed host checks and both four-hart MMIO boots. Both musl programs verified the new APIs in 58 user suites. Kernel fault injection verified cleanup, rearming and concurrent writes during an unlocked read. Integrate `epoll` with descriptor lifetime and add SDK and command coverage. Verify blocking, nonblocking and timed waits, descriptor reuse, simultaneous socket and pipe activity, and shutdown under both musl runtimes.
 - [ ] **Network expansion.** Add IPv6, multicast, broadcast and support for multiple interfaces.
 - [ ] **Userspace compatibility.** Track the remaining [Linux ABI gaps](userspace-and-syscalls.md#system-calls-used-by-the-fixtures). Priority-inheritance futexes, CPU affinity changes, interactive job control and additional C runtimes remain open.
 - [ ] **PCIe.** Add resource assignment, MSI/MSI-X and hotplug.
@@ -229,4 +229,4 @@ Update this file with every completed task as required by [AGENTS.md](../AGENTS.
 
 **M37 local verification.** Formatting, 109 host tests, the 28-program image and cross-compilation of all three Linux host tools passed. The boot report checker now validates suite numbers, titles, order and totals at runtime. Kernel fault injection checked every pipe and socket pair allocation and verified reservation rollback. Both musl builds exercised control truncation, peek, full descriptor tables, failed copies, close-on-exec, interrupted timed waits, concurrent senders, SIGPIPE and chain teardown. The final debug and release-safe runs on MMIO and PCI passed all 8 kernel and 51 user suites on eight boots, plus 12 offline disk checks. An interactive PCI guest verified binary comparison, pipelines, error exits and repeated lifetime probes. Cleanup retired 280 obsolete files (1,721,218,262 bytes). The interactive disk checksum stayed unchanged. Hosted CI is deferred to M38.
 
-**M38 combined local verification.** Formatting, 114 host tests, the 28-program image and cross-compilation of the three Linux host tools passed. Transient Windows reads of Zig library files cleared on retry. A stopped PCI test left a temporary image which was removed before restarting the full check. All six final configurations passed. Debug and release-safe ran on MMIO and PCI, plus debug MMIO and release-safe PCI without an entropy device. Each of 12 boots passed 8 kernel and 56 user suites. The 18 offline disk checks passed. Each musl build exchanged descriptors after exec, exercised a one-slot backlog with four concurrent clients and 48 connections, and checked error rollback, reconnects and shutdown. Kernel fault injection covered all eight allocations through a queued send and shutdown during the accept copy. Both BusyBox shells ran named file transfers. Interactive PCI checks confirmed binary comparison, preserved files on name conflicts, timed cleanup and a live listener in netstat. Cleanup retired 376 obsolete files (2,258,063,368 bytes). The interactive disk checksum stayed unchanged. Hosted CI runs on this module merge.
+**M38 combined local verification.** Formatting, 114 host tests, the 28-program image and cross-compilation of the three Linux host tools passed. Transient Windows reads of Zig library files cleared on retry. A stopped PCI test left a temporary image which was removed before restarting the full check. All six final configurations passed. Debug and release-safe ran on MMIO and PCI, plus debug MMIO and release-safe PCI without an entropy device. Each of 12 boots passed 8 kernel and 56 user suites. The 18 offline disk checks passed. Each musl build exchanged descriptors after exec, exercised a one-slot backlog with four concurrent clients and 48 connections, and checked error rollback, reconnects and shutdown. Kernel fault injection covered all eight allocations through a queued send and shutdown during the accept copy. Both BusyBox shells ran named file transfers. Interactive PCI checks confirmed binary comparison, preserved files on name conflicts, timed cleanup and a live listener in netstat. Cleanup retired 376 obsolete files (2,258,063,368 bytes). The interactive disk checksum stayed unchanged. The [M36–M38 GitHub run](https://github.com/0x1ce3/cater/actions/runs/50637985953) passed both Windows and Ubuntu host jobs and the four-hart QEMU job on commit `ef2c331`.

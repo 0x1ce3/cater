@@ -64,6 +64,8 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Named socket lifetime",
         "Named socket SDK",
         "Local socket inventory",
+        "Linux eventfd",
+        "Linux timerfd",
     };
     return check(output, &titles);
 }

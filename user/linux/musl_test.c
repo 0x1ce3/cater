@@ -38,6 +38,8 @@ int test_udp_controls(const char *gateway);
 int test_unix_dgram(void);
 int test_unix_life(const char *image);
 int unix_client(const char *closed_fd);
+int test_eventfd(void);
+int test_timerfd(void);
 int test_unix(void);
 int test_local(void);
 int test_rights(void);
@@ -215,6 +217,8 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--unix-dgram")) return test_unix_dgram();
     if (argc == 2 && !strcmp(argv[1], "--unix-life")) return test_unix_life("/bin/musl-test");
     if (argc == 3 && !strcmp(argv[1], "--unix-client")) return unix_client(argv[2]);
+    if (argc == 2 && !strcmp(argv[1], "--eventfd")) return test_eventfd();
+    if (argc == 2 && !strcmp(argv[1], "--timerfd")) return test_timerfd();
     if (argc == 2 && !strcmp(argv[1], "--unix")) return test_unix();
     if (argc == 2 && !strcmp(argv[1], "--local")) return test_local();
     if (argc == 2 && !strcmp(argv[1], "--rights")) return test_rights();
