@@ -625,7 +625,7 @@ fn multipleSegments(output: []const u8) bool {
     return peak > 1460;
 }
 
-const required_suites = 46;
+const required_suites = 47;
 
 inline fn passed(comptime index: usize) []const u8 {
     return std.fmt.comptimePrint("[PASS {d}/{d}] ", .{ index, required_suites });
@@ -743,7 +743,8 @@ fn runTestBoot(
         mem.indexOf(u8, captured.items, passed(43) ++ "Linux pthreads") != null and
         mem.indexOf(u8, captured.items, passed(44) ++ "Linux futex") != null and
         mem.indexOf(u8, captured.items, passed(45) ++ "Linux thread groups") != null and
-        mem.indexOf(u8, captured.items, passed(46) ++ "Cater threads") != null;
+        mem.indexOf(u8, captured.items, passed(46) ++ "Cater threads") != null and
+        mem.indexOf(u8, captured.items, passed(47) ++ "IPv4 UDP controls") != null;
     const network_ok = mem.indexOf(u8, captured.items, passed(9) ++ "VirtIO Ethernet, ARP and ICMP") != null and
         mem.indexOf(u8, captured.items, passed(10) ++ "DHCP, UDP and DNS") != null and
         mem.indexOf(u8, captured.items, passed(11) ++ "TCP streams") != null and
