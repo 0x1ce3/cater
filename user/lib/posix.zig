@@ -255,6 +255,11 @@ pub fn close(fd: i32) i64 {
     return syscall1(posix.Sys.close, @bitCast(@as(i64, fd)));
 }
 
+/// Read at a byte position while preserving the descriptor's current offset.
+pub fn pread(fd: i32, buf: []u8, offset: u64) i64 {
+    return syscall4(posix.Sys.pread64, @bitCast(@as(i64, fd)), @intFromPtr(buf.ptr), buf.len, offset);
+}
+
 /// Repositions file offset on seekable descriptor `fd`.
 pub fn lseek(fd: i32, offset: i64, whence: u32) i64 {
     return syscall3(posix.Sys.lseek, @bitCast(@as(i64, fd)), @bitCast(offset), whence);
@@ -442,6 +447,11 @@ pub fn ftruncate(fd: i32, size: i64) i64 {
 pub fn mincore(addr: u64, length: usize, vector: []u8) i64 {
     if (length == 0 or vector.len <= (length - 1) / 4096) return posix.negErrno(.EINVAL);
     return syscall3(posix.Sys.mincore, addr, length, @intFromPtr(vector.ptr));
+}
+
+/// Change access to a page-aligned private range under W^X.
+pub fn mprotect(address: u64, length: usize, prot: u32) i64 {
+    return syscall3(posix.Sys.mprotect, address, length, prot);
 }
 
 /// Unmaps a virtual memory range previously mapped by `mmap`.
