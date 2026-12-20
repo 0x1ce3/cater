@@ -478,6 +478,11 @@ static void queued_rights(void) {
         CHECK(!close(p[1]));
         char c;
         CHECK(read(p[0], &c, 1) < 0 && errno == EAGAIN);
+        if (i & 1) {
+            CHECK(!shutdown(s, SHUT_RD));
+            CHECK(accept(s, NULL, NULL) < 0 && errno == EINVAL);
+            CHECK(!read(p[0], &c, 1));
+        }
         CHECK(!close(s));
         CHECK(!read(p[0], &c, 1));
         CHECK(!close(p[0]) && !close(a) && !close(b));

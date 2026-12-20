@@ -420,8 +420,10 @@ pub const Endpoint = struct {
                 self.pending_count -= 1;
             }
             self.accepting = false;
+            if (self.rx.read_closed) self.discardPending();
             lock.unlock(guard);
             io_wait.notify(self);
+            drain();
         }
         try deliver(context, child.peer_address.bytes());
         commit = true;
@@ -609,6 +611,16 @@ pub const Endpoint = struct {
         drain();
     }
 
+    // A pending head belongs to the accepting thread until its unlocked
+    // address copy finishes. Retire the other connections immediately.
+    fn discardPending(self: *Endpoint) void {
+        const keep: usize = @intFromBool(self.accepting);
+        while (self.pending_count > keep) {
+            abandoned.append(self.pending.popLast().?);
+            self.pending_count -= 1;
+        }
+    }
+
     /// Close one or both directions. Buffered messages can still be drained.
     pub fn shutdown(self: *Endpoint, how: u64) !void {
         const guard = lock.lock();
@@ -616,12 +628,16 @@ pub const Endpoint = struct {
             lock.unlock(guard);
             return error.NotConnected;
         }
-        if (how != abi.SHUT_WR) self.rx.read_closed = true;
+        if (how != abi.SHUT_WR) {
+            self.rx.read_closed = true;
+            self.discardPending();
+        }
         if (how != abi.SHUT_RD) self.rx.write_closed = true;
         const peer = self.peer;
         lock.unlock(guard);
         io_wait.notify(self);
         if (peer) |link| io_wait.notifyKey(link.key);
+        drain();
     }
 
     /// Remove the weak identity before dropping pending accepts and rights.
@@ -630,7 +646,7 @@ pub const Endpoint = struct {
         std.debug.assert(!self.rx.reading and !self.accepting and self.pending_file == null);
         registry.remove(&self.identity);
         while (self.rx.count != 0) self.rx.discardHead();
-        while (self.pending.popFirst()) |node| abandoned.append(node);
+        self.discardPending();
         const peer = self.peer;
         lock.unlock(guard);
         io_wait.notify(self);
