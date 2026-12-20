@@ -29,6 +29,8 @@ pub const FileObject = struct {
     allocator: mem.Allocator,
     vnode: *Vnode,
     flags: u32,
+    /// Separate opens of the same device must keep independent status flags.
+    stream_nonblocking: std.atomic.Value(bool),
     /// Serialize cursor selection, blocking I/O and advancement across dup and fork.
     cursor_lock: Mutex = .{},
     offset: u64 = 0,
@@ -47,6 +49,7 @@ pub const FileObject = struct {
             .allocator = allocator,
             .vnode = node,
             .flags = flags,
+            .stream_nonblocking = .init(flags & posix_abi.O_NONBLOCK != 0),
         };
         return f;
     }
@@ -66,12 +69,21 @@ pub const FileObject = struct {
         self.header.release();
     }
 
+    /// Duplicated descriptors share status changes, including across fork.
+    pub fn nonblockingFlag(self: *FileObject) ?*std.atomic.Value(bool) {
+        if (self.vnode.ops.read_stream != null) return &self.stream_nonblocking;
+        const get = self.vnode.ops.nonblocking orelse return null;
+        return get(self.vnode);
+    }
+
     /// Reads up to `buf.len` bytes from the current cursor, advancing `offset` for regular files.
     pub fn read(self: *FileObject, buf: []u8) VfsError!usize {
         if ((self.flags & posix_abi.O_ACCMODE) == posix_abi.O_WRONLY) {
             return error.PermissionDenied;
         }
         if (self.vnode.kind == .directory) return error.IsADirectory;
+        if (self.vnode.ops.read_stream) |read_stream|
+            return read_stream(self.vnode, buf, self.stream_nonblocking.load(.monotonic));
         const read_fn = self.vnode.ops.read orelse return error.NotSupported;
 
         if (self.vnode.kind != .file) return read_fn(self.vnode, 0, buf);

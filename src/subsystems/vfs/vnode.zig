@@ -80,6 +80,8 @@ pub const VnodeOps = struct {
     poll: ?*const fn (*Vnode, ?*@import("../../ke/sync/io_wait.zig").Waiter) u16 = null,
     /// Anonymous nodes have one open description shared by all descriptor aliases.
     nonblocking: ?*const fn (*Vnode) *std.atomic.Value(bool) = null,
+    /// Shared devices get the nonblocking state of this open description.
+    read_stream: ?*const fn (*Vnode, []u8, bool) VfsError!usize = null,
     read: ?*const fn (node: *Vnode, offset: u64, buf: []u8) VfsError!usize = null,
     write: ?*const fn (node: *Vnode, offset: u64, data: []const u8) VfsError!usize = null,
     /// Atomically append the complete buffer and return the new cursor.
