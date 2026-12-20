@@ -176,6 +176,7 @@ fn buildInitrd(
         "echo",
         "ping",
         "netinfo",
+        "lspci",
         "utest",
     };
 

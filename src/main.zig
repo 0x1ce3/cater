@@ -133,7 +133,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
             if (regs.id == 2 and data_disk == null)
                 data_disk = virtio_blk.probe(.{ .mmio = regs }, allocator);
         }
-        if (pci.Host.discover(dt)) |host| {
+        if (pci.Host.discover(dt, allocator)) |host| {
             var bus = host;
             while (bus.next()) |ep| {
                 const id = virtio_pci.deviceId(ep) orelse continue;
@@ -146,6 +146,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
                 if (id == 1) nic = virtio_net.probe(.{ .pci = regs }, ep.irq, allocator);
                 if (id == 2) data_disk = virtio_blk.probe(.{ .pci = regs }, allocator);
             }
+            bus.publish();
         }
     }
 

@@ -466,7 +466,34 @@ fn checkDirectories(first: bool) void {
     }
 }
 
+// The same kernel image exercises MMIO and PCI configurations. The host
+// runner checks the reported PCI topology against the devices it requested.
+fn checkPciInventory() void {
+    var entry: native.PciInfo = undefined;
+    assert(cater.posix.syscall2(native.Sys.pci_info, 0, 0) == posix.negErrno(.EFAULT), "suite9: PCI output pointer");
+    assert(cater.native.pciInfo(std.math.maxInt(u64), &entry) == 0, "suite9: PCI index bounds");
+    var count: u64 = 0;
+    var disks: u32 = 0;
+    var nics: u32 = 0;
+    var bridged = false;
+    while (count < 65536) : (count += 1) {
+        const rc = cater.native.pciInfo(count, &entry);
+        if (rc == 0) break;
+        assert(rc == 1 and entry.vendor != 0xffff and entry.slot < 32 and entry.function < 8, "suite9: invalid PCI entry");
+        if (entry.vendor != 0x1af4) continue;
+        if (entry.device == 0x1042) disks += 1;
+        if (entry.device == 0x1041) {
+            assert(entry.irq > 0, "suite9: PCI Ethernet has no IRQ");
+            nics += 1;
+            bridged = entry.bus != 0;
+        }
+    }
+    assert(count > 0 and count < 65536, "suite9: incomplete PCI enumeration");
+    cater.io.print("[UTEST] PCI inventory: disks={d} nics={d} bridged={}\n", .{ disks, nics, bridged });
+}
+
 fn suite9Network() void {
+    checkPciInventory();
     var before: native.NetInfo = .{};
     assert(cater.native.netInfo(&before) == 0, "suite9: no network interface");
     assert(before.address == 0x0a00020f and before.gateway == 0x0a000202 and before.prefix_len == 24, "suite9: IPv4 config");

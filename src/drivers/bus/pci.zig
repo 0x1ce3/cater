@@ -9,8 +9,19 @@ const Cpu = @import("../../hal/hal.zig").Cpu;
 const log = @import("../../ke/log.zig");
 const fdt = @import("fdt.zig");
 const layout = @import("pci_layout.zig");
+const PciInfo = @import("../../abi/native.zig").PciInfo;
 const Bdf = layout.Bdf;
 const bus_bytes = 1 << 20;
+
+const Inventory = std.ArrayList(PciInfo);
+var published = std.atomic.Value(?*const Inventory).init(null);
+
+/// Looks up an immutable boot snapshot without issuing live configuration I/O.
+pub fn info(index: u64) ?PciInfo {
+    const entries = published.load(.acquire) orelse return null;
+    if (index >= entries.items.len) return null;
+    return entries.items[@intCast(index)];
+}
 
 /// Ordered PCI configuration and BAR access. The caller verifies alignment
 /// and bounds before selecting a register of the specified width.
@@ -94,9 +105,11 @@ pub const Host = struct {
     bus: u16,
     current: ?addr.VirtAddr = null,
     devfn: u16 = 0,
+    allocator: std.mem.Allocator,
+    inventory: ?Inventory = .empty,
 
     /// Discovers the first enabled generic PCIe host on the QEMU platform.
-    pub fn discover(dt: fdt.DeviceTree) ?Host {
+    pub fn discover(dt: fdt.DeviceTree, allocator: std.mem.Allocator) ?Host {
         const node = dt.nextCompatible(null, "pci-host-ecam-generic") orelse return null;
         if (dt.readU32Property(node, "#address-cells") != 3 or dt.readU32Property(node, "#size-cells") != 2 or
             dt.readU32Property(node, "#interrupt-cells") != 1) return null;
@@ -111,6 +124,7 @@ pub const Host = struct {
         } else 0;
         log.info(.pci, "PCIe ECAM at 0x{x}, buses {d}-{d}", .{ reg.phys_base.value, buses.first, buses.last });
         return .{
+            .allocator = allocator,
             .ecam = reg.phys_base,
             .buses = buses,
             .bus = buses.first,
@@ -119,6 +133,19 @@ pub const Host = struct {
             .interrupt_mask = dt.getProperty(node, "interrupt-map-mask") orelse &.{},
             .plic = phandle,
         };
+    }
+
+    /// The BSP publishes the complete inventory once, before starting APs.
+    /// A failed diagnostics allocation must not prevent device discovery.
+    pub fn publish(self: *Host) void {
+        var entries = self.inventory orelse return;
+        self.inventory = null;
+        const result = self.allocator.create(Inventory) catch {
+            entries.deinit(self.allocator);
+            return;
+        };
+        result.* = entries;
+        published.store(result, .release);
     }
 
     fn route(self: *const Host, location: Bdf, interrupt_pin: u8) ?u32 {
@@ -150,6 +177,27 @@ pub const Host = struct {
                 self.devfn += if (bdf.function == 0 and header & 0x80 == 0) @as(u16, 8) else 1;
                 if (!present) continue;
                 log.info(.pci, "{x:0>2}:{x:0>2}.{d} {x:0>4}:{x:0>4}", .{ bdf.bus, bdf.slot, bdf.function, id & 0xffff, id >> 16 });
+                const irq = self.route(bdf, cfg.read(u8, 0x3d));
+                if (self.inventory) |*entries| {
+                    const class = cfg.read(u32, 8);
+                    entries.append(self.allocator, .{
+                        .vendor = @truncate(id),
+                        .device = @truncate(id >> 16),
+                        .bus = bdf.bus,
+                        .slot = bdf.slot,
+                        .function = bdf.function,
+                        .class_code = @truncate(class >> 24),
+                        .subclass = @truncate(class >> 16),
+                        .prog_if = @truncate(class >> 8),
+                        .revision = @truncate(class),
+                        .header_type = header & 0x7f,
+                        .irq = irq orelse 0,
+                    }) catch {
+                        entries.deinit(self.allocator);
+                        self.inventory = null;
+                        log.warn(.pci, "PCI inventory unavailable", .{});
+                    };
+                }
                 if (header & 0x7f == 1) {
                     const secondary = cfg.read(u8, 0x19);
                     const last = cfg.read(u8, 0x1a);
@@ -163,7 +211,7 @@ pub const Host = struct {
                     .location = bdf,
                     .vendor = @truncate(id),
                     .device = @truncate(id >> 16),
-                    .irq = self.route(bdf, cfg.read(u8, 0x3d)),
+                    .irq = irq,
                     .ranges = self.ranges,
                 };
             }
