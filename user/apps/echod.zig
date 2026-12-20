@@ -1,0 +1,99 @@
+//! Userspace IPv4 echo server. Each child owns one accepted connection.
+//! The parent bounds worker count and reaps all children before returning.
+
+const std = @import("std");
+const cater = @import("cater");
+const api = cater.posix;
+const posix = cater.abi.posix;
+
+fn usage() u8 {
+    cater.io.eprint("usage: echod [port [connections]]\n", .{});
+    return 2;
+}
+
+fn fail(operation: []const u8, rc: i64) u8 {
+    cater.io.eprint("echod: {s} failed ({d})\n", .{ operation, rc });
+    return 1;
+}
+
+fn echo(fd: i32) u8 {
+    defer _ = api.close(fd);
+    if (api.setReceiveTimeout(fd, 30_000_000) < 0) return 1;
+    var buffer: [1024]u8 = undefined;
+    while (true) {
+        const n = api.read(fd, &buffer);
+        if (n < 0) return fail("read", n);
+        if (n == 0) break;
+        var sent: usize = 0;
+        while (sent < n) {
+            const rc = api.write(fd, buffer[sent..@intCast(n)]);
+            if (rc <= 0) return fail("write", rc);
+            sent += @intCast(rc);
+        }
+    }
+    const rc = api.shutdown(fd, posix.SHUT_WR);
+    return if (rc < 0) fail("shutdown", rc) else 0;
+}
+
+fn reap(active: *usize, wait: bool, failed: *bool) void {
+    while (active.* != 0) {
+        var status: i32 = 0;
+        const rc = api.wait4(-1, &status, if (wait) 0 else posix.WNOHANG);
+        if (rc == 0) break;
+        if (rc < 0) {
+            failed.* = true;
+            active.* = 0;
+            break;
+        }
+        if (status != 0) failed.* = true;
+        active.* -= 1;
+        if (wait) break;
+    }
+}
+
+/// Runs a foreground service. An optional connection count bounds its lifetime.
+pub fn main(args: []const [:0]const u8) u8 {
+    if (args.len > 3) return usage();
+    const port = if (args.len > 1) std.fmt.parseInt(u16, args[1], 10) catch return usage() else 2222;
+    const limit = if (args.len > 2) std.fmt.parseInt(u32, args[2], 10) catch return usage() else 0;
+    if (port == 0 or (args.len > 2 and limit == 0)) return usage();
+    const rc = api.socket(posix.AF_INET, posix.SOCK_STREAM | posix.SOCK_CLOEXEC, 0);
+    if (rc < 0) return fail("socket", rc);
+    const server: i32 = @intCast(rc);
+    const bound = api.bind(server, &posix.SockAddrIn.init(0, port));
+    if (bound < 0) return fail("bind", bound);
+    const listening = api.listen(server, 8);
+    if (listening < 0) return fail("listen", listening);
+    if (api.setReceiveTimeout(server, 500_000) < 0) return 1;
+    cater.io.print("echod: listening on 0.0.0.0:{d}\n", .{port});
+    var active: usize = 0;
+    var served: usize = 0;
+    var failed = false;
+    while (limit == 0 or served < limit) {
+        reap(&active, active >= 8, &failed);
+        const next = api.accept4(server, null, posix.SOCK_CLOEXEC);
+        if (next == posix.negErrno(.EAGAIN)) continue;
+        if (next < 0) {
+            _ = fail("accept", next);
+            failed = true;
+            break;
+        }
+        const fd: i32 = @intCast(next);
+        const pid = api.fork();
+        if (pid == 0) {
+            _ = api.close(server);
+            api.exitGroup(echo(fd));
+        }
+        _ = api.close(fd);
+        if (pid < 0) {
+            _ = fail("fork", pid);
+            failed = true;
+            break;
+        }
+        active += 1;
+        served += 1;
+    }
+    _ = api.close(server);
+    while (active > 0) reap(&active, true, &failed);
+    return @intFromBool(failed);
+}
