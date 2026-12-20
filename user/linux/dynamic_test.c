@@ -49,6 +49,7 @@ int test_eventfd(void);
 int test_timerfd(void);
 int test_epoll(void);
 int test_epoll_wait(void);
+int test_pselect(void);
 int test_unix(void);
 int test_local(void);
 int test_rights(void);
@@ -65,6 +66,7 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--timerfd")) return test_timerfd();
     if (argc == 2 && !strcmp(argv[1], "--epoll")) return test_epoll();
     if (argc == 2 && !strcmp(argv[1], "--epoll-wait")) return test_epoll_wait();
+    if (argc == 2 && !strcmp(argv[1], "--pselect")) return test_pselect();
     if (argc == 2 && !strcmp(argv[1], "--unix")) return test_unix();
     if (argc == 2 && !strcmp(argv[1], "--local")) return test_local();
     if (argc == 2 && !strcmp(argv[1], "--rights")) return test_rights();

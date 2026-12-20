@@ -24,6 +24,8 @@ pub fn run() void {
     cater.io.writeAll(1, passed(61) ++ "Event SDK, epoll and counter transfer, timer state and close-on-exec\n");
     commands();
     cater.io.writeAll(1, passed(62) ++ "Event tools, timer overruns, thread round trips and invalid arguments\n");
+    both("--pselect", "musl pselect passed\n");
+    cater.io.writeAll(1, passed(63) ++ "Linux pselect, select, fd bitsets, masks, hangup, errors and timer waits\n");
 }
 
 const assert = support.assert;

@@ -70,6 +70,7 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Linux epoll waits",
         "Event SDK",
         "Event tools",
+        "Linux pselect",
     };
     return check(output, &titles);
 }

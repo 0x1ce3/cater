@@ -6,7 +6,7 @@ Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M
 | --- | --- | --- |
 | Complete | The milestone passed the required local checks. | M1–M39 |
 | Implemented, awaiting verification | Code exists and a named acceptance check remains open. | None |
-| In progress | Part of a larger feature works. The remaining scope is listed below. | Networking and PCI |
+| In progress | Part of a larger feature works. The remaining scope is listed below. | Networking, signal descriptors and PCI |
 | Planned | Work has yet to start. Unnumbered items have no committed order. | [Backlog](#open-work) |
 
 ## Milestone map
@@ -40,7 +40,7 @@ flowchart LR
     control --> local["✓ M37<br/>Local socket pairs"]
     local --> named["✓ M38<br/>Named local sockets"]
     named --> eventfds["✓ M39<br/>Linux event descriptors"]
-    eventfds -.-> signal_io["Planned M40<br/>Signal descriptors and timed commands"]
+    eventfds -.-> signal_io["In progress M40<br/>Signal descriptors and timed commands"]
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
     classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
     class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals,entropy,linking,threads,control,local,named,eventfds complete
@@ -141,7 +141,7 @@ flowchart LR
 
 The next milestone completes the planned Linux event-driven I/O module.
 
-- [ ] **M40 — Signal descriptors and timed commands.** Add `signalfd4` and `pselect6`, integrate them with queued signals and epoll, and implement a `timeout` command. Verify masks, process and thread isolation, child reaping and timer behavior across both musl builds. Run combined local and hosted acceptance for M39–M40.
+- [ ] **M40 — Signal descriptors and timed commands (in progress).** `pselect6` and the shared poll path passed 123 host tests and two MMIO boots with 63 user suites. Static and dynamic musl passed interactive PCI checks for descriptor sets, timer waits, errors and mask restoration. Add `signalfd4`, thread-directed queued signals, epoll integration and a `timeout` command. Verify masks, process and thread isolation, child reaping and timer behavior across both musl builds. Run combined local and hosted acceptance for M39–M40.
 - [ ] **Network expansion.** Add IPv6, multicast, broadcast and support for multiple interfaces.
 - [ ] **Userspace compatibility.** Track the remaining [Linux ABI gaps](userspace-and-syscalls.md#system-calls-used-by-the-fixtures). Priority-inheritance futexes, CPU affinity changes, interactive job control and additional C runtimes remain open.
 - [ ] **PCIe.** Add resource assignment, MSI/MSI-X and hotplug.
