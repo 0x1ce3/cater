@@ -7,4 +7,6 @@
 pub const abi = @import("cater_abi");
 pub const posix = @import("posix.zig");
 pub const native = @import("native.zig");
+/// Dotted-decimal IPv4 parsing and formatting.
+pub const ipv4 = @import("ipv4.zig");
 pub const io = @import("io.zig");

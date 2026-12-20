@@ -30,7 +30,7 @@ POSIX file descriptors and native handles can refer to the same open `FileObject
 
 ## 3. Deterministic USTAR Initrd Pipeline
 
-1. `build.zig` cross-compiles all standalone userspace applications under `user/apps/{init,sh,ls,cat,echo,utest}.zig` for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.
+1. `build.zig` cross-compiles all standalone userspace applications under `user/apps/{init,sh,ls,cat,echo,ping,netinfo,utest}.zig` for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.
 2. `tools/mktar.zig` packs `/bin/*`, `/etc/motd`, and mountpoint directories (`bin`, `etc`, `tmp`, `dev`, `data`) into `zig-out/img/initrd.tar` using Zig 0.17.1's `std.tar.Writer` with `mtime = 0`.
 3. `tools/mkimage.zig --initrd` places `initrd.tar` at `/boot/initrd.tar` inside the 64 MiB GPT+FAT32 UEFI image alongside `/boot/cater.elf`, `/limine.conf`, and `/EFI/BOOT/BOOTRISCV64.EFI`.
 4. Limine v11 loads `/boot/initrd.tar` via `LimineModuleRequest` (`src/boot/limine.zig`), exposing it cleanly through `BootInfo.modules`. `mm/kernel_space.zig` maps all boot modules in HHDM before `vfs.initFromBootInfo` mounts `tarfs`.
@@ -79,3 +79,24 @@ Cluster exhaustion returns `ENOSPC`. Device errors return `EIO` and disable furt
 `zig build test` covers fragmented directories, aliases, UTF-16 sequences spanning slots, malformed metadata, allocation failures, partial writes and failed flushes on an in-memory disk. It also tests shell quoting and syntax errors before redirection.
 
 `zig build test-qemu` runs two QEMU processes against the same temporary disk. The first PID 1 writes a three-sector file and a second file in a nested directory. The next PID 1 verifies both payloads, checks the long name in the directory listing, then removes the nested file and its directories. Both boots check that an open file cannot be unlinked through its alias. The launcher requires distinct save and restore markers and successful exits from both processes.
+
+## 6. Networking
+
+The QEMU launcher attaches `virtio-net-device` to a [user-mode network](https://www.qemu.org/docs/master/system/devices/net.html#using-the-user-mode-network-stack). It needs no TAP interface, bridge or host port forwarding. Cater uses the fixed address `10.0.2.15/24`, MAC `52:54:00:ca:7e:15` and gateway `10.0.2.2`. The kernel reads the MAC from the device. The guest can still boot without a NIC.
+
+### Device and interrupt ownership
+
+`src/drivers/bus/virtio_mmio.zig` discovers enabled FDT slots once and supplies both the block and network drivers with feature negotiation, queue setup and DMA ordering. The network driver follows [VirtIO 1.2 section 5.1](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html). It negotiates the MAC feature, disables offloads and uses separate descriptors for the header and Ethernet frame. The legacy header spans 10 bytes and the modern header spans 12 bytes.
+
+The NIC owns two eight-entry split queues in pinned memory. Four receive buffers stay posted. The PLIC handler acknowledges completions and signals a rank-4 wait queue. A worker copies received frames, returns descriptors and handles up to 16 packets per pass. A rank-1 mutex serializes protocol state and DMA submission. TX uses one synchronous request at a time with a 100 ms timeout. Invalid completions or TX timeouts disable transfers and leave DMA memory pinned.
+
+### Packet handling
+
+- `netinfo` shows IPv4 configuration, MAC address, completed RX and TX frames and interrupt count.
+- `ping` sends one echo request to the gateway by default. `ping 10.0.2.2` specifies it explicitly. The service allows one active probe, resolves the on-link destination or gateway with ARP and caches one next hop for 60 seconds. The one-second timeout covers ARP and ICMP. The reported RTT starts with ICMP transmission.
+- The worker independently answers ARP and IPv4 echo requests addressed to the guest. It checks lengths, addresses, IPv4 and ICMP checksums and matches replies by source, identifier, sequence and echoed timestamp. It drops IPv4 options and fragments. The IP MTU is 1500 bytes.
+- This milestone supports one IPv4 interface. DHCP, DNS, TCP, UDP, IPv6 and general-purpose sockets remain future work. Test the virtual gateway first. QEMU user-mode networking limits external ICMP traffic.
+
+### Network tests
+
+`zig build test` exercises packet exchange, address parsing, cache expiry, stale replies, malformed frames and odd-length payloads. `zig build test-qemu` selects MMIO v1 for the first boot and v2 for the second. On each boot `/bin/utest` requires ten gateway replies, checks the RX/TX and IRQ counters and verifies the user memory boundary. This crosses both ring boundaries without contacting an external host. The launcher checks the network result alongside the storage and full-suite markers.

@@ -8,6 +8,8 @@
 const boot_info = @import("../boot/boot_info.zig");
 const log = @import("../ke/log.zig");
 const channel = @import("../ipc/channel.zig");
+/// Ethernet and IPv4 service for the primary network device.
+pub const net = @import("net/mod.zig");
 pub const vfs = @import("vfs/mod.zig");
 pub const proc = struct {
     pub const fd_table = @import("proc/fd_table.zig");

@@ -94,6 +94,7 @@ pub fn build(b: *std.Build) void {
         "tools/mktar.zig",
         "src/host_tests.zig",
         "user/apps/shell_parser.zig",
+        "user/lib/ipv4.zig",
     };
     for (host_test_files) |path| {
         const t = b.addTest(.{
@@ -167,6 +168,8 @@ fn buildInitrd(
         "ls",
         "cat",
         "echo",
+        "ping",
+        "netinfo",
         "utest",
     };
 

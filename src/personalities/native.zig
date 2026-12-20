@@ -17,6 +17,7 @@ const rights_mod = @import("../ob/rights.zig");
 const channel_mod = @import("../ipc/channel.zig");
 const percpu = @import("../ke/percpu.zig");
 const time = @import("../ke/time.zig");
+const net = @import("../subsystems/net/mod.zig");
 const proc_mod = @import("../subsystems/proc/process.zig");
 const fd_table_mod = @import("../subsystems/proc/fd_table.zig");
 const sifive_test = @import("../drivers/system/sifive_test.zig");
@@ -30,8 +31,12 @@ const Rights = rights_mod.Rights;
 const negErrno = posix.negErrno;
 
 /// Dispatches a Cater Native (`0xCA7E_0000+`) syscall.
-pub fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
+/// Separate stack frames keep the 4 KiB scratch buffers of unrelated calls
+/// out of the common dispatch path. IRQs can nest on the 16 KiB thread stack.
+pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
     return switch (nr) {
+        native.Sys.net_info => netInfo(proc, args[0]),
+        native.Sys.net_ping => netPing(args[0]),
         native.Sys.sys_info => sysInfo(proc, args[0]),
         native.Sys.vmo_create => sysVmoCreate(proc, args[0]),
         native.Sys.vmo_map => sysVmoMap(proc, args[0], args[1], args[2]),
@@ -55,6 +60,10 @@ fn mapNativeError(err: anyerror) i64 {
         error.InvalidHandle, error.BadFd => negErrno(.EBADF),
         error.AccessDenied, error.WrongObjectType, error.PermissionDenied => negErrno(.EACCES),
         error.OutOfMemory, error.TableFull, error.OutOfVirtualSpace, error.ProcessTableFull => negErrno(.ENOMEM),
+        error.NoDevice => negErrno(.ENODEV),
+        error.IoError => negErrno(.EIO),
+        error.TimedOut => negErrno(.ETIMEDOUT),
+        error.Busy => negErrno(.EBUSY),
         error.WouldBlock => negErrno(.EAGAIN),
         error.PeerClosed => negErrno(.EPIPE),
         error.NotFound => negErrno(.ENOENT),
@@ -69,6 +78,18 @@ fn mapNativeError(err: anyerror) i64 {
         => negErrno(.EINVAL),
         else => negErrno(.EINVAL),
     };
+}
+
+fn netInfo(proc: *Process, info_va: u64) i64 {
+    const snapshot = net.snapshot() catch |err| return mapNativeError(err);
+    mm_usercopy.writeUserValue(native.NetInfo, proc.address_space, info_va, &snapshot) catch |err| return mapNativeError(err);
+    return 0;
+}
+
+fn netPing(target: u64) i64 {
+    const ip = std.math.cast(u32, target) orelse return negErrno(.EINVAL);
+    const rtt = net.ping(ip) catch |err| return mapNativeError(err);
+    return @intCast(rtt);
 }
 
 fn sysInfo(proc: *Process, info_va: u64) i64 {
@@ -122,7 +143,7 @@ fn sysVmoMap(proc: *Process, handle_raw: u64, length_raw: u64, prot_raw: u64) i6
     return @intCast(va);
 }
 
-fn sysVmoRead(proc: *Process, handle_raw: u64, offset: u64, dst_va: u64, len_raw: u64) i64 {
+noinline fn sysVmoRead(proc: *Process, handle_raw: u64, offset: u64, dst_va: u64, len_raw: u64) i64 {
     const handle = Handle.fromU32(@truncate(handle_raw));
     const hdr = proc.handle_table.lookupRetained(handle, .vm_object, .{ .read = true }) catch |e|
         return mapNativeError(e);
@@ -144,7 +165,7 @@ fn sysVmoRead(proc: *Process, handle_raw: u64, offset: u64, dst_va: u64, len_raw
     return @intCast(done);
 }
 
-fn sysVmoWrite(proc: *Process, handle_raw: u64, offset: u64, src_va: u64, len_raw: u64) i64 {
+noinline fn sysVmoWrite(proc: *Process, handle_raw: u64, offset: u64, src_va: u64, len_raw: u64) i64 {
     const handle = Handle.fromU32(@truncate(handle_raw));
     const hdr = proc.handle_table.lookupRetained(handle, .vm_object, .{ .write = true }) catch |e|
         return mapNativeError(e);
@@ -188,7 +209,7 @@ fn sysChannelCreate(proc: *Process, out_pair_va: u64) i64 {
     return 0;
 }
 
-fn sysChannelSend(proc: *Process, chan_handle_raw: u64, msg_va: u64) i64 {
+noinline fn sysChannelSend(proc: *Process, chan_handle_raw: u64, msg_va: u64) i64 {
     const msg = mm_usercopy.readUserValue(native.ChannelSendMsg, proc.address_space, msg_va) catch |e|
         return mapNativeError(e);
     if (msg.bytes_len > channel_mod.max_msg_bytes or msg.handles_len > channel_mod.max_msg_handles) {
@@ -224,7 +245,7 @@ fn sysChannelSend(proc: *Process, chan_handle_raw: u64, msg_va: u64) i64 {
     return 0;
 }
 
-fn sysChannelRecv(proc: *Process, chan_handle_raw: u64, msg_va: u64, flags: u64) i64 {
+noinline fn sysChannelRecv(proc: *Process, chan_handle_raw: u64, msg_va: u64, flags: u64) i64 {
     var msg = mm_usercopy.readUserValue(native.ChannelRecvMsg, proc.address_space, msg_va) catch |e|
         return mapNativeError(e);
 
@@ -306,7 +327,7 @@ fn sysFileAsVmo(proc: *Process, fd_raw: u64) i64 {
     return @intCast(h.toU32());
 }
 
-fn sysProcessSpawn(proc: *Process, path_va: u64, argv_va: u64, envp_va: u64) i64 {
+noinline fn sysProcessSpawn(proc: *Process, path_va: u64, argv_va: u64, envp_va: u64) i64 {
     const gpa = mm_slab.allocator();
     var path_buf: [256]u8 = undefined;
     const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e|

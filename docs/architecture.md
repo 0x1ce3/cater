@@ -16,7 +16,7 @@ Four foundational invariants govern every module in the tree:
 ```text
 +-------------------------------------------------------------------------+
 | Userspace (user/apps/*, user/lib/* -> imports ONLY src/abi/ cater_abi)  |
-|   - PID 1 /bin/init, interactive /bin/sh, /bin/{ls,cat,echo,utest}      |
+|   - /bin/init, sh, ls, cat, echo, ping, netinfo, utest                  |
 +-------------------------------------------------------------------------+
 | Layer 4: Dual ABI Personalities (src/personalities/)                    |
 |   - posix_linux  (<  0xCA7E_0000: Linux riscv64 asm-generic syscalls)   |
@@ -25,6 +25,7 @@ Four foundational invariants govern every module in the tree:
 | Layer 3: Subsystems and drivers (src/subsystems, src/drivers)           |
 |   - proc: Process lifecycle, FdTable, W^X ELF64 loader, CoW fork/exec   |
 |   - vfs:  FileObject, tarfs, ramfs, devfs, FAT32, pipe, mount           |
+|   - net:  Ethernet, ARP, IPv4, ICMP echo                                |
 |   - drivers: FDT, PLIC, NS16550A, Flanterm, SiFive, VirtIO-MMIO         |
 +-------------------------------------------------------------------------+
 | Layer 2: Object, Memory & IPC Core (src/ob, src/mm, src/ipc)            |
@@ -77,6 +78,7 @@ Cater separates kernel mechanisms, services and system call interfaces.
 
 - [x] **M13 — Persistent storage.** The kernel discovers VirtIO-MMIO block devices and mounts the writable FAT32 volume at `/data`. The shell supports `>`, `>>` and `rm`.
 - [x] **M14 — Directories and long names.** FAT32 directories grow on demand. The shell supports `mkdir`, `rmdir` and quoted UTF-8 paths. The [storage tests](vfs-and-drivers.md#verification) verify nested paths and file contents across two boots.
-- [ ] Add VirtIO networking and PCI transport support.
+- [x] **M15 — IPv4 networking.** The [VirtIO Ethernet driver](vfs-and-drivers.md#6-networking) supports MMIO v1 and v2. Cater resolves addresses with ARP and sends and answers ICMP echo requests. Use `netinfo` and `ping` in the shell.
+- [ ] Add PCI transport support.
 - [ ] Extend filesystem support and bring up musl and BusyBox.
 - [ ] Add x86_64 and aarch64 HAL implementations that reuse the Limine `BootInfo` contract and the shared kernel layers.

@@ -141,6 +141,10 @@ pub fn main(init: std.process.Init) !void {
         drive_data,
         "-device",
         "virtio-blk-device,drive=data",
+        "-netdev",
+        "user,id=net0,ipv6=off",
+        "-device",
+        "virtio-net-device,netdev=net0,mac=52:54:00:ca:7e:15",
         "-device",
         "bochs-display",
     });
@@ -166,7 +170,10 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
+    // Exercise both MMIO transports without adding another firmware boot.
+    try argv.appendSlice(arena, &.{ "-global", "virtio-mmio.force-legacy=true" });
     try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, "FAT32 saved");
+    argv.items[argv.items.len - 1] = "virtio-mmio.force-legacy=false";
     try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, "FAT32 restored");
 }
 
@@ -245,10 +252,11 @@ fn runTestBoot(
 
     const found_marker = mem.indexOf(u8, captured.items, expect_marker) != null;
     const storage_ok = mem.indexOf(u8, captured.items, storage_marker) != null;
-    if (!term.success() or !found_marker or !storage_ok) {
+    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/9] VirtIO Ethernet, ARP and ICMP") != null;
+    if (!term.success() or !found_marker or !storage_ok or !network_ok) {
         std.debug.print(
-            "\n[qemu_runner] FAIL: term={f}, marker_found={} (expected \"{s}\"), storage_ok={} (expected \"{s}\")\n",
-            .{ term, found_marker, expect_marker, storage_ok, storage_marker },
+            "\n[qemu_runner] FAIL: term={f}, marker_found={} (expected \"{s}\"), network_ok={}, storage_ok={} (expected \"{s}\")\n",
+            .{ term, found_marker, expect_marker, network_ok, storage_ok, storage_marker },
         );
         return error.KernelSelfTestFailed;
     }

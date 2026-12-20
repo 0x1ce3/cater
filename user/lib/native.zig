@@ -97,6 +97,17 @@ pub fn processSpawn(
     return posix_wrap.syscall3(native.Sys.process_spawn, @intFromPtr(path), @intFromPtr(argv), @intFromPtr(envp));
 }
 
+/// Reads network configuration and counters for the primary interface.
+pub fn netInfo(info: *native.NetInfo) i64 {
+    return posix_wrap.syscall1(native.Sys.net_info, @intFromPtr(info));
+}
+
+/// Sends one ICMP probe to a numeric IPv4 address, first octet in bits 31..24.
+/// Returns microseconds on success or a negative errno.
+pub fn ping(address: u32) i64 {
+    return posix_wrap.syscall1(native.Sys.net_ping, address);
+}
+
 /// Requests controlled QEMU/platform poweroff with exit status `exit_code`.
 pub fn debugPoweroff(exit_code: u32) noreturn {
     _ = posix_wrap.syscall1(native.Sys.debug_poweroff, exit_code);

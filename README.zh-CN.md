@@ -8,14 +8,14 @@ Cater 是用 Zig 0.17.1 编写的 64 位操作系统内核，目前运行在 QEM
 
 - 内核默认在四个硬件线程上进行**抢占式调度**。用户程序可以使用 Linux RISC-V 系统调用子集，也可以通过 Cater 原生接口使用能力句柄、共享内存和通道 IPC。
 - **根文件系统** `/` 来自只读启动归档，`/tmp` 使用内存，`/dev` 提供控制台等设备，`/data` 挂载独立的 FAT32 数据盘。
-- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cat`、`echo` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm` 和 `sysinfo`。
+- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cat`、`echo`、`ping`、`netinfo` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm` 和 `sysinfo`。
 - **伙伴分配器和 Slab 分配器**分别管理物理页和内核堆。进程拥有独立的页表，支持写时复制、W^X 和保持 `SUM=0` 的用户内存拷贝。
 - **Limine** 提供启动信息。内核通过设备树发现串口、PLIC 和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
 
 ## 环境依赖
 
 - **Zig** `0.17.1`
-- **QEMU**（`qemu-system-riscv64`）及其自带的 EDK2 RISC-V 64 UEFI 固件（`edk2-riscv64-code.fd` / `RISCV_VIRT_CODE.fd`）
+- **QEMU**（`qemu-system-riscv64`，需支持用户模式网络）及其自带的 EDK2 RISC-V 64 UEFI 固件（`edk2-riscv64-code.fd` / `RISCV_VIRT_CODE.fd`）
 - **Git**
 
 ## 快速开始
@@ -28,10 +28,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、6 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、8 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 8 组用户态测试，验证文件持久化
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 9 组用户态测试，验证文件持久化和网络收发
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -39,6 +39,19 @@ zig build run
 ```
 
 > `tools/qemu_runner.zig` 会自动探测 Windows（`C:\Program Files\qemu\share\`）和常见 Linux（`/usr/share/qemu-efi-riscv64/`、`/usr/share/qemu/`）的 EDK2 固件路径。如需手动指定，可传入 `-Dfw-code=<路径>` 与 `-Dfw-vars=<路径>`。
+
+## 网络
+
+执行 `zig build run` 后，在 Cater 的 Shell 中运行以下命令。
+
+```sh
+netinfo
+ping
+ping 10.0.2.2
+netinfo
+```
+
+`netinfo` 显示网卡地址、收发帧数和中断次数。系统使用静态地址 `10.0.2.15/24`。`ping` 默认向虚拟网关 `10.0.2.2` 发送一次请求，显示往返耗时。也可以指定 IPv4 地址。QEMU 用户模式网络对外部 ICMP 有限制，建议先测试网关。DNS、TCP 和 UDP 尚未实现。
 
 ## 保存文件
 

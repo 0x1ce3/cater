@@ -17,6 +17,10 @@ const percpu = @import("ke/percpu.zig");
 const scheduler = @import("ke/sched/scheduler.zig");
 const fdt = @import("drivers/bus/fdt.zig");
 const ns16550a = @import("drivers/serial/ns16550a.zig");
+const virtio = @import("drivers/bus/virtio_mmio.zig");
+const block = @import("drivers/block/device.zig");
+const virtio_net = @import("drivers/net/virtio_net.zig");
+const ethernet = @import("drivers/net/device.zig");
 const virtio_blk = @import("drivers/block/virtio_blk.zig");
 const plic = @import("drivers/irq/plic.zig");
 const sifive_test = @import("drivers/system/sifive_test.zig");
@@ -116,7 +120,15 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
         log.err(.fdt, "Failed to map platform MMIO devices: {s}", .{@errorName(e)});
     };
 
-    const data_disk = if (device_tree) |dt| virtio_blk.discover(dt, mm_slab.allocator()) else null;
+    var data_disk: ?block.Device = null;
+    var nic: ?ethernet.Device = null;
+    if (device_tree) |dt| {
+        var slots = virtio.Iterator{ .tree = dt };
+        while (slots.next()) |regs| {
+            if (regs.id == 1 and nic == null and plic.primary.initialized) nic = virtio_net.probe(regs, mm_slab.allocator());
+            if (regs.id == 2 and data_disk == null) data_disk = virtio_blk.probe(regs, mm_slab.allocator());
+        }
+    }
 
     // 7. Wire scheduler, IPI, timer, and panic stop hooks, then enable interrupts on BSP.
     scheduler.initCurrentCpu() catch @panic("BSP scheduler init failed");
@@ -147,6 +159,13 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
         subsystems.vfs.mountData(disk) catch |err| {
             log.warn(.vfs, "Skipping /data ({s})", .{@errorName(err)});
         };
+    }
+    if (nic) |device| {
+        if (subsystems.net.start(device, mm_slab.allocator())) |_| {
+            plic.primary.enable(@intCast(percpu.current().arch_id), device.irq, 1);
+        } else |err| {
+            log.warn(.net, "Network unavailable ({s})", .{@errorName(err)});
+        }
     }
     personalities.init();
 
@@ -267,7 +286,7 @@ fn handleExternalIrq() void {
                 continue;
             }
         }
-        log.debug(.irq, "Serviced external IRQ {d}", .{irq_id});
+        if (!subsystems.net.handleIrq(irq_id)) log.debug(.irq, "Serviced external IRQ {d}", .{irq_id});
         ctrl.complete(hart_id, irq_id);
     }
 }
