@@ -12,7 +12,7 @@ const mem = std.mem;
 const ob = @import("../ob/object.zig");
 const handle_mod = @import("../ob/handle.zig");
 const spinlock = @import("../ke/sync/spinlock.zig");
-const wait_queue = @import("../ke/sync/wait_queue.zig");
+const io_wait = @import("../ke/sync/io_wait.zig");
 
 pub const Handle = handle_mod.Handle;
 pub const HandleTable = handle_mod.HandleTable;
@@ -27,6 +27,7 @@ pub const max_msg_handles: usize = 8;
 pub const ChannelError = error{
     PeerClosed,
     WouldBlock,
+    Interrupted,
     MessageTooLarge,
     TooManyHandles,
     BufferTooSmall,
@@ -52,7 +53,6 @@ const ChannelSharedState = struct {
     allocator: mem.Allocator,
     lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.ipc_channel),
     inboxes: [2]std.DoublyLinkedList = @splat(.{}),
-    waiters: [2]wait_queue.WaitQueue = @splat(.{}),
     closed: [2]bool = .{ false, false },
     live_endpoints: u8 = 2,
 };
@@ -173,14 +173,14 @@ pub const Channel = struct {
             return error.PeerClosed;
         }
         self.shared.inboxes[peer_id].append(&msg.node);
-        _ = self.shared.waiters[peer_id].wakeOne();
         self.shared.lock.unlock(guard);
+        io_wait.notify(&self.shared.inboxes[peer_id]);
     }
 
     /// Reads the oldest message from this endpoint's inbox, installing transferred handles into `receiver_table`.
     ///
-    /// When `blocking` is true, suspends cleanly on the endpoint's `WaitQueue` until
-    /// either a message arrives or the peer endpoint closes (`error.PeerClosed`).
+    /// A blocked reader wakes for messages, peer closure or a signal. Register
+    /// before checking the inbox so publication cannot race the sleep.
     pub fn read(
         self: *Channel,
         receiver_table: ?*HandleTable,
@@ -193,6 +193,10 @@ pub const Channel = struct {
 
         var msg: *ChannelMessage = undefined;
         while (true) {
+            var keys: [2]usize = undefined;
+            var waiter = io_wait.Waiter{ .keys = &keys };
+            if (blocking) waiter.watch(&self.shared.inboxes[self_id]);
+            defer waiter.cancel();
             const guard = self.shared.lock.lock();
             if (self.shared.inboxes[self_id].first) |node| {
                 const candidate: *ChannelMessage = @fieldParentPtr("node", node);
@@ -224,8 +228,8 @@ pub const Channel = struct {
                 return error.WouldBlock;
             }
 
-            // Sleep atomically while releasing `shared.lock` (Rank 4 -> Rank 6 handoff).
-            self.shared.waiters[self_id].sleepLocked(&self.shared.lock, guard);
+            self.shared.lock.unlock(guard);
+            try waiter.waitInterruptible(std.math.maxInt(u64));
         }
 
         const alloc = self.shared.allocator;
@@ -273,8 +277,6 @@ pub const Channel = struct {
         {
             const guard = shared.lock.lock();
             shared.closed[self_id] = true;
-            // Wake all blocked readers on the peer endpoint so they observe `error.PeerClosed`.
-            _ = shared.waiters[peer_id].wakeAll();
 
             // Detach any unread messages queued for this dying endpoint to release outside the lock.
             drained_list = shared.inboxes[self_id];
@@ -282,7 +284,9 @@ pub const Channel = struct {
 
             shared.live_endpoints -= 1;
             free_shared = (shared.live_endpoints == 0);
+            const key = @intFromPtr(&shared.inboxes[peer_id]);
             shared.lock.unlock(guard);
+            io_wait.notifyKey(key);
         }
 
         while (drained_list.popFirst()) |node| {
