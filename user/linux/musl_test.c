@@ -30,6 +30,10 @@ static _Thread_local volatile unsigned initialized = 0x31415926;
 static _Thread_local volatile unsigned zeroed;
 static const char image[] = "/bin/musl-test";
 int test_signals(void);
+int test_threads(int (*dso_add)(int));
+int test_futex(void);
+int test_lifecycle(void);
+int test_thread_mappings(void);
 int after_signal_exec(void);
 
 static int startup(void) {
@@ -194,8 +198,13 @@ static int entropy(int after_exec) {
 
 int main(int argc, char **argv) {
     CHECK(startup() == 0);
+    if (argc == 2 && !strcmp(argv[1], "--thread-exec")) return 51;
     if (argc == 2 && !strcmp(argv[1], "--entropy")) return entropy(0);
     if (argc == 2 && !strcmp(argv[1], "--entropy-exec")) return entropy(1);
+    if (argc == 2 && !strcmp(argv[1], "--thread-mappings")) return test_thread_mappings();
+    if (argc == 2 && !strcmp(argv[1], "--lifecycle")) return test_lifecycle();
+    if (argc == 2 && !strcmp(argv[1], "--futex")) return test_futex();
+    if (argc == 2 && !strcmp(argv[1], "--threads")) return test_threads(NULL);
     if (argc == 2 && !strcmp(argv[1], "--signals")) return test_signals();
     if (argc == 2 && !strcmp(argv[1], "--signal-exec")) return after_signal_exec();
     if (argc == 2 && !strcmp(argv[1], "--after-exec")) {
