@@ -19,6 +19,7 @@ const vfs = @import("../subsystems/vfs/mod.zig");
 const Socket = @import("../subsystems/net/socket.zig").Socket;
 const Address = @import("../subsystems/net/udp.zig").Address;
 const max_payload = @import("../abi/native.zig").udp_max_payload;
+const mappings = @import("../subsystems/proc/file_mappings.zig");
 const proc_mod = @import("../subsystems/proc/process.zig");
 const fd_table_mod = @import("../subsystems/proc/fd_table.zig");
 const posix = @import("../abi/posix.zig");
@@ -47,6 +48,8 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.dup => sysDup(proc, args[0]),
         posix.Sys.dup3 => sysDup3(proc, args[0], args[1], args[2]),
         posix.Sys.mkdirat => sysMkdirat(proc, args[0], args[1], args[2]),
+        posix.Sys.renameat2 => sysRenameat2(proc, args),
+        posix.Sys.fsync, posix.Sys.fdatasync => sysFsync(proc, args[0]),
         posix.Sys.unlinkat => sysUnlinkat(proc, args[0], args[1], args[2]),
         posix.Sys.chdir => sysChdir(proc, args[0]),
         posix.Sys.openat => sysOpenat(proc, args[0], args[1], args[2], args[3]),
@@ -75,6 +78,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.getppid => @intCast(proc.ppid),
         posix.Sys.gettid => @intCast(scheduler.currentThread().tid),
         posix.Sys.brk => @intCast(proc.address_space.sysBrk(args[0])),
+        posix.Sys.msync => sysMsync(proc, args[0], args[1], args[2]),
         posix.Sys.munmap => sysMunmap(proc, args[0], args[1]),
         posix.Sys.clone => sysClone(proc, frame),
         posix.Sys.execve => sysExecve(proc, frame, args[0], args[1], args[2]),
@@ -89,6 +93,7 @@ fn mapError(err: anyerror) i64 {
         error.BadUserPointer => negErrno(.EFAULT),
         error.NameTooLong => negErrno(.ENAMETOOLONG),
         error.NotFound => negErrno(.ENOENT),
+        error.CrossDevice => negErrno(.EXDEV),
         error.AlreadyExists => negErrno(.EEXIST),
         error.NotADirectory => negErrno(.ENOTDIR),
         error.IsADirectory => negErrno(.EISDIR),
@@ -530,6 +535,28 @@ fn sysMkdirat(proc: *Process, dirfd_raw: u64, path_va: u64, mode: u64) i64 {
     return 0;
 }
 
+noinline fn sysRenameat2(proc: *Process, args: [6]u64) i64 {
+    if (!isSupportedDirFd(args[0]) or !isSupportedDirFd(args[2])) return negErrno(.EBADF);
+    if (args[4] & ~@as(u64, posix.RENAME_NOREPLACE) != 0) return negErrno(.EINVAL);
+    var src: [256]u8 = undefined;
+    var dst: [256]u8 = undefined;
+    var cwd: [256]u8 = undefined;
+    const old = mm_usercopy.copyStringFromUser(proc.address_space, args[1], &src) catch |e| return mapError(e);
+    const new = mm_usercopy.copyStringFromUser(proc.address_space, args[3], &dst) catch |e| return mapError(e);
+    vfs.rename(proc.getCwd(&cwd), old, new, args[4] != 0) catch |e| return if (e == error.NotSupported) negErrno(.EOPNOTSUPP) else mapError(e);
+    return 0;
+}
+
+fn sysFsync(proc: *Process, fd_raw: u64) i64 {
+    const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
+    const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
+    defer file.release();
+    const node = file.vnode;
+    if (node.kind != .file and node.kind != .directory) return negErrno(.EINVAL);
+    if (node.ops.sync) |sync| sync(node, 0, std.math.maxInt(u64)) catch |e| return mapError(e);
+    return 0;
+}
+
 fn sysUnlinkat(proc: *Process, dirfd_raw: u64, path_va: u64, flags: u64) i64 {
     if (!isSupportedDirFd(dirfd_raw)) return negErrno(.EBADF);
     var path_buf: [256]u8 = undefined;
@@ -874,9 +901,17 @@ fn sysUname(proc: *Process, uts_va: u64) i64 {
     return 0;
 }
 
+fn sysMsync(proc: *Process, address: u64, length: u64, flags: u64) i64 {
+    if (flags != posix.MS_SYNC) return negErrno(.EINVAL);
+    const end = mappings.endOf(address, length) catch |err| return mapError(err);
+    if (!proc.address_space.covers(address, end)) return negErrno(.ENOMEM);
+    proc.file_mappings.sync(address, end) catch |e| return mapError(e);
+    return 0;
+}
+
 fn sysMunmap(proc: *Process, addr_va: u64, length: u64) i64 {
     if (length == 0) return negErrno(.EINVAL);
-    proc.address_space.unmapRange(addr_va, @intCast(length)) catch |e| return mapError(e);
+    proc.file_mappings.unmap(proc.address_space, addr_va, length) catch |e| return mapError(e);
     return 0;
 }
 
@@ -889,7 +924,7 @@ fn sysMmap(
     fd_raw: u64,
     offset_raw: u64,
 ) i64 {
-    if (length_raw == 0) return negErrno(.EINVAL);
+    if (length_raw == 0 or length_raw > mm_as.user_va_max) return negErrno(.EINVAL);
     const length: usize = @intCast(length_raw);
     const prot: u32 = @truncate(prot_raw);
     const flags: u32 = @truncate(flags_raw);
@@ -901,22 +936,33 @@ fn sysMmap(
 
     if ((flags & posix.MAP_ANONYMOUS) != 0) {
         const fixed = (flags & posix.MAP_FIXED) != 0;
+        if (fixed) {
+            const end = mappings.endOf(addr_hint, length) catch |e| return mapError(e);
+            if (proc.file_mappings.overlaps(addr_hint, end)) return negErrno(.EBUSY);
+        }
         const va = proc.address_space.mapAnonymous(addr_hint, length, is_r, is_w, is_x, fixed) catch |e|
             return mapError(e);
         return @intCast(va);
     }
 
-    if (offset_raw != 0) return negErrno(.EINVAL);
+    if (offset_raw % mm_as.page_size != 0 or (flags_raw != posix.MAP_SHARED and flags_raw != posix.MAP_PRIVATE))
+        return negErrno(.EINVAL);
+    if (prot_raw & ~@as(u64, posix.PROT_READ | posix.PROT_WRITE | posix.PROT_EXEC) != 0 or prot_raw == 0)
+        return negErrno(.EINVAL);
     const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
     defer file.release();
-
-    if (Socket.fromFile(file) != null) return negErrno(.ENODEV);
+    if (file.vnode.kind != .file) return negErrno(.ENODEV);
+    const mode = file.flags & posix.O_ACCMODE;
+    if (mode != posix.O_RDONLY and mode != posix.O_RDWR) return negErrno(.EACCES);
+    if (flags == posix.MAP_SHARED) {
+        if (is_x or (is_w and mode != posix.O_RDWR)) return negErrno(.EACCES);
+        const va = proc.file_mappings.map(proc.address_space, file.vnode, offset_raw, length, is_w) catch |e| return mapError(e);
+        return @intCast(va);
+    }
     const vmo = file.asVmo() catch |e| return mapError(e);
     defer vmo.release();
-
-    const shared = (flags & posix.MAP_SHARED) != 0;
-    const va = proc.address_space.mapVmo(vmo, length, is_r, is_w, is_x, shared) catch |e| return mapError(e);
+    const va = proc.address_space.mapVmoAt(vmo, offset_raw, length, is_r or is_w, is_w, is_x, false) catch |e| return mapError(e);
     return @intCast(va);
 }
 

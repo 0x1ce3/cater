@@ -30,6 +30,10 @@ pub const Sys = struct {
     pub const ppoll: u64 = 73;
     pub const fstatat: u64 = 79;
     pub const fstat: u64 = 80;
+    /// Persist file data and metadata.
+    pub const fsync: u64 = 82;
+    /// Persist file data and metadata needed for subsequent reads.
+    pub const fdatasync: u64 = 83;
     pub const exit: u64 = 93;
     pub const exit_group: u64 = 94;
     pub const set_tid_address: u64 = 96;
@@ -73,6 +77,8 @@ pub const Sys = struct {
     pub const clone: u64 = 220;
     pub const execve: u64 = 221;
     pub const mmap: u64 = 222;
+    /// Write modified shared file pages to disk.
+    pub const msync: u64 = 227;
     /// Accept a connection with per-descriptor flags.
     pub const accept4: u64 = 242;
     /// Receive several messages with an optional deadline.
@@ -80,6 +86,8 @@ pub const Sys = struct {
     pub const wait4: u64 = 260;
     /// Send several messages and report each byte count.
     pub const sendmmsg: u64 = 269;
+    /// Rename within a mount, optionally rejecting replacement.
+    pub const renameat2: u64 = 276;
 };
 
 /// Canonical POSIX error codes (returned negated in `a0` by syscall handlers).
@@ -98,6 +106,7 @@ pub const Errno = enum(u16) {
     EFAULT = 14,
     EBUSY = 16,
     EEXIST = 17,
+    EXDEV = 18,
     ENODEV = 19,
     ENOTDIR = 20,
     EISDIR = 21,
@@ -138,6 +147,8 @@ pub inline fn negErrno(e: Errno) i64 {
 
 /// Sentinel directory fd passed to `*at` syscalls to resolve paths relative to cwd.
 pub const AT_FDCWD: i32 = -100;
+/// Fail if the destination already exists.
+pub const RENAME_NOREPLACE: u32 = 1;
 /// `unlinkat` flag requesting removal of a directory.
 pub const AT_REMOVEDIR: u32 = 0x200;
 
@@ -260,6 +271,8 @@ pub const MAP_SHARED: u32 = 0x01;
 pub const MAP_PRIVATE: u32 = 0x02;
 pub const MAP_FIXED: u32 = 0x10;
 pub const MAP_ANONYMOUS: u32 = 0x20;
+/// Wait for file writeback and the device cache barrier.
+pub const MS_SYNC: u32 = 4;
 
 /// `wait4` non-blocking flag.
 pub const WNOHANG: u32 = 1;
@@ -512,4 +525,15 @@ test "Linux 64-bit datagram vectors and message layout" {
     const header = MsgHdr.init(&vectors);
     try t.expectEqual(2, header.msg_iovlen);
     try t.expectEqual(@intFromPtr(&vectors), header.msg_iov);
+}
+
+test "Linux file mapping, durability and rename wire values" {
+    const t = std.testing;
+    try t.expectEqual(82, Sys.fsync);
+    try t.expectEqual(83, Sys.fdatasync);
+    try t.expectEqual(227, Sys.msync);
+    try t.expectEqual(276, Sys.renameat2);
+    try t.expectEqual(4, MS_SYNC);
+    try t.expectEqual(1, RENAME_NOREPLACE);
+    try t.expectEqual(-18, negErrno(.EXDEV));
 }

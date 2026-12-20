@@ -233,6 +233,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (!pci) try argv.appendSlice(arena, &.{ "-global", "virtio-mmio.force-legacy=true" });
     try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, .first);
+    try recoveryFixture(io, data_path, .stage);
     // A different lease and prefix expose a guest that still hardcodes SLIRP defaults.
     argv.items[netdev_index] = "user,id=net0,ipv6=off,net=10.42.0.0/16,host=10.42.0.2,dns=10.42.0.3,dhcpstart=10.42.1.42,hostfwd=tcp:127.0.0.1:53536-10.42.1.42:2222,hostfwd=udp:127.0.0.1:53537-10.42.1.42:2223";
     if (pci) {
@@ -245,6 +246,52 @@ pub fn main(init: std.process.Init) !void {
         });
     } else argv.items[argv.items.len - 1] = "virtio-mmio.force-legacy=false";
     try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, .second);
+    try recoveryFixture(io, data_path, .verify);
+}
+
+// Independently construct the on-disk state after a commit but before its
+// home writes. The exclusive temporary test image is closed by both guests.
+// Both the first FAT sector and the root directory require replay to mount.
+fn recoveryFixture(io: Io, path: []const u8, action: enum { stage, verify }) !void {
+    const file = try Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write });
+    defer file.close(io);
+    const Sector = [512]u8;
+    const Crc = std.hash.Crc32;
+    var boot: Sector = undefined;
+    var header: Sector = undefined;
+    var root: Sector = undefined;
+    var first: Sector = undefined;
+    var second: Sector = undefined;
+    if (try file.readPositionalAll(io, &boot, 0) != 512 or !mem.eql(u8, boot[71..82], "CATER DATA ")) return error.BadTestVolume;
+    const sectors = mem.readInt(u32, boot[32..36], .little);
+    const count = mem.readInt(u32, boot[36..40], .little);
+    if (count == 0 or count > 1024 or boot[14] != 32 or boot[16] != 2) return error.BadTestVolume;
+    const lba = 32 + 2 * count;
+    if (try file.readPositionalAll(io, &header, 8 * 512) != 512 or !mem.allEqual(u8, &header, 0) or
+        try file.readPositionalAll(io, &root, lba * 512) != 512 or root[0] == 0 or
+        try file.readPositionalAll(io, &first, 32 * 512) != 512 or
+        try file.readPositionalAll(io, &second, (32 + count) * 512) != 512 or
+        !mem.eql(u8, &first, &second)) return error.IncompleteRecovery;
+    if (action == .verify) {
+        std.debug.print("[qemu_runner] Recovered FAT mirror and directory, journal clean\n", .{});
+        return;
+    }
+    @memcpy(header[0..8], "CATERJ01");
+    header[8] = 2;
+    header[9] = 1;
+    mem.writeInt(u32, header[12..16], count, .little);
+    mem.writeInt(u32, header[16..20], sectors, .little);
+    mem.writeInt(u32, header[20..24], Crc.hash(&second), .little);
+    header[32] = 1;
+    mem.writeInt(u32, header[160..164], lba, .little);
+    mem.writeInt(u32, header[252..256], Crc.hash(&root), .little);
+    mem.writeInt(u32, header[508..512], Crc.hash(header[0..508]), .little);
+    try file.writePositionalAll(io, &root, 9 * 512);
+    try file.writePositionalAll(io, &header, 8 * 512);
+    const blank: Sector = @splat(0);
+    try file.writePositionalAll(io, &blank, 32 * 512);
+    try file.writePositionalAll(io, &blank, lba * 512);
+    try file.sync(io);
 }
 
 const TcpMode = enum { fixture, echo };
@@ -638,32 +685,35 @@ fn runTestBoot(
     }
 
     const found_marker = mem.indexOf(u8, captured.items, expect_marker) != null;
-    const storage_ok = mem.indexOf(u8, captured.items, storage_marker) != null;
-    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/29] VirtIO Ethernet, ARP and ICMP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 10/29] DHCP, UDP and DNS") != null and
-        mem.indexOf(u8, captured.items, "[PASS 11/29] TCP streams") != null and
-        mem.indexOf(u8, captured.items, "[PASS 12/29] POSIX socket descriptors") != null and
-        mem.indexOf(u8, captured.items, "[PASS 13/29] UDP sockets") != null and
-        mem.indexOf(u8, captured.items, "[PASS 14/29] Parallel TCP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 15/29] TCP capacity") != null and
+    const recovered = mem.indexOf(u8, captured.items, "FAT32 recovery completed (replay)") != null;
+    const storage_ok = recovered == (boot == .second) and mem.indexOf(u8, captured.items, storage_marker) != null and
+        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 30/31] FAT32 moves saved" else "[PASS 30/31] FAT32 moves restored") != null and
+        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 31/31] File mappings saved" else "[PASS 31/31] File mappings restored") != null;
+    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/31] VirtIO Ethernet, ARP and ICMP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 10/31] DHCP, UDP and DNS") != null and
+        mem.indexOf(u8, captured.items, "[PASS 11/31] TCP streams") != null and
+        mem.indexOf(u8, captured.items, "[PASS 12/31] POSIX socket descriptors") != null and
+        mem.indexOf(u8, captured.items, "[PASS 13/31] UDP sockets") != null and
+        mem.indexOf(u8, captured.items, "[PASS 14/31] Parallel TCP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 15/31] TCP capacity") != null and
         mem.indexOf(u8, captured.items, "Recv-Q Send-Q Local address") != null and
         mem.indexOf(u8, captured.items, "us retransmits=") != null and
         mem.indexOf(u8, captured.items, "ESTABLISHED") != null and
-        mem.indexOf(u8, captured.items, "[PASS 16/29] TCP listeners") != null and
-        mem.indexOf(u8, captured.items, "[PASS 17/29] Echo server") != null and
-        mem.indexOf(u8, captured.items, "[PASS 18/29] Descriptor readiness") != null and
-        mem.indexOf(u8, captured.items, "[PASS 19/29] Nonblocking sockets") != null and
-        mem.indexOf(u8, captured.items, "[PASS 20/29] Event-driven echo") != null and
-        mem.indexOf(u8, captured.items, "[PASS 21/29] Connected UDP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 22/29] UDP messages") != null and
-        mem.indexOf(u8, captured.items, "[PASS 23/29] UDP echo service") != null and
-        mem.indexOf(u8, captured.items, "[PASS 24/29] DNS TCP fallback and UDP client") != null and
-        mem.indexOf(u8, captured.items, "[PASS 25/29] UDP batches") != null and
-        mem.indexOf(u8, captured.items, "[PASS 26/29] TCP transfers") != null and
-        mem.indexOf(u8, captured.items, "[PASS 27/29] Event waits") != null and
+        mem.indexOf(u8, captured.items, "[PASS 16/31] TCP listeners") != null and
+        mem.indexOf(u8, captured.items, "[PASS 17/31] Echo server") != null and
+        mem.indexOf(u8, captured.items, "[PASS 18/31] Descriptor readiness") != null and
+        mem.indexOf(u8, captured.items, "[PASS 19/31] Nonblocking sockets") != null and
+        mem.indexOf(u8, captured.items, "[PASS 20/31] Event-driven echo") != null and
+        mem.indexOf(u8, captured.items, "[PASS 21/31] Connected UDP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 22/31] UDP messages") != null and
+        mem.indexOf(u8, captured.items, "[PASS 23/31] UDP echo service") != null and
+        mem.indexOf(u8, captured.items, "[PASS 24/31] DNS TCP fallback and UDP client") != null and
+        mem.indexOf(u8, captured.items, "[PASS 25/31] UDP batches") != null and
+        mem.indexOf(u8, captured.items, "[PASS 26/31] TCP transfers") != null and
+        mem.indexOf(u8, captured.items, "[PASS 27/31] Event waits") != null and
         mem.indexOf(u8, captured.items, "idle 120 ms, 64 fds, scans=2 sleeps=1 signals=0 timeouts=1") != null and
-        mem.indexOf(u8, captured.items, "[PASS 28/29] Stream messages") != null and
-        mem.indexOf(u8, captured.items, "[PASS 29/29] Mixed echo") != null and
+        mem.indexOf(u8, captured.items, "[PASS 28/31] Stream messages") != null and
+        mem.indexOf(u8, captured.items, "[PASS 29/31] Mixed echo") != null and
         mem.indexOf(u8, captured.items, "muxd: streams=2 datagrams=3 sleeps=") != null and
         mem.indexOf(u8, captured.items, "tcp: 4 streams, 262156 sent, 262156 verified,") != null and
         multipleSegments(captured.items) and

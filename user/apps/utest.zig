@@ -1,7 +1,7 @@
 //! Automated U-Mode Integration Self-Test Suite (`/bin/utest`).
 //!
 //! Runs as PID 1 in hardware RISC-V U-mode (`SPP=0`, `SUM=0`) during
-//! `zig build test-qemu`, verifying 29 end-to-end userspace suites across both
+//! `zig build test-qemu`, verifying 31 end-to-end userspace suites across both
 //! `posix_linux` and `cater_native` personalities before powering off QEMU.
 
 const std = @import("std");
@@ -47,8 +47,10 @@ pub fn main(args: []const [:0]const u8) u8 {
     suite27Wakeups();
     suite28Streams();
     suite29Mixed();
+    suite30Moves();
+    suite31Mappings();
 
-    cater.io.writeAll(1, "[UTEST] === All 29 U-Mode Integration Suites Passed ===\n");
+    cater.io.writeAll(1, "[UTEST] === All 31 U-Mode Integration Suites Passed ===\n");
     cater.io.writeAll(1, "[KTEST] ALL TESTS PASSED\n");
     cater.native.debugPoweroff(0);
 }
@@ -82,7 +84,7 @@ fn suite1PrivilegeAndUsercopy() void {
         "suite1: read into .rodata did not return -EFAULT",
     );
 
-    cater.io.writeAll(1, "[UTEST] [PASS 1/29] U-mode PID 1, uname & SUM=0 usercopy -EFAULT guards\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 1/31] U-mode PID 1, uname & SUM=0 usercopy -EFAULT guards\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -131,7 +133,7 @@ fn suite2DynamicMemoryAndWx() void {
     );
     assert(rwx_rc == posix.negErrno(.EACCES), "suite2: RWX mmap was not rejected");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 2/29] Dynamic memory (brk, mmap, munmap) & W^X enforcement\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 2/31] Dynamic memory (brk, mmap, munmap) & W^X enforcement\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -201,7 +203,7 @@ fn suite3VfsAndMmapFile() void {
     assert(cater.posix.read(pfds[0], &pbuf) == 0, "suite3: pipe EOF expected");
     _ = cater.posix.close(pfds[0]);
 
-    cater.io.writeAll(1, "[UTEST] [PASS 3/29] VFS (tarfs, file mmap, ramfs, devfs & pipe2)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 3/31] VFS (tarfs, file mmap, ramfs, devfs & pipe2)\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -239,7 +241,7 @@ fn suite4CowForkAndWait4() void {
     assert(cell.* == 0xCAFE_BABE_1234_5678, "suite4: child CoW write leaked into parent page");
     assert(cater.posix.munmap(page_va, 4096) == 0, "suite4: munmap failed");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 4/29] Copy-on-Write fork, U-mode CoW page break & wait4\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 4/31] Copy-on-Write fork, U-mode CoW page break & wait4\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -277,7 +279,7 @@ fn suite5ExecvePipeAndPsAbi() void {
     assert(wstatus == 0, "suite5: /bin/echo exited non-zero");
     assert(mem.eql(u8, out_buf[0..total], "cater-umode-exec-ok\n"), "suite5: piped execve output mismatch");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 5/29] execve(/bin/echo), psABI argv & pipe2/dup3 stdout capture\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 5/31] execve(/bin/echo), psABI argv & pipe2/dup3 stdout capture\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -298,7 +300,7 @@ fn suite6UmodeFaultContainment() void {
     assert(reaped == pid, "suite6: wait4 failed");
     assert((wstatus & 0x7F) == posix.SIGSEGV, "suite6: expected SIGSEGV termination status");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 6/29] U-mode fault containment (child SIGSEGV isolated cleanly)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 6/31] U-mode fault containment (child SIGSEGV isolated cleanly)\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -387,7 +389,7 @@ fn suite7CaterNativeCapabilities() void {
     assert(sp_pid > 0, "suite7: processSpawn failed");
     assert(cater.posix.wait4(@intCast(sp_pid), &wstatus, 0) == sp_pid and wstatus == 0, "suite7: spawned child reap failed");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 7/29] Cater Native ABI (sys_info, VMO, file_as_vmo, Channel cap transfer & spawn)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 7/31] Cater Native ABI (sys_info, VMO, file_as_vmo, Channel cap transfer & spawn)\n");
 }
 
 // The runner requires different markers on two fresh boots of the same disk.
@@ -440,9 +442,9 @@ fn suite8Storage() void {
     checkDirectories(first);
 
     if (first) {
-        cater.io.writeAll(1, "[UTEST] [PASS 8/29] FAT32 saved\n");
+        cater.io.writeAll(1, "[UTEST] [PASS 8/31] FAT32 saved\n");
     } else {
-        cater.io.writeAll(1, "[UTEST] [PASS 8/29] FAT32 restored\n");
+        cater.io.writeAll(1, "[UTEST] [PASS 8/31] FAT32 restored\n");
     }
 }
 
@@ -543,7 +545,7 @@ fn suite9Network() void {
     assert(cater.native.netInfo(&after) == 0, "suite9: network snapshot failed");
     assert(after.interrupts > before.interrupts and after.tx_frames >= before.tx_frames + 11 and
         after.rx_frames >= before.rx_frames + 11, "suite9: missing interrupt or ring completions");
-    cater.io.print("[UTEST] [PASS 9/29] VirtIO Ethernet, ARP and ICMP (10 replies, first RTT {d} us)\n", .{first});
+    cater.io.print("[UTEST] [PASS 9/31] VirtIO Ethernet, ARP and ICMP (10 replies, first RTT {d} us)\n", .{first});
 }
 
 fn suite10Dns() void {
@@ -565,7 +567,7 @@ fn suite10Dns() void {
     };
     assert(answer == 0xc0000211, "suite10: wrong A record");
     var addr: [15]u8 = undefined;
-    cater.io.print("[UTEST] [PASS 10/29] DHCP, UDP and DNS (lease {s}/{d}, cater.test = 192.0.2.17)\n", .{
+    cater.io.print("[UTEST] [PASS 10/31] DHCP, UDP and DNS (lease {s}/{d}, cater.test = 192.0.2.17)\n", .{
         cater.ipv4.format(config.info.address, &addr), config.info.prefix_len,
     });
 }
@@ -624,7 +626,7 @@ fn suite11Tcp() void {
     assert(mem.eql(u8, buf[0..len], "done"), "suite11: peer close");
     _ = checkedTcp(api.tcpShutdown(next), "last ACK");
     assert(api.handleClose(next) == 0, "suite11: close");
-    cater.io.writeAll(1, "[UTEST] [PASS 11/29] TCP streams (3001 sent, 6002 received, both close orders)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 11/31] TCP streams (3001 sent, 6002 received, both close orders)\n");
 }
 
 // Exercise a real image replacement. The CLOEXEC socket and dup3 alias must
@@ -769,7 +771,7 @@ fn suite12Sockets() void {
     assert(api.shutdown(59, posix.SHUT_RDWR) == 0, "suite12: full shutdown");
     assert(api.write(second, "x") == posix.negErrno(.EPIPE), "suite12: full shutdown write");
     assert(api.close(59) == 0 and api.close(second) == 0, "suite12: cleanup");
-    cater.io.writeAll(1, "[UTEST] [PASS 12/29] POSIX socket descriptors (dup, fork, exec, shutdown and reuse)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 12/31] POSIX socket descriptors (dup, fork, exec, shutdown and reuse)\n");
 }
 
 const udp_query = "\x20\x01\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05cater\x04test\x00\x00\x01\x00\x01";
@@ -888,7 +890,7 @@ fn suite13Datagrams() void {
     assert(api.close(sockets[0]) == 0 and api.bind(extra, &any) == 0, "suite13: endpoint recovery");
     for (sockets[1..]) |slot| assert(api.close(slot) == 0, "suite13: release endpoint");
     assert(api.close(extra) == 0, "suite13: release extra");
-    cater.io.writeAll(1, "[UTEST] [PASS 13/29] UDP sockets (bind, datagrams, truncation and port reuse)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 13/31] UDP sockets (bind, datagrams, truncation and port reuse)\n");
 }
 
 fn openStream() i32 {
@@ -1070,7 +1072,7 @@ fn suite14ParallelTcp() void {
     assert(total == 16384 and api.shutdown(stalled, posix.SHUT_WR) == 0, "suite14: resume full window");
     assert(api.close(stalled) == 0 and api.close(udp) == 0, "suite14: cleanup");
     waitForCleanup();
-    cater.io.writeAll(1, "[UTEST] [PASS 14/29] Parallel TCP (native, POSIX, flow control, timeouts and netstat)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 14/31] Parallel TCP (native, POSIX, flow control, timeouts and netstat)\n");
 }
 
 fn suite15TcpCapacity() void {
@@ -1098,7 +1100,7 @@ fn suite15TcpCapacity() void {
         finishTagged(fds[i], if (i == middle) 0xff else @intCast(i));
     }
     waitForCleanup();
-    cater.io.writeAll(1, "[UTEST] [PASS 15/29] TCP capacity (16 concurrent clients, slot reuse and cleanup)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 15/31] TCP capacity (16 concurrent clients, slot reuse and cleanup)\n");
 }
 
 fn startClients(request: []const u8) i32 {
@@ -1259,14 +1261,14 @@ fn suite16Listeners() void {
     assert(api.close(automatic) == 0, "suite16: close automatic listener");
     waitForCleanup();
     checkListenerCleanup();
-    cater.io.writeAll(1, "[UTEST] [PASS 16/29] TCP listeners (bind, backlog, accept, close and port reuse)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 16/31] TCP listeners (bind, backlog, accept, close and port reuse)\n");
 }
 
 fn suite17Echo() void {
     // Reuse kernel stack addresses across CPUs while handlers and their
     // parent exit, drop inherited sockets and wake wait4 concurrently.
     for (0..4) |_| runForkedEcho();
-    cater.io.writeAll(1, "[UTEST] [PASS 17/29] Echo server (four rounds of paired clients and child reaping)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 17/31] Echo server (four rounds of paired clients and child reaping)\n");
 }
 
 fn runForkedEcho() void {
@@ -1331,7 +1333,7 @@ fn suite18Poll() void {
     assert(api.read(alias, &page) == page.len and api.read(reader, &page) == 0, "suite18: pipe EOF");
     assert(api.poll(events[0..1], 0) == 1 and events[0].revents == posix.POLLHUP, "suite18: drained hangup");
     assert(api.close(reader) == 0 and api.close(alias) == 0, "suite18: cleanup");
-    cater.io.writeAll(1, "[UTEST] [PASS 18/29] Descriptor readiness (flags, pipes, deadlines, faults and hangups)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 18/31] Descriptor readiness (flags, pipes, deadlines, faults and hangups)\n");
 }
 
 fn socketError(fd: i32) u32 {
@@ -1458,7 +1460,7 @@ fn suite19Nonblocking() void {
     assert(api.read(fd, &buf) == 0 and api.recvfrom(fd, &buf, 0, null) == neg(.EAGAIN), "suite19: UDP drained");
     assert(api.close(fd) == 0, "suite19: close UDP");
     waitForCleanup();
-    cater.io.writeAll(1, "[UTEST] [PASS 19/29] Nonblocking sockets (connect, SO_ERROR, short writes, EOF and UDP)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 19/31] Nonblocking sockets (connect, SO_ERROR, short writes, EOF and UDP)\n");
 }
 
 fn suite20EventServer() void {
@@ -1476,7 +1478,7 @@ fn suite20EventServer() void {
     var status: i32 = 0;
     assert(api.wait4(@intCast(pid), &status, 0) == pid and status == 0, "suite20: server exit");
     waitForCleanup();
-    cater.io.writeAll(1, "[UTEST] [PASS 20/29] Event-driven echo (idle peer, binary echo and slot reuse)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 20/31] Event-driven echo (idle peer, binary echo and slot reuse)\n");
 }
 
 fn udpFixture() posix.SockAddrIn {
@@ -1552,7 +1554,7 @@ fn suite21Peers() void {
     assert(api.disconnect(server) == 0 and api.getsockname(server, &addr) == 0 and addr.sin_addr == explicit.sin_addr and addr.sin_port == explicit.sin_port, "suite21: preserve explicit bind");
     assert(api.close(server) == 0, "suite21: close explicit socket");
     waitForCleanup();
-    cater.io.writeAll(1, "[UTEST] [PASS 21/29] Connected UDP (filter, switch, disconnect, fork and shutdown)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 21/31] Connected UDP (filter, switch, disconnect, fork and shutdown)\n");
 }
 
 fn suite22Messages() void {
@@ -1602,7 +1604,7 @@ fn suite22Messages() void {
     assert(api.write(fd, "") == 0 and api.read(fd, &first) == 0, "suite22: empty write");
     assert(api.close(fd) == 0, "suite22: close");
     waitForCleanup();
-    cater.io.writeAll(1, "[UTEST] [PASS 22/29] UDP messages (scatter, gather, faults and truncation)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 22/31] UDP messages (scatter, gather, faults and truncation)\n");
 }
 
 fn suite23UdpService() void {
@@ -1620,7 +1622,7 @@ fn suite23UdpService() void {
     var status: i32 = 0;
     assert(api.wait4(@intCast(pid), &status, 0) == pid and status == 0, "suite23: service exit");
     waitForCleanup();
-    cater.io.writeAll(1, "[UTEST] [PASS 23/29] UDP echo service (two host peers and binary datagrams)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 23/31] UDP echo service (two host peers and binary datagrams)\n");
 }
 
 fn suite24Resolver() void {
@@ -1657,7 +1659,7 @@ fn suite24Resolver() void {
     var status: i32 = 0;
     assert(api.wait4(@intCast(pid), &status, 0) == pid and status == 0, "suite24: command exit");
     waitForCleanup();
-    cater.io.writeAll(1, "[UTEST] [PASS 24/29] DNS TCP fallback and UDP client\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 24/31] DNS TCP fallback and UDP client\n");
 }
 
 fn suite25Batch() void {
@@ -1696,7 +1698,7 @@ fn suite25Batch() void {
     assert(api.recvmmsg(fd, &rx, 0, &.{ .tv_nsec = 15_000_000 }) == neg(.EAGAIN), "suite25: batch deadline");
     assert(api.close(fd) == 0, "suite25: close");
     waitForCleanup();
-    cater.io.writeAll(1, "[UTEST] [PASS 25/29] UDP batches (partial success, deadlines and retry)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 25/31] UDP batches (partial success, deadlines and retry)\n");
 }
 
 fn suite26Transfers() void {
@@ -1750,7 +1752,7 @@ fn suite26Transfers() void {
     waitForCleanup();
     var stats: [native.tcp_capacity]native.TcpStats = undefined;
     assert(cater.native.tcpStats(&stats) == 0, "suite26: flow cleanup");
-    cater.io.writeAll(1, "[UTEST] [PASS 26/29] TCP transfers (binary file and four concurrent echo streams)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 26/31] TCP transfers (binary file and four concurrent echo streams)\n");
 }
 
 fn suite27Wakeups() void {
@@ -1805,7 +1807,7 @@ fn suite27Wakeups() void {
     assert(api.wait4(@intCast(child), &status, 0) == child and status == 0, "suite27: worker exit");
     assert(api.close(pipe[0]) == 0 and api.close(alias) == 0 and api.close(udp) == 0, "suite27: cleanup");
     assert(api.poll(set[0..0], 5) == 0, "suite27: cancelled deadlines");
-    cater.io.writeAll(1, "[UTEST] [PASS 27/29] Event waits (idle, unrelated traffic, aliases, close and shutdown)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 27/31] Event waits (idle, unrelated traffic, aliases, close and shutdown)\n");
 }
 
 fn suite28Streams() void {
@@ -1871,7 +1873,7 @@ fn suite28Streams() void {
     assert(total == tx[0].msg_len and api.recvmmsg(echo, &rx, posix.MSG_WAITFORONE, null) == 1 and rx[0].msg_len == 0, "suite28: single EOF");
     assert(api.close(echo) == 0, "suite28: close");
     waitForCleanup();
-    cater.io.writeAll(1, "[UTEST] [PASS 28/29] Stream messages (peek, gather, faults, batches, short sends and EOF)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 28/31] Stream messages (peek, gather, faults, batches, short sends and EOF)\n");
 }
 
 fn suite29Mixed() void {
@@ -1895,5 +1897,134 @@ fn suite29Mixed() void {
     var status: i32 = 0;
     assert(api.wait4(@intCast(pid), &status, 0) == pid and status == 0, "suite29: service exit");
     waitForCleanup();
-    cater.io.writeAll(1, "[UTEST] [PASS 29/29] Mixed echo (slow reader, TCP, UDP and pipe control)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 29/31] Mixed echo (slow reader, TCP, UDP and pipe control)\n");
+}
+
+const archive = "/data/Release folder";
+const moved_path = archive ++ "/Release notes.txt";
+const mapped_path = archive ++ "/Mapped file.bin";
+
+fn suite30Moves() void {
+    const api = cater.posix;
+    const neg = posix.negErrno;
+    const cwd = posix.AT_FDCWD;
+    const src = "/data/source.tmp";
+    var st: posix.Stat = .{};
+    const first = api.stat(archive, &st) == neg(.ENOENT);
+    if (first) {
+        assert(api.mkdir("/data/staging", 0o755) == 0, "suite30: staging");
+        assert(api.mkdir("/data/staging/sub", 0o755) == 0, "suite30: nested directory");
+        assert(api.rename("/data/staging", "/data/staging/sub/invalid") == neg(.EINVAL), "suite30: cycle");
+        assert(api.rename("/data/staging/sub", archive) == 0, "suite30: move directory");
+        assert(api.unlink("/data/staging", posix.AT_REMOVEDIR) == 0, "suite30: old parent");
+        const fd: i32 = @intCast(api.open(src, posix.O_CREAT | posix.O_RDWR, 0o644));
+        const target: i32 = @intCast(api.open(moved_path, posix.O_CREAT | posix.O_RDWR, 0o644));
+        assert(fd >= 0 and target >= 0 and api.write(fd, "moved") == 5 and api.write(target, "old") == 3, "suite30: files");
+        assert(api.renameat2(cwd, src, cwd, moved_path, posix.RENAME_NOREPLACE) == neg(.EEXIST), "suite30: no replace");
+        assert(api.rename(src, moved_path) == neg(.EBUSY) and api.close(target) == 0, "suite30: busy target");
+        assert(api.rename(src, "/tmp/bad") == neg(.EXDEV), "suite30: cross mount");
+        assert(api.renameat2(cwd, src, cwd, moved_path, 2) == neg(.EINVAL), "suite30: flags");
+        assert(api.renameat2(63, src, cwd, moved_path, 0) == neg(.EBADF), "suite30: directory base");
+        assert(api.rename("/data", archive) == neg(.EBUSY), "suite30: mount root");
+        assert(api.rename(src, "/data/.") == neg(.EINVAL), "suite30: dot");
+        assert(api.rename(src, moved_path) == 0, "suite30: replace");
+        assert(api.stat(src, &st) == neg(.ENOENT) and api.stat(moved_path, &st) == 0, "suite30: publication");
+        const ino = st.st_ino;
+        assert(api.fstat(fd, &st) == 0 and st.st_ino == ino, "suite30: source identity");
+        assert(api.write(fd, "!") == 1 and api.fdatasync(fd) == 0 and api.close(fd) == 0, "suite30: live write");
+        const dir: i32 = @intCast(api.open(archive, posix.O_RDONLY | posix.O_DIRECTORY, 0));
+        assert(dir >= 0 and api.fsync(dir) == 0 and api.close(dir) == 0, "suite30: directory sync");
+    }
+    var buf: [16]u8 = undefined;
+    const fd: i32 = @intCast(api.open(moved_path, posix.O_RDONLY, 0));
+    assert(fd >= 0 and api.read(fd, &buf) == 6 and mem.eql(u8, buf[0..6], "moved!"), "suite30: verify contents");
+    assert(api.close(fd) == 0 and api.fsync(fd) == neg(.EBADF) and api.fsync(1) == neg(.EINVAL), "suite30: sync errors");
+    assert(api.stat(src, &st) == neg(.ENOENT), "suite30: old name");
+    cater.io.writeAll(1, if (first) "[UTEST] [PASS 30/31] FAT32 moves saved\n" else "[UTEST] [PASS 30/31] FAT32 moves restored\n");
+}
+
+fn suite31Mappings() void {
+    const api = cater.posix;
+    const neg = posix.negErrno;
+    const page = 4096;
+    const length = 2 * page + 5;
+    const rw = posix.PROT_READ | posix.PROT_WRITE;
+    const original = "/data/map.tmp";
+    const existing = api.open(mapped_path, posix.O_RDONLY, 0);
+    const first = existing == neg(.ENOENT);
+    if (first) {
+        const fd: i32 = @intCast(api.open(original, posix.O_RDWR | posix.O_CREAT, 0o644));
+        assert(fd >= 0 and api.lseek(fd, length - 1, posix.SEEK_SET) == length - 1 and api.write(fd, "!") == 1, "suite31: grow file");
+        const wo: i32 = @intCast(api.open(original, posix.O_WRONLY, 0));
+        assert(api.mmap(0, page, rw, posix.MAP_PRIVATE, wo, 0) == neg(.EACCES) and cater.native.fileAsVmo(wo) == neg(.EACCES), "suite31: write-only descriptor");
+        assert(api.close(wo) == 0, "suite31: close writer");
+        const ro: i32 = @intCast(api.open(original, posix.O_RDONLY, 0));
+        assert(api.mmap(0, page, rw, posix.MAP_SHARED, ro, 0) == neg(.EACCES), "suite31: access");
+        assert(api.mmap(0, page, rw, posix.MAP_PRIVATE, fd, 1) == neg(.EINVAL), "suite31: unaligned offset");
+        assert(api.mmap(0, page * 4, rw, posix.MAP_SHARED, fd, 0) == neg(.EINVAL), "suite31: overrun");
+        const rc = api.mmap(0, length, rw, posix.MAP_SHARED, fd, 0);
+        assert(rc > 0, "suite31: shared");
+        const base: u64 = @intCast(rc);
+        const view: [*]volatile u8 = @ptrFromInt(base);
+        const second = api.mmap(0, page, posix.PROT_READ, posix.MAP_SHARED, ro, page);
+        assert(second > 0, "suite31: second mapping");
+        const alias: [*]const volatile u8 = @ptrFromInt(@as(u64, @intCast(second)));
+        view[0] = 'A';
+        view[page] = 'B';
+        view[length] = 'X';
+        assert(alias[0] == 'B' and view[length - 1] == '!', "suite31: page alias");
+        assert(api.rename(original, mapped_path) == 0, "suite31: rename mapped");
+        assert(api.open(mapped_path, posix.O_WRONLY | posix.O_TRUNC, 0) == neg(.EBUSY), "suite31: resize guard");
+        assert(api.write(fd, "x") == neg(.EBUSY), "suite31: append guard");
+        assert(api.lseek(fd, 1, posix.SEEK_SET) == 1 and api.write(fd, "D") == 1 and view[1] == 'D', "suite31: descriptor writes");
+        var bytes: [2]u8 = undefined;
+        assert(api.read(ro, &bytes) == 2 and mem.eql(u8, &bytes, "AD"), "suite31: descriptor reads");
+        const snapshot = api.mmap(0, page, rw, posix.MAP_PRIVATE, ro, page);
+        assert(snapshot > 0, "suite31: private");
+        const private: [*]volatile u8 = @ptrFromInt(@as(u64, @intCast(snapshot)));
+        assert(private[0] == 'B', "suite31: private snapshot");
+        private[0] = 'Z';
+        assert(api.msync(@intCast(snapshot), page, posix.MS_SYNC) == 0 and alias[0] == 'B', "suite31: private isolation");
+        assert(api.munmap(@intCast(snapshot), page) == 0, "suite31: drop private");
+        const vmo = cater.native.fileAsVmo(ro);
+        assert(vmo > 0 and cater.native.vmoRead(@intCast(vmo), 0, &bytes) == 2 and mem.eql(u8, &bytes, "AD"), "suite31: VMO export");
+        assert(cater.native.handleClose(@intCast(vmo)) == 0, "suite31: release snapshot");
+        assert(api.fsync(fd) == 0 and api.close(ro) == 0 and api.close(fd) == 0, "suite31: close before unmap");
+        assert(api.unlink(mapped_path, 0) == neg(.EBUSY), "suite31: mapping pins file");
+        assert(api.msync(base + 1, page, posix.MS_SYNC) == neg(.EINVAL) and api.msync(base, page, 0) == neg(.EINVAL), "suite31: invalid sync");
+        assert(api.mmap(base, page, rw, posix.MAP_FIXED | posix.MAP_ANONYMOUS | posix.MAP_PRIVATE, -1, 0) == neg(.EBUSY), "suite31: fixed overlap");
+        const pid = api.fork();
+        assert(pid >= 0, "suite31: fork");
+        if (pid == 0) {
+            view[page + 1] = 'F';
+            api.exitGroup(0);
+        }
+        var status: i32 = 0;
+        assert(api.wait4(@intCast(pid), &status, 0) == pid and status == 0 and alias[1] == 'F', "suite31: fork sharing");
+        assert(api.munmap(@intCast(second), page) == 0, "suite31: release second map");
+        assert(api.munmap(base + page, page) == 0, "suite31: split");
+        assert(api.msync(base, length, posix.MS_SYNC) == neg(.ENOMEM), "suite31: unmapped hole");
+        view[2 * page] = 'C';
+        assert(api.msync(base + 2 * page, 5, posix.MS_SYNC) == 0, "suite31: offset after split");
+        view[2] = 'U';
+        assert(api.munmap(base, length) == 0, "suite31: flush on unmap");
+    }
+    const fd: i32 = @intCast(if (first) api.open(mapped_path, posix.O_RDONLY, 0) else existing);
+    var st: posix.Stat = .{};
+    assert(fd >= 0 and api.fstat(fd, &st) == 0 and st.st_size == length, "suite31: no tail growth");
+    var buf: [length]u8 = undefined;
+    var done: usize = 0;
+    while (done < buf.len) {
+        const n = api.read(fd, buf[done..]);
+        assert(n > 0, "suite31: reopen");
+        done += @intCast(n);
+    }
+    assert(api.read(fd, &buf) == 0 and api.close(fd) == 0, "suite31: end of file");
+    assert(mem.eql(u8, buf[0..3], "ADU") and mem.eql(u8, buf[page..][0..2], "BF") and buf[2 * page] == 'C' and buf[length - 1] == '!', "suite31: persistent offsets");
+    assert(mem.allEqual(u8, buf[3..page], 0) and mem.allEqual(u8, buf[page + 2 .. 2 * page], 0), "suite31: sparse zeros");
+    if (!first) {
+        assert(api.unlink(mapped_path, 0) == 0 and api.unlink(moved_path, 0) == 0, "suite31: remove");
+        assert(api.unlink(archive, posix.AT_REMOVEDIR) == 0, "suite31: mapping cleanup");
+    }
+    cater.io.writeAll(1, if (first) "[UTEST] [PASS 31/31] File mappings saved\n" else "[UTEST] [PASS 31/31] File mappings restored\n");
 }

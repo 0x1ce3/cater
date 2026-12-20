@@ -343,6 +343,31 @@ pub fn mmap(addr_hint: u64, length: usize, prot: u32, flags: u32, fd: i32, offse
     );
 }
 
+/// Rename a file or directory relative to the current working directory.
+pub fn rename(old: [*:0]const u8, new: [*:0]const u8) i64 {
+    return renameat2(posix.AT_FDCWD, old, posix.AT_FDCWD, new, 0);
+}
+
+/// Rename with optional RENAME_NOREPLACE. Cater accepts AT_FDCWD for both bases.
+pub fn renameat2(old_dir: i32, old: [*:0]const u8, new_dir: i32, new: [*:0]const u8, flags: u32) i64 {
+    return syscall6(posix.Sys.renameat2, @bitCast(@as(i64, old_dir)), @intFromPtr(old), @bitCast(@as(i64, new_dir)), @intFromPtr(new), flags, 0);
+}
+
+/// Flush a file or directory and its device cache.
+pub fn fsync(fd: i32) i64 {
+    return syscall1(posix.Sys.fsync, @bitCast(@as(i64, fd)));
+}
+
+/// Flush file data with all metadata needed to recover the bytes.
+pub fn fdatasync(fd: i32) i64 {
+    return syscall1(posix.Sys.fdatasync, @bitCast(@as(i64, fd)));
+}
+
+/// Synchronously write a mapped range back to its file with MS_SYNC.
+pub fn msync(addr: u64, length: usize, flags: u32) i64 {
+    return syscall3(posix.Sys.msync, addr, length, flags);
+}
+
 /// Unmaps a virtual memory range previously mapped by `mmap`.
 pub fn munmap(addr: u64, length: usize) i64 {
     return syscall2(posix.Sys.munmap, addr, length);

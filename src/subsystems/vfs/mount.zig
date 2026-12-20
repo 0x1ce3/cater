@@ -149,6 +149,14 @@ pub fn lookupParentCanonical(canon_path: []const u8) VfsError!ParentLookup {
     };
 }
 
+/// A rename may not move a mount root or cross filesystem boundaries.
+pub fn checkMove(old: []const u8, new: []const u8) VfsError!void {
+    const a = findBestMount(old) orelse return error.NotFound;
+    const b = findBestMount(new) orelse return error.NotFound;
+    if (a.rel_path.len == 0 or b.rel_path.len == 0) return error.Busy;
+    if (a.root != b.root) return error.CrossDevice;
+}
+
 const MountMatch = struct {
     root: *Vnode,
     rel_path: []const u8,

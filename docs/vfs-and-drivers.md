@@ -6,7 +6,7 @@ POSIX file descriptors and native handles can refer to the same open `FileObject
 
 - **`Vnode` (`src/subsystems/vfs/vnode.zig`)**: Reference-counted filesystem node exposing a polymorphic `VnodeOps` VTable (`read`, `write`, `append`, `lookup`, `readdir`, `create`, `mkdir`, `unlink`, `truncate`, `stat`, `asVmo`, `destroy`).
 - **`FileObject` (`src/subsystems/vfs/file_object.zig`)**: Embeds `ob.ObjectHeader` with `ObjectType.file`, carrying a retained `*Vnode`, open flags, and atomic stream/directory cursors (`offset`, `dir_cursor`). Because `FileObject` is a first-class kernel object:
-  - When the filesystem supplies `asVmo`, it exports file contents as a `VmObject` (`FileObject.asVmo()`) used directly by both POSIX file-backed `mmap` and Cater Native `file_as_vmo`.
+  - When the filesystem supplies `asVmo`, it exports file contents as a `VmObject` (`FileObject.asVmo()`) for private mappings and Cater Native `file_as_vmo`. The `share` operation supplies common frames for [shared mappings](userspace-and-syscalls.md#file-mappings-and-writeback).
   - It can be placed into a process `HandleTable` and transferred across processes over `Channel` IPC with capability rights.
 - **`FdTable` vs `HandleTable`**:
   - `FdTable` (`src/subsystems/proc/fd_table.zig`, Rank-3 lock, 64 slots) provides dense lowest-numbered POSIX file descriptors (`0, 1, 2, ...`), `dup`/`dup3`, and `O_CLOEXEC` semantics.
@@ -65,16 +65,27 @@ The kernel probes enabled `virtio,mmio` nodes first, then PCI endpoints. It sele
 
 - **Directories.** The launcher creates a `CATER DATA` volume with 512-byte clusters and an eight-cluster root. Each new subdirectory starts with one cluster containing `.` and `..`. All directories can grow and reuse deleted entries. Metadata stays in memory while the volume is mounted.
 - **Names.** `vfat.zig` converts UTF-8 to VFAT UTF-16 slots, associates each sequence with a unique 8.3 alias and verifies slot order, padding and the alias checksum at mount. Directory listings preserve long names and show short-only entries in lowercase. Both names refer to the same inode and open count. ASCII letters match case-insensitively. Other characters match exactly. Each name may occupy up to 128 UTF-8 bytes. Trailing spaces, trailing periods and reserved FAT characters are invalid.
-- **Operations.** Files support creation, reads, writes, append, seek, stat, truncation to zero and unlink. Directories support creation, traversal, listing and removal when empty. Removing a nonempty directory returns `ENOTEMPTY`. Removing an open file or open empty directory returns `EBUSY`. File-backed mappings and rename remain unsupported on this volume.
+- **Operations.** Files support creation, reads, writes, append, seek, stat, truncation to zero and unlink. Directories support creation, traversal, listing and removal when empty. Removing a nonempty directory returns `ENOTEMPTY`. Removing an open file or open empty directory returns `EBUSY`. A [rename](userspace-and-syscalls.md#moving-files) moves the source record itself. Open descriptors and shared mappings continue to address that record. The volume mutex serializes both parent updates, alias allocation and changes to the moved directory’s `..` link.
 - **Compatibility.** M14 reads existing M13 images in place. An M13 kernel expects an eight-cluster root containing only short file entries. Back up the disk before using subdirectories, long names or an expanded root if you need to return to M13.
 
 ### Write ordering and failures
 
-The volume reserves memory and checks available clusters before growing a directory. It initializes new directory pages before linking them and writes long-name slots before publishing a short entry on another page. Deletion retires the short entry before freeing clusters. File extension zeroes holes and flushes data and both FATs before publishing the new size. Truncation flushes the directory update before releasing clusters.
+The [journal](../src/subsystems/vfs/fat_journal.zig) uses reserved sectors of the unpartitioned `CATER DATA` image. Sectors 0–7 retain the boot record, FSInfo and backups. Sector 8 holds a checksummed decision record with geometry, the changed FAT-sector bitmap, the selected copy’s checksum and up to 23 destination addresses and checksums. Sectors 9–31 hold the corresponding images. A clean header is all zeroes, including on existing Cater disks.
 
-Cluster exhaustion returns `ENOSPC`. Device errors return `EIO` and disable further transfers on that mount. FSInfo free-space hints remain unknown. The volume has no journal. An interrupted update can leave reserved clusters or inconsistent metadata that prevents a later mount.
+1. Reserve memory and check free space. Write newly allocated file data and zero-filled holes into clusters that the old FAT cannot reach. Stage changed directory sectors and overwritten data sectors in the log. Repeated updates to a sector use the same slot.
+2. For an allocation change, publish and flush a prepare record before changing the second FAT. Until commit, the first FAT supplies the original links. Recovery in this state restores the second copy and ignores staged sectors.
+3. Flush the second FAT, new data and staged images. Publish and flush the committed header. The second copy now supplies the new links. Operations that leave FAT links unchanged skip the prepare phase.
+4. Check every selected source and destination before applying changes. Copy the selected links to the other FAT and replay committed sectors. Flush the device, clear the header and flush again. Replay never overwrites its own sources, so another interruption can restart recovery.
+
+Mount validates geometry before reading the log and checks both FATs and the directory tree after recovery. A nonempty valid log produces a `FAT32 recovery completed` message with `rollback` or `replay`. Invalid records and damaged replay data return `EIO` without authorizing repairs. An I/O failure freezes further transfers through that mount. Cluster exhaustion returns `ENOSPC`. FSInfo hints remain unknown.
+
+The protocol assumes atomic 512-byte sector writes, an exclusive writer and working flush barriers. A move, creation, unlink or truncation is one transaction. Writes and mapping writeback use transactions of at most 4096 payload bytes. A crash can preserve a prefix of a larger operation. Unsynchronized user stores may be lost. Keep backups, and recover interrupted images with a journal-aware kernel before using older releases.
 
 ### Verification
+
+The fault-injection tests stop before each sector write or flush during six operations and interrupt replay again. Each remount checks old or new bytes, namespace, parent links and free space. Additional cases corrupt the header, a redo image and a selected FAT sector. All three must fail before any repair writes.
+
+The [QEMU runner](../tools/qemu_runner.zig) constructs a committed transaction on the temporary data disk after the first guest exits. It blanks the first FAT sector and root sector while retaining the second FAT and a logged root image. The next boot must report replay, verify all saved files and pass the mapping tests. After shutdown the host checks both FAT heads, the restored directory and the cleared header. Interactive disks never enter this fixture.
 
 `zig build test` covers fragmented directories, aliases, UTF-16 sequences spanning slots, malformed metadata, allocation failures, partial writes and failed flushes on an in-memory disk. It also tests shell quoting and syntax errors before redirection.
 
@@ -198,5 +209,9 @@ The [VirtIO PCI transport](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio
 The current target is QEMU `virt` with coherent identity DMA, firmware-assigned memory BARs and a PLIC. PCI resource assignment, hotplug, legacy PCI I/O ports, MSI and MSI-X remain unsupported.
 
 ### Verification
+
+The fault-injection tests stop before each sector write or flush during six operations and interrupt replay again. Each remount checks old or new bytes, namespace, parent links and free space. Additional cases corrupt the header, a redo image and a selected FAT sector. All three must fail before any repair writes.
+
+The [QEMU runner](../tools/qemu_runner.zig) constructs a committed transaction on the temporary data disk after the first guest exits. It blanks the first FAT sector and root sector while retaining the second FAT and a logged root image. The next boot must report replay, verify all saved files and pass the mapping tests. After shutdown the host checks both FAT heads, the restored directory and the cleared header. Interactive disks never enter this fixture.
 
 `zig build test-qemu -Dvirtio-pci=true` boots once with a root-bus NIC and again with the NIC behind a PCIe root port. Each boot checks driver transport markers, two PCI disks, one NIC, the expected bridge placement and ten ICMP replies. The second boot must also read the first boot's temporary FAT32 data. `zig build test-qemu` retains the MMIO v1 and v2 checks.

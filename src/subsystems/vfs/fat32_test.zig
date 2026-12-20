@@ -18,6 +18,14 @@ const Disk = struct {
     bytes: []Sector,
     fail_flush: bool = false,
     writes: usize = 0,
+    remaining: ?usize = null,
+
+    fn step(self: *Disk) block.Error!void {
+        if (self.remaining) |n| {
+            if (n == 0) return error.IoError;
+            self.remaining = n - 1;
+        }
+    }
 
     fn init() !Disk {
         const sectors = try testing.allocator.alloc(Sector, root + 160);
@@ -57,12 +65,14 @@ const Disk = struct {
 
     fn write(ctx: *anyopaque, lba: u64, src: *const Sector) block.Error!void {
         const self: *Disk = @ptrCast(@alignCast(ctx));
+        try self.step();
         self.writes += 1;
         self.bytes[lba] = src.*;
     }
 
     fn flush(ctx: *anyopaque) block.Error!void {
         const self: *Disk = @ptrCast(@alignCast(ctx));
+        try self.step();
         if (self.fail_flush) return error.IoError;
     }
 };
@@ -328,4 +338,223 @@ fn createWithAllocationFailures(allocator: mem.Allocator) !void {
 
 test "FAT32 allocation failures clean up partial directory trees without publishing a new entry" {
     try testing.checkAllAllocationFailures(testing.allocator, createWithAllocationFailures, .{});
+}
+
+test "FAT32 moves live files and subtrees without cycles or stale directory links" {
+    var disk = try Disk.init();
+    defer testing.allocator.free(disk.bytes);
+    {
+        const vol = try Volume.mount(testing.allocator, disk.device());
+        defer vol.deinit();
+        const a = (try vol.create(vol.root, "a", true)).subdir.?;
+        const b = (try vol.create(vol.root, "b", true)).subdir.?;
+        const sub = (try vol.create(a, "sub", true)).subdir.?;
+        const file = try vol.create(sub, "test", false);
+        const other = try vol.create(b, "taken", false);
+        _ = try vol.write(other, 0, "discarded");
+        file.handles.store(1, .release);
+        try testing.expectError(error.InvalidPath, vol.rename(vol.root, "a", sub, "cycle", false));
+        try testing.expectError(error.IsADirectory, vol.rename(sub, "test", vol.root, "a", false));
+        try testing.expectError(error.NotADirectory, vol.rename(vol.root, "a", b, "taken", false));
+        try testing.expectError(error.NotEmpty, vol.rename(vol.root, "b", vol.root, "a", false));
+        try testing.expectError(error.AlreadyExists, vol.rename(sub, "test", b, "taken", true));
+        other.handles.store(1, .release);
+        try testing.expectError(error.Busy, vol.rename(sub, "test", b, "taken", false));
+        other.handles.store(0, .release);
+        try vol.rename(sub, "test", b, "taken", false);
+        try vol.rename(b, "taken", b, "TaKeN", false);
+        try testing.expectEqual(file, try vol.lookup(b, "TAKEN"));
+        _ = try vol.write(file, 0, "new");
+        _ = try vol.create(b, "empty", true);
+        try vol.rename(a, "sub", b, "empty", false);
+        try vol.rename(vol.root, "b", vol.root, "Project archive", false);
+    }
+    const mounted = try Volume.mount(testing.allocator, disk.device());
+    defer mounted.deinit();
+    const dir = (try mounted.lookup(mounted.root, "projec~1")).subdir.?;
+    const file = try mounted.lookup(dir, "taken");
+    try testing.expectEqualStrings("TaKeN", file.name);
+    var bytes: [3]u8 = undefined;
+    try testing.expectEqual(3, try mounted.read(file, 0, &bytes));
+    try testing.expectEqualStrings("new", &bytes);
+    try testing.expect((try mounted.lookup(dir, "empty")).subdir.?.parent == dir);
+}
+
+const Mutation = enum { replace, grow, truncate, unlink, mkdir, move };
+const long_target = "final destination name.bin";
+
+fn mutate(vol: *Volume, op: Mutation) !void {
+    const dir = (try vol.lookup(vol.root, "folder")).subdir.?;
+    switch (op) {
+        .replace => try vol.rename(vol.root, "source", dir, long_target, false),
+        .grow => _ = try vol.write(try vol.lookup(vol.root, "source"), 1, &@as([1100]u8, @splat(42))),
+        .truncate => try vol.truncate(try vol.lookup(vol.root, "source")),
+        .unlink => try vol.unlink(dir, long_target, false),
+        .mkdir => _ = try vol.create(dir, "another subdirectory", true),
+        .move => try vol.rename(vol.root, "nested", dir, "child folder", false),
+    }
+}
+
+fn validateState(vol: *Volume, op: Mutation, free: u32) !bool {
+    const dir = (try vol.lookup(vol.root, "folder")).subdir.?;
+    const source = vol.lookup(vol.root, "source") catch |e| if (e == error.NotFound) null else return e;
+    const target = vol.lookup(dir, long_target) catch |e| if (e == error.NotFound) null else return e;
+    const nested = vol.lookup(vol.root, "nested") catch |e| if (e == error.NotFound) null else return e;
+    const moved = vol.lookup(dir, "child folder") catch |e| if (e == error.NotFound) null else return e;
+    const added = vol.lookup(dir, "another subdirectory") catch |e| if (e == error.NotFound) null else return e;
+    const after = switch (op) {
+        .replace => source == null,
+        .grow => source.?.size() > 3,
+        .truncate => source.?.size() == 0,
+        .unlink => target == null,
+        .move => moved != null,
+        .mkdir => added != null,
+    };
+    try testing.expectEqual(after and op == .move, nested == null);
+    try testing.expectEqual(after and op == .move, moved != null);
+    try testing.expectEqual(after and op == .mkdir, added != null);
+    try testing.expectEqual(after and op == .replace, source == null);
+    try testing.expectEqual(after and op == .unlink, target == null);
+    var data: [1200]u8 = undefined;
+    if (target) |file| {
+        const n = try vol.read(file, 0, &data);
+        try testing.expectEqualStrings(if (after and op == .replace) "abc" else "old", data[0..n]);
+    }
+    if (source) |file| {
+        const n = try vol.read(file, 0, &data);
+        if (after and op == .grow) {
+            try testing.expect(n == 1101 and data[0] == 'a' and mem.allEqual(u8, data[1..n], 42));
+        } else try testing.expectEqualStrings(if (after and op == .truncate) "" else "abc", data[0..n]);
+    }
+    const final_free = switch (op) {
+        .grow => free - 2,
+        .mkdir => free - 1,
+        .move => free,
+        else => free + 1,
+    };
+    try testing.expectEqual(if (after) final_free else free, vol.free);
+    return after;
+}
+
+test "FAT32 recovers every sector and flush cut during six mutations and repeated replay" {
+    var disk = try Disk.init();
+    defer testing.allocator.free(disk.bytes);
+    var free: u32 = undefined;
+    {
+        const vol = try Volume.mount(testing.allocator, disk.device());
+        defer vol.deinit();
+        const dir = (try vol.create(vol.root, "folder", true)).subdir.?;
+        _ = try vol.create(vol.root, "nested", true);
+        // Keep the growing file close to a FAT-sector boundary. The next
+        // allocation crosses that boundary while the original chain is live.
+        _ = try vol.write(try vol.create(vol.root, "pad", false), 112 * 512, "x");
+        _ = try vol.write(try vol.create(vol.root, "source", false), 0, "abc");
+        for (0..13) |i| {
+            var buf: [12]u8 = undefined;
+            _ = try vol.create(dir, try std.fmt.bufPrint(&buf, "x{d}", .{i}), false);
+        }
+        _ = try vol.write(try vol.create(dir, long_target, false), 0, "old");
+        free = vol.free;
+    }
+    const initial = try testing.allocator.dupe(Sector, disk.bytes);
+    defer testing.allocator.free(initial);
+    for (std.enums.values(Mutation)) |op| {
+        var cut: usize = 0;
+        var rolled_back = false;
+        var replayed = false;
+        while (cut < 80) : (cut += 1) {
+            @memcpy(disk.bytes, initial);
+            const vol = try Volume.mount(testing.allocator, disk.device());
+            disk.remaining = cut;
+            const success = if (mutate(vol, op)) true else |err| blk: {
+                try testing.expectEqual(error.IoError, err);
+                try testing.expect(vol.failed);
+                break :blk false;
+            };
+            vol.deinit();
+            if (disk.bytes[8][0] != 0) {
+                // Interrupt recovery itself, then start over from that image.
+                disk.remaining = 1;
+                if (Volume.mount(testing.allocator, disk.device())) |unexpected| {
+                    unexpected.deinit();
+                    return error.UnexpectedSuccess;
+                } else |err| try testing.expectEqual(error.IoError, err);
+            }
+            disk.remaining = null;
+            const mounted = try Volume.mount(testing.allocator, disk.device());
+            defer mounted.deinit();
+            const after = try validateState(mounted, op, free);
+            if (success) {
+                try testing.expect(after and rolled_back and replayed);
+                break;
+            }
+            if (after) replayed = true else rolled_back = true;
+        } else return error.NoCommit;
+    }
+}
+
+test "FAT32 rejects corrupt recovery records before writing to the device" {
+    var disk = try Disk.init();
+    defer testing.allocator.free(disk.bytes);
+    disk.bytes[8][9] = 1;
+    try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
+    try testing.expectEqual(0, disk.writes);
+}
+
+test "FAT32 validates the entire redo set before repairing the first mirror" {
+    var disk = try Disk.init();
+    defer testing.allocator.free(disk.bytes);
+    const vol = try Volume.mount(testing.allocator, disk.device());
+    defer vol.deinit();
+    const file = try vol.create(vol.root, "data", false);
+    _ = try vol.write(file, 0, "old");
+    // Leave a committed update pending even if journal I/O counts change.
+    const initial = try testing.allocator.dupe(Sector, disk.bytes);
+    defer testing.allocator.free(initial);
+    var cut: usize = 0;
+    while (cut < 50) : (cut += 1) {
+        @memcpy(disk.bytes, initial);
+        const mounted = try Volume.mount(testing.allocator, disk.device());
+        defer mounted.deinit();
+        disk.remaining = cut;
+        _ = mounted.write(try mounted.lookup(mounted.root, "data"), 1, &@as([700]u8, @splat(1))) catch |e| {
+            try testing.expectEqual(error.IoError, e);
+            disk.remaining = null;
+            if (disk.bytes[8][8] == 2) break;
+            continue;
+        };
+        return error.MissedCommit;
+    } else return error.MissedCommit;
+    const writes = disk.writes;
+    disk.bytes[10][77] ^= 1;
+    try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
+    try testing.expectEqual(writes, disk.writes);
+    disk.bytes[10][77] ^= 1;
+    disk.bytes[fat_start + fat_len][16] ^= 1;
+    try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
+    try testing.expectEqual(writes, disk.writes);
+}
+
+fn moveWithAllocationFailures(allocator: mem.Allocator) !void {
+    var disk = try Disk.init();
+    defer testing.allocator.free(disk.bytes);
+    const vol = try Volume.mount(allocator, disk.device());
+    defer vol.deinit();
+    const dir = (try vol.create(vol.root, "folder", true)).subdir.?;
+    const file = try vol.create(vol.root, "before", false);
+    const longest: [128]u8 = @splat('z');
+    _ = try vol.create(dir, &longest, false);
+    const before = disk.writes;
+    const dest = "another long name across a page boundary.txt";
+    vol.rename(vol.root, "before", dir, dest, false) catch |err| {
+        try testing.expectEqual(before, disk.writes);
+        try testing.expectEqual(file, try vol.lookup(vol.root, "before"));
+        try testing.expectError(error.NotFound, vol.lookup(dir, dest));
+        return err;
+    };
+    try testing.expectEqual(file, try vol.lookup(dir, dest));
+}
+
+test "FAT32 move allocation failures leave the original namespace intact" {
+    try testing.checkAllAllocationFailures(testing.allocator, moveWithAllocationFailures, .{});
 }

@@ -254,7 +254,7 @@ pub const AddressSpace = struct {
         executable: bool,
         fixed: bool,
     ) AddressSpaceError!u64 {
-        if (length == 0) return error.InvalidRange;
+        if (length == 0 or length > user_va_max) return error.InvalidRange;
         if (writable and executable) return error.InvalidRange; // Enforce W^X in userspace
         const aligned_len = align_util.alignUp(length, page_size);
 
@@ -265,7 +265,7 @@ pub const AddressSpace = struct {
             if (!align_util.isAligned(@intCast(hint_va), page_size)) return error.InvalidAlignment;
             const end_va = std.math.add(u64, hint_va, aligned_len) catch return error.InvalidRange;
             if (hint_va < user_va_min or end_va > user_va_max) return error.InvalidRange;
-            self.unmapRangeLocked(hint_va, end_va);
+            try self.unmapRangeLocked(hint_va, end_va);
             break :blk hint_va;
         } else blk: {
             break :blk self.findMmapGapLocked(aligned_len) orelse return error.OutOfVirtualSpace;
@@ -309,9 +309,16 @@ pub const AddressSpace = struct {
         executable: bool,
         shared: bool,
     ) AddressSpaceError!u64 {
+        return self.mapVmoAt(vmo, 0, length, readable, writable, executable, shared);
+    }
+
+    /// Map a page-aligned subrange. Frames are retained independently of
+    /// the originating VMO. The caller owns any file writeback policy.
+    pub fn mapVmoAt(self: *AddressSpace, vmo: *const vmo_mod.VmObject, offset: usize, length: usize, readable: bool, writable: bool, executable: bool, shared: bool) AddressSpaceError!u64 {
         if (writable and executable) return error.InvalidRange;
-        const map_bytes = if (length == 0) vmo.size_bytes else align_util.alignUp(length, page_size);
-        if (map_bytes == 0 or map_bytes > vmo.size_bytes) return error.InvalidRange;
+        if (offset % page_size != 0 or offset >= vmo.size_bytes or length > vmo.size_bytes - offset) return error.InvalidRange;
+        const map_bytes = if (length == 0) vmo.size_bytes - offset else align_util.alignUp(length, page_size);
+        if (map_bytes == 0 or map_bytes > vmo.size_bytes - offset) return error.InvalidRange;
         const page_count = map_bytes >> addr.page_shift;
 
         const guard = self.lock.lock();
@@ -330,7 +337,7 @@ pub const AddressSpace = struct {
         var mapped: usize = 0;
         errdefer self.unmapPagesRangeLocked(base_va, base_va + @as(u64, mapped) * page_size);
         for (0..page_count) |i| {
-            const pa = vmo.pagePhys(i) orelse return error.InvalidRange;
+            const pa = vmo.pagePhys(offset / page_size + i) orelse return error.InvalidRange;
             const va = base_va + @as(u64, i) * page_size;
             frame.incRef(pa);
             errdefer _ = frame.decRef(pa);
@@ -349,9 +356,21 @@ pub const AddressSpace = struct {
         return base_va;
     }
 
+    /// Verify coverage without pinning any frames or performing I/O.
+    pub fn covers(self: *AddressSpace, start: u64, end: u64) bool {
+        const guard = self.lock.lock();
+        defer self.lock.unlock(guard);
+        var pos = start;
+        while (pos < end) {
+            const region = self.findVmaLocked(pos) orelse return false;
+            pos = region.end;
+        }
+        return true;
+    }
+
     /// Unmaps `[start_va, start_va + length)` (`SYS_munmap`), releasing frame refcounts and updating VMAs.
     pub fn unmapRange(self: *AddressSpace, start_va: u64, length: usize) AddressSpaceError!void {
-        if (length == 0) return error.InvalidRange;
+        if (length == 0 or length > user_va_max) return error.InvalidRange;
         if (!align_util.isAligned(@intCast(start_va), page_size)) return error.InvalidAlignment;
         const aligned_len = align_util.alignUp(length, page_size);
         const end_va = std.math.add(u64, start_va, aligned_len) catch return error.InvalidRange;
@@ -359,7 +378,7 @@ pub const AddressSpace = struct {
 
         const guard = self.lock.lock();
         defer self.lock.unlock(guard);
-        self.unmapRangeLocked(start_va, end_va);
+        try self.unmapRangeLocked(start_va, end_va);
     }
 
     /// Clones this `AddressSpace` using Copy-on-Write (`PageFrame.ref_count`) for `fork`/`clone`.
@@ -567,8 +586,12 @@ pub const AddressSpace = struct {
         }
     }
 
-    fn unmapRangeLocked(self: *AddressSpace, start_va: u64, end_va: u64) void {
-        self.unmapPagesRangeLocked(start_va, end_va);
+    fn unmapRangeLocked(self: *AddressSpace, start_va: u64, end_va: u64) AddressSpaceError!void {
+        // A contiguous cut can split at most one VMA. Reserve its right
+        // half before dropping frames, so OOM leaves the old mapping intact.
+        if (self.findVmaLocked(start_va)) |region| {
+            if (start_va > region.start and end_va < region.end) try self.vmas.ensureUnusedCapacity(self.allocator, 1);
+        }
 
         var idx: usize = 0;
         while (idx < self.vmas.items.len) {
@@ -578,6 +601,7 @@ pub const AddressSpace = struct {
                 continue;
             }
 
+            self.unmapPagesRangeLocked(@max(start_va, vma.start), @min(end_va, vma.end));
             if (start_va <= vma.start and end_va >= vma.end) {
                 _ = self.vmas.swapRemove(idx);
             } else if (start_va <= vma.start and end_va < vma.end) {
@@ -597,7 +621,7 @@ pub const AddressSpace = struct {
                     .shared = vma.shared,
                 };
                 self.vmas.items[idx].end = start_va;
-                self.vmas.append(self.allocator, right) catch {};
+                self.vmas.appendAssumeCapacity(right);
                 idx += 1;
             }
         }

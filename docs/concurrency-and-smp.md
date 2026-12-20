@@ -27,6 +27,12 @@ Deadlocks are prevented by enforcing a total order across lock classes. Code hol
 - **`WaitQueue`**: Intrusive `std.DoublyLinkedList` of blocked `Thread` control blocks.
 - **`Mutex`**: Sleepable mutual exclusion lock asserting `spinlock_depth == 0` and interrupts enabled; contended waiters sleep on an internal `WaitQueue` and are awakened deterministically on `unlock()`.
 
+### File mapping lifetime
+
+The [file range table](../src/subsystems/proc/file_mappings.zig) belongs to the process’s single active user thread. Fork copies its ranges before publishing the child. A range pins the shared backing and its owner vnode. The volume mutex protects lookup by stable FAT record, cache removal, file I/O and the two scratch pages used to compare pending stores with disk. Fork and middle unmaps retain the backing before publishing another range.
+
+Mapping a file acquires its backing before taking the address-space lock. Synchronization validates address coverage and releases that lock before entering the filesystem. Unmap reserves space for a possible split before dropping page references. Exit performs writeback with interrupts enabled before publishing the zombie. Vnode destructors still perform no disk I/O.
+
 ### I/O waits and deadlines
 
 The [I/O waiter](../src/ke/sync/io_wait.zig) links one stack node per call under a rank-4 IRQ lock. Its keys are object addresses used only for equality. A `ppoll` scan registers the descriptor table and at most two keys per entry before sampling state. Closing or replacing a file wakes the table subscribers. Each new scan looks up the current file again. Reusing an address may force an extra scan, but the subscriber never follows a stale pointer.

@@ -1,10 +1,10 @@
 # Cater Kernel roadmap
 
-Cater runs on RISC-V 64 under QEMU `virt`. The current milestone is **M26**. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
+Cater runs on RISC-V 64 under QEMU `virt`. The current milestone is **M27**. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
 
 | Status | Meaning | Current scope |
 | --- | --- | --- |
-| Complete | The milestone passed the required local checks. | M1–M26 |
+| Complete | The milestone passed the required local checks. | M1–M27 |
 | Implemented, awaiting verification | Code exists and a named acceptance check remains open. | None |
 | In progress | Part of a larger feature works. The remaining scope is listed below. | Networking, storage, PCI and Linux compatibility |
 | Planned | Work has yet to start. Unnumbered items have no committed order. | [Backlog](#open-work) |
@@ -27,11 +27,12 @@ flowchart LR
     readiness --> peers["✓ M24<br/>UDP services and DNS"]
     peers --> transport["✓ M25<br/>TCP reliability and throughput"]
     transport --> events["✓ M26<br/>Event-driven I/O and TCP messages"]
-    events -.-> files["Proposed<br/>Persistent file operations"]
+    events --> files["✓ M27<br/>Persistent file operations"]
+    files -.-> paths["Proposed<br/>Directory descriptors and file tools"]
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
     classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
-    class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events complete
-    class files planned
+    class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files complete
+    class paths planned
 ```
 
 ## Completed milestones
@@ -70,6 +71,7 @@ flowchart LR
 - [x] **M24 — UDP services and DNS.** [Connected UDP](userspace-and-syscalls.md#connected-udp) supports peer selection, source filtering, disconnect, shutdown, error reporting and shared state across aliases. [Vector and batch I/O](userspace-and-syscalls.md#vectors-and-batches) preserves packet boundaries. The [UDP client and server](../README.md#udp-client-and-server) use the SDK. `netstat` shows peers and drops. The resolver retries matching truncated DNS responses over TCP.
 - [x] **M25 — TCP reliability and throughput.** The [TCP transport](vfs-and-drivers.md#tcp-client) pipelines segments, buffers out-of-order data and FIN, adapts the retransmission timer and recovers from loss with congestion and flow control. [`netstat -t`](userspace-and-syscalls.md#network-diagnostics) shows per-connection counters. [`tcp` and the host echo peer](../README.md#tcp-transfers) support binary files, pipes and verified concurrent transfers. Forked servers also exercise [SMP stack reuse](concurrency-and-smp.md#3-preemptive-kernel-thread-scheduler-srckesched).
 - [x] **M26 — Event-driven I/O and TCP messages.** [I/O waits](concurrency-and-smp.md#io-waits-and-deadlines) cover sockets, pipes and UART input, including descriptor replacement, final close, shutdown and deadlines. The SDK supports [stream messages](userspace-and-syscalls.md#stream-messages) and per-thread wait counters. [`muxd`](../README.md#mixed-tcp-and-udp-server) serves TCP and UDP with pipe or console control.
+- [x] **M27 — Persistent file operations.** [FAT32 recovery](vfs-and-drivers.md#write-ordering-and-failures) covers moves, replacements, directory growth, file data and allocation updates. [File mappings and writeback](userspace-and-syscalls.md#file-mappings-and-writeback) support shared pages across opens and fork, private snapshots, page offsets, partial unmap, `fsync`, `fdatasync` and `msync`. [`mv`, `sync` and `mmap`](../README.md#moving-and-editing-files) expose the operations in Cater.
 
 ## Current capabilities
 
@@ -84,17 +86,18 @@ flowchart LR
 | [Stream messages](userspace-and-syscalls.md#stream-messages) | Use `send`, `recv`, `sendmsg`, `recvmsg`, `sendmmsg` and `recvmmsg`. | Up to 64 messages and 64 vectors per message. TCP sends accept at most 4096 bytes per entry. Retry a short suffix before later entries. No ancillary data. |
 | [Network diagnostics](userspace-and-syscalls.md#network-diagnostics) | Run `netstat` for endpoints, TCP state and queue sizes. Use `netstat -t` for flow timing, windows and loss, and `netinfo` for DHCP and device counters. | Each call snapshots the primary interface across processes. Per-flow TCP statistics end at teardown. |
 | [UDP sockets](vfs-and-drivers.md#udp-sockets) | Try [`udp` and `udpechod`](../README.md#udp-client-and-server) or use `SOCK_DGRAM` with `AF_INET`. | IPv4 unicast, 16 ports, four queued packets per port and 1472 bytes per datagram. Up to 64 messages per batch and 64 vectors per message. No ancillary data. |
-| [Storage](vfs-and-drivers.md#verification) | Run `mkdir /data/demo`, `echo hello > /data/demo/greeting` and `cat /data/demo/greeting` after reboot. | FAT32 supports files and directories. An interrupted metadata update can require offline repair. |
+| [Storage](vfs-and-drivers.md#verification) | Run `mkdir /data/demo`, `echo hello > /data/demo/greeting` and `cat /data/demo/greeting` after reboot. | FAT32 moves stay on `/data`. Open targets are busy. Recovery assumes atomic sector writes and flushes. Larger writes can leave a committed prefix. |
+| [Mapped files](userspace-and-syscalls.md#file-mappings-and-writeback) | Try `mmap /data/demo/greeting 0 Cater` and `sync /data/demo/greeting`. | Eager whole-file backing, shared views on FAT32 only, no resize while shared. Offsets in `mmap(2)` must be page-aligned. |
 | [PCIe](vfs-and-drivers.md#7-pcie-and-virtio-pci) | Start with `zig build run -Dvirtio-pci=true` and run `lspci`. | The firmware assigns BARs and configures bridges. Device interrupts use INTx. |
 | [Userspace](userspace-and-syscalls.md) | Run `ls /bin`, `sysinfo` or `echo hello \| cat`. | The SDK covers a subset of Linux calls and a separate native ABI. |
 
 ## Open work
 
-**Proposed next milestone — Persistent file operations.** Extend the existing FAT32 and VFS work with rename and replacement, file-backed mappings, explicit writeback and remount checks. Cover open descriptors, errors, shell commands and recovery after interrupted writes. This proposal is unnumbered until implementation starts.
+**Proposed next milestone — Directory descriptors and file tools.** Give directory-relative operations a common resolver, keep working directories usable across moves and support real directory descriptors alongside `AT_FDCWD`. Exercise the SDK with file copy, comparison and recursive traversal, including nested paths, errors and cleanup across restarts. The proposal is unnumbered until implementation starts.
 
 - [ ] **Sockets.** Add ancillary data support and define control-message truncation behavior.
 - [ ] **Network expansion.** Add IPv6, multicast, broadcast and support for multiple interfaces.
-- [ ] **Filesystem.** Add FAT32 rename, file-backed memory mappings and recovery checks after interrupted writes.
+- [ ] **Filesystem.** Support directory-relative operations beyond `AT_FDCWD`, resizing mapped files, demand paging and offline integrity checks.
 - [ ] **Userspace compatibility.** Bring up musl and BusyBox and track the Linux syscall gaps exposed by each program.
 - [ ] **PCIe.** Add resource assignment, MSI/MSI-X and hotplug.
 - [ ] **Architecture ports.** Bring up x86_64 and AArch64 with the shared `BootInfo` contract. LoongArch64 is a longer-term HAL target.
@@ -103,9 +106,9 @@ flowchart LR
 
 | Check | Evidence |
 | --- | --- |
-| Formatting and build | `zig build fmt-check` and `zig build` produce a bootable image with seventeen user programs. |
-| Host tests | `zig build test` covers the ABI, memory, storage, packet handling, lease transitions, DNS parsing, TCP loss, congestion control, RTT estimation, reassembly, passive opens, listener backlog limits, deferred FIN, nonblocking ARP resolution, connection isolation, socket timeouts, notification filtering, poll masks and deadlines, IPv4 socket layout, UDP peer filtering, queue limits, ICMP error matching, message layouts and HTTP request parsing. |
-| QEMU | `zig build test-qemu` runs eight kernel and twenty-nine user suites on each of two four-hart boots. The second boot reads the first boot's data and uses a different DHCP subnet. Both verify DNS over UDP and TCP and exchange TCP streams and UDP datagrams with loopback clients and servers. |
+| Formatting and build | `zig build fmt-check` and `zig build` produce a bootable image with eighteen user programs. |
+| Host tests | `zig build test` covers the ABI, memory, storage fault injection, replay integrity, packet handling, lease transitions, DNS parsing, TCP loss, congestion control, RTT estimation, reassembly, passive opens, listener backlog limits, deferred FIN, nonblocking ARP resolution, connection isolation, socket timeouts, notification filtering, poll masks and deadlines, IPv4 socket layout, UDP peer filtering, queue limits, ICMP error matching, message layouts and HTTP request parsing. |
+| QEMU | `zig build test-qemu` runs eight kernel and thirty-one user suites on each of two four-hart boots. The second boot recovers a staged transaction, reads the first boot's files and uses a different DHCP subnet. Both verify DNS over UDP and TCP and exchange TCP streams and UDP datagrams with loopback clients and servers. |
 | PCI and optimization | Repeat with `-Dvirtio-pci=true`, `-Doptimize=safe` and both together to cover direct and bridged PCI NICs and optimized kernel stacks. |
 
 The [Actions history](https://github.com/0x1ce3/cater/actions/workflows/ci.yml) records remote results per commit. The [Ubuntu runner repair](https://github.com/0x1ce3/cater/actions/runs/50580752408) verified the explicit RISC-V emulator and Bochs ROM dependencies on the M16 baseline. [M17 CI](https://github.com/0x1ce3/cater/actions/runs/50582012325) passed the Windows and Linux host tests and the QEMU job.
@@ -137,7 +140,11 @@ A separate PCI shell run verified the [pipe and file examples](../README.md#tcp-
 
 **M26 local verification.** Formatting, the 17-program image, all 70 host tests and a Linux cross-compile check of the QEMU runner passed. The four QEMU configurations each completed both boots with 8 kernel and 29 user suites. All eight [idle measurements](vfs-and-drivers.md#network-tests) over 64 entries and 120 ms recorded two scans, one sleep, one timeout and zero notification wakeups, including traffic on an unrelated pipe. These are per-thread I/O counts. Protocol timers and the scheduler tick remain active.
 
-On every boot the host delayed reads on a 131075-byte stream until another TCP stream and three datagrams from two UDP peers completed. Both echoes matched, and pipe input stopped `muxd`. A separate interactive PCI run rejected port zero, echoed TCP and binary UDP, woke the server from the UART, continued an existing connection after `q` and confirmed no remaining sockets in `netstat`. The persistent data disk checksum was unchanged. Hosted CI for M26 awaits its push.
+On every boot the host delayed reads on a 131075-byte stream until another TCP stream and three datagrams from two UDP peers completed. Both echoes matched, and pipe input stopped `muxd`. A separate interactive PCI run rejected port zero, echoed TCP and binary UDP, woke the server from the UART, continued an existing connection after `q` and confirmed no remaining sockets in `netstat`. The persistent data disk checksum was unchanged. [M26 CI](https://github.com/0x1ce3/cater/actions/runs/50596561028) passed both host checks and the QEMU job.
+
+**M27 local verification.** Formatting, the image with 18 user programs, all 76 host tests and the Linux runner cross-compile check passed. The [failure matrix](vfs-and-drivers.md#verification) interrupts six FAT32 operations at each sector write and flush, retries interrupted recovery and checks damaged replay inputs. The four QEMU configurations each passed two boots with 8 kernel and 31 user suites. Every second boot replayed the committed FAT and root-directory update. The host verified a clean journal and matching FAT heads. Both boots checked moved files and the 8197-byte mapped file, including its zero-filled gaps and final partial page.
+
+A separate MMIO shell session exercised quoted names, `mv -n`, replacement, a mapped edit, rejected out-of-range edits, `sync` and `EXDEV`. A PCI boot of that same temporary image verified the edited bytes using both `mmap` and `cat` and removed the tree. The interactive data disk checksum stayed unchanged. Hosted CI for M27 awaits its push.
 
 **M25 watch item.** An earlier optimized bridged PCI boot faulted during a context switch in the forked echo test. The exit path now keeps interrupts masked until the final switch and invalidates shared stack translations before reuse. The precise trigger remains unconfirmed. Suite 17 now runs four rounds per boot. The fault did not recur in the final matrix, a second pair of optimized PCI boots or the separate 32-connection run.
 

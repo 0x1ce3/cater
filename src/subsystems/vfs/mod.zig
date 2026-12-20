@@ -152,6 +152,36 @@ pub fn unlink(cwd: []const u8, raw_path: []const u8, is_dir: bool) VfsError!void
     try unlink_fn(parent_info.parent, parent_info.leaf_name, is_dir);
 }
 
+fn movePath(cwd: []const u8, raw: []const u8, buf: []u8) VfsError![]const u8 {
+    if (raw.len == 0) return error.NotFound;
+    const path = mem.trimEnd(u8, raw, "/");
+    const leaf = if (mem.lastIndexOfScalar(u8, path, '/')) |i| path[i + 1 ..] else path;
+    if (mem.eql(u8, leaf, ".") or mem.eql(u8, leaf, "..")) return error.InvalidPath;
+    const canon = try mount_mod.normalizePath(cwd, raw, buf);
+    if (path.len != raw.len) {
+        const dir = try mount_mod.lookupCanonical(canon);
+        defer dir.release();
+        if (dir.kind != .directory) return error.NotADirectory;
+    }
+    return canon;
+}
+
+/// Resolve both parents before asking the filesystem to publish a move.
+pub fn rename(cwd: []const u8, old: []const u8, new: []const u8, exclusive: bool) VfsError!void {
+    var a: [256]u8 = undefined;
+    var b: [256]u8 = undefined;
+    const source = try movePath(cwd, old, &a);
+    const dest = try movePath(cwd, new, &b);
+    try mount_mod.checkMove(source, dest);
+    const from = try mount_mod.lookupParentCanonical(source);
+    defer from.parent.release();
+    const to = try mount_mod.lookupParentCanonical(dest);
+    defer to.parent.release();
+    const move = from.parent.ops.rename orelse return if (from.parent.ops.create == null) error.ReadOnlyFs else error.NotSupported;
+    if (from.parent.ops != to.parent.ops) return error.CrossDevice;
+    try move(from.parent, from.leaf_name, to.parent, to.leaf_name, exclusive);
+}
+
 /// Returns true if `path` exists in the VFS.
 pub fn exists(path: []const u8) bool {
     _ = statPath("/", path) catch return false;
