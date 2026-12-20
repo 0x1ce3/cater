@@ -70,8 +70,8 @@ Cater is a **64-bit, multi-architecture operating system kernel** written in **Z
 | `zig build` | Compile `cater.elf`, all 6 U-mode ELF apps, `initrd.tar`, and GPT+FAT32 UEFI disk image (`zig-out/img/cater-riscv64.img`). |
 | `zig build fmt` | Format all Zig files in place (`build.zig`, `src/`, `tools/`, `user/`). |
 | `zig build fmt-check` | Verify zero formatting diffs (CI & pre-commit gate). |
-| `zig build test` | Run native host unit tests (`tools/mkimage.zig`, `tools/mktar.zig`, `src/abi/*`, `src/lib/*`, Buddy PMM, Slab, `HandleTable`, VFS path normalization). |
-| `zig build test-qemu` | Run the headless 4-hart SMP kernel integration self-tests (8 suites) plus PID 1 U-mode `/bin/utest` (7 suites) in QEMU and verify clean `sifive_test` exit code `0`. |
+| `zig build test` | Run native host unit tests (`tools/mkimage.zig`, `tools/mktar.zig`, `src/abi/*`, `src/lib/*`, Buddy PMM, Slab, `HandleTable`, VFS path normalization and FAT32 volume handling). |
+| `zig build test-qemu` | Boot 4-hart QEMU twice on a temporary data disk. Verify all 8 kernel and 8 user suites, persistence across boots and clean `sifive_test` exits. |
 | `zig build run` | Launch interactive QEMU (`-machine virt,acpi=off -smp 4`) booting PID 1 `/bin/init` -> `/bin/sh` with `bochs-display` Flanterm output and interrupt-driven stdio serial. |
 | `zig build setup-hooks` | Point Git `core.hooksPath` to `scripts/git-hooks` so `pre-commit` checks formatting automatically. |
 

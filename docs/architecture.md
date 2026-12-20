@@ -1,8 +1,8 @@
-# Cater Kernel Architecture Specification
+# Cater Kernel Architecture
 
 ## 1. Design Philosophy
 
-Cater is engineered as a long-lived **64-bit, multi-architecture operating system kernel**. The primary anti-goal is "accidental monolithic coupling": hardcoding architecture registers, board MMIO addresses, or single-core globals into core subsystems.
+Cater keeps architecture registers and board-specific addresses out of core subsystems. Each subsystem must work across multiple CPUs.
 
 Four foundational invariants govern every module in the tree:
 
@@ -22,10 +22,10 @@ Four foundational invariants govern every module in the tree:
 |   - posix_linux  (<  0xCA7E_0000: Linux riscv64 asm-generic syscalls)   |
 |   - cater_native (>= 0xCA7E_0000: Capability / VMO / Channel / Spawn)   |
 +-------------------------------------------------------------------------+
-| Layer 3: Executive Subsystems & Runtime Drivers (src/subsystems,drivers)|
+| Layer 3: Subsystems and drivers (src/subsystems, src/drivers)           |
 |   - proc: Process lifecycle, FdTable, W^X ELF64 loader, CoW fork/exec   |
-|   - vfs:  FileObject (ObjectHeader), tarfs, ramfs, devfs, pipe, mount   |
-|   - drivers: FDT (libfdt), PLIC + IRQ-driven NS16550A, Flanterm, SiFive |
+|   - vfs:  FileObject, tarfs, ramfs, devfs, FAT32, pipe, mount           |
+|   - drivers: FDT, PLIC, NS16550A, Flanterm, SiFive, VirtIO-MMIO         |
 +-------------------------------------------------------------------------+
 | Layer 2: Object, Memory & IPC Core (src/ob, src/mm, src/ipc)            |
 |   - ob:  ObjectHeader, Rights bitmask, generation-tagged HandleTable    |
@@ -73,6 +73,13 @@ Cater separates kernel mechanisms, services and system call interfaces.
 - **M11**: Standalone `user/` SDK (`user/linker.ld`, `crt0.S`, `entry.zig`, `posix`/`native`/`io`), PID 1 `/bin/init`, interactive `/bin/sh` with pipelines & `sysinfo`, `/bin/{ls,cat,echo}`, and automated 7-suite U-mode `/bin/utest`.
 - **M12**: Phase 2 engineering specifications (`docs/userspace-and-syscalls.md`, `docs/vfs-and-drivers.md`) and full documentation sync.
 
-### Phase 3 — Storage, Networking & Multi-Architecture Expansion (Planned)
-- VirtIO-MMIO / VirtIO-PCI block & network drivers, persistent filesystem (EXT2/FAT32), and userland `musl`/BusyBox bring-up.
-- Implement `src/hal/arch/x86_64/` (4/5-level paging, IDT/GDT/APIC, `GS_BASE` Per-CPU, `uACPI`) and `src/hal/arch/aarch64/` (VMSAv8-64, GICv3, `TPIDR_EL1` Per-CPU) reusing the exact same Limine `BootInfo` contract and unmodified `L1`–`L4` kernel core.
+### Phase 3 — Storage, Networking and Architecture Ports (In progress)
+
+**M13 — Persistent storage (completed)**
+
+The kernel discovers VirtIO-MMIO block devices and mounts the project's writable FAT32 volume at `/data`. The shell supports `>`, `>>` and `rm`. [Storage and device details](vfs-and-drivers.md#5-persistent-storage) cover the supported format and the two-boot test.
+
+**Remaining work**
+
+- Add VirtIO networking and PCI transport support. Expand filesystem support and bring up musl and BusyBox.
+- Add x86_64 and aarch64 HAL implementations that reuse the Limine `BootInfo` contract and the shared kernel layers.
