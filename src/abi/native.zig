@@ -32,6 +32,14 @@ pub const Sys = struct {
     pub const net_config: u64 = syscall_base + 0x52;
     /// Sends one datagram and returns the size of its matching reply.
     pub const udp_exchange: u64 = syscall_base + 0x53;
+    /// Actively open an IPv4 TCP stream and return a capability handle.
+    pub const tcp_connect: u64 = syscall_base + 0x54;
+    /// Write a prefix and return the acknowledged byte count.
+    pub const tcp_write: u64 = syscall_base + 0x55;
+    /// Read a stream prefix or return zero at orderly EOF.
+    pub const tcp_read: u64 = syscall_base + 0x56;
+    /// Half-close the write side and wait for acknowledgment.
+    pub const tcp_shutdown: u64 = syscall_base + 0x57;
     /// Copies one read-only PCI inventory entry by enumeration index.
     pub const pci_info: u64 = syscall_base + 0x60;
     pub const debug_poweroff: u64 = syscall_base + 0xFF;

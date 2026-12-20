@@ -20,6 +20,7 @@ pub const ObjectType = enum(u16) {
     device = 6,
     process = 7,
     file = 8,
+    tcp_stream = 9,
 };
 
 /// Polymorphic lifecycle VTable attached to every `ObjectHeader`.
