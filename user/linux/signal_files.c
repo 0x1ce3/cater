@@ -383,3 +383,56 @@ int test_signal_threads(void) {
     puts("musl signal threads passed");
     return 0;
 }
+
+static const int forwarded[] = { SIGHUP, SIGINT, SIGTERM };
+
+int timeout_receiver(const char *ready_fd) {
+    int ready = atoi(ready_fd);
+    sigset_t mask = signals(SIGHUP, SIGINT), old;
+    CHECK(!sigaddset(&mask, SIGTERM));
+    CHECK(!sigprocmask(SIG_BLOCK, &mask, &old));
+    CHECK(sigismember(&old, SIGUSR1) == 1 && !sigismember(&old, SIGCHLD));
+    struct sigaction act;
+    CHECK(!sigaction(SIGCHLD, NULL, &act) && act.sa_handler == SIG_IGN);
+    int fd = signalfd(-1, &mask, SFD_NONBLOCK);
+    CHECK(fd >= 0);
+    for (size_t i = 0; i < sizeof forwarded / sizeof *forwarded; ++i) {
+        CHECK(!sigismember(&old, forwarded[i]));
+        CHECK(write(ready, "r", 1) == 1);
+        record r = receive(fd);
+        CHECK(r.ssi_signo == (uint32_t)forwarded[i] && r.ssi_pid == (uint32_t)getppid());
+    }
+    CHECK(!close(ready) && !close(fd));
+    return 23;
+}
+
+int test_timeout(const char *image) {
+    int fds[2];
+    CHECK(!pipe(fds));
+    pid_t monitor = fork();
+    CHECK(monitor >= 0);
+    if (!monitor) {
+        CHECK(!close(fds[0]));
+        // The monitor needs SIGCHLD for reaping, while the command
+        // must receive its caller's mask and ignored dispositions.
+        sigset_t mask = signals(SIGUSR1, 0);
+        CHECK(!sigprocmask(SIG_SETMASK, &mask, NULL));
+        CHECK(signal(SIGCHLD, SIG_IGN) != SIG_ERR);
+        char ready[16];
+        snprintf(ready, sizeof ready, "%d", fds[1]);
+        execl("/bin/timeout", "timeout", "5s", image, "--timeout-receiver", ready, (char *)NULL);
+        _exit(123);
+    }
+    CHECK(!close(fds[1]));
+    for (size_t i = 0; i < sizeof forwarded / sizeof *forwarded; ++i) {
+        struct pollfd p = { .fd = fds[0], .events = POLLIN };
+        char ready;
+        CHECK(poll(&p, 1, 3000) == 1 && read(fds[0], &ready, 1) == 1 && ready == 'r');
+        CHECK(!kill(monitor, forwarded[i]));
+    }
+    int status;
+    CHECK(waitpid(monitor, &status, 0) == monitor && WIFEXITED(status) && WEXITSTATUS(status) == 23);
+    CHECK(!close(fds[0]));
+    puts("musl timeout passed");
+    return 0;
+}

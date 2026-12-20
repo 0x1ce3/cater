@@ -34,6 +34,10 @@ pub fn run() void {
     cater.io.writeAll(1, passed(66) ++ "Signal descriptor threads, targeted delivery and four competing readers\n");
     signalSdk();
     cater.io.writeAll(1, passed(67) ++ "Signal SDK, socket transfer, process and thread payloads and pselect\n");
+    timedCommands();
+    cater.io.writeAll(1, passed(68) ++ "Timed commands, deadlines, escalation, exit codes, environment and pipelines\n");
+    both("--timeout", "musl timeout passed\n");
+    cater.io.writeAll(1, passed(69) ++ "Signal forwarding, blocked masks and ignored child dispositions\n");
 }
 
 const assert = support.assert;
@@ -139,4 +143,21 @@ fn receiveSignalFile() void {
     assert(records[1].signo == p.SIGUSR1 and records[1].code == -1 and records[1].int == 45, "suite67: process queue second");
     var pending: u64 = 0;
     assert(api.sigpending(&pending) == 0 and pending & mask == 0, "suite67: drained");
+}
+
+fn timedCommands() void {
+    const timeout = "/bin/timeout";
+    support.captureTool(&.{ timeout, "0", "echo", "ok" }, null, 0, "ok\n", true);
+    support.captureTool(&.{ timeout, "1.5s", "cat" }, "stream input\n", 0, "stream input\n", true);
+    for ([_][*:0]const u8{ "/bin/busybox", "/usr/bin/busybox" }) |path| {
+        support.captureTool(&.{ timeout, "5s", path, "sh", "-c", "exit 23" }, null, 23, "", true);
+        support.captureTool(&.{ path, "sh", "-c", "export PATH=/missing:/bin CHECK=passed; /bin/timeout 5s busybox sh -c 'echo $CHECK'" }, null, 0, "passed\n", true);
+    }
+    support.tool(&.{ timeout, "-v", "30ms", "busybox", "sleep", "2" }, 124, "sending signal 15");
+    support.tool(&.{ timeout, "-v", "-s", "19", "-k", "20ms", "30ms", "busybox", "sleep", "2" }, 124, "sending signal 9");
+    support.tool(&.{ "/bin/busybox", "sh", "-c", "trap \"\" TERM; exec timeout -v -k 20ms 40ms busybox sleep 3" }, 124, "sending signal 9");
+    support.tool(&.{ timeout, "--preserve-status", "-s", "KILL", "30ms", "busybox", "sleep", "2" }, 137, "");
+    support.tool(&.{ timeout, "-s", "0", "2s", "echo" }, 125, "usage: timeout");
+    support.tool(&.{ timeout, "1s", "/etc/motd" }, 126, "cannot run");
+    support.tool(&.{ timeout, "1s", "no-such-command" }, 127, "cannot run");
 }

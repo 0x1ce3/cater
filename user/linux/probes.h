@@ -22,6 +22,8 @@ int signal_after_exec(const char *keep, const char *drop);
 int test_signalfd(void);
 int test_signal_life(const char *image);
 int test_signal_threads(void);
+int timeout_receiver(const char *ready_fd);
+int test_timeout(const char *image);
 int test_unix(void);
 int test_local(void);
 int test_rights(void);
@@ -43,6 +45,8 @@ static int run_probe(int argc, char **argv, const char *image, int (*dso_add)(in
     if (argc == 2 && !strcmp(argv[1], "--signalfd")) return test_signalfd();
     if (argc == 2 && !strcmp(argv[1], "--signalfd-life")) return test_signal_life(image);
     if (argc == 2 && !strcmp(argv[1], "--signalfd-threads")) return test_signal_threads();
+    if (argc == 3 && !strcmp(argv[1], "--timeout-receiver")) return timeout_receiver(argv[2]);
+    if (argc == 2 && !strcmp(argv[1], "--timeout")) return test_timeout(image);
     if (argc == 2 && !strcmp(argv[1], "--unix")) return test_unix();
     if (argc == 2 && !strcmp(argv[1], "--local")) return test_local();
     if (argc == 2 && !strcmp(argv[1], "--rights")) return test_rights();

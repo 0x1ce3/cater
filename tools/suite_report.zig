@@ -75,6 +75,8 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Signal descriptor lifetime",
         "Signal descriptor threads",
         "Signal SDK",
+        "Timed commands",
+        "Signal forwarding",
     };
     return check(output, &titles);
 }
