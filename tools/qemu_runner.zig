@@ -53,6 +53,7 @@ pub fn main(init: std.process.Init) !void {
     var memory_str: []const u8 = "256M";
     var test_mode: bool = false;
     var pci = false;
+    var rng = true;
     var executable: []const u8 = "qemu-system-riscv64";
     var headless: bool = false;
     var expect_marker: []const u8 = "[KTEST] ALL TESTS PASSED";
@@ -100,6 +101,8 @@ pub fn main(init: std.process.Init) !void {
             if (echo_port == 0) return error.InvalidArguments;
         } else if (mem.eql(u8, arg, "--virtio-pci")) {
             pci = true;
+        } else if (mem.eql(u8, arg, "--no-rng")) {
+            rng = false;
         } else if (mem.eql(u8, arg, "--test")) {
             test_mode = true;
             headless = true;
@@ -178,6 +181,8 @@ pub fn main(init: std.process.Init) !void {
         try argv.appendSlice(arena, &.{ "-serial", "stdio" });
     }
 
+    const rng_index = argv.items.len + 1;
+    if (rng) try argv.appendSlice(arena, &.{ "-device", if (pci) "virtio-rng-pci,disable-legacy=on" else "virtio-rng-device" });
     const netdev_index = argv.items.len + 1;
     // Test and opt-in interactive listeners are visible on host loopback only.
     const forward = if (test_mode) @as(?u16, 53536) else echo_port;
@@ -233,7 +238,7 @@ pub fn main(init: std.process.Init) !void {
     defer tcp.cancel(io);
 
     if (!pci) try argv.appendSlice(arena, &.{ "-global", "virtio-mmio.force-legacy=true" });
-    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, .first);
+    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, rng, .first);
     const original = try inspect_disk.expect(io, data_path, .clean);
     try recoveryFixture(io, data_path, .stage);
     const projected = try inspect_disk.expect(io, data_path, .replay);
@@ -253,7 +258,9 @@ pub fn main(init: std.process.Init) !void {
             "-device", pci_net ++ ",bus=netport,addr=0",
         });
     } else argv.items[argv.items.len - 1] = "virtio-mmio.force-legacy=false";
-    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, .second);
+    // Force short completions and waiting for refills on the second boot.
+    if (rng) argv.items[rng_index] = try std.fmt.allocPrint(arena, "{s},max-bytes=127,period=10", .{argv.items[rng_index]});
+    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, rng, .second);
     try recoveryFixture(io, data_path, .verify);
     const final = try inspect_disk.expect(io, data_path, .clean);
     // Only /check.bin should remain on the scratch disk after reboot.
@@ -625,6 +632,7 @@ fn runTestBoot(
     timeout_sec: u64,
     expect_marker: []const u8,
     pci: bool,
+    rng: bool,
     boot: enum { first, second },
 ) !void {
     const storage_marker = if (boot == .first) "FAT32 saved" else "FAT32 restored";
@@ -698,41 +706,42 @@ fn runTestBoot(
     const found_marker = mem.indexOf(u8, captured.items, expect_marker) != null;
     const recovered = mem.indexOf(u8, captured.items, "FAT32 recovery completed (replay)") != null;
     const storage_ok = recovered == (boot == .second) and mem.indexOf(u8, captured.items, storage_marker) != null and
-        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 30/39] FAT32 moves saved" else "[PASS 30/39] FAT32 moves restored") != null and
-        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 31/39] File mappings saved" else "[PASS 31/39] File mappings restored") != null and
-        mem.indexOf(u8, captured.items, "[PASS 32/39] Directory descriptors and moved working directories") != null and
-        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 33/39] File tools saved" else "[PASS 33/39] File tools restored and cleaned") != null and
-        mem.indexOf(u8, captured.items, "[PASS 34/39] Live resize, remote invalidation and SIGBUS") != null and
-        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 35/39] Paging saved (73 pages, 64 resident)" else "[PASS 35/39] Paging restored and cleaned (73 pages, 64 resident)") != null;
-    const linux_ok = mem.indexOf(u8, captured.items, "[PASS 36/39] Linux musl startup") != null and
-        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 37/39] BusyBox saved (8211 bytes)" else "[PASS 37/39] BusyBox restored and cleaned (8211 bytes)") != null and
-        mem.indexOf(u8, captured.items, "[PASS 38/39] BusyBox shell") != null and
-        mem.indexOf(u8, captured.items, "[PASS 39/39] Linux signals") != null;
-    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/39] VirtIO Ethernet, ARP and ICMP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 10/39] DHCP, UDP and DNS") != null and
-        mem.indexOf(u8, captured.items, "[PASS 11/39] TCP streams") != null and
-        mem.indexOf(u8, captured.items, "[PASS 12/39] POSIX socket descriptors") != null and
-        mem.indexOf(u8, captured.items, "[PASS 13/39] UDP sockets") != null and
-        mem.indexOf(u8, captured.items, "[PASS 14/39] Parallel TCP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 15/39] TCP capacity") != null and
+        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 30/40] FAT32 moves saved" else "[PASS 30/40] FAT32 moves restored") != null and
+        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 31/40] File mappings saved" else "[PASS 31/40] File mappings restored") != null and
+        mem.indexOf(u8, captured.items, "[PASS 32/40] Directory descriptors and moved working directories") != null and
+        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 33/40] File tools saved" else "[PASS 33/40] File tools restored and cleaned") != null and
+        mem.indexOf(u8, captured.items, "[PASS 34/40] Live resize, remote invalidation and SIGBUS") != null and
+        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 35/40] Paging saved (73 pages, 64 resident)" else "[PASS 35/40] Paging restored and cleaned (73 pages, 64 resident)") != null;
+    const linux_ok = mem.indexOf(u8, captured.items, "[PASS 36/40] Linux musl startup") != null and
+        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 37/40] BusyBox saved (8211 bytes)" else "[PASS 37/40] BusyBox restored and cleaned (8211 bytes)") != null and
+        mem.indexOf(u8, captured.items, "[PASS 38/40] BusyBox shell") != null and
+        mem.indexOf(u8, captured.items, "[PASS 39/40] Linux signals") != null and
+        mem.indexOf(u8, captured.items, if (rng) "[PASS 40/40] VirtIO entropy" else "[PASS 40/40] Entropy unavailable") != null;
+    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/40] VirtIO Ethernet, ARP and ICMP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 10/40] DHCP, UDP and DNS") != null and
+        mem.indexOf(u8, captured.items, "[PASS 11/40] TCP streams") != null and
+        mem.indexOf(u8, captured.items, "[PASS 12/40] POSIX socket descriptors") != null and
+        mem.indexOf(u8, captured.items, "[PASS 13/40] UDP sockets") != null and
+        mem.indexOf(u8, captured.items, "[PASS 14/40] Parallel TCP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 15/40] TCP capacity") != null and
         mem.indexOf(u8, captured.items, "Recv-Q Send-Q Local address") != null and
         mem.indexOf(u8, captured.items, "us retransmits=") != null and
         mem.indexOf(u8, captured.items, "ESTABLISHED") != null and
-        mem.indexOf(u8, captured.items, "[PASS 16/39] TCP listeners") != null and
-        mem.indexOf(u8, captured.items, "[PASS 17/39] Echo server") != null and
-        mem.indexOf(u8, captured.items, "[PASS 18/39] Descriptor readiness") != null and
-        mem.indexOf(u8, captured.items, "[PASS 19/39] Nonblocking sockets") != null and
-        mem.indexOf(u8, captured.items, "[PASS 20/39] Event-driven echo") != null and
-        mem.indexOf(u8, captured.items, "[PASS 21/39] Connected UDP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 22/39] UDP messages") != null and
-        mem.indexOf(u8, captured.items, "[PASS 23/39] UDP echo service") != null and
-        mem.indexOf(u8, captured.items, "[PASS 24/39] DNS TCP fallback and UDP client") != null and
-        mem.indexOf(u8, captured.items, "[PASS 25/39] UDP batches") != null and
-        mem.indexOf(u8, captured.items, "[PASS 26/39] TCP transfers") != null and
-        mem.indexOf(u8, captured.items, "[PASS 27/39] Event waits") != null and
+        mem.indexOf(u8, captured.items, "[PASS 16/40] TCP listeners") != null and
+        mem.indexOf(u8, captured.items, "[PASS 17/40] Echo server") != null and
+        mem.indexOf(u8, captured.items, "[PASS 18/40] Descriptor readiness") != null and
+        mem.indexOf(u8, captured.items, "[PASS 19/40] Nonblocking sockets") != null and
+        mem.indexOf(u8, captured.items, "[PASS 20/40] Event-driven echo") != null and
+        mem.indexOf(u8, captured.items, "[PASS 21/40] Connected UDP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 22/40] UDP messages") != null and
+        mem.indexOf(u8, captured.items, "[PASS 23/40] UDP echo service") != null and
+        mem.indexOf(u8, captured.items, "[PASS 24/40] DNS TCP fallback and UDP client") != null and
+        mem.indexOf(u8, captured.items, "[PASS 25/40] UDP batches") != null and
+        mem.indexOf(u8, captured.items, "[PASS 26/40] TCP transfers") != null and
+        mem.indexOf(u8, captured.items, "[PASS 27/40] Event waits") != null and
         mem.indexOf(u8, captured.items, "idle 120 ms, 64 fds, scans=2 sleeps=1 signals=0 timeouts=1") != null and
-        mem.indexOf(u8, captured.items, "[PASS 28/39] Stream messages") != null and
-        mem.indexOf(u8, captured.items, "[PASS 29/39] Mixed echo") != null and
+        mem.indexOf(u8, captured.items, "[PASS 28/40] Stream messages") != null and
+        mem.indexOf(u8, captured.items, "[PASS 29/40] Mixed echo") != null and
         mem.indexOf(u8, captured.items, "muxd: streams=2 datagrams=3 sleeps=") != null and
         mem.indexOf(u8, captured.items, "tcp: 4 streams, 262156 sent, 262156 verified,") != null and
         multipleSegments(captured.items) and
@@ -744,13 +753,16 @@ fn runTestBoot(
         mem.indexOf(u8, captured.items, lease_marker) != null;
     const disk = try std.fmt.allocPrint(arena, "VirtIO block device ({s},", .{transport});
     const nic = try std.fmt.allocPrint(arena, "VirtIO Ethernet ({s},", .{transport});
+    const entropy = if (rng) try std.fmt.allocPrint(arena, "VirtIO entropy ({s}, IRQ ", .{transport}) else "No entropy device, omitting AT_RANDOM";
+    const rng_inventory = if (rng and pci) "PCI entropy devices=1" else "PCI entropy devices=0";
     const inventory = if (pci)
         (if (boot == .second) "PCI inventory: disks=2 nics=1 bridged=true" else "PCI inventory: disks=2 nics=1 bridged=false")
     else
         "PCI inventory: disks=0 nics=0 bridged=false";
     const transport_ok = mem.indexOf(u8, captured.items, disk) != null and mem.indexOf(u8, captured.items, nic) != null and
-        mem.indexOf(u8, captured.items, inventory) != null;
-    if (!transport_ok) std.debug.print("Missing {s} disk, NIC or topology marker\n", .{transport});
+        mem.indexOf(u8, captured.items, inventory) != null and mem.indexOf(u8, captured.items, entropy) != null and
+        mem.indexOf(u8, captured.items, rng_inventory) != null;
+    if (!transport_ok) std.debug.print("Missing {s} disk, NIC, entropy or topology marker\n", .{transport});
     if (!term.success() or !found_marker or !storage_ok or !network_ok or !linux_ok or !transport_ok) {
         std.debug.print(
             "\n[qemu_runner] FAIL: term={f}, marker_found={} (expected \"{s}\"), linux_ok={}, network_ok={}, storage_ok={} (expected \"{s}\")\n",

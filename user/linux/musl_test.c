@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/auxv.h>
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -125,8 +126,51 @@ static int blocked(void) {
     return sigismember(&observed, SIGUSR1) == 1;
 }
 
+static int entropy(int after_exec) {
+    unsigned char block[16], bytes[256];
+    errno = 0;
+    const unsigned char *random = (const unsigned char *)getauxval(AT_RANDOM);
+    if (!random) {
+        CHECK(!after_exec && errno == ENOENT);
+        CHECK(getrandom(bytes, sizeof bytes, 0) == -1 && errno == ENODEV);
+        CHECK(open("/dev/urandom", O_RDONLY) == -1 && errno == ENOENT);
+        puts("musl entropy unavailable");
+        return 0;
+    }
+    CHECK((uintptr_t)random % 16 == 0);
+    if (after_exec) {
+        CHECK(read(STDIN_FILENO, block, sizeof block) == sizeof block);
+        CHECK(memcmp(random, block, sizeof block) != 0);
+        return 0;
+    }
+    memcpy(block, random, sizeof block);
+    CHECK(getrandom(bytes, sizeof bytes, 0) == sizeof bytes);
+    CHECK(memcmp(bytes, block, sizeof block) != 0);
+    int fds[2];
+    CHECK(pipe(fds) == 0);
+    CHECK(write(fds[1], block, sizeof block) == sizeof block);
+    CHECK(close(fds[1]) == 0);
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        CHECK(!memcmp((void *)getauxval(AT_RANDOM), block, sizeof block));
+        CHECK(dup2(fds[0], STDIN_FILENO) == STDIN_FILENO);
+        if (fds[0] != STDIN_FILENO) CHECK(close(fds[0]) == 0);
+        execl(image, image, "--entropy-exec", (char *)NULL);
+        _exit(127);
+    }
+    CHECK(close(fds[0]) == 0);
+    int status;
+    CHECK(waitpid(child, &status, 0) == child && status == 0);
+    CHECK(!memcmp(random, block, sizeof block));
+    puts("musl entropy passed");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     CHECK(startup() == 0);
+    if (argc == 2 && !strcmp(argv[1], "--entropy")) return entropy(0);
+    if (argc == 2 && !strcmp(argv[1], "--entropy-exec")) return entropy(1);
     if (argc == 2 && !strcmp(argv[1], "--signals")) return test_signals();
     if (argc == 2 && !strcmp(argv[1], "--signal-exec")) return after_signal_exec();
     if (argc == 2 && !strcmp(argv[1], "--after-exec")) {
