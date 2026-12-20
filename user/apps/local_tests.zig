@@ -29,6 +29,12 @@ pub fn run() void {
     support.tool(&.{ "/bin/fdcat", "/tmp/no-such-fdcat-file" }, 1, "failed (-2)");
     support.tool(&.{"/bin/fdcat"}, 2, "usage: fdcat");
     cater.io.writeAll(1, passed(51) ++ "Local SDK, received files, batches, sendfile and fdcat\n");
+    both("--unix", "musl unix names passed\n");
+    cater.io.writeAll(1, passed(52) ++ "Local names, inode reuse, address lengths and accept rollback\n");
+    both("--unix-dgram", "musl unix datagrams passed\n");
+    cater.io.writeAll(1, passed(53) ++ "Local datagrams, filtering, source names, disconnect and batches\n");
+    both("--unix-life", "musl unix lifetime passed\n");
+    cater.io.writeAll(1, passed(54) ++ "Named socket lifetime, exec, queued rights and concurrent connects\n");
 }
 
 fn sdk() void {
