@@ -4,6 +4,10 @@
     .fingerprint = 0x6e5325988cc8a3b9,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
+        .alpine = .{
+            .url = "git+https://github.com/alpinelinux/docker-alpine.git#0c9af76133a2dd9a31dedf3600e423087b29a879",
+            .hash = "N-V-__8AABc_tQFvy5aTUcEHDspHLPp8s26Iwv7TQjVtYGJw",
+        },
         .busybox = .{
             .url = "git+https://github.com/docker-library/busybox.git#6cfd37926f21c6aab62861d803f1523a686a5490",
             .hash = "N-V-__8AACLedwD-ik8bHoZNjAowUJ074VYfIvf4t4xRzANj",

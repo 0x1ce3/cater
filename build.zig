@@ -6,12 +6,14 @@
 //! and QEMU execution.
 
 const std = @import("std");
+const artifacts = @import("tools/artifacts.zig");
 
 /// Supported target architectures for Cater.
 pub const Arch = enum {
     riscv64,
 };
 
+/// Register the kernel, userland, host tools and verification steps.
 pub fn build(b: *std.Build) void {
     const arch = b.option(Arch, "arch", "Target CPU architecture (default: riscv64)") orelse .riscv64;
     const optimize = b.standardOptimizeOption(.{});
@@ -76,7 +78,7 @@ pub fn build(b: *std.Build) void {
     }));
     prune.addPassthruArgs();
     prune.has_side_effects = true;
-    b.step("prune", "Remove old boot images and initrd archives from .zig-cache/o").dependOn(&prune.step);
+    b.step("prune", "Remove obsolete images, programs and debug files from .zig-cache/o").dependOn(&prune.step);
 
     const qemu_runner_exe = b.addExecutable(.{
         .name = "qemu-runner",
@@ -150,17 +152,7 @@ pub fn build(b: *std.Build) void {
     check_partial.expectExitCode(2);
     check_partial.expectStdErrEqual("");
     test_step.dependOn(&check_partial.step);
-    const host_test_files = [_][]const u8{
-        "tools/mkimage.zig",
-        "tools/mktar.zig",
-        "tools/prune.zig",
-        "src/host_tests.zig",
-        "user/apps/shell_parser.zig",
-        "user/apps/httpget.zig",
-        "user/lib/ipv4.zig",
-        "user/lib/dns.zig",
-    };
-    for (host_test_files) |path| {
+    for (artifacts.host_tests) |path| {
         const t = b.addTest(.{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(path),
@@ -219,6 +211,9 @@ fn buildInitrd(
     const run_mktar = b.addRunArtifact(mktar_exe);
     run_mktar.addArgs(&.{
         "--dir",    "bin",
+        "--dir",    "lib",
+        "--dir",    "usr",
+        "--dir",    "usr/bin",
         "--dir",    "etc",
         "--dir",    "tmp",
         "--dir",    "dev",
@@ -226,32 +221,7 @@ fn buildInitrd(
         "--inline", "etc/motd=Welcome to Cater Kernel\n",
     });
 
-    const user_apps = [_][]const u8{
-        "init",
-        "sh",
-        "ls",
-        "cp",
-        "cmp",
-        "find",
-        "cat",
-        "mmap",
-        "truncate",
-        "echo",
-        "ping",
-        "netinfo",
-        "netstat",
-        "nslookup",
-        "httpget",
-        "echod",
-        "muxd",
-        "tcp",
-        "udp",
-        "udpechod",
-        "lspci",
-        "utest",
-    };
-
-    for (user_apps) |app_name| {
+    for (artifacts.user_apps) |app_name| {
         const app_mod = b.createModule(.{
             .root_source_file = b.path(b.fmt("user/apps/{s}.zig", .{app_name})),
             .target = user_target,
@@ -294,21 +264,51 @@ fn buildInitrd(
         run_mktar.addPrefixedArtifactArg(b.fmt("bin/{s}=", .{app_name}), app_exe);
     }
 
-    // Use the Linux CRT, TLS implementation and syscall wrappers supplied by musl.
+    // These programs are Linux ABI clients independent of Cater's SDK.
+    const linux = b.resolveTargetQuery(.{ .cpu_arch = .riscv64, .os_tag = .linux, .abi = .musl });
+    const warnings: []const []const u8 = &.{ "-Wall", "-Wextra", "-Werror" };
     const probe = b.addExecutable(.{
         .name = "musl-test",
         .linkage = .static,
         .root_module = b.createModule(.{
-            .target = b.resolveTargetQuery(.{ .cpu_arch = .riscv64, .os_tag = .linux, .abi = .musl }),
+            .target = linux,
             .optimize = .small,
             .link_libc = true,
             .strip = true,
         }),
     });
-    probe.root_module.addCSourceFile(.{ .file = b.path("user/linux/musl_test.c"), .flags = &.{ "-Wall", "-Wextra", "-Werror" } });
-    probe.root_module.addCSourceFile(.{ .file = b.path("user/linux/signals.c"), .flags = &.{ "-Wall", "-Wextra", "-Werror" } });
+    probe.root_module.addCSourceFiles(.{ .files = &.{ "user/linux/musl_test.c", "user/linux/signals.c" }, .flags = warnings });
     run_mktar.addArg("--file");
     run_mktar.addPrefixedArtifactArg("bin/musl-test=", probe);
+
+    const dynamic = b.addExecutable(.{
+        .name = "dynamic-test",
+        .linkage = .dynamic,
+        .root_module = b.createModule(.{ .target = linux, .optimize = .small, .link_libc = true, .strip = true, .pic = true }),
+    });
+    dynamic.pie = true;
+    dynamic.each_lib_rpath = false;
+    dynamic.root_module.addCSourceFile(.{ .file = b.path("user/linux/dynamic_test.c"), .flags = warnings });
+    for ([_][]const u8{ "counter", "plugin" }, 0..) |name, i| {
+        const so = b.addLibrary(.{
+            .name = name,
+            .linkage = .dynamic,
+            .root_module = b.createModule(.{ .target = linux, .optimize = .small, .link_libc = true, .strip = true, .pic = true }),
+        });
+        so.root_module.addCSourceFile(.{ .file = b.path(b.fmt("user/linux/{s}.c", .{name})), .flags = warnings });
+        // Only the first library may appear in DT_NEEDED. The other tests dlopen.
+        // linkLibrary would also embed the host build directory as a runpath.
+        if (i == 0) dynamic.root_module.addObjectFile(so.getEmittedBin());
+        run_mktar.addArg("--file");
+        run_mktar.addPrefixedArtifactArg(b.fmt("lib/lib{s}.so=", .{name}), so);
+    }
+    run_mktar.addArg("--file");
+    run_mktar.addPrefixedArtifactArg("bin/dynamic-test=", dynamic);
+    const alpine = b.dependency("alpine", .{});
+    run_mktar.addArg("--alpine");
+    run_mktar.addFileArg(alpine.path("riscv64/alpine-minirootfs-3.24.4-riscv64.tar.gz"));
+    run_mktar.addArg("--file");
+    run_mktar.addPrefixedFileArg("etc/musl-COPYRIGHT=", b.graph.path(.zig_lib, "libc/musl/COPYRIGHT"));
 
     const busybox = b.dependency("busybox", .{});
     run_mktar.addArg("--busybox");
