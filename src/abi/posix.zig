@@ -58,6 +58,7 @@ pub const Errno = enum(u16) {
     EFAULT = 14,
     EBUSY = 16,
     EEXIST = 17,
+    ENODEV = 19,
     ENOTDIR = 20,
     EISDIR = 21,
     EINVAL = 22,
@@ -70,6 +71,7 @@ pub const Errno = enum(u16) {
     ENAMETOOLONG = 36,
     ENOSYS = 38,
     ENOTEMPTY = 39,
+    ETIMEDOUT = 110,
 };
 
 /// Encodes an `Errno` as a negative Linux syscall return value.

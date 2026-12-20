@@ -1,7 +1,7 @@
 //! Automated U-Mode Integration Self-Test Suite (`/bin/utest`).
 //!
 //! Runs as PID 1 in hardware RISC-V U-mode (`SPP=0`, `SUM=0`) during
-//! `zig build test-qemu`, verifying 8 end-to-end userspace suites across both
+//! `zig build test-qemu`, verifying 9 end-to-end userspace suites across both
 //! `posix_linux` and `cater_native` personalities before powering off QEMU.
 
 const std = @import("std");
@@ -25,8 +25,9 @@ pub fn main(_: []const [:0]const u8) u8 {
     suite6UmodeFaultContainment();
     suite7CaterNativeCapabilities();
     suite8Storage();
+    suite9Network();
 
-    cater.io.writeAll(1, "[UTEST] === All 8 U-Mode Integration Suites Passed ===\n");
+    cater.io.writeAll(1, "[UTEST] === All 9 U-Mode Integration Suites Passed ===\n");
     cater.io.writeAll(1, "[KTEST] ALL TESTS PASSED\n");
     cater.native.debugPoweroff(0);
 }
@@ -60,7 +61,7 @@ fn suite1PrivilegeAndUsercopy() void {
         "suite1: read into .rodata did not return -EFAULT",
     );
 
-    cater.io.writeAll(1, "[UTEST] [PASS 1/8] U-mode PID 1, uname & SUM=0 usercopy -EFAULT guards\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 1/9] U-mode PID 1, uname & SUM=0 usercopy -EFAULT guards\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -109,7 +110,7 @@ fn suite2DynamicMemoryAndWx() void {
     );
     assert(rwx_rc == posix.negErrno(.EACCES), "suite2: RWX mmap was not rejected");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 2/8] Dynamic memory (brk, mmap, munmap) & W^X enforcement\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 2/9] Dynamic memory (brk, mmap, munmap) & W^X enforcement\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -179,7 +180,7 @@ fn suite3VfsAndMmapFile() void {
     assert(cater.posix.read(pfds[0], &pbuf) == 0, "suite3: pipe EOF expected");
     _ = cater.posix.close(pfds[0]);
 
-    cater.io.writeAll(1, "[UTEST] [PASS 3/8] VFS (tarfs, file mmap, ramfs, devfs & pipe2)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 3/9] VFS (tarfs, file mmap, ramfs, devfs & pipe2)\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -217,7 +218,7 @@ fn suite4CowForkAndWait4() void {
     assert(cell.* == 0xCAFE_BABE_1234_5678, "suite4: child CoW write leaked into parent page");
     assert(cater.posix.munmap(page_va, 4096) == 0, "suite4: munmap failed");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 4/8] Copy-on-Write fork, U-mode CoW page break & wait4\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 4/9] Copy-on-Write fork, U-mode CoW page break & wait4\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -255,7 +256,7 @@ fn suite5ExecvePipeAndPsAbi() void {
     assert(wstatus == 0, "suite5: /bin/echo exited non-zero");
     assert(mem.eql(u8, out_buf[0..total], "cater-umode-exec-ok\n"), "suite5: piped execve output mismatch");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 5/8] execve(/bin/echo), psABI argv & pipe2/dup3 stdout capture\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 5/9] execve(/bin/echo), psABI argv & pipe2/dup3 stdout capture\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -276,7 +277,7 @@ fn suite6UmodeFaultContainment() void {
     assert(reaped == pid, "suite6: wait4 failed");
     assert((wstatus & 0x7F) == posix.SIGSEGV, "suite6: expected SIGSEGV termination status");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 6/8] U-mode fault containment (child SIGSEGV isolated cleanly)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 6/9] U-mode fault containment (child SIGSEGV isolated cleanly)\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -365,7 +366,7 @@ fn suite7CaterNativeCapabilities() void {
     assert(sp_pid > 0, "suite7: processSpawn failed");
     assert(cater.posix.wait4(@intCast(sp_pid), &wstatus, 0) == sp_pid and wstatus == 0, "suite7: spawned child reap failed");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 7/8] Cater Native ABI (sys_info, VMO, file_as_vmo, Channel cap transfer & spawn)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 7/9] Cater Native ABI (sys_info, VMO, file_as_vmo, Channel cap transfer & spawn)\n");
 }
 
 // The runner requires different markers on two fresh boots of the same disk.
@@ -418,9 +419,9 @@ fn suite8Storage() void {
     checkDirectories(first);
 
     if (first) {
-        cater.io.writeAll(1, "[UTEST] [PASS 8/8] FAT32 saved\n");
+        cater.io.writeAll(1, "[UTEST] [PASS 8/9] FAT32 saved\n");
     } else {
-        cater.io.writeAll(1, "[UTEST] [PASS 8/8] FAT32 restored\n");
+        cater.io.writeAll(1, "[UTEST] [PASS 8/9] FAT32 restored\n");
     }
 }
 
@@ -463,4 +464,22 @@ fn checkDirectories(first: bool) void {
         assert(api.unlink(parent, posix.AT_REMOVEDIR) == 0, "suite8: remove parent failed");
         assert(api.chdir(parent) == posix.negErrno(.ENOENT), "suite8: removed directory visible");
     }
+}
+
+fn suite9Network() void {
+    var before: native.NetInfo = .{};
+    assert(cater.native.netInfo(&before) == 0, "suite9: no network interface");
+    assert(before.address == 0x0a00020f and before.gateway == 0x0a000202 and before.prefix_len == 24, "suite9: IPv4 config");
+    assert(mem.eql(u8, &before.mac, "\x52\x54\x00\xca\x7e\x15"), "suite9: MAC mismatch");
+    assert(cater.posix.syscall1(native.Sys.net_info, 0) == posix.negErrno(.EFAULT), "suite9: bad output accepted");
+    assert(cater.native.ping(0xffffffff) == posix.negErrno(.EINVAL), "suite9: broadcast accepted");
+    const first = cater.native.ping(before.gateway);
+    assert(first >= 0, "suite9: gateway ARP or ICMP failed");
+    // Cross both 8-entry ring boundaries and reuse the resolved neighbor.
+    for (0..9) |_| assert(cater.native.ping(before.gateway) >= 0, "suite9: repeated ping failed");
+    var after: native.NetInfo = .{};
+    assert(cater.native.netInfo(&after) == 0, "suite9: network snapshot failed");
+    assert(after.interrupts > before.interrupts and after.tx_frames >= before.tx_frames + 11 and
+        after.rx_frames >= before.rx_frames + 11, "suite9: missing interrupt or ring completions");
+    cater.io.print("[UTEST] [PASS 9/9] VirtIO Ethernet, ARP and ICMP (10 replies, first RTT {d} us)\n", .{first});
 }

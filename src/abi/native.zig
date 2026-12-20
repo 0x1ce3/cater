@@ -24,6 +24,10 @@ pub const Sys = struct {
     pub const handle_dup: u64 = syscall_base + 0x21;
     pub const file_as_vmo: u64 = syscall_base + 0x30;
     pub const process_spawn: u64 = syscall_base + 0x40;
+    /// Writes a NetInfo snapshot to user memory.
+    pub const net_info: u64 = syscall_base + 0x50;
+    /// Sends one ICMP echo and returns the round-trip time in microseconds.
+    pub const net_ping: u64 = syscall_base + 0x51;
     pub const debug_poweroff: u64 = syscall_base + 0xFF;
 };
 
@@ -57,6 +61,19 @@ pub const SysInfo = extern struct {
     _pad: u32 = 0,
 };
 
+/// Primary interface snapshot. IPv4 addresses are numeric with the first
+/// octet in bits 31..24. The MAC octets are in Ethernet wire order.
+pub const NetInfo = extern struct {
+    address: u32 = 0,
+    gateway: u32 = 0,
+    mac: [6]u8 = @splat(0),
+    prefix_len: u8 = 0,
+    _pad: u8 = 0,
+    rx_frames: u64 = 0,
+    tx_frames: u64 = 0,
+    interrupts: u64 = 0,
+};
+
 /// Descriptor passed to `Sys.channel_send`.
 pub const ChannelSendMsg = extern struct {
     bytes_ptr: u64 = 0,
@@ -76,6 +93,7 @@ pub const ChannelRecvMsg = extern struct {
 };
 
 comptime {
+    std.debug.assert(@sizeOf(NetInfo) == 40);
     std.debug.assert(@sizeOf(SysInfo) == 48);
     std.debug.assert(@sizeOf(ChannelSendMsg) == 32);
     std.debug.assert(@sizeOf(ChannelRecvMsg) == 48);

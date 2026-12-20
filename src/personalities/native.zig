@@ -17,6 +17,7 @@ const rights_mod = @import("../ob/rights.zig");
 const channel_mod = @import("../ipc/channel.zig");
 const percpu = @import("../ke/percpu.zig");
 const time = @import("../ke/time.zig");
+const net = @import("../subsystems/net/mod.zig");
 const proc_mod = @import("../subsystems/proc/process.zig");
 const fd_table_mod = @import("../subsystems/proc/fd_table.zig");
 const sifive_test = @import("../drivers/system/sifive_test.zig");
@@ -32,6 +33,8 @@ const negErrno = posix.negErrno;
 /// Dispatches a Cater Native (`0xCA7E_0000+`) syscall.
 pub fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
     return switch (nr) {
+        native.Sys.net_info => netInfo(proc, args[0]),
+        native.Sys.net_ping => netPing(args[0]),
         native.Sys.sys_info => sysInfo(proc, args[0]),
         native.Sys.vmo_create => sysVmoCreate(proc, args[0]),
         native.Sys.vmo_map => sysVmoMap(proc, args[0], args[1], args[2]),
@@ -55,6 +58,10 @@ fn mapNativeError(err: anyerror) i64 {
         error.InvalidHandle, error.BadFd => negErrno(.EBADF),
         error.AccessDenied, error.WrongObjectType, error.PermissionDenied => negErrno(.EACCES),
         error.OutOfMemory, error.TableFull, error.OutOfVirtualSpace, error.ProcessTableFull => negErrno(.ENOMEM),
+        error.NoDevice => negErrno(.ENODEV),
+        error.IoError => negErrno(.EIO),
+        error.TimedOut => negErrno(.ETIMEDOUT),
+        error.Busy => negErrno(.EBUSY),
         error.WouldBlock => negErrno(.EAGAIN),
         error.PeerClosed => negErrno(.EPIPE),
         error.NotFound => negErrno(.ENOENT),
@@ -69,6 +76,18 @@ fn mapNativeError(err: anyerror) i64 {
         => negErrno(.EINVAL),
         else => negErrno(.EINVAL),
     };
+}
+
+fn netInfo(proc: *Process, info_va: u64) i64 {
+    const snapshot = net.snapshot() catch |err| return mapNativeError(err);
+    mm_usercopy.writeUserValue(native.NetInfo, proc.address_space, info_va, &snapshot) catch |err| return mapNativeError(err);
+    return 0;
+}
+
+fn netPing(target: u64) i64 {
+    const ip = std.math.cast(u32, target) orelse return negErrno(.EINVAL);
+    const rtt = net.ping(ip) catch |err| return mapNativeError(err);
+    return @intCast(rtt);
 }
 
 fn sysInfo(proc: *Process, info_va: u64) i64 {
