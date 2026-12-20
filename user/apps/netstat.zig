@@ -1,0 +1,52 @@
+//! Userspace TCP and UDP diagnostics. Formatting uses a private snapshot
+//! so concurrent connections and close operations cannot change the rows.
+
+const std = @import("std");
+const cater = @import("cater");
+const native = cater.abi.native;
+
+fn endpoint(buf: *[21]u8, address: u32, port: u16) []const u8 {
+    var ip: [15]u8 = undefined;
+    return std.fmt.bufPrint(buf, "{s}:{d}", .{ cater.ipv4.format(address, &ip), port }) catch unreachable;
+}
+
+fn stateName(state: native.EndpointState) []const u8 {
+    return switch (state) {
+        .resolving => "ARP",
+        .syn_sent => "SYN_SENT",
+        .established => "ESTABLISHED",
+        .close_wait => "CLOSE_WAIT",
+        .fin_wait_1 => "FIN_WAIT1",
+        .fin_wait_2 => "FIN_WAIT2",
+        .closing => "CLOSING",
+        .closed => "CLOSED",
+        .failed => "FAILED",
+        .udp_bound => "BOUND",
+    };
+}
+
+/// Lists local and remote endpoints with queued bytes and transport state.
+pub fn main(args: []const [:0]const u8) u8 {
+    if (args.len != 1) {
+        cater.io.eprint("usage: netstat\n", .{});
+        return 2;
+    }
+    var records: [native.endpoint_capacity]native.EndpointInfo = undefined;
+    const n = cater.native.netEndpoints(&records);
+    if (n < 0) {
+        cater.io.eprint("netstat: cannot read endpoints ({d})\n", .{n});
+        return 1;
+    }
+    cater.io.writeAll(1, "Proto Recv-Q Send-Q Local address         Remote address        State\n");
+    for (records[0..@intCast(n)]) |row| {
+        var local: [21]u8 = undefined;
+        var peer: [21]u8 = undefined;
+        const udp = row.state == .udp_bound;
+        cater.io.print("{s}   {d:>6} {d:>6} {s:<21} {s:<21} {s}\n", .{
+            if (udp) @as([]const u8, "udp") else "tcp",          row.rx_bytes,                                                             row.tx_bytes,
+            endpoint(&local, row.local_address, row.local_port), if (udp) "*:*" else endpoint(&peer, row.remote_address, row.remote_port), stateName(row.state),
+        });
+    }
+    if (n == 0) cater.io.writeAll(1, "No active sockets\n");
+    return 0;
+}

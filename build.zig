@@ -178,6 +178,7 @@ fn buildInitrd(
         "echo",
         "ping",
         "netinfo",
+        "netstat",
         "nslookup",
         "httpget",
         "lspci",
