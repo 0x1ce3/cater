@@ -24,6 +24,8 @@ const block = @import("drivers/block/device.zig");
 const virtio_net = @import("drivers/net/virtio_net.zig");
 const ethernet = @import("drivers/net/device.zig");
 const virtio_blk = @import("drivers/block/virtio_blk.zig");
+const rng = @import("drivers/entropy/device.zig");
+const virtio_rng = @import("drivers/entropy/virtio_rng.zig");
 const plic = @import("drivers/irq/plic.zig");
 const sifive_test = @import("drivers/system/sifive_test.zig");
 const mm_frame = @import("mm/frame.zig");
@@ -124,6 +126,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
 
     var data_disk: ?block.Device = null;
     var nic: ?ethernet.Device = null;
+    var entropy: ?rng.Device = null;
     if (device_tree) |dt| {
         const allocator = mm_slab.allocator();
         var slots = virtio_mmio.Iterator{ .tree = dt };
@@ -132,6 +135,8 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
                 nic = virtio_net.probe(.{ .mmio = regs }, regs.irq, allocator);
             if (regs.id == 2 and data_disk == null)
                 data_disk = virtio_blk.probe(.{ .mmio = regs }, allocator);
+            if (regs.id == 4 and entropy == null and plic.primary.initialized)
+                entropy = virtio_rng.probe(.{ .mmio = regs }, regs.irq, allocator);
         }
         if (pci.Host.discover(dt, allocator)) |host| {
             var bus = host;
@@ -139,12 +144,14 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
                 const id = virtio_pci.deviceId(ep) orelse continue;
                 if (id == 1 and (nic != null or !plic.primary.initialized)) continue;
                 if (id == 2 and data_disk != null) continue;
+                if (id == 4 and (entropy != null or !plic.primary.initialized)) continue;
                 const regs = virtio_pci.Registers.init(ep) catch |err| {
                     log.warn(.pci, "Skipping VirtIO device {x} ({s})", .{ ep.device, @errorName(err) });
                     continue;
                 };
                 if (id == 1) nic = virtio_net.probe(.{ .pci = regs }, ep.irq, allocator);
                 if (id == 2) data_disk = virtio_blk.probe(.{ .pci = regs }, allocator);
+                if (id == 4) entropy = virtio_rng.probe(.{ .pci = regs }, ep.irq, allocator);
             }
             bus.publish();
         }
@@ -175,6 +182,9 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     log.info(.smp, "SMP cluster ready: {d}/{d} CPUs online", .{ online, percpu.totalCount() });
 
     // 9. Initialize Layer 3 Executive Subsystems and Layer 4 ABI Personalities.
+    if (entropy) |device| {
+        subsystems.entropy.start(device, plic.primary.asController(), @intCast(percpu.current().arch_id));
+    } else log.warn(.entropy, "No entropy device, omitting AT_RANDOM", .{});
     subsystems.initAll(info);
     _ = scheduler.spawn("child-reaper", subsystems.proc.process.reapDetached, 0, 0) catch @panic("failed to spawn child reaper");
     if (data_disk) |disk| {
@@ -307,7 +317,11 @@ fn handleExternalIrq() void {
                 continue;
             }
         }
-        if (!subsystems.net.handleIrq(irq_id)) log.debug(.irq, "Serviced external IRQ {d}", .{irq_id});
+        // PCI INTx lines can be shared. Acknowledge all matching devices
+        // before completing the interrupt at the controller.
+        const net_irq = subsystems.net.handleIrq(irq_id);
+        const entropy_irq = subsystems.entropy.handleIrq(irq_id);
+        if (!net_irq and !entropy_irq) log.debug(.irq, "Serviced external IRQ {d}", .{irq_id});
         ctrl.complete(hart_id, irq_id);
     }
 }

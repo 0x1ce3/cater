@@ -51,6 +51,7 @@ pub const Scope = enum {
     ob,
     ipc,
     block,
+    entropy,
     pci,
     net,
     vfs,
