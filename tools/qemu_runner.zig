@@ -698,39 +698,41 @@ fn runTestBoot(
     const found_marker = mem.indexOf(u8, captured.items, expect_marker) != null;
     const recovered = mem.indexOf(u8, captured.items, "FAT32 recovery completed (replay)") != null;
     const storage_ok = recovered == (boot == .second) and mem.indexOf(u8, captured.items, storage_marker) != null and
-        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 30/37] FAT32 moves saved" else "[PASS 30/37] FAT32 moves restored") != null and
-        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 31/37] File mappings saved" else "[PASS 31/37] File mappings restored") != null and
-        mem.indexOf(u8, captured.items, "[PASS 32/37] Directory descriptors and moved working directories") != null and
-        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 33/37] File tools saved" else "[PASS 33/37] File tools restored and cleaned") != null and
-        mem.indexOf(u8, captured.items, "[PASS 34/37] Live resize, remote invalidation and SIGBUS") != null and
-        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 35/37] Paging saved (73 pages, 64 resident)" else "[PASS 35/37] Paging restored and cleaned (73 pages, 64 resident)") != null;
-    const linux_ok = mem.indexOf(u8, captured.items, "[PASS 36/37] Linux musl startup") != null and
-        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 37/37] BusyBox saved (8211 bytes)" else "[PASS 37/37] BusyBox restored and cleaned (8211 bytes)") != null;
-    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/37] VirtIO Ethernet, ARP and ICMP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 10/37] DHCP, UDP and DNS") != null and
-        mem.indexOf(u8, captured.items, "[PASS 11/37] TCP streams") != null and
-        mem.indexOf(u8, captured.items, "[PASS 12/37] POSIX socket descriptors") != null and
-        mem.indexOf(u8, captured.items, "[PASS 13/37] UDP sockets") != null and
-        mem.indexOf(u8, captured.items, "[PASS 14/37] Parallel TCP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 15/37] TCP capacity") != null and
+        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 30/39] FAT32 moves saved" else "[PASS 30/39] FAT32 moves restored") != null and
+        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 31/39] File mappings saved" else "[PASS 31/39] File mappings restored") != null and
+        mem.indexOf(u8, captured.items, "[PASS 32/39] Directory descriptors and moved working directories") != null and
+        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 33/39] File tools saved" else "[PASS 33/39] File tools restored and cleaned") != null and
+        mem.indexOf(u8, captured.items, "[PASS 34/39] Live resize, remote invalidation and SIGBUS") != null and
+        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 35/39] Paging saved (73 pages, 64 resident)" else "[PASS 35/39] Paging restored and cleaned (73 pages, 64 resident)") != null;
+    const linux_ok = mem.indexOf(u8, captured.items, "[PASS 36/39] Linux musl startup") != null and
+        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 37/39] BusyBox saved (8211 bytes)" else "[PASS 37/39] BusyBox restored and cleaned (8211 bytes)") != null and
+        mem.indexOf(u8, captured.items, "[PASS 38/39] BusyBox shell") != null and
+        mem.indexOf(u8, captured.items, "[PASS 39/39] Linux signals") != null;
+    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/39] VirtIO Ethernet, ARP and ICMP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 10/39] DHCP, UDP and DNS") != null and
+        mem.indexOf(u8, captured.items, "[PASS 11/39] TCP streams") != null and
+        mem.indexOf(u8, captured.items, "[PASS 12/39] POSIX socket descriptors") != null and
+        mem.indexOf(u8, captured.items, "[PASS 13/39] UDP sockets") != null and
+        mem.indexOf(u8, captured.items, "[PASS 14/39] Parallel TCP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 15/39] TCP capacity") != null and
         mem.indexOf(u8, captured.items, "Recv-Q Send-Q Local address") != null and
         mem.indexOf(u8, captured.items, "us retransmits=") != null and
         mem.indexOf(u8, captured.items, "ESTABLISHED") != null and
-        mem.indexOf(u8, captured.items, "[PASS 16/37] TCP listeners") != null and
-        mem.indexOf(u8, captured.items, "[PASS 17/37] Echo server") != null and
-        mem.indexOf(u8, captured.items, "[PASS 18/37] Descriptor readiness") != null and
-        mem.indexOf(u8, captured.items, "[PASS 19/37] Nonblocking sockets") != null and
-        mem.indexOf(u8, captured.items, "[PASS 20/37] Event-driven echo") != null and
-        mem.indexOf(u8, captured.items, "[PASS 21/37] Connected UDP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 22/37] UDP messages") != null and
-        mem.indexOf(u8, captured.items, "[PASS 23/37] UDP echo service") != null and
-        mem.indexOf(u8, captured.items, "[PASS 24/37] DNS TCP fallback and UDP client") != null and
-        mem.indexOf(u8, captured.items, "[PASS 25/37] UDP batches") != null and
-        mem.indexOf(u8, captured.items, "[PASS 26/37] TCP transfers") != null and
-        mem.indexOf(u8, captured.items, "[PASS 27/37] Event waits") != null and
+        mem.indexOf(u8, captured.items, "[PASS 16/39] TCP listeners") != null and
+        mem.indexOf(u8, captured.items, "[PASS 17/39] Echo server") != null and
+        mem.indexOf(u8, captured.items, "[PASS 18/39] Descriptor readiness") != null and
+        mem.indexOf(u8, captured.items, "[PASS 19/39] Nonblocking sockets") != null and
+        mem.indexOf(u8, captured.items, "[PASS 20/39] Event-driven echo") != null and
+        mem.indexOf(u8, captured.items, "[PASS 21/39] Connected UDP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 22/39] UDP messages") != null and
+        mem.indexOf(u8, captured.items, "[PASS 23/39] UDP echo service") != null and
+        mem.indexOf(u8, captured.items, "[PASS 24/39] DNS TCP fallback and UDP client") != null and
+        mem.indexOf(u8, captured.items, "[PASS 25/39] UDP batches") != null and
+        mem.indexOf(u8, captured.items, "[PASS 26/39] TCP transfers") != null and
+        mem.indexOf(u8, captured.items, "[PASS 27/39] Event waits") != null and
         mem.indexOf(u8, captured.items, "idle 120 ms, 64 fds, scans=2 sleeps=1 signals=0 timeouts=1") != null and
-        mem.indexOf(u8, captured.items, "[PASS 28/37] Stream messages") != null and
-        mem.indexOf(u8, captured.items, "[PASS 29/37] Mixed echo") != null and
+        mem.indexOf(u8, captured.items, "[PASS 28/39] Stream messages") != null and
+        mem.indexOf(u8, captured.items, "[PASS 29/39] Mixed echo") != null and
         mem.indexOf(u8, captured.items, "muxd: streams=2 datagrams=3 sleeps=") != null and
         mem.indexOf(u8, captured.items, "tcp: 4 streams, 262156 sent, 262156 verified,") != null and
         multipleSegments(captured.items) and

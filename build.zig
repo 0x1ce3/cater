@@ -290,6 +290,7 @@ fn buildInitrd(
         }),
     });
     probe.root_module.addCSourceFile(.{ .file = b.path("user/linux/musl_test.c"), .flags = &.{ "-Wall", "-Wextra", "-Werror" } });
+    probe.root_module.addCSourceFile(.{ .file = b.path("user/linux/signals.c"), .flags = &.{ "-Wall", "-Wextra", "-Werror" } });
     run_mktar.addArg("--file");
     run_mktar.addPrefixedArtifactArg("bin/musl-test=", probe);
 
