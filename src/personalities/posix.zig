@@ -37,7 +37,8 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
     return switch (nr) {
         posix.Sys.socket => sysSocket(proc, args[0], args[1], args[2]),
         posix.Sys.getsockname, posix.Sys.getpeername, posix.Sys.getsockopt, posix.Sys.setsockopt => sysSocketInfo(proc, nr, args),
-        posix.Sys.bind, posix.Sys.sendto, posix.Sys.recvfrom => sysDatagram(proc, nr, args),
+        posix.Sys.bind, posix.Sys.listen, posix.Sys.accept, posix.Sys.accept4 => sysServer(proc, nr, args),
+        posix.Sys.sendto, posix.Sys.recvfrom => sysDatagram(proc, nr, args),
         posix.Sys.connect => sysConnect(proc, args[0], args[1], args[2]),
         posix.Sys.shutdown => sysShutdown(proc, args[0], args[1]),
         posix.Sys.getcwd => sysGetcwd(proc, args[0], args[1]),
@@ -192,7 +193,9 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
     }
     const kind: u32 = if (socket.asDatagram() != null) posix.SOCK_DGRAM else posix.SOCK_STREAM;
     const timeout = posix.Timeval.fromMicros(socket.receive_timeout.load(.monotonic));
+    const listening: u32 = @intFromBool(args[2] == posix.SO_ACCEPTCONN and socket.isListening());
     const value: []const u8 = switch (args[2]) {
+        posix.SO_ACCEPTCONN => mem.asBytes(&listening),
         posix.SO_TYPE => mem.asBytes(&kind),
         posix.SO_RCVTIMEO => mem.asBytes(&timeout),
         else => return negErrno(.ENOPROTOOPT),
@@ -226,6 +229,44 @@ const DatagramDestination = struct {
     }
 };
 
+fn sysServer(proc: *Process, nr: u64, args: [6]u64) i64 {
+    const fd = castFd(args[0]) orelse return negErrno(.EBADF);
+    const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
+    defer file.release();
+    const socket = Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
+    if (nr == posix.Sys.bind) {
+        const local = readAddress(proc, args[1], args[2]) catch |err| return mapError(err);
+        socket.bind(local) catch |err| return mapError(err);
+        return 0;
+    }
+    if (nr == posix.Sys.listen) {
+        socket.listen(args[1]) catch |err| return mapError(err);
+        return 0;
+    }
+    const flags = if (nr == posix.Sys.accept4) args[3] else 0;
+    if (flags & ~@as(u64, posix.SOCK_CLOEXEC) != 0) return negErrno(.EINVAL);
+    if (args[1] != 0) {
+        const len = mm_usercopy.readUserValue(i32, proc.address_space, args[2]) catch |err| return mapError(err);
+        if (len < 0) return negErrno(.EINVAL);
+    }
+    return acceptSocket(proc, socket, args[1], args[2], flags & posix.SOCK_CLOEXEC != 0) catch |err| mapError(err);
+}
+
+// Reserve before dequeuing so EMFILE leaves the connection available. The
+// descriptor becomes visible only after the peer copy has succeeded.
+fn acceptSocket(proc: *Process, socket: *Socket, address: u64, length: u64, cloexec: bool) !i64 {
+    const fd = try proc.fd_table.reserveFd();
+    errdefer proc.fd_table.finishReservation(fd, null, false);
+    const child = try socket.accept();
+    defer child.release();
+    if (address != 0) {
+        const peer = try Socket.fromFile(child).?.endpoint(true);
+        try writeAddress(proc, address, length, peer);
+    }
+    proc.fd_table.finishReservation(fd, child, cloexec);
+    return @intCast(fd);
+}
+
 noinline fn sysDatagram(proc: *Process, nr: u64, args: [6]u64) i64 {
     const fd = castFd(args[0]) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
@@ -233,10 +274,6 @@ noinline fn sysDatagram(proc: *Process, nr: u64, args: [6]u64) i64 {
     const socket = Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
     const d = socket.asDatagram() orelse return negErrno(.EOPNOTSUPP);
     switch (nr) {
-        posix.Sys.bind => {
-            const local = readAddress(proc, args[1], args[2]) catch |err| return mapError(err);
-            d.bind(local) catch |err| return mapError(err);
-        },
         posix.Sys.sendto => {
             if (args[3] != 0) return negErrno(.EOPNOTSUPP);
             if (args[4] == 0) return negErrno(.EDESTADDRREQ);
@@ -254,7 +291,6 @@ noinline fn sysDatagram(proc: *Process, nr: u64, args: [6]u64) i64 {
         },
         else => unreachable,
     }
-    return 0;
 }
 
 fn sysShutdown(proc: *Process, fd_raw: u64, how: u64) i64 {

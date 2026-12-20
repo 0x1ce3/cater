@@ -19,10 +19,12 @@ pub const max_fds: usize = 64;
 pub const FdError = error{
     BadFd,
     TooManyOpenFiles,
+    Busy,
 };
 
 const FdSlot = struct {
     file: ?*vfs.FileObject = null,
+    reserved: bool = false,
     cloexec: bool = false,
 };
 
@@ -43,7 +45,7 @@ pub const FdTable = struct {
 
         var fd: usize = min_fd;
         while (fd < max_fds) : (fd += 1) {
-            if (self.slots[fd].file == null) {
+            if (self.slots[fd].file == null and !self.slots[fd].reserved) {
                 file.retain();
                 self.slots[fd] = .{
                     .file = file,
@@ -55,6 +57,28 @@ pub const FdTable = struct {
         return error.TooManyOpenFiles;
     }
 
+    /// Reserves the lowest free slot for blocking accept. Unpublished slots
+    /// are invisible to lookups and fork, and cannot be overwritten by dup3.
+    pub fn reserveFd(self: *FdTable) FdError!u32 {
+        const guard = self.lock.lock();
+        defer self.lock.unlock(guard);
+        for (&self.slots, 0..) |*slot, i| {
+            if (slot.file != null or slot.reserved) continue;
+            slot.reserved = true;
+            return @intCast(i);
+        }
+        return error.TooManyOpenFiles;
+    }
+
+    /// Publishes a complete file description or cancels a failed reservation.
+    pub fn finishReservation(self: *FdTable, fd: u32, file: ?*vfs.FileObject, cloexec: bool) void {
+        const guard = self.lock.lock();
+        defer self.lock.unlock(guard);
+        std.debug.assert(self.slots[fd].reserved);
+        if (file) |f| f.retain();
+        self.slots[fd] = .{ .file = file, .cloexec = file != null and cloexec };
+    }
+
     /// Installs `file` (+1 ref) into exact slot `target_fd`, closing any previously installed file.
     pub fn installAt(self: *FdTable, target_fd: u32, file: *vfs.FileObject, cloexec: bool) FdError!u32 {
         if (target_fd >= max_fds) return error.BadFd;
@@ -64,6 +88,7 @@ pub const FdTable = struct {
             const guard = self.lock.lock();
             defer self.lock.unlock(guard);
 
+            if (self.slots[target_fd].reserved) return error.Busy;
             replaced = self.slots[target_fd].file;
             file.retain();
             self.slots[target_fd] = .{

@@ -36,8 +36,12 @@ pub const Sys = struct {
     pub const gettid: u64 = 178;
     /// Allocate a socket descriptor.
     pub const socket: u64 = 198;
-    /// Bind a UDP socket to a local address and port.
+    /// Bind an IPv4 socket to a local address and port.
     pub const bind: u64 = 200;
+    /// Enable passive TCP opens on a socket.
+    pub const listen: u64 = 201;
+    /// Take the oldest completed connection from a listener.
+    pub const accept: u64 = 202;
     /// Connect a socket to a remote address.
     pub const connect: u64 = 203;
     /// Query the local address of a socket.
@@ -59,6 +63,8 @@ pub const Sys = struct {
     pub const clone: u64 = 220;
     pub const execve: u64 = 221;
     pub const mmap: u64 = 222;
+    /// Accept a connection with per-descriptor flags.
+    pub const accept4: u64 = 242;
     pub const wait4: u64 = 260;
 };
 
@@ -165,6 +171,8 @@ pub const SHUT_RDWR: u32 = 2;
 pub const SOL_SOCKET: u32 = 1;
 /// Read the underlying socket type.
 pub const SO_TYPE: u32 = 3;
+/// Reports whether a socket is listening.
+pub const SO_ACCEPTCONN: u32 = 30;
 /// Linux 64-bit receive timeout expressed as a timeval.
 pub const SO_RCVTIMEO: u32 = 20;
 
@@ -336,6 +344,9 @@ test "Linux IPv4 sockaddr layout and RISC-V socket numbers" {
     try t.expectEqual(0x1234, endpoint.portValue());
     try t.expectEqual(198, Sys.socket);
     try t.expectEqual(200, Sys.bind);
+    try t.expectEqual(201, Sys.listen);
+    try t.expectEqual(202, Sys.accept);
+    try t.expectEqual(242, Sys.accept4);
     try t.expectEqual(203, Sys.connect);
     try t.expectEqual(204, Sys.getsockname);
     try t.expectEqual(205, Sys.getpeername);

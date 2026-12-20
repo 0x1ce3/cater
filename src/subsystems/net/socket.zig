@@ -18,6 +18,7 @@ pub const Socket = struct {
     allocator: std.mem.Allocator,
     lock: IrqSpinLock = IrqSpinLock.init(.object_handle),
     connecting: bool = false,
+    binding: ?*net.TcpListener = null,
     stream: ?*net.TcpStream = null,
     datagram: ?net.Datagram = null,
     receive_timeout: std.atomic.Value(u64),
@@ -53,18 +54,77 @@ pub const Socket = struct {
         return if (self.datagram) |*d| d else null;
     }
 
+    /// Serializes changes of role across aliases without holding a spinlock
+    /// during port allocation, handshake or interface mutex acquisition.
+    fn beginChange(self: *Socket) !?*net.TcpListener {
+        const guard = self.lock.lock();
+        defer self.lock.unlock(guard);
+        if (self.stream != null) return error.AlreadyConnected;
+        if (self.connecting) return error.AlreadyConnecting;
+        self.connecting = true;
+        return self.binding;
+    }
+
+    fn finishChange(self: *Socket, binding: ?*net.TcpListener) void {
+        const guard = self.lock.lock();
+        defer self.lock.unlock(guard);
+        self.binding = binding;
+        self.connecting = false;
+    }
+
+    /// Binds either transport to a local address and optional port.
+    pub fn bind(self: *Socket, local: udp.Address) !void {
+        if (self.asDatagram()) |d| return d.bind(local);
+        const old = try self.beginChange();
+        errdefer self.finishChange(old);
+        if (old != null) return error.InvalidArgument;
+        self.finishChange(try net.tcpBind(local, null));
+    }
+
+    /// An unbound listener automatically selects a wildcard ephemeral port.
+    pub fn listen(self: *Socket, backlog: usize) !void {
+        if (self.asDatagram() != null) return error.SocketOperationUnsupported;
+        const old = try self.beginChange();
+        errdefer self.finishChange(old);
+        if (old) |binding| {
+            try net.tcpListen(binding, backlog);
+            self.finishChange(binding);
+        } else {
+            self.finishChange(try net.tcpBind(.{ .ip = 0, .port = 0 }, backlog));
+        }
+    }
+
+    /// A retained socket keeps its binding alive, even during concurrent close.
+    fn bound(self: *Socket) ?*net.TcpListener {
+        const guard = self.lock.lock();
+        defer self.lock.unlock(guard);
+        return self.binding;
+    }
+
+    /// True only after a successful listen on this open description.
+    pub fn isListening(self: *Socket) bool {
+        return net.isListening(self.bound() orelse return false);
+    }
+
+    /// A new file gets the connected stream and inherits the receive timeout.
+    pub fn accept(self: *Socket) !*FileObject {
+        if (self.asDatagram() != null) return error.SocketOperationUnsupported;
+        const listener = self.bound() orelse return error.InvalidArgument;
+        const file = try create(self.allocator, false);
+        errdefer file.release();
+        const child = fromFile(file).?;
+        const timeout = self.receive_timeout.load(.monotonic);
+        child.stream = try net.tcpAccept(listener, timeout);
+        child.receive_timeout.store(timeout, .monotonic);
+        return file;
+    }
+
     /// Reserves a single active open across aliases, without holding a
     /// descriptor or vnode lock across ARP, TCP or scheduler waits.
     pub fn connect(self: *Socket, address: u32, port: u16) !void {
         if (self.asDatagram() != null) return error.SocketOperationUnsupported;
-        {
-            const guard = self.lock.lock();
-            defer self.lock.unlock(guard);
-            if (self.stream != null) return error.AlreadyConnected;
-            if (self.connecting) return error.AlreadyConnecting;
-            self.connecting = true;
-        }
-        const result = net.tcpConnect(address, port);
+        const old = try self.beginChange();
+        const result = net.tcpConnectBound(address, port, old);
         const guard = self.lock.lock();
         defer self.lock.unlock(guard);
         self.connecting = false;
@@ -85,6 +145,7 @@ pub const Socket = struct {
         }
         const stream = self.connected() catch {
             if (peer) return error.NotConnected;
+            if (self.bound()) |binding| return binding.local;
             return .{ .ip = 0, .port = 0 };
         };
         const flow = &stream.flow;
@@ -150,6 +211,7 @@ pub const Socket = struct {
     fn destroy(node: *Vnode) void {
         const self: *Socket = @fieldParentPtr("node", node);
         if (self.asDatagram()) |d| d.release();
+        if (self.binding) |binding| binding.release();
         if (self.stream) |stream| stream.header.release();
         self.allocator.destroy(self);
     }
