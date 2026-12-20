@@ -38,6 +38,9 @@ pub fn run() void {
     namedSdk();
     namedCommands();
     cater.io.writeAll(1, passed(55) ++ "Named socket SDK, independent fdcat processes and path cleanup\n");
+    inventory();
+    releasePath();
+    cater.io.writeAll(1, passed(56) ++ "Local socket inventory, netstat -x, escaped names and inode-safe cleanup\n");
 }
 
 fn sdk() void {
@@ -129,4 +132,60 @@ fn namedCommands() void {
     support.tool(&.{ "/bin/cmp", "/bin/fdcat", "/tmp/received" }, 0, "");
     assert(api.unlink("/tmp/received", 0) == 0, "suite55: unlink data");
     support.tool(&.{ "/bin/fdcat", "--send" }, 2, "usage: fdcat");
+}
+
+fn inventory() void {
+    const native = cater.abi.native;
+    var rows: [native.local_page_size + 1]native.LocalSocketInfo = undefined;
+    const list = cater.native.localSockets;
+    assert(list(&rows, 0) == 0, "suite56: leaked local socket");
+    const address = local.Address.abstract("ut\x00inventory") catch unreachable;
+    const fd: i32 = @intCast(local.socket(p.SOCK_SEQPACKET));
+    const c: i32 = @intCast(local.socket(p.SOCK_SEQPACKET));
+    assert(local.bind(fd, &address) == 0 and api.listen(fd, 2) == 0 and local.connect(c, &address) == 0, "suite56: setup");
+    assert(local.send(c, "msg", &.{1}, 0) == 3, "suite56: queued rights");
+    assert(api.syscall3(native.Sys.local_sockets, 1, 1, 0) == p.negErrno(.EFAULT), "suite56: copy fault");
+    assert(list(&.{}, 0) == 0 and list(&rows, 0) == 3, "suite56: list");
+    assert(rows[0].state == .listen and rows[0].queued == 1 and rows[0].capacity == 2, "suite56: backlog");
+    assert(rows[1].state == .connected and rows[1].peer_id == rows[2].id, "suite56: client");
+    assert(rows[2].state == .pending and rows[2].peer_id == rows[1].id, "suite56: pending");
+    assert(rows[2].bytes == 3 and rows[2].files == 1 and rows[2].peer_pid == api.getpid(), "suite56: rights");
+    support.tool(&.{ "/bin/netstat", "-x" }, 0, "@ut\\x00inventory");
+    const accepted: i32 = @intCast(local.accept(fd, null, 0));
+    assert(accepted >= 0 and api.close(fd) == 0 and api.close(c) == 0, "suite56: close peer");
+    const cursor = rows[1].id;
+    assert(list(&rows, cursor) == 1 and rows[0].state == .disconnected, "suite56: disconnected");
+    assert(api.close(accepted) == 0 and list(&rows, 0) == 0, "suite56: retire");
+    var fds: [native.local_page_size + 1]i32 = undefined;
+    for (&fds) |*slot| {
+        slot.* = @intCast(local.socket(p.SOCK_DGRAM));
+        assert(slot.* >= 0, "suite56: opened");
+    }
+    assert(list(&rows, 0) == native.local_page_size, "suite56: page bound");
+    for (1..native.local_page_size) |i| assert(rows[i - 1].id < rows[i].id, "suite56: order");
+    const last = rows[native.local_page_size - 1].id;
+    assert(api.close(fds[native.local_page_size - 1]) == 0, "suite56: invalidate cursor");
+    assert(list(&rows, last) == 1 and rows[0].id > last, "suite56: next page");
+    for (fds, 0..) |n, i| {
+        if (i != native.local_page_size - 1) assert(api.close(n) == 0, "suite56: close");
+    }
+    support.tool(&.{ "/bin/netstat", "-x" }, 0, "No local sockets");
+}
+
+fn releasePath() void {
+    const path = "/tmp/live-socket";
+    const name = local.Address.pathname(path) catch unreachable;
+    const fd: i32 = @intCast(local.socket(p.SOCK_STREAM));
+    assert(fd >= 0 and local.bind(fd, &name) == 0, "suite56: first binding");
+    support.tool(&.{ "/bin/ls", "/tmp" }, 0, "s live-socket");
+    assert(api.unlink(path, 0) == 0, "suite56: unlink");
+    const second: i32 = @intCast(local.socket(p.SOCK_STREAM));
+    assert(local.bind(second, &name) == 0, "suite56: bind replacement");
+    const remove = cater.native.localUnlink;
+    assert(remove(fd) == p.negErrno(.ENOENT) and remove(second) == 0, "suite56: stale socket");
+    const file: i32 = @intCast(api.open(path, p.O_CREAT | p.O_EXCL | p.O_WRONLY, 0o600));
+    assert(file >= 0 and api.close(file) == 0, "suite56: create ordinary file");
+    assert(remove(second) == p.negErrno(.ENOENT) and api.unlink(path, 0) == 0, "suite56: preserve file");
+    assert(api.close(second) == 0 and api.close(fd) == 0, "suite56: close stale sockets");
+    assert(remove(-1) == p.negErrno(.EBADF) and remove(1) == p.negErrno(.ENOTSOCK), "suite56: wrong file");
 }

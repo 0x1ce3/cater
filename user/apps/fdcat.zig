@@ -70,22 +70,14 @@ fn paired(path: [:0]const u8, verbose: bool) u8 {
     return status;
 }
 
-fn releasePath(name: [:0]const u8, inode: u64) void {
-    var current: abi.Stat = .{};
-    if (api.stat(name.ptr, &current) == 0 and current.st_ino == inode and current.st_mode & abi.S_IFMT == abi.S_IFSOCK)
-        _ = api.unlink(name.ptr, 0);
-}
-
-fn listen(fd: i32, address: *const local.Address, name: [:0]const u8, verbose: bool) u8 {
+fn listen(fd: i32, address: *const local.Address, verbose: bool) u8 {
     const bound = local.bind(fd, address);
     if (bound < 0) return fail("bind", bound);
-    const pathname = address.pathName() != null;
-    var st: abi.Stat = .{};
-    if (pathname) {
-        const rc = api.stat(name.ptr, &st);
-        if (rc < 0) return fail("stat", rc);
-    }
-    defer if (pathname) releasePath(name, st.st_ino);
+    defer if (address.pathName() != null) {
+        const status = cater.native.localUnlink(fd);
+        if (status < 0 and status != abi.negErrno(.ENOENT))
+            cater.io.eprint("fdcat: unlink failed ({d})\n", .{status});
+    };
     if (local.passCredentials(fd, true) < 0 or api.setReceiveTimeout(fd, 3_000_000) < 0)
         return fail("socket options", -1);
     const listening = api.listen(fd, 1);
@@ -102,7 +94,7 @@ fn named(name: [:0]const u8, path: ?[:0]const u8, verbose: bool) u8 {
     if (opened < 0) return fail("socket", opened);
     const fd: i32 = @intCast(opened);
     defer _ = api.close(fd);
-    const file = path orelse return listen(fd, &address, name, verbose);
+    const file = path orelse return listen(fd, &address, verbose);
     // The shell can start either side of a pipeline first.
     var rc: i64 = 0;
     for (0..300) |_| {

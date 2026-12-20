@@ -1,5 +1,5 @@
-//! Userspace TCP and UDP diagnostics. Formatting uses a private snapshot
-//! so concurrent connections and close operations cannot change the rows.
+//! Userspace IPv4 and local socket diagnostics. Formatting uses a private
+//! snapshot per page so concurrent opens and closes cannot change its rows.
 
 const std = @import("std");
 const cater = @import("cater");
@@ -58,11 +58,49 @@ fn transport() u8 {
     return 0;
 }
 
+fn localSockets() u8 {
+    const p = cater.abi.posix;
+    var rows: [native.local_page_size]native.LocalSocketInfo = undefined;
+    var after: u64 = 0;
+    cater.io.writeAll(1, "ID   Type       State         Peer  PID Queue  Bytes Files Shut Name\n");
+    while (true) {
+        const count = cater.native.localSockets(&rows, after);
+        if (count < 0) {
+            cater.io.eprint("netstat: cannot read local sockets ({d})\n", .{count});
+            return 1;
+        }
+        for (rows[0..@intCast(count)]) |*row| {
+            const kind: []const u8 = switch (row.kind) {
+                p.SOCK_STREAM => "stream",
+                p.SOCK_SEQPACKET => "seqpacket",
+                p.SOCK_DGRAM => "dgram",
+                else => "?",
+            };
+            const closed: []const u8 = switch (row.shutdown) {
+                1 => "R-",
+                2 => "-W",
+                3 => "RW",
+                else => "--",
+            };
+            var buf: [432]u8 = undefined;
+            cater.io.print("{d:<4} {s:<10} {s:<12} {d:>5} {d:>4} {d:>2}/{d:<2} {d:>5} {d:>5} {s:>4} ", .{
+                row.id, kind, @tagName(row.state), row.peer_id, @as(u32, @intCast(row.peer_pid)), row.queued, row.capacity, row.bytes, row.files, closed,
+            });
+            cater.io.print("{s}\n", .{row.displayName(&buf)});
+            after = row.id;
+        }
+        if (count < rows.len) break;
+    }
+    if (after == 0) cater.io.writeAll(1, "No local sockets\n");
+    return 0;
+}
+
 /// Lists local and remote endpoints with queued bytes and transport state.
 pub fn main(args: []const [:0]const u8) u8 {
     if (args.len == 2 and std.mem.eql(u8, args[1], "-t")) return transport();
+    if (args.len == 2 and std.mem.eql(u8, args[1], "-x")) return localSockets();
     if (args.len != 1) {
-        cater.io.eprint("usage: netstat [-t]\n", .{});
+        cater.io.eprint("usage: netstat [-t|-x]\n", .{});
         return 2;
     }
     var records: [native.endpoint_capacity]native.EndpointInfo = undefined;
