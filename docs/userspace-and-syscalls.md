@@ -135,7 +135,7 @@ The [POSIX SDK](../user/lib/posix.zig) supports blocking and nonblocking IPv4 TC
 
 For a nonblocking [`connect`](https://man7.org/linux/man-pages/man2/connect.2.html), `EINPROGRESS` means the kernel started the open. Wait for `POLLOUT` or an error and then read `SO_ERROR`. A successful open reports zero. A failed open reports a positive errno. Close the failed socket before retrying with a new one. Closing a pending connection cancels it.
 
-A nonblocking read with no data and no EOF returns `EAGAIN`. A nonblocking write returns after the kernel has buffered up to one segment for transmission. While data remains unacknowledged or the peer window is closed, another write returns `EAGAIN`. `SHUT_WR` queues FIN after the last data acknowledgment. The receive direction remains open.
+A nonblocking read with no data and no EOF returns `EAGAIN`. A socket `write` returns the number of bytes the kernel retained for transmission. One call accepts at most 4096 bytes across up to eight segments. Earlier unacknowledged data can coexist with new writes while the send ring, peer window and congestion window allow progress. A blocking write waits for that credit. A nonblocking write with no credit returns `EAGAIN`. Wait for `POLLOUT` and retry the unsent suffix. `SHUT_WR` queues FIN after the last data acknowledgment. The receive direction remains open.
 
 `dup`, `dup3` and `fork` share one open file description. Close-on-exec belongs to each descriptor individually. The final file reference releases the [TCP stream](vfs-and-drivers.md#tcp-client). `fstat` reports `S_IFSOCK`. Seeking returns `ESPIPE` and file-backed `mmap` returns `ENODEV`.
 
@@ -216,6 +216,7 @@ The optional relative `Timespec` is an input shared by the entire receive batch.
 | `tcp_read` | `0xCA7E_0056` | Read from handle `a0` into `a1` with capacity `a2`. A nonempty read returns zero on orderly EOF. |
 | `tcp_shutdown` | `0xCA7E_0057` | Finish writes on handle `a0` and wait for acknowledgment. Reads remain available. |
 | `net_endpoints` | `0xCA7E_0058` | Copy up to `a1` interface endpoints to the array at `a0` and return the number of records copied. |
+| `tcp_stats` | `0xCA7E_0059` | Copy up to `a1` TCP flow records to the array at `a0` and return the count. |
 | `pci_info` | `0xCA7E_0060` | Copy one 16-byte `PciInfo` entry at index `a0` to user address `a1` |
 | `debug_poweroff` | `0xCA7E_00FF` | Controlled QEMU/platform shutdown via SiFive Test Finisher |
 
@@ -233,10 +234,20 @@ Both dispatchers and handlers with large scratch buffers use separate stack fram
 
 [`netstat`](../user/apps/netstat.zig) calls `netEndpoints` to list TCP listeners, connections and UDP bindings across processes. The kernel snapshots up to 40 [`EndpointInfo`](../src/abi/native.zig) records under the interface mutex and releases it before copying the occupied prefix to user memory. Each 24-byte record contains numeric addresses and ports in host byte order, queue byte counts, peer window, queued UDP packet count, state and retry count. No packet contents, kernel pointers or process handles are exported. The TCP send queue excludes SYN and FIN. UDP packet counts include zero-length datagrams. For a `LISTEN` row, `Recv-Q` shows completed connections waiting for acceptance and `Send-Q` shows the backlog limit. The snapshot also reports total pending handshakes and ready children in `rx_packets`. A `SYN_RECV` row denotes a handshake awaiting its final ACK. UDP rows show `BOUND` or `CONNECTED` and the selected remote address. The final two bytes of the record hold the saturating `udp_drops` counter. It includes peer mismatches, queue overflow, packets rejected after read shutdown and stale packets discarded on peer changes. TCP rows show zero in this column.
 
+`netstat -t` calls [`tcpStats`](../user/lib/native.zig) for up to 16 live TCP flows. Each 72-byte `TcpStats` begins with the unchanged `EndpointInfo`. The kernel copies out a single coherent snapshot. Capacity zero returns zero, and a bad destination for a nonempty result returns `-EFAULT`. Listeners and UDP sockets appear only in the general listing.
+
+| Fields in `netstat -t` | Meaning |
+| --- | --- |
+| `MSS`, `cwnd`, `ssthresh` | Peer segment limit, congestion window and slow-start threshold in bytes. |
+| `peer`, `local`, `flight`, `peak` | Peer and local advertised windows, current and peak unacknowledged payload bytes. |
+| `acked`, `received`, `ready`, `sparse` | Total acknowledged and in-order bytes, readable bytes and bytes waiting behind gaps. |
+| `srtt`, `rto` | Smoothed round-trip time and current retry interval in microseconds. A zero RTT means no unambiguous measurement yet. |
+| `retransmits`, `reordered`, `probes` | Retransmissions, segments that added out-of-order bytes and zero-window probes. A retained byte sent as a probe counts in both probe and retransmission totals. |
+
 ### TCP stream handles
 
 The [TCP client](vfs-and-drivers.md#tcp-client) accepts a numeric IPv4 address and a nonzero port in host byte order. `tcpConnect` returns a generation-checked handle with read, write, duplicate and transfer rights. Use `handleClose` on every exit path. A duplicate with only read rights can drain bytes but cannot write or call `tcpShutdown`. One reader and one writer may operate concurrently.
 
-`tcpWrite` can accept fewer bytes than requested. `tcpWriteAll` loops over the unsent suffix. `tcpRead` returns available contiguous bytes and advances the stream only after usercopy succeeds. A faulting copy returns `-EFAULT` and leaves those bytes available. `tcpShutdown` finishes the local write direction and a subsequent write returns `-EPIPE`. Closing the last reference schedules cleanup even when a process exits without an explicit shutdown.
+`tcpWrite` waits for acknowledgment of a prefix of up to 4096 bytes across at most eight segments. `tcpWriteAll` loops over the unsent suffix. `tcpRead` returns available contiguous bytes and advances the stream only after usercopy succeeds. A faulting copy returns `-EFAULT` and leaves those bytes available. `tcpShutdown` finishes the local write direction and a subsequent write returns `-EPIPE`. Closing the last reference schedules cleanup even when a process exits without an explicit shutdown.
 
 A refused open returns `-ECONNREFUSED`. A reset after connection returns `-ECONNRESET`. A full table returns `-ENOBUFS`. A second reader or writer on an already busy direction sees `-EBUSY`. A lease change invalidates the connection with `-EAGAIN`. Waits for incoming data or window space time out after eight seconds. An unacknowledged write timeout ends the connection so callers cannot accidentally continue with an ambiguous byte count.

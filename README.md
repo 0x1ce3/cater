@@ -10,7 +10,7 @@ Cater is a 64-bit operating system kernel written in Zig 0.17.1. It runs on RISC
 
 - The **preemptive scheduler** runs across four harts by default. User programs can use a subset of the Linux RISC-V syscall ABI or the native Cater API for capability handles, shared memory and channel IPC.
 - The **virtual filesystem** provides a read-only boot archive at `/`, temporary storage at `/tmp`, devices at `/dev` and a separate FAT32 disk at `/data`.
-- The **userspace** image includes `init`, `sh`, `ls`, `cat`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `udp`, `udpechod`, `lspci` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm` and `sysinfo`.
+- The **userspace** image includes `init`, `sh`, `ls`, `cat`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `tcp`, `udp`, `udpechod`, `lspci` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm` and `sysinfo`.
 - A **buddy allocator** manages physical frames and a slab allocator backs the kernel heap. Each process has its own page tables with copy-on-write support, W^X mappings and user copies that keep `SUM=0`.
 - **Limine** supplies boot information. The kernel discovers the UART, PLIC, PCIe host and VirtIO-MMIO devices through the device tree and uses Flanterm for framebuffer output. The HAL isolates CPU-specific code.
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 15 U-mode ELF apps, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 16 U-mode ELF apps, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 25 userspace suites twice on 4 harts to check storage and networking
+# 4. Run 8 kernel and 26 userspace suites twice on 4 harts to check storage and networking
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -79,6 +79,21 @@ cat /data/roadmap.txt
 ```
 
 The [network tests](docs/vfs-and-drivers.md#network-tests) use two DHCP subnets and local UDP and TCP servers on host loopback port 53535. A second UDP server uses port 53536. QEMU forwards host loopback TCP port 53536 to guest port 2222 and UDP port 53537 to guest port 2223. Run QEMU tests sequentially on the same host. They need no public DNS access.
+
+### TCP transfers
+
+Run `zig build tcp-echo` in a host terminal to start a concurrent echo server on `127.0.0.1:53538`. Boot Cater with `zig build run` in another terminal. In the guest, use [`tcp`](user/apps/tcp.zig) to send a pipe or file, then measure four simultaneous streams.
+
+```sh
+echo Cater | tcp 10.0.2.2 53538 -
+tcp 10.0.2.2 53538 /etc/motd > /data/motd.txt
+cat /data/motd.txt
+tcp --bench 10.0.2.2 53538 262147 4
+```
+
+The first two transfers should print `Cater` and save the welcome message. With no input argument, `tcp <host> <port>` half-closes immediately and writes the response to stdout. Use `-` for standard input. After ten seconds without a ready descriptor the command reports a timeout.
+
+`--bench` takes bytes per stream and an optional stream count from 1 to 16. It checks the echoed bytes on each connection and reports aggregate KiB/s in each direction, peak unacknowledged bytes on one connection and total retransmissions. Timing starts after all connections open and ends at the last EOF. [`netstat -t`](docs/userspace-and-syscalls.md#network-diagnostics) shows live TCP windows, reordering, RTT and loss counters. Stop the host server with Ctrl+C.
 
 ### TCP echo server
 
