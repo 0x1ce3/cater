@@ -1,7 +1,7 @@
 //! Automated U-Mode Integration Self-Test Suite (`/bin/utest`).
 //!
 //! Runs as PID 1 in hardware RISC-V U-mode (`SPP=0`, `SUM=0`) during
-//! `zig build test-qemu`, verifying 9 end-to-end userspace suites across both
+//! `zig build test-qemu`, verifying 10 end-to-end userspace suites across both
 //! `posix_linux` and `cater_native` personalities before powering off QEMU.
 
 const std = @import("std");
@@ -26,8 +26,9 @@ pub fn main(_: []const [:0]const u8) u8 {
     suite7CaterNativeCapabilities();
     suite8Storage();
     suite9Network();
+    suite10Dns();
 
-    cater.io.writeAll(1, "[UTEST] === All 9 U-Mode Integration Suites Passed ===\n");
+    cater.io.writeAll(1, "[UTEST] === All 10 U-Mode Integration Suites Passed ===\n");
     cater.io.writeAll(1, "[KTEST] ALL TESTS PASSED\n");
     cater.native.debugPoweroff(0);
 }
@@ -61,7 +62,7 @@ fn suite1PrivilegeAndUsercopy() void {
         "suite1: read into .rodata did not return -EFAULT",
     );
 
-    cater.io.writeAll(1, "[UTEST] [PASS 1/9] U-mode PID 1, uname & SUM=0 usercopy -EFAULT guards\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 1/10] U-mode PID 1, uname & SUM=0 usercopy -EFAULT guards\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -110,7 +111,7 @@ fn suite2DynamicMemoryAndWx() void {
     );
     assert(rwx_rc == posix.negErrno(.EACCES), "suite2: RWX mmap was not rejected");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 2/9] Dynamic memory (brk, mmap, munmap) & W^X enforcement\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 2/10] Dynamic memory (brk, mmap, munmap) & W^X enforcement\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -180,7 +181,7 @@ fn suite3VfsAndMmapFile() void {
     assert(cater.posix.read(pfds[0], &pbuf) == 0, "suite3: pipe EOF expected");
     _ = cater.posix.close(pfds[0]);
 
-    cater.io.writeAll(1, "[UTEST] [PASS 3/9] VFS (tarfs, file mmap, ramfs, devfs & pipe2)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 3/10] VFS (tarfs, file mmap, ramfs, devfs & pipe2)\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -218,7 +219,7 @@ fn suite4CowForkAndWait4() void {
     assert(cell.* == 0xCAFE_BABE_1234_5678, "suite4: child CoW write leaked into parent page");
     assert(cater.posix.munmap(page_va, 4096) == 0, "suite4: munmap failed");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 4/9] Copy-on-Write fork, U-mode CoW page break & wait4\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 4/10] Copy-on-Write fork, U-mode CoW page break & wait4\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -256,7 +257,7 @@ fn suite5ExecvePipeAndPsAbi() void {
     assert(wstatus == 0, "suite5: /bin/echo exited non-zero");
     assert(mem.eql(u8, out_buf[0..total], "cater-umode-exec-ok\n"), "suite5: piped execve output mismatch");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 5/9] execve(/bin/echo), psABI argv & pipe2/dup3 stdout capture\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 5/10] execve(/bin/echo), psABI argv & pipe2/dup3 stdout capture\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -277,7 +278,7 @@ fn suite6UmodeFaultContainment() void {
     assert(reaped == pid, "suite6: wait4 failed");
     assert((wstatus & 0x7F) == posix.SIGSEGV, "suite6: expected SIGSEGV termination status");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 6/9] U-mode fault containment (child SIGSEGV isolated cleanly)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 6/10] U-mode fault containment (child SIGSEGV isolated cleanly)\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -366,7 +367,7 @@ fn suite7CaterNativeCapabilities() void {
     assert(sp_pid > 0, "suite7: processSpawn failed");
     assert(cater.posix.wait4(@intCast(sp_pid), &wstatus, 0) == sp_pid and wstatus == 0, "suite7: spawned child reap failed");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 7/9] Cater Native ABI (sys_info, VMO, file_as_vmo, Channel cap transfer & spawn)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 7/10] Cater Native ABI (sys_info, VMO, file_as_vmo, Channel cap transfer & spawn)\n");
 }
 
 // The runner requires different markers on two fresh boots of the same disk.
@@ -419,9 +420,9 @@ fn suite8Storage() void {
     checkDirectories(first);
 
     if (first) {
-        cater.io.writeAll(1, "[UTEST] [PASS 8/9] FAT32 saved\n");
+        cater.io.writeAll(1, "[UTEST] [PASS 8/10] FAT32 saved\n");
     } else {
-        cater.io.writeAll(1, "[UTEST] [PASS 8/9] FAT32 restored\n");
+        cater.io.writeAll(1, "[UTEST] [PASS 8/10] FAT32 restored\n");
     }
 }
 
@@ -494,9 +495,23 @@ fn checkPciInventory() void {
 
 fn suite9Network() void {
     checkPciInventory();
+    var config: native.NetConfig = .{};
+    for (0..600) |_| {
+        assert(cater.native.netConfig(&config) == 0, "suite9: no interface configuration");
+        if (config.lease_seconds != 0) break;
+        _ = cater.posix.nanosleep(&.{ .tv_nsec = 10_000_000 });
+    }
+    if (config.lease_seconds == 0 or config.dns == 0) {
+        cater.io.eprint("[UTEST] DHCP timeout: RX {d}, TX {d}, IRQs {d}\n", .{ config.info.rx_frames, config.info.tx_frames, config.info.interrupts });
+        cater.native.debugPoweroff(1);
+    }
     var before: native.NetInfo = .{};
     assert(cater.native.netInfo(&before) == 0, "suite9: no network interface");
-    assert(before.address == 0x0a00020f and before.gateway == 0x0a000202 and before.prefix_len == 24, "suite9: IPv4 config");
+    const alternate = before.address == 0x0a2a012a;
+    assert(if (alternate)
+        before.gateway == 0x0a2a0002 and before.prefix_len == 16 and config.dns == 0x0a2a0003
+    else
+        before.address == 0x0a00020f and before.gateway == 0x0a000202 and before.prefix_len == 24 and config.dns == 0x0a000203, "suite9: IPv4 config");
     assert(mem.eql(u8, &before.mac, "\x52\x54\x00\xca\x7e\x15"), "suite9: MAC mismatch");
     assert(cater.posix.syscall1(native.Sys.net_info, 0) == posix.negErrno(.EFAULT), "suite9: bad output accepted");
     assert(cater.native.ping(0xffffffff) == posix.negErrno(.EINVAL), "suite9: broadcast accepted");
@@ -508,5 +523,29 @@ fn suite9Network() void {
     assert(cater.native.netInfo(&after) == 0, "suite9: network snapshot failed");
     assert(after.interrupts > before.interrupts and after.tx_frames >= before.tx_frames + 11 and
         after.rx_frames >= before.rx_frames + 11, "suite9: missing interrupt or ring completions");
-    cater.io.print("[UTEST] [PASS 9/9] VirtIO Ethernet, ARP and ICMP (10 replies, first RTT {d} us)\n", .{first});
+    cater.io.print("[UTEST] [PASS 9/10] VirtIO Ethernet, ARP and ICMP (10 replies, first RTT {d} us)\n", .{first});
+}
+
+fn suite10Dns() void {
+    var config: native.NetConfig = .{};
+    assert(cater.native.netConfig(&config) == 0, "suite10: missing DHCP config");
+    const gateway = config.info.gateway;
+    const sys = native.Sys.udp_exchange;
+    assert(cater.posix.syscall1(native.Sys.net_config, 0) == posix.negErrno(.EFAULT), "suite10: bad config pointer");
+    assert(cater.posix.syscall6(sys, gateway, 0, 0, 0, 0, 0) == posix.negErrno(.EINVAL), "suite10: accepted port zero");
+    assert(cater.posix.syscall6(sys, gateway, 53, 0, 1473, 0, 0) == posix.negErrno(.EINVAL), "suite10: accepted oversized UDP");
+    assert(cater.posix.syscall6(sys, gateway, 53, 0, 1, 0, 0) == posix.negErrno(.EFAULT), "suite10: invalid request pointer");
+    const query = "\xca\x7e\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05cater\x04test\x00\x00\x01\x00\x01";
+    assert(cater.posix.syscall6(sys, gateway, 53535, @intFromPtr(query.ptr), query.len, 0, 512) == posix.negErrno(.EFAULT), "suite10: invalid reply pointer");
+    var short: [1]u8 = .{0xaa};
+    assert(cater.native.udpExchange(gateway, 53535, query, &short) == posix.negErrno(.EINVAL) and short[0] == 0xaa, "suite10: truncated UDP reply");
+    const answer = cater.native.lookup("cater.test", gateway, 53535) catch |err| {
+        cater.io.eprint("DNS lookup failed: {s}\n", .{@errorName(err)});
+        cater.native.debugPoweroff(1);
+    };
+    assert(answer == 0xc0000211, "suite10: wrong A record");
+    var addr: [15]u8 = undefined;
+    cater.io.print("[UTEST] [PASS 10/10] DHCP, UDP and DNS (lease {s}/{d}, cater.test = 192.0.2.17)\n", .{
+        cater.ipv4.format(config.info.address, &addr), config.info.prefix_len,
+    });
 }

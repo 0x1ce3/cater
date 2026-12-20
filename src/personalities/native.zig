@@ -37,7 +37,9 @@ const negErrno = posix.negErrno;
 pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
     return switch (nr) {
         native.Sys.pci_info => pciInfo(proc, args[0], args[1]),
-        native.Sys.net_info => netInfo(proc, args[0]),
+        native.Sys.net_info => netInfo(proc, args[0], false),
+        native.Sys.net_config => netInfo(proc, args[0], true),
+        native.Sys.udp_exchange => udpExchange(proc, args),
         native.Sys.net_ping => netPing(args[0]),
         native.Sys.sys_info => sysInfo(proc, args[0]),
         native.Sys.vmo_create => sysVmoCreate(proc, args[0]),
@@ -88,10 +90,26 @@ fn pciInfo(proc: *Process, index: u64, info_va: u64) i64 {
     return 1;
 }
 
-fn netInfo(proc: *Process, info_va: u64) i64 {
+fn netInfo(proc: *Process, info_va: u64, extended: bool) i64 {
     const snapshot = net.snapshot() catch |err| return mapNativeError(err);
-    mm_usercopy.writeUserValue(native.NetInfo, proc.address_space, info_va, &snapshot) catch |err| return mapNativeError(err);
+    if (extended) {
+        mm_usercopy.writeUserValue(native.NetConfig, proc.address_space, info_va, &snapshot) catch |err| return mapNativeError(err);
+    } else {
+        mm_usercopy.writeUserValue(native.NetInfo, proc.address_space, info_va, &snapshot.info) catch |err| return mapNativeError(err);
+    }
     return 0;
+}
+
+noinline fn udpExchange(proc: *Process, args: [6]u64) i64 {
+    const target = std.math.cast(u32, args[0]) orelse return negErrno(.EINVAL);
+    const port = std.math.cast(u16, args[1]) orelse return negErrno(.EINVAL);
+    if (port == 0 or args[3] > native.udp_max_payload) return negErrno(.EINVAL);
+    var data: [native.udp_max_payload]u8 = undefined;
+    if (args[3] != 0) mm_usercopy.copyFromUser(proc.address_space, data[0..args[3]], args[2]) catch |err| return mapNativeError(err);
+    const size = net.udpExchange(target, port, &data, args[3]) catch |err| return mapNativeError(err);
+    if (size > args[5]) return negErrno(.EINVAL);
+    if (size != 0) mm_usercopy.copyToUser(proc.address_space, args[4], data[0..size]) catch |err| return mapNativeError(err);
+    return @intCast(size);
 }
 
 fn netPing(target: u64) i64 {

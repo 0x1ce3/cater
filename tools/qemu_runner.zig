@@ -148,8 +148,6 @@ pub fn main(init: std.process.Init) !void {
         drive_data,
         "-device",
         if (pci) "virtio-blk-pci,disable-legacy=on,drive=data" else "virtio-blk-device,drive=data",
-        "-netdev",
-        "user,id=net0,ipv6=off",
         "-device",
         "bochs-display",
     });
@@ -160,6 +158,8 @@ pub fn main(init: std.process.Init) !void {
         try argv.appendSlice(arena, &.{ "-serial", "stdio" });
     }
 
+    const netdev_index = argv.items.len + 1;
+    try argv.appendSlice(arena, &.{ "-netdev", "user,id=net0,ipv6=off" });
     const mmio_net = "virtio-net-device,netdev=net0,mac=52:54:00:ca:7e:15";
     const pci_net = "virtio-net-pci,disable-legacy=on,netdev=net0,mac=52:54:00:ca:7e:15";
     const common_len = argv.items.len;
@@ -179,8 +179,21 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
+    // SLIRP maps the guest gateway to host loopback. Serve a private test
+    // zone without contacting or depending on an external resolver.
+    const address: Io.net.IpAddress = .{ .ip4 = .loopback(53535) };
+    const socket = address.bind(io, .{ .mode = .dgram, .protocol = .udp }) catch |err| {
+        std.debug.print("Cannot bind the DNS test server to 127.0.0.1:53535 ({s})\n", .{@errorName(err)});
+        return err;
+    };
+    defer socket.close(io);
+    var dns = try io.concurrent(serveDns, .{ io, socket });
+    defer dns.cancel(io);
+
     if (!pci) try argv.appendSlice(arena, &.{ "-global", "virtio-mmio.force-legacy=true" });
-    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, "FAT32 saved", if (pci) "PCI" else "MMIO v1", false);
+    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, .first);
+    // A different lease and prefix expose a guest that still hardcodes SLIRP defaults.
+    argv.items[netdev_index] = "user,id=net0,ipv6=off,net=10.42.0.0/16,host=10.42.0.2,dns=10.42.0.3,dhcpstart=10.42.1.42";
     if (pci) {
         // The second boot must find the NIC behind a firmware-configured
         // bridge and route its INTx pin through a different root slot.
@@ -190,7 +203,25 @@ pub fn main(init: std.process.Init) !void {
             "-device", pci_net ++ ",bus=netport,addr=0",
         });
     } else argv.items[argv.items.len - 1] = "virtio-mmio.force-legacy=false";
-    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, "FAT32 restored", if (pci) "PCI" else "MMIO v2", pci);
+    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, .second);
+}
+
+fn serveDns(io: Io, socket: Io.net.Socket) void {
+    const question = "\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05cater\x04test\x00\x00\x01\x00\x01";
+    const answer = "\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\xc0\x00\x02\x11";
+    var buffer: [512]u8 = undefined;
+    while (true) {
+        const msg = socket.receive(io, &buffer) catch |err| {
+            if (err != error.Canceled) std.debug.print("DNS fixture receive: {s}\n", .{@errorName(err)});
+            return;
+        };
+        if (msg.data.len != question.len + 2 or !mem.eql(u8, msg.data[2..], question)) continue;
+        buffer[2] = 0x81;
+        buffer[3] = 0x80;
+        buffer[7] = 1;
+        @memcpy(buffer[msg.data.len..][0..answer.len], answer);
+        socket.send(io, &msg.from, buffer[0 .. msg.data.len + answer.len]) catch return;
+    }
 }
 
 fn runTestBoot(
@@ -199,10 +230,12 @@ fn runTestBoot(
     argv: []const []const u8,
     timeout_sec: u64,
     expect_marker: []const u8,
-    storage_marker: []const u8,
-    transport: []const u8,
-    bridged: bool,
+    pci: bool,
+    boot: enum { first, second },
 ) !void {
+    const storage_marker = if (boot == .first) "FAT32 saved" else "FAT32 restored";
+    const lease_marker = if (boot == .first) "lease 10.0.2.15/24" else "lease 10.42.1.42/16";
+    const transport = if (pci) "PCI" else if (boot == .first) "MMIO v1" else "MMIO v2";
     var child = try std.process.spawn(io, .{
         .argv = argv,
         .stdin = .ignore,
@@ -270,11 +303,13 @@ fn runTestBoot(
 
     const found_marker = mem.indexOf(u8, captured.items, expect_marker) != null;
     const storage_ok = mem.indexOf(u8, captured.items, storage_marker) != null;
-    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/9] VirtIO Ethernet, ARP and ICMP") != null;
+    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/10] VirtIO Ethernet, ARP and ICMP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 10/10] DHCP, UDP and DNS") != null and
+        mem.indexOf(u8, captured.items, lease_marker) != null;
     const disk = try std.fmt.allocPrint(arena, "VirtIO block device ({s},", .{transport});
     const nic = try std.fmt.allocPrint(arena, "VirtIO Ethernet ({s},", .{transport});
-    const inventory = if (mem.eql(u8, transport, "PCI"))
-        (if (bridged) "PCI inventory: disks=2 nics=1 bridged=true" else "PCI inventory: disks=2 nics=1 bridged=false")
+    const inventory = if (pci)
+        (if (boot == .second) "PCI inventory: disks=2 nics=1 bridged=true" else "PCI inventory: disks=2 nics=1 bridged=false")
     else
         "PCI inventory: disks=0 nics=0 bridged=false";
     const transport_ok = mem.indexOf(u8, captured.items, disk) != null and mem.indexOf(u8, captured.items, nic) != null and

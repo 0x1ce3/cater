@@ -4,11 +4,13 @@
 
 Cater 是用 Zig 0.17.1 编写的 64 位操作系统内核，目前运行在 QEMU `virt` 的 RISC-V 64 位平台上。启动后，`/bin/init` 会打开交互式 Shell。
 
+[开发路线图](docs/roadmap.md) · [当前功能和限制](docs/roadmap.md#current-capabilities) · [待开发项目](docs/roadmap.md#open-work)
+
 ## 主要功能
 
 - 内核默认在四个硬件线程上进行**抢占式调度**。用户程序可以使用 Linux RISC-V 系统调用子集，也可以通过 Cater 原生接口使用能力句柄、共享内存和通道 IPC。
 - **根文件系统** `/` 来自只读启动归档，`/tmp` 使用内存，`/dev` 提供控制台等设备，`/data` 挂载独立的 FAT32 数据盘。
-- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cat`、`echo`、`ping`、`netinfo`、`lspci` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm` 和 `sysinfo`。
+- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cat`、`echo`、`ping`、`netinfo`、`nslookup`、`lspci` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm` 和 `sysinfo`。
 - **伙伴分配器和 Slab 分配器**分别管理物理页和内核堆。进程拥有独立的页表，支持写时复制、W^X 和保持 `SUM=0` 的用户内存拷贝。
 - **Limine** 提供启动信息。内核通过设备树发现串口、PLIC、PCIe 主桥和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
 
@@ -17,6 +19,8 @@ Cater 是用 Zig 0.17.1 编写的 64 位操作系统内核，目前运行在 QEM
 - **Zig** `0.17.1`
 - **QEMU**（`qemu-system-riscv64`，需支持用户模式网络）及其自带的 EDK2 RISC-V 64 UEFI 固件（`edk2-riscv64-code.fd` / `RISCV_VIRT_CODE.fd`）
 - **Git**
+
+Ubuntu 26.04 的 CI 环境使用 `sudo apt-get install qemu-system-riscv qemu-efi-riscv64 seabios` 安装模拟器、UEFI 固件和 Bochs 显示设备的 ROM。
 
 ## 快速开始
 
@@ -28,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、9 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、10 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 9 组用户态测试，验证文件持久化和网络收发
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 10 组用户态测试，验证文件持久化和网络收发
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -60,10 +64,13 @@ zig build run -Dvirtio-pci=true
 netinfo
 ping
 ping 10.0.2.2
-netinfo
+nslookup example.com
+ping example.com
 ```
 
-`netinfo` 显示网卡地址、收发帧数和中断次数。系统使用静态地址 `10.0.2.15/24`。`ping` 默认向虚拟网关 `10.0.2.2` 发送一次请求，显示往返耗时。也可以指定 IPv4 地址。QEMU 用户模式网络对外部 ICMP 有限制，建议先测试网关。DNS、TCP 和 UDP 尚未实现。
+`netinfo` 显示 DHCP 租约、地址、网关、DNS 服务器和收发计数。默认配置通常会分配 `10.0.2.15/24`。`ping` 不带参数时探测虚拟网关。`nslookup` 通过 UDP 查询域名的 IPv4 地址。外部域名解析和 ICMP 回包取决于宿主机网络环境。
+
+[网络自测](docs/vfs-and-drivers.md#network-tests)使用两个不同的 DHCP 子网和宿主机的 `127.0.0.1:53535` UDP 端口，无需访问公网。同一台宿主机上的 QEMU 测试请依次运行。
 
 ## 保存文件
 
@@ -97,7 +104,7 @@ M13 数据盘可直接使用，无需格式化。建议先关机并备份 `cater
 ## 架构与工程文档
 
 - [AGENTS.md](AGENTS.md) — 贡献者与 AI 协作工程手册
-- [docs/architecture.md](docs/architecture.md) — 内核分层架构与演进路线图
+- [docs/architecture.md](docs/architecture.md) — 内核分层架构
 - [docs/boot-and-hal.md](docs/boot-and-hal.md) — Limine 引导隔离、`BootInfo` 契约与多架构移植指南
 - [docs/memory-management.md](docs/memory-management.md) — HHDM、Buddy PMM、Slab 内核堆与 VMAR/VMO 设计
 - [docs/concurrency-and-smp.md](docs/concurrency-and-smp.md) — Per-CPU 状态、7 级锁层级与 SMP 调度器设计
