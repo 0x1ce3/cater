@@ -1,7 +1,7 @@
 //! Automated U-Mode Integration Self-Test Suite (`/bin/utest`).
 //!
 //! Runs as PID 1 in hardware RISC-V U-mode (`SPP=0`, `SUM=0`) during
-//! `zig build test-qemu`, verifying 12 end-to-end userspace suites across both
+//! `zig build test-qemu`, verifying 13 end-to-end userspace suites across both
 //! `posix_linux` and `cater_native` personalities before powering off QEMU.
 
 const std = @import("std");
@@ -30,8 +30,9 @@ pub fn main(args: []const [:0]const u8) u8 {
     suite10Dns();
     suite11Tcp();
     suite12Sockets();
+    suite13Datagrams();
 
-    cater.io.writeAll(1, "[UTEST] === All 12 U-Mode Integration Suites Passed ===\n");
+    cater.io.writeAll(1, "[UTEST] === All 13 U-Mode Integration Suites Passed ===\n");
     cater.io.writeAll(1, "[KTEST] ALL TESTS PASSED\n");
     cater.native.debugPoweroff(0);
 }
@@ -65,7 +66,7 @@ fn suite1PrivilegeAndUsercopy() void {
         "suite1: read into .rodata did not return -EFAULT",
     );
 
-    cater.io.writeAll(1, "[UTEST] [PASS 1/12] U-mode PID 1, uname & SUM=0 usercopy -EFAULT guards\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 1/13] U-mode PID 1, uname & SUM=0 usercopy -EFAULT guards\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -114,7 +115,7 @@ fn suite2DynamicMemoryAndWx() void {
     );
     assert(rwx_rc == posix.negErrno(.EACCES), "suite2: RWX mmap was not rejected");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 2/12] Dynamic memory (brk, mmap, munmap) & W^X enforcement\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 2/13] Dynamic memory (brk, mmap, munmap) & W^X enforcement\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -184,7 +185,7 @@ fn suite3VfsAndMmapFile() void {
     assert(cater.posix.read(pfds[0], &pbuf) == 0, "suite3: pipe EOF expected");
     _ = cater.posix.close(pfds[0]);
 
-    cater.io.writeAll(1, "[UTEST] [PASS 3/12] VFS (tarfs, file mmap, ramfs, devfs & pipe2)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 3/13] VFS (tarfs, file mmap, ramfs, devfs & pipe2)\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -222,7 +223,7 @@ fn suite4CowForkAndWait4() void {
     assert(cell.* == 0xCAFE_BABE_1234_5678, "suite4: child CoW write leaked into parent page");
     assert(cater.posix.munmap(page_va, 4096) == 0, "suite4: munmap failed");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 4/12] Copy-on-Write fork, U-mode CoW page break & wait4\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 4/13] Copy-on-Write fork, U-mode CoW page break & wait4\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -260,7 +261,7 @@ fn suite5ExecvePipeAndPsAbi() void {
     assert(wstatus == 0, "suite5: /bin/echo exited non-zero");
     assert(mem.eql(u8, out_buf[0..total], "cater-umode-exec-ok\n"), "suite5: piped execve output mismatch");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 5/12] execve(/bin/echo), psABI argv & pipe2/dup3 stdout capture\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 5/13] execve(/bin/echo), psABI argv & pipe2/dup3 stdout capture\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -281,7 +282,7 @@ fn suite6UmodeFaultContainment() void {
     assert(reaped == pid, "suite6: wait4 failed");
     assert((wstatus & 0x7F) == posix.SIGSEGV, "suite6: expected SIGSEGV termination status");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 6/12] U-mode fault containment (child SIGSEGV isolated cleanly)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 6/13] U-mode fault containment (child SIGSEGV isolated cleanly)\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -370,7 +371,7 @@ fn suite7CaterNativeCapabilities() void {
     assert(sp_pid > 0, "suite7: processSpawn failed");
     assert(cater.posix.wait4(@intCast(sp_pid), &wstatus, 0) == sp_pid and wstatus == 0, "suite7: spawned child reap failed");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 7/12] Cater Native ABI (sys_info, VMO, file_as_vmo, Channel cap transfer & spawn)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 7/13] Cater Native ABI (sys_info, VMO, file_as_vmo, Channel cap transfer & spawn)\n");
 }
 
 // The runner requires different markers on two fresh boots of the same disk.
@@ -423,9 +424,9 @@ fn suite8Storage() void {
     checkDirectories(first);
 
     if (first) {
-        cater.io.writeAll(1, "[UTEST] [PASS 8/12] FAT32 saved\n");
+        cater.io.writeAll(1, "[UTEST] [PASS 8/13] FAT32 saved\n");
     } else {
-        cater.io.writeAll(1, "[UTEST] [PASS 8/12] FAT32 restored\n");
+        cater.io.writeAll(1, "[UTEST] [PASS 8/13] FAT32 restored\n");
     }
 }
 
@@ -526,7 +527,7 @@ fn suite9Network() void {
     assert(cater.native.netInfo(&after) == 0, "suite9: network snapshot failed");
     assert(after.interrupts > before.interrupts and after.tx_frames >= before.tx_frames + 11 and
         after.rx_frames >= before.rx_frames + 11, "suite9: missing interrupt or ring completions");
-    cater.io.print("[UTEST] [PASS 9/12] VirtIO Ethernet, ARP and ICMP (10 replies, first RTT {d} us)\n", .{first});
+    cater.io.print("[UTEST] [PASS 9/13] VirtIO Ethernet, ARP and ICMP (10 replies, first RTT {d} us)\n", .{first});
 }
 
 fn suite10Dns() void {
@@ -548,7 +549,7 @@ fn suite10Dns() void {
     };
     assert(answer == 0xc0000211, "suite10: wrong A record");
     var addr: [15]u8 = undefined;
-    cater.io.print("[UTEST] [PASS 10/12] DHCP, UDP and DNS (lease {s}/{d}, cater.test = 192.0.2.17)\n", .{
+    cater.io.print("[UTEST] [PASS 10/13] DHCP, UDP and DNS (lease {s}/{d}, cater.test = 192.0.2.17)\n", .{
         cater.ipv4.format(config.info.address, &addr), config.info.prefix_len,
     });
 }
@@ -614,7 +615,7 @@ fn suite11Tcp() void {
     assert(mem.eql(u8, buf[0..len], "done"), "suite11: peer close");
     _ = checkedTcp(api.tcpShutdown(next), "last ACK");
     assert(api.handleClose(next) == 0, "suite11: close");
-    cater.io.writeAll(1, "[UTEST] [PASS 11/12] TCP streams (3001 sent, 6002 received, both close orders)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 11/13] TCP streams (3001 sent, 6002 received, both close orders)\n");
 }
 
 // Exercise a real image replacement. The CLOEXEC socket and dup3 alias must
@@ -760,5 +761,124 @@ fn suite12Sockets() void {
     assert(api.shutdown(59, posix.SHUT_RDWR) == 0, "suite12: full shutdown");
     assert(api.write(second, "x") == posix.negErrno(.EPIPE), "suite12: full shutdown write");
     assert(api.close(59) == 0 and api.close(second) == 0, "suite12: cleanup");
-    cater.io.writeAll(1, "[UTEST] [PASS 12/12] POSIX socket descriptors (dup, fork, exec, shutdown and reuse)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 12/13] POSIX socket descriptors (dup, fork, exec, shutdown and reuse)\n");
+}
+
+const udp_query = "\x20\x01\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05cater\x04test\x00\x00\x01\x00\x01";
+const dns_size = udp_query.len + 16;
+
+fn openUdp(protocol: u32) i32 {
+    const fd = cater.posix.socket(posix.AF_INET, posix.SOCK_DGRAM | posix.SOCK_CLOEXEC, protocol);
+    assert(fd >= 3, "suite13: socket");
+    return @intCast(fd);
+}
+
+fn checkDatagramErrors(fd: i32, peer: *const posix.SockAddrIn) void {
+    const api = cater.posix;
+    const neg = posix.negErrno;
+    const raw: u64 = @intCast(fd);
+    var buf: [8]u8 = undefined;
+    var local: posix.SockAddrIn = undefined;
+    assert(api.socket(posix.AF_INET, posix.SOCK_DGRAM, posix.IPPROTO_TCP) == neg(.EPROTONOSUPPORT), "suite13: wrong protocol");
+    assert(api.bind(0, peer) == neg(.ENOTSOCK), "suite13: bind on console");
+    assert(api.bind(-1, peer) == neg(.EBADF), "suite13: bind closed descriptor");
+    assert(api.bind(fd, peer) == neg(.EADDRNOTAVAIL), "suite13: nonlocal address");
+    assert(api.bind(fd, &posix.SockAddrIn.init(0, 68)) == neg(.EADDRINUSE), "suite13: DHCP port");
+    assert(api.syscall3(posix.Sys.bind, raw, 0, 16) == neg(.EFAULT), "suite13: invalid bind pointer");
+    assert(api.syscall3(posix.Sys.bind, raw, @intFromPtr(peer), 15) == neg(.EINVAL), "suite13: short address");
+    assert(api.getsockname(fd, &local) == 0 and local.portValue() == 0 and local.addressValue() == 0, "suite13: unbound local address");
+    assert(api.connect(fd, peer) == neg(.EOPNOTSUPP), "suite13: datagram connect");
+    assert(api.shutdown(fd, posix.SHUT_WR) == neg(.ENOTCONN), "suite13: datagram shutdown");
+    assert(api.write(fd, "x") == neg(.EDESTADDRREQ), "suite13: missing destination");
+    assert(api.sendto(fd, "x", posix.MSG_PEEK, peer) == neg(.EOPNOTSUPP), "suite13: send flags");
+    assert(api.recvfrom(fd, &buf, 0x800, null) == neg(.EOPNOTSUPP), "suite13: receive flags");
+    assert(api.syscall6(posix.Sys.sendto, raw, 0, 1, 0, @intFromPtr(peer), 16) == neg(.EFAULT), "suite13: invalid payload");
+    assert(api.syscall6(posix.Sys.sendto, raw, 0, 1473, 0, @intFromPtr(peer), 16) == neg(.EMSGSIZE), "suite13: oversize datagram");
+}
+
+fn checkDatagramQueue(fd: i32, peer: *const posix.SockAddrIn) void {
+    const api = cater.posix;
+    const raw: u64 = @intCast(fd);
+    var buf: [128]u8 = @splat(0xaa);
+    var source: posix.SockAddrIn = undefined;
+    var second = udp_query.*;
+    second[1] = 2;
+    assert(api.recvfrom(fd, &buf, posix.MSG_DONTWAIT, null) == posix.negErrno(.EAGAIN), "suite13: empty queue");
+    assert(api.sendto(fd, udp_query, 0, peer) == udp_query.len, "suite13: first query");
+    assert(api.sendto(fd, &second, 0, peer) == second.len, "suite13: second query");
+    // The native exchange must receive its own reply while two are queued.
+    assert(cater.native.udpExchange(peer.addressValue(), peer.portValue(), udp_query, &buf) == dns_size, "suite13: native coexistence");
+    assert(api.recvfrom(fd, buf[0..2], posix.MSG_PEEK | posix.MSG_TRUNC, &source) == dns_size, "suite13: peek length");
+    assert(source.sin_family == posix.AF_INET and source.sin_addr == peer.sin_addr and source.sin_port == peer.sin_port, "suite13: source address");
+    assert(buf[0] == 0x20 and buf[1] == 1, "suite13: first ID");
+    assert(api.syscall6(posix.Sys.recvfrom, raw, 0, 4, 0, 0, 0) == posix.negErrno(.EFAULT), "suite13: payload fault");
+    assert(api.syscall6(posix.Sys.recvfrom, raw, @intFromPtr(&buf), 1, 0, @intFromPtr(&source), 0) == posix.negErrno(.EFAULT), "suite13: length fault");
+    var len: u32 = 4;
+    assert(api.syscall6(posix.Sys.recvfrom, raw, @intFromPtr(&buf), 1, 0, @intFromPtr(ro_sentinel.ptr), @intFromPtr(&len)) == posix.negErrno(.EFAULT), "suite13: source fault");
+    source = posix.SockAddrIn.init(0x11223344, 0);
+    buf[3] = 0xaa;
+    assert(api.syscall6(posix.Sys.recvfrom, raw, @intFromPtr(&buf), 3, 0, @intFromPtr(&source), @intFromPtr(&len)) == 3, "suite13: prefix");
+    assert(buf[1] == 1 and buf[2] == 0x81 and buf[3] == 0xaa, "suite13: prefix bounds");
+    assert(len == 16 and source.sin_port == peer.sin_port and source.addressValue() == 0x11223344, "suite13: short source buffer");
+    assert(api.read(fd, &buf) == dns_size and buf[1] == 2 and mem.eql(u8, buf[dns_size - 4 .. dns_size], "\xc0\x00\x02\x11"), "suite13: packet boundaries");
+    assert(api.recvfrom(fd, &buf, posix.MSG_DONTWAIT, null) == posix.negErrno(.EAGAIN), "suite13: truncated tail");
+}
+
+fn checkDatagramSizes(fd: i32, peer: *const posix.SockAddrIn) void {
+    const api = cater.posix;
+    var payload: [native.udp_max_payload]u8 = @splat(0x5a);
+    assert(api.sendto(fd, &payload, 0, peer) == payload.len, "suite13: maximum datagram");
+    @memset(&payload, 0);
+    assert(api.recvfrom(fd, &payload, 0, null) == payload.len and mem.allEqual(u8, &payload, 0x5a), "suite13: maximum reply");
+    assert(api.sendto(fd, "", 0, peer) == 0, "suite13: empty datagram");
+    assert(api.recvfrom(fd, &payload, 0, null) == 0, "suite13: empty reply");
+    assert(api.sendto(fd, udp_query, 0, peer) == udp_query.len, "suite13: send after empty datagram");
+    assert(api.recvfrom(fd, payload[0..0], posix.MSG_TRUNC, null) == dns_size, "suite13: zero capacity");
+    assert(api.recvfrom(fd, &payload, posix.MSG_DONTWAIT, null) == posix.negErrno(.EAGAIN), "suite13: zero capacity consumption");
+}
+
+fn suite13Datagrams() void {
+    const api = cater.posix;
+    var info: native.NetInfo = .{};
+    assert(cater.native.netInfo(&info) == 0, "suite13: missing interface");
+    const peer = posix.SockAddrIn.init(info.gateway, 53535);
+    const local = posix.SockAddrIn.init(info.address, 41020);
+    const wildcard = posix.SockAddrIn.init(posix.INADDR_ANY, 41020);
+    const fd = openUdp(0);
+    checkDatagramErrors(fd, &peer);
+    assert(api.bind(fd, &local) == 0, "suite13: bind");
+    assert(api.bind(fd, &local) == posix.negErrno(.EINVAL), "suite13: rebind");
+    const alias: i32 = @intCast(api.dup(fd));
+    assert(alias >= 0 and api.close(fd) == 0, "suite13: duplicate");
+    const other = openUdp(posix.IPPROTO_UDP);
+    assert(api.bind(other, &wildcard) == posix.negErrno(.EADDRINUSE), "suite13: port still pinned");
+    var actual: posix.SockAddrIn = undefined;
+    assert(api.getsockname(alias, &actual) == 0 and actual.sin_addr == local.sin_addr and actual.sin_port == local.sin_port, "suite13: local endpoint");
+    checkDatagramQueue(alias, &peer);
+    assert(api.close(alias) == 0 and api.bind(other, &wildcard) == 0, "suite13: reuse after last close");
+    const automatic = openUdp(0);
+    assert(api.sendto(automatic, udp_query, 0, &peer) == udp_query.len, "suite13: implicit bind");
+    assert(api.getsockname(automatic, &actual) == 0 and actual.portValue() >= 49152, "suite13: ephemeral port");
+    checkDatagramSizes(other, &peer);
+    var reply: [64]u8 = undefined;
+    assert(api.recvfrom(automatic, &reply, 0, null) == dns_size and reply[1] == 1, "suite13: independent queues");
+    assert(api.close(automatic) == 0 and api.close(other) == 0, "suite13: cleanup");
+    const dynamic = openUdp(0);
+    assert(api.bind(dynamic, &posix.SockAddrIn.init(0, 0)) == 0 and api.getsockname(dynamic, &actual) == 0 and actual.portValue() >= 49152, "suite13: bind port zero");
+    assert(api.close(dynamic) == 0, "suite13: ephemeral cleanup");
+
+    // Descriptor capacity exceeds endpoint capacity. A failed bind must
+    // leave the file unbound, and a final close must make room immediately.
+    var sockets: [16]i32 = undefined;
+    const any = posix.SockAddrIn.init(0, 0);
+    for (&sockets) |*slot| {
+        slot.* = openUdp(0);
+        assert(api.bind(slot.*, &any) == 0, "suite13: allocate endpoint");
+    }
+    const extra = openUdp(0);
+    assert(api.bind(extra, &any) == posix.negErrno(.ENOBUFS), "suite13: endpoint limit");
+    assert(api.close(sockets[0]) == 0 and api.bind(extra, &any) == 0, "suite13: endpoint recovery");
+    for (sockets[1..]) |slot| assert(api.close(slot) == 0, "suite13: release endpoint");
+    assert(api.close(extra) == 0, "suite13: release extra");
+    cater.io.writeAll(1, "[UTEST] [PASS 13/13] UDP sockets (bind, datagrams, truncation and port reuse)\n");
 }
