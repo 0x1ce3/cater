@@ -35,7 +35,7 @@ zig build test
 # 3. 编译内核 ELF、28 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 51 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 56 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -110,7 +110,21 @@ dynamic-test --local-life
 
 `fdcat` 先创建子进程。父进程随后打开文件，通过本地顺序包套接字发送描述符，再关闭自己的副本。子进程核对发送者身份，把文件内容写到标准输出。`-v` 会在标准错误中显示两个进程的 PID、收到的描述符和字节数。`cmp` 比较成功时没有输出。
 
-[本地套接字 SDK](user/lib/local.zig) 支持字节流、数据报和顺序包套接字对。每个方向最多排队 8 段，每段最多 4096 字节。描述符归属、进程凭据和截断行为见[控制消息说明](docs/userspace-and-syscalls.md#local-socket-pairs)。
+两个独立程序也可以通过[命名本地套接字](docs/userspace-and-syscalls.md#named-local-sockets)连接。下面利用 shell 管道同时启动两端，文件描述符通过套接字传递，文件内容由接收端输出。
+
+```sh
+fdcat --send @demo /etc/motd | fdcat -v --listen @demo
+fdcat --send /tmp/handoff /bin/fdcat | fdcat --listen /tmp/handoff > /tmp/copy
+cmp /bin/fdcat /tmp/copy
+netstat -x
+musl-test --unix
+dynamic-test --unix-dgram
+dynamic-test --unix-life
+```
+
+`@demo` 是抽象名。使用 `/tmp` 下的路径会创建套接字节点，`ls` 用 `s` 标记它。接收端最多等 3 秒，接收一个连接。正常退出或超时时，只有原节点仍在原路径下才会删除它。`netstat -x` 显示本地端点、待接收连接、排队的数据量和文件数。执行完上面的命令后，列表为空表示两端都已关闭。
+
+[本地套接字 SDK](user/lib/local.zig) 支持字节流、数据报和顺序包的套接字对及命名端点。每个方向最多排队 8 段，每段最多 4096 字节。描述符归属、进程凭据和截断行为见[控制消息说明](docs/userspace-and-syscalls.md#local-socket-pairs)。
 
 ## 随机数
 

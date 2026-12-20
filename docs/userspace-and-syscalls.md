@@ -96,7 +96,7 @@ The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `A
 - musl and `ls` use `ioctl(TIOCGWINSZ)` for terminal detection. The serial console reports 80 columns and 24 rows. Pipes, other devices and unknown requests return `ENOTTY`. A bad descriptor returns `EBADF`.
 - `cat` and `cp` probed `sendfile` and fell back to `read` and `write` before the syscall was available. Each call can move up to 4096 bytes from a regular file. A supplied signed offset advances independently of the descriptor. With a null offset, duplicates and fork share the input position. Only bytes accepted by the destination advance it. Callers loop on short results. A nonregular source, a self-copy, an append destination or a negative offset returns `EINVAL`. An invalid offset pointer gives `EFAULT` before output.
 
-Suites 36–51 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
+Suites 36–56 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
 
 ### Dynamic Linux programs
 
@@ -195,14 +195,14 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `getcpu` | `168` | Query the caller's CPU and NUMA node |
 | `getuid` / `geteuid` / `getgid` / `getegid` | `174`–`177` | Query the single user and group identity |
 | `getpid` / `getppid` / `gettid` | `172` / `173` / `178` | Process and thread identifiers |
-| `socket` | `198` | Create an IPv4 stream or datagram socket with optional nonblocking I/O |
+| `socket` | `198` | Create an IPv4 or [local socket](#named-local-sockets) with optional nonblocking I/O |
 | `socketpair` | `199` | Create a connected [local socket pair](#local-socket-pairs) with optional nonblocking and close-on-exec flags |
-| `bind` | `200` | Reserve a local TCP or UDP port |
-| `listen` / `accept` / `accept4` | `201` / `202` / `242` | Listen for incoming TCP connections and accept a new descriptor |
-| `getsockname` / `getpeername` | `204` / `205` | Query IPv4 endpoints or the unnamed local address |
+| `bind` | `200` | Reserve an IPv4 port or bind a local name |
+| `listen` / `accept` / `accept4` | `201` / `202` / `242` | Queue TCP or local connections and accept a new descriptor |
+| `getsockname` / `getpeername` | `204` / `205` | Query IPv4 endpoints or counted local addresses |
 | `setsockopt` / `getsockopt` | `208` / `209` | Manage socket timeouts and credentials or query type, domain, protocol, listener state and pending error |
-| `connect` / `shutdown` | `203` / `210` | Select a TCP or UDP peer or shut down one or both directions |
-| `sendto` / `recvfrom` | `206` / `207` | Send or receive a connected stream prefix or one IPv4 datagram |
+| `connect` / `shutdown` | `203` / `210` | Select a peer or shut down one or both directions |
+| `sendto` / `recvfrom` | `206` / `207` | Send or receive a connected stream prefix or one record |
 | `sendmsg` / `recvmsg` | `211` / `212` | Gather or scatter data with UDP metadata or local file descriptors and credentials |
 | `recvmmsg` / `sendmmsg` | `243` / `269` | Receive or send a batch of socket messages |
 | `brk` / `munmap` / `mmap` | `214` / `215` / `222` | Dynamic heap, anonymous & file-backed W^X mappings |
@@ -293,6 +293,24 @@ Each direction holds eight segments. A full queue applies backpressure. `O_NONBL
 - `SO_PEERCRED` reports the peer identity at pair creation. Enable `SO_PASSCRED` to receive the actual sender's `SCM_CREDENTIALS` after a fork. Explicit credentials must match the caller's process ID and the single supported UID and GID, both zero. A mismatch gives `EPERM`.
 - [`recvmsg`](https://man7.org/linux/man-pages/man2/recvmsg.2.html) emits credentials first. It installs only complete descriptor numbers that fit both the control buffer and the receiving table. `MSG_CTRUNC` signals any lost control data. `MSG_CMSG_CLOEXEC` sets close-on-exec on every received descriptor. Each successful `MSG_PEEK` returns fresh descriptors while preserving the message. Close them even when peeking.
 - A failed copy to user memory cancels the descriptor reservations and leaves the message available for retry. A normal read without a control buffer consumes the corresponding rights. The SDK's `Received.close` releases all descriptors still owned by that result.
+
+### Named local sockets
+
+Open `socket(AF_UNIX, type, 0)` with any of the three [pair types](#local-socket-pairs). Both forms support descriptor passing and the same queue limits. See [Linux local addresses](https://man7.org/linux/man-pages/man7/unix.7.html), the [Cater SDK](../user/lib/local.zig) and [shell examples](../README.md#local-sockets).
+
+| Address | Binding and lifetime |
+| --- | --- |
+| Family only | `getsockname` returns two bytes for an unnamed endpoint. A two-byte `bind` requests an abstract name with five hexadecimal digits. `SO_PASSCRED` also requests an automatic name on an unbound connect or datagram send. |
+| Abstract | The first byte of `sun_path` is zero. The other 0–107 bytes count exactly, including embedded and trailing zeros. Names are scoped to the socket type and disappear on final close. The CLI writes an initial `@` for the first zero. |
+| Pathname | Resolve absolute or relative paths from the caller's current directory. Only ramfs under `/tmp` supports socket inodes. An input pathname can fill all 108 bytes. Address queries include one terminating zero in the reported length, even if the output buffer is shorter. |
+
+Pathnames use `S_IFSOCK`, `DT_SOCK` and mode `0777 & ~umask`. Opening such a path as a regular file returns `ENXIO`. Rename preserves its inode. Unlink removes the name while established connections and accepted files continue to work. A closed socket leaves a stale name until unlink. Binding a taken name gives `EADDRINUSE`. Connecting to a missing path gives `ENOENT`, a stale one gives `ECONNREFUSED`, and a mismatched socket type at a path gives `EPROTOTYPE`. Fat volumes cannot store socket nodes. Cater currently uses a single user and group and has no per-user access checks for socket paths.
+
+For streams and sequenced packets, bind a name and call `listen`. The backlog is clamped to 1–64. A [connect](https://man7.org/linux/man-pages/man2/connect.2.html) to a full queue waits for space within `SO_SNDTIMEO` or returns `EAGAIN` if nonblocking. The client may send before acceptance. A listener becomes readable when a child is ready. [Accept](https://man7.org/linux/man-pages/man2/accept.2.html) uses the listener's nonblocking mode and receive timeout. A full descriptor table or invalid output address leaves the connection available. `accept4` can set `SOCK_NONBLOCK` and `SOCK_CLOEXEC` on the new descriptor. The child inherits the listener's timeouts and credential option at connection time. Peer credentials identify the listening and connecting processes. Shutting down the listener's read side retires pending connections. Accepted endpoints keep operating independently.
+
+Datagrams can use per-message names with `sendto`, `sendmsg` or `sendmmsg`. A connected receiver filters senders by endpoint identity. Select `AF_UNSPEC` to disconnect a named datagram socket. Unnamed senders produce a zero-length source in `recvfrom` or `recvmsg`. A queued message retains its original source name even after the sender closes. Reusing a name cannot redirect a connected or blocked send to another process.
+
+The SDK exposes `local.Address.abstract` and `local.Address.pathname`, `local.socket`, `bind`, `connect`, `accept`, `address`, `sendTo` and `Received.source`. Call `cater.posix.listen` or `cater.posix.disconnect` for family-independent operations. The single-use `fdcat --listen` command calls `cater.native.localUnlink` to remove its original path safely. If the path is relative, cleanup resolves it against the current directory. Manual cleanup may be necessary after termination by a signal.
 
 ### IPv4 stream sockets
 
@@ -413,6 +431,8 @@ A receive writes only the control bytes that fit and reports their length in `ms
 | `tcp_shutdown` | `0xCA7E_0057` | Finish writes on handle `a0` and wait for acknowledgment. Reads remain available. |
 | `net_endpoints` | `0xCA7E_0058` | Copy up to `a1` interface endpoints to the array at `a0` and return the number of records copied. |
 | `tcp_stats` | `0xCA7E_0059` | Copy up to `a1` TCP flow records to the array at `a0` and return the count. |
+| `local_sockets` | `0xCA7E_005A` | Read up to eight local endpoints at `a0`, bounded by the capacity in `a1`, with IDs strictly greater than `a2`. |
+| `local_unlink` | `0xCA7E_005B` | Atomically remove the original pathname binding of local socket fd `a0` if its inode still matches. |
 | `pci_info` | `0xCA7E_0060` | Copy one 16-byte `PciInfo` entry at index `a0` to user address `a1` |
 | `debug_poweroff` | `0xCA7E_00FF` | Controlled QEMU/platform shutdown via SiFive Test Finisher |
 
@@ -427,6 +447,8 @@ A zero lease duration means DHCP is still negotiating. A zero DNS address means 
 Each thread lazily allocates its own 4 KiB scratch page for synchronous POSIX I/O. A blocked syscall retains exclusive access until it returns. Keeping this page off the 16 KiB guarded kernel stack leaves space for FAT32 journal writes and nested timer traps. CI runs the QEMU suites in debug and safe builds to exercise both code layouts.
 
 ### Network diagnostics
+
+`netstat -x` uses [`localSockets`](../user/lib/native.zig) to read local sockets across processes, including unnamed and pending endpoints. Each 144-byte record contains endpoint and peer IDs, the peer PID when known, type, state, queued segments or connections, capacity, unread bytes, queued file count, read and write shutdown flags, and the original bound name. Names escape control bytes, whitespace, backslashes and literal `@` using hexadecimal escapes. Start with ID zero and resume after the last returned ID. Each page is consistent under the transport lock. Across pages the set may change. A closed cursor does not interrupt enumeration.
 
 [`netstat`](../user/apps/netstat.zig) calls `netEndpoints` to list TCP listeners, connections and UDP bindings across processes. The kernel snapshots up to 40 [`EndpointInfo`](../src/abi/native.zig) records under the interface mutex and releases it before copying the occupied prefix to user memory. Each 24-byte record contains numeric addresses and ports in host byte order, queue byte counts, peer window, queued UDP packet count, state and retry count. No packet contents, kernel pointers or process handles are exported. The TCP send queue excludes SYN and FIN. UDP packet counts include zero-length datagrams. For a `LISTEN` row, `Recv-Q` shows completed connections waiting for acceptance and `Send-Q` shows the backlog limit. The snapshot also reports total pending handshakes and ready children in `rx_packets`. A `SYN_RECV` row denotes a handshake awaiting its final ACK. UDP rows show `BOUND` or `CONNECTED` and the selected remote address. The final two bytes of the record hold the saturating `udp_drops` counter. It includes peer mismatches, queue overflow, packets rejected after read shutdown and stale packets discarded on peer changes. TCP rows show zero in this column.
 

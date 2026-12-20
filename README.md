@@ -35,7 +35,7 @@ zig build test
 # 3. Build kernel ELF, 28 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 51 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 56 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -110,7 +110,21 @@ dynamic-test --local-life
 
 `fdcat` forks first. The parent opens the file, sends one descriptor over a local sequenced-packet socket and closes its copy. The child verifies the sender's identity and writes the file to standard output. With `-v`, look for the two process IDs, the received descriptor and the byte count on standard error. A successful `cmp` prints nothing.
 
-The [local socket SDK](user/lib/local.zig) supports stream, datagram and sequenced-packet pairs. Each direction queues up to eight 4096-byte segments. See the [control message rules](docs/userspace-and-syscalls.md#local-socket-pairs) for descriptor ownership, credentials and truncation.
+Two separate programs can meet at a [named local socket](docs/userspace-and-syscalls.md#named-local-sockets). In this example the shell starts both programs together. The file descriptor travels over the socket. Only the receiver prints the file.
+
+```sh
+fdcat --send @demo /etc/motd | fdcat -v --listen @demo
+fdcat --send /tmp/handoff /bin/fdcat | fdcat --listen /tmp/handoff > /tmp/copy
+cmp /bin/fdcat /tmp/copy
+netstat -x
+musl-test --unix
+dynamic-test --unix-dgram
+dynamic-test --unix-life
+```
+
+`@demo` is an abstract name. A path under `/tmp` creates a socket directory entry, shown as `s` by `ls`. The receiver waits up to three seconds for one connection. On normal exit or timeout it removes the path only if the entry still belongs to that socket. `netstat -x` lists local endpoints, pending connections, queued data and file counts. An empty listing after the commands confirms both sides closed.
+
+The [local socket SDK](user/lib/local.zig) supports stream, datagram and sequenced-packet pairs and named endpoints. Each direction queues up to eight 4096-byte segments. See the [control message rules](docs/userspace-and-syscalls.md#local-socket-pairs) for descriptor ownership, credentials and truncation.
 
 ## Entropy
 
