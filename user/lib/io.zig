@@ -33,35 +33,49 @@ pub fn eprint(comptime fmt: []const u8, args: anytype) void {
     writeAll(2, w.buffered());
 }
 
-/// Reads an interactive line from stdin (`fd 0`), echoing printable characters and supporting Backspace.
-///
-/// Returns the trimmed line slice without trailing `\r`/`\n`, or `null` on EOF.
+/// Reads a serial line with UTF-8 backspace handling. An oversized line is
+/// discarded in full so a truncated path cannot become a redirection target.
+/// Returns null on EOF and an empty slice for a rejected line.
 pub fn readLine(buf: []u8) ?[]const u8 {
     var len: usize = 0;
+    var overflow = false;
     var ch_buf: [1]u8 = undefined;
 
     while (true) {
         const n = posix.read(0, &ch_buf);
         if (n <= 0) {
-            return if (len > 0) buf[0..len] else null;
+            if (len == 0) return null;
+            break;
         }
         const ch = ch_buf[0];
-
         if (ch == '\r' or ch == '\n') {
             writeAll(1, "\n");
-            return buf[0..len];
+            break;
         }
+        if (overflow) continue;
         if (ch == 0x7F or ch == 0x08) {
             if (len > 0) {
                 len -= 1;
+                while (len > 0 and buf[len] & 0xc0 == 0x80) len -= 1;
                 writeAll(1, "\x08 \x08");
             }
-            continue;
-        }
-        if (ch >= 0x20 and ch < 0x7F and len < buf.len) {
+        } else if (ch >= 0x20 or ch == '\t') {
+            if (len == buf.len) {
+                overflow = true;
+                continue;
+            }
             buf[len] = ch;
             len += 1;
             writeAll(1, &.{ch});
         }
     }
+    if (overflow) {
+        eprint("line too long (limit {d} bytes)\n", .{buf.len});
+        return buf[0..0];
+    }
+    if (!std.unicode.utf8ValidateSlice(buf[0..len])) {
+        eprint("invalid UTF-8 input\n", .{});
+        return buf[0..0];
+    }
+    return buf[0..len];
 }
