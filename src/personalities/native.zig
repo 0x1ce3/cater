@@ -37,6 +37,7 @@ const negErrno = posix.negErrno;
 pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
     return switch (nr) {
         native.Sys.pci_info => pciInfo(proc, args[0], args[1]),
+        native.Sys.net_endpoints => netEndpoints(proc, args[0], args[1]),
         native.Sys.net_info => netInfo(proc, args[0], false),
         native.Sys.net_config => netInfo(proc, args[0], true),
         native.Sys.udp_exchange => udpExchange(proc, args),
@@ -72,6 +73,7 @@ fn mapNativeError(err: anyerror) i64 {
         error.ConnectionReset => negErrno(.ECONNRESET),
         error.TimedOut => negErrno(.ETIMEDOUT),
         error.Busy => negErrno(.EBUSY),
+        error.NoBufferSpace => negErrno(.ENOBUFS),
         error.WouldBlock => negErrno(.EAGAIN),
         error.PeerClosed => negErrno(.EPIPE),
         error.NotFound => negErrno(.ENOENT),
@@ -92,6 +94,15 @@ fn pciInfo(proc: *Process, index: u64, info_va: u64) i64 {
     const entry = pci.info(index) orelse return 0;
     mm_usercopy.writeUserValue(native.PciInfo, proc.address_space, info_va, &entry) catch |err| return mapNativeError(err);
     return 1;
+}
+
+noinline fn netEndpoints(proc: *Process, records_va: u64, capacity: u64) i64 {
+    var records: [native.endpoint_capacity]native.EndpointInfo = undefined;
+    const count = net.endpoints(records[0..@min(capacity, records.len)]) catch |err| return mapNativeError(err);
+    if (count != 0) {
+        mm_usercopy.copyToUser(proc.address_space, records_va, std.mem.sliceAsBytes(records[0..count])) catch |err| return mapNativeError(err);
+    }
+    return @intCast(count);
 }
 
 fn netInfo(proc: *Process, info_va: u64, extended: bool) i64 {

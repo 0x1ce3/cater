@@ -570,7 +570,6 @@ fn suite11Tcp() void {
     assert(api.tcpConnect(gateway, 0) == posix.negErrno(.EINVAL), "suite11: port zero");
     assert(api.tcpConnect(0xffffffff, 53535) == posix.negErrno(.EINVAL), "suite11: broadcast");
     const h: u32 = @intCast(checkedTcp(api.tcpConnect(gateway, 53535), "connect"));
-    assert(api.tcpConnect(gateway, 53535) == posix.negErrno(.EBUSY), "suite11: occupied slot");
     const ro: u32 = @intCast(checkedTcp(api.handleDup(h, native.Rights.read), "dup"));
     assert(api.tcpWrite(ro, "x") == posix.negErrno(.EACCES), "suite11: read-only write");
     assert(api.tcpShutdown(ro) == posix.negErrno(.EACCES), "suite11: read-only shutdown");
@@ -597,14 +596,8 @@ fn suite11Tcp() void {
     const drop: u32 = @intCast(checkedTcp(api.tcpConnect(gateway, 53535), "reconnect"));
     _ = checkedTcp(api.tcpWriteAll(drop, "DROP"), "implicit close request");
     assert(api.handleClose(drop) == 0, "suite11: implicit close");
-    // Closing the last handle delegates FIN and reclamation to the timer.
-    var rc: i64 = posix.negErrno(.EBUSY);
-    for (0..200) |_| {
-        _ = cater.posix.nanosleep(&.{ .tv_nsec = 10_000_000 });
-        rc = api.tcpConnect(gateway, 53535);
-        if (rc != posix.negErrno(.EBUSY)) break;
-    }
-    const next: u32 = @intCast(checkedTcp(rc, "reuse after last close"));
+    // A new connection can start while the timer retires the old one.
+    const next: u32 = @intCast(checkedTcp(api.tcpConnect(gateway, 53535), "reuse after last close"));
     _ = checkedTcp(api.tcpWriteAll(next, "NEXT"), "second send");
     var len: usize = 0;
     while (len < buf.len) {
@@ -747,7 +740,6 @@ fn suite12Sockets() void {
     const alias: i32 = @intCast(api.dup(fd));
     assert(alias >= 0 and api.connect(alias, &peer) == 0, "suite12: connect via alias");
     assert(api.connect(fd, &peer) == posix.negErrno(.EISCONN), "suite12: repeated connect");
-    assert(cater.native.tcpConnect(info.gateway, 53535) == posix.negErrno(.EBUSY), "suite12: native transport overlap");
     checkSocketExec(fd);
     checkSocketIo(fd, alias);
 

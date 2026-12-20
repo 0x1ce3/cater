@@ -3,7 +3,8 @@
 //! Final file release only publishes a flag, even in non-sleepable contexts.
 
 const std = @import("std");
-const max_payload = @import("../../abi/native.zig").udp_max_payload;
+const native = @import("../../abi/native.zig");
+const max_payload = native.udp_max_payload;
 
 /// IPv4 socket address in host byte order.
 pub const Address = struct { ip: u32, port: u16 };
@@ -40,6 +41,13 @@ pub const Endpoint = struct {
         return if (self.count == 0) null else &self.packets[self.first];
     }
 
+    /// Total payload bytes across the occupied ring positions.
+    pub fn queuedBytes(self: *const Endpoint) u16 {
+        var total: u16 = 0;
+        for (0..self.count) |i| total += @intCast(self.packets[(self.first + i) % self.packets.len].len);
+        return total;
+    }
+
     /// Consumes one packet including any tail truncated by the caller.
     pub fn pop(self: *Endpoint) void {
         std.debug.assert(self.count != 0);
@@ -55,7 +63,7 @@ pub const Endpoint = struct {
 
 /// Exclusive port ownership on one interface. Port 68 belongs to DHCP.
 pub const Table = struct {
-    slots: [16]?*Endpoint = @splat(null),
+    slots: [native.udp_capacity]?*Endpoint = @splat(null),
     cursor: u16 = 49152,
 
     fn find(self: *const Table, port: u16) ?*Endpoint {
@@ -150,10 +158,12 @@ test "UDP queue preserves packet boundaries, empty packets and the head on overf
     table.deliver(src, dest, "wrong port");
     try t.expect(ep.peek() == null);
     for ([_][]const u8{ "first", "", "third", "fourth", "overflow" }) |msg| table.deliver(dest, src, msg);
+    try t.expectEqual(16, ep.queuedBytes());
     try t.expectEqual(src, ep.peek().?.source);
     try t.expectEqualStrings("first", ep.peek().?.data[0..ep.peek().?.len]);
     ep.pop();
     table.deliver(dest, src, "wrap");
+    try t.expectEqual(15, ep.queuedBytes());
     for ([_][]const u8{ "", "third", "fourth", "wrap" }) |msg| {
         const pkt = ep.peek().?;
         try t.expectEqualStrings(msg, pkt.data[0..pkt.len]);
