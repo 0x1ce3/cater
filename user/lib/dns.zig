@@ -75,20 +75,21 @@ const Name = struct {
 pub fn answer(request: []const u8, msg: []const u8) error{ Malformed, Truncated, NotFound, ServerFailure }!u32 {
     if (request.len < 17 or msg.len < 12 or get(request) != get(msg) or
         msg[2] & 0xf8 != 0x80 or get(msg[4..]) != 1) return error.Malformed;
-    if (msg[2] & 2 != 0) return error.Truncated;
     var req_off: usize = 12;
     var expected = try Name.decode(request, &req_off);
     var start: usize = 12;
     const echoed = try Name.decode(msg, &start);
     if (!expected.eql(&echoed) or start + 4 > msg.len or
         !mem.eql(u8, msg[start..][0..4], "\x00\x01\x00\x01")) return error.Malformed;
+    // Only a matching question can cause the resolver to open a TCP socket.
+    if (msg[2] & 2 != 0) return error.Truncated;
     switch (msg[3] & 15) {
         0 => {},
         3 => return error.NotFound,
         else => return error.ServerFailure,
     }
     start += 4;
-    // Rescan the small UDP answer section so aliases may follow their A record.
+    // Rescan the answer section so aliases may follow their A record.
     for (0..9) |_| {
         var off = start;
         var alias: ?Name = null;
@@ -140,6 +141,8 @@ test "DNS matches the question and follows a compressed CNAME to an A record" {
     msg[13] = 'c';
     try t.expectError(error.Malformed, answer(req, &msg));
     msg[2] |= 2;
+    try t.expectError(error.Malformed, answer(req, &msg));
+    msg[13] = 'a';
     try t.expectError(error.Truncated, answer(req, &msg));
     msg[0] ^= 1;
     try t.expectError(error.Malformed, answer(req, &msg));

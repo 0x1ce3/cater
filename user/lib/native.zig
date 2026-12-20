@@ -142,7 +142,7 @@ pub fn resolve(host: []const u8) !u32 {
     return lookup(host, config.dns, 53);
 }
 
-/// Queries one DNS server over a private UDP socket, checking the reply source.
+/// A connected UDP socket filters senders. Retry a matching truncated reply over TCP.
 pub fn lookup(host: []const u8, server: u32, port: u16) !u32 {
     const dns = @import("dns.zig");
     var clock: abi.posix.Timespec = .{};
@@ -157,21 +157,63 @@ pub fn lookup(host: []const u8, server: u32, port: u16) !u32 {
     const fd: i32 = @intCast(rc);
     defer _ = posix_wrap.close(fd);
     const peer = p.SockAddrIn.init(server, port);
-    const sent = posix_wrap.sendto(fd, packet, 0, &peer);
+    if (posix_wrap.connect(fd, &peer) < 0) return error.NetworkUnavailable;
+    const sent = posix_wrap.write(fd, packet);
     if (sent == p.negErrno(.ETIMEDOUT)) return error.TimedOut;
     if (sent == p.negErrno(.EBUSY)) return error.Busy;
     if (sent != packet.len) return error.NetworkUnavailable;
-    // Bound stray traffic without accepting replies from another endpoint.
     for (0..4) |_| {
-        var source: p.SockAddrIn = undefined;
-        const n = posix_wrap.recvfrom(fd, &reply, 0, &source);
+        const n = posix_wrap.read(fd, &reply);
         if (n == p.negErrno(.EAGAIN)) return error.TimedOut;
         if (n < 0) return error.NetworkUnavailable;
-        if (source.sin_addr != peer.sin_addr or source.sin_port != peer.sin_port) continue;
         if (n < 2 or reply[0] != packet[0] or reply[1] != packet[1]) continue;
-        return dns.answer(packet, reply[0..@intCast(n)]);
+        return dns.answer(packet, reply[0..@intCast(n)]) catch |err| switch (err) {
+            error.Truncated => lookupTcp(&peer, packet),
+            else => err,
+        };
     }
     return error.TimedOut;
+}
+
+fn readExact(fd: i32, buffer: []u8) !void {
+    var used: usize = 0;
+    while (used < buffer.len) {
+        const n = posix_wrap.read(fd, buffer[used..]);
+        if (n == abi.posix.negErrno(.EAGAIN)) return error.TimedOut;
+        if (n < 0) return error.NetworkUnavailable;
+        if (n == 0) return error.Malformed;
+        used += @intCast(n);
+    }
+}
+
+// DNS over TCP uses a two-byte network-order length. Bound stack use and
+// consume exactly one response even when the prefix crosses segment boundaries.
+noinline fn lookupTcp(peer: *const abi.posix.SockAddrIn, query: []const u8) !u32 {
+    const mem = @import("std").mem;
+    const p = abi.posix;
+    const rc = posix_wrap.socket(p.AF_INET, p.SOCK_STREAM | p.SOCK_CLOEXEC, 0);
+    if (rc < 0) return error.NetworkUnavailable;
+    const fd: i32 = @intCast(rc);
+    defer _ = posix_wrap.close(fd);
+    if (posix_wrap.connect(fd, peer) != 0) return error.NetworkUnavailable;
+    if (posix_wrap.setReceiveTimeout(fd, 2_000_000) < 0) return error.NetworkUnavailable;
+    var request: [514]u8 = undefined;
+    mem.writeInt(u16, request[0..2], @intCast(query.len), .big);
+    @memcpy(request[2..][0..query.len], query);
+    var sent: usize = 0;
+    while (sent < query.len + 2) {
+        const n = posix_wrap.write(fd, request[sent .. query.len + 2]);
+        if (n <= 0) return error.NetworkUnavailable;
+        sent += @intCast(n);
+    }
+    var prefix: [2]u8 = undefined;
+    try readExact(fd, &prefix);
+    const len = mem.readInt(u16, &prefix, .big);
+    var response: [4096]u8 = undefined;
+    if (len < 12) return error.Malformed;
+    if (len > response.len) return error.ResponseTooLarge;
+    try readExact(fd, response[0..len]);
+    return @import("dns.zig").answer(query, response[0..len]);
 }
 
 /// Connects to a remote IPv4 TCP endpoint. Release the handle with handleClose.
