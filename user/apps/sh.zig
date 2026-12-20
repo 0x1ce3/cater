@@ -20,7 +20,7 @@ pub fn main(_: []const [:0]const u8) u8 {
 
     while (true) {
         const cwd_len = cater.posix.getcwd(&cwd_buf);
-        const cwd_str: []const u8 = if (cwd_len > 1) cwd_buf[0..@intCast(cwd_len - 1)] else "/";
+        const cwd_str: []const u8 = if (cwd_len > 1) cwd_buf[0..@intCast(cwd_len - 1)] else "?";
         cater.io.print("cater:{s}$ ", .{cwd_str});
 
         const raw_line = cater.io.readLine(&line_buf) orelse return 0;
@@ -72,7 +72,7 @@ pub fn main(_: []const [:0]const u8) u8 {
                 1,
                 "Built-ins: help, cd [dir], pwd, mkdir dir, rmdir dir, rm file\n" ++
                     "           mv [-n] old new, sync path, sysinfo, clear, poweroff, exit\n" ++
-                    "Commands:  ls, cat, mmap, echo, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
+                    "Commands:  ls, cat, cp, cmp, find, mmap, echo, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
                     "Usage:     cmd1 | cmd2, cmd > file, cmd >> file\n" ++
                     "Example:   echo hello > \"/data/my notes.txt\"\n",
             ),

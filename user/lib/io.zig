@@ -5,14 +5,17 @@ const posix = @import("posix.zig");
 
 /// Writes all bytes of `str` to file descriptor `fd`.
 pub fn writeAll(fd: i32, str: []const u8) void {
+    writeFully(fd, str) catch {
+        if (fd == 1) eprint("write failed\n", .{});
+    };
+}
+
+/// Finish a possibly short transfer, propagating errors to file tools.
+pub fn writeFully(fd: i32, str: []const u8) error{WriteFailed}!void {
     var written: usize = 0;
     while (written < str.len) {
         const rc = posix.write(fd, str[written..]);
-        if (rc <= 0) {
-            // Report short or failed redirected output without recursing on stderr.
-            if (fd == 1) eprint("write failed ({d})\n", .{rc});
-            break;
-        }
+        if (rc <= 0) return error.WriteFailed;
         written += @intCast(rc);
     }
 }
