@@ -118,3 +118,37 @@ pub fn debugPoweroff(exit_code: u32) noreturn {
     _ = posix_wrap.syscall1(native.Sys.debug_poweroff, exit_code);
     posix_wrap.exitGroup(@truncate(exit_code));
 }
+
+/// Reads the interface snapshot, DNS server and remaining DHCP lease together.
+pub fn netConfig(config: *native.NetConfig) i64 {
+    return posix_wrap.syscall1(native.Sys.net_config, @intFromPtr(config));
+}
+
+/// Sends one UDP request and copies a matching reply, returning its byte count.
+pub fn udpExchange(address: u32, port: u16, request: []const u8, response: []u8) i64 {
+    return posix_wrap.syscall6(native.Sys.udp_exchange, address, port, @intFromPtr(request.ptr), request.len, @intFromPtr(response.ptr), response.len);
+}
+
+/// Resolves an IPv4 hostname using the DNS server from the current lease.
+pub fn resolve(host: []const u8) !u32 {
+    var config: native.NetConfig = .{};
+    if (netConfig(&config) < 0) return error.NoDevice;
+    if (config.dns == 0) return error.NoDnsServer;
+    return lookup(host, config.dns, 53);
+}
+
+/// Queries one DNS server. The request and response never share storage.
+pub fn lookup(host: []const u8, server: u32, port: u16) !u32 {
+    const dns = @import("dns.zig");
+    var clock: abi.posix.Timespec = .{};
+    if (posix_wrap.clockGettime(abi.posix.CLOCK_MONOTONIC, &clock) < 0) return error.ClockUnavailable;
+    const id: u16 = @truncate(@as(u64, @bitCast(clock.tv_nsec ^ clock.tv_sec)));
+    var request: [512]u8 = undefined;
+    var reply: [native.udp_max_payload]u8 = undefined;
+    const packet = try dns.query(host, id, &request);
+    const n = udpExchange(server, port, packet, &reply);
+    if (n == abi.posix.negErrno(.ETIMEDOUT)) return error.TimedOut;
+    if (n == abi.posix.negErrno(.EBUSY)) return error.Busy;
+    if (n < 0) return error.NetworkUnavailable;
+    return dns.answer(packet, reply[0..@intCast(n)]);
+}

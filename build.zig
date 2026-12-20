@@ -82,7 +82,7 @@ pub fn build(b: *std.Build) void {
 
     // Headless QEMU self-test step (`-Dktest=true` forced).
     const ktest_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, true);
-    const test_qemu_step = b.step("test-qemu", "Run headless SMP and disk persistence tests across two QEMU boots");
+    const test_qemu_step = b.step("test-qemu", "Run headless SMP, storage and network tests across two QEMU boots");
     const run_qemu_test = b.addRunArtifact(qemu_runner_exe);
     run_qemu_test.addArg("--image");
     run_qemu_test.addFileArg(ktest_img.disk_img);
@@ -101,6 +101,7 @@ pub fn build(b: *std.Build) void {
         "src/host_tests.zig",
         "user/apps/shell_parser.zig",
         "user/lib/ipv4.zig",
+        "user/lib/dns.zig",
     };
     for (host_test_files) |path| {
         const t = b.addTest(.{
@@ -176,6 +177,7 @@ fn buildInitrd(
         "echo",
         "ping",
         "netinfo",
+        "nslookup",
         "lspci",
         "utest",
     };
