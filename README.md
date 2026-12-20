@@ -35,7 +35,7 @@ zig build test
 # 3. Build kernel ELF, 27 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 46 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 47 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -186,6 +186,15 @@ python -c "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); 
 ```
 
 Run `udp 10.0.2.2 53536 Cater 2000` in the guest. The client accepts an IPv4 address or hostname, a port, a message and an optional receive timeout in milliseconds. It writes the reply bytes directly to stdout. Both tools preserve datagrams up to 1472 bytes. `netstat` shows each connected UDP peer and its drop count.
+
+To inspect [packet metadata](docs/userspace-and-syscalls.md#udp-control-messages), restart the host responder and run the following in Cater.
+
+```sh
+udp --info --ttl 48 --tos 16 10.0.2.2 53536 Cater > /tmp/reply
+cat /tmp/reply
+```
+
+The command sets TTL and type of service on the outgoing packet. It prints the reply's local address, port, interface index, TTL, type of service, arrival time since boot and queue overflows to stderr. The file contains only the reply. Omit either send option to keep the socket default.
 
 ### Mixed TCP and UDP server
 

@@ -96,7 +96,7 @@ The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `A
 - musl and `ls` use `ioctl(TIOCGWINSZ)` for terminal detection. The serial console reports 80 columns and 24 rows. Pipes, other devices and unknown requests return `ENOTTY`. A bad descriptor returns `EBADF`.
 - `cat` and `cp` probed `sendfile` and fell back to `read` and `write` before the syscall was available. Each call can move up to 4096 bytes from a regular file. A supplied signed offset advances independently of the descriptor. With a null offset, duplicates and fork share the input position. Only bytes accepted by the destination advance it. Callers loop on short results. A nonregular source, a self-copy, an append destination or a negative offset returns `EINVAL`. An invalid offset pointer gives `EFAULT` before output.
 
-Suites 36–46 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
+Suites 36–47 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
 
 ### Dynamic Linux programs
 
@@ -315,7 +315,7 @@ An empty nonblocking listener returns `EAGAIN` immediately. On a blocking listen
 
 `getsockname` returns the local address and port of a TCP or UDP socket. Both fields are zero before a TCP bind or open. `getpeername` returns the remote TCP or UDP endpoint or `ENOTCONN` for an unconnected socket. Both syscalls accept a `SockAddrIn` buffer and a pointer to its 32-bit capacity. A short buffer receives a prefix and the returned length is still 16.
 
-The [socket options](https://man7.org/linux/man-pages/man7/socket.7.html) use `SOL_SOCKET`. `getsockopt` returns the actual number of bytes copied. Unknown options and attempts to set `SO_TYPE`, `SO_ERROR` or `SO_ACCEPTCONN` return `ENOPROTOOPT`.
+The common [socket options](https://man7.org/linux/man-pages/man7/socket.7.html) use `SOL_SOCKET`. UDP also supports [IP-level options](#udp-control-messages). `getsockopt` returns the actual number of bytes copied. Unknown options and attempts to set `SO_TYPE`, `SO_ERROR` or `SO_ACCEPTCONN` return `ENOPROTOOPT`.
 
 | Option | Value | Behavior |
 | --- | --- | --- |
@@ -339,7 +339,7 @@ The [port table](vfs-and-drivers.md#udp-sockets) rejects conflicting bindings an
 
 #### Connected UDP
 
-The [`udp` client](../user/apps/udp.zig) makes a request with `connect`, `write` and `read`. See the [two-way demo](../README.md#udp-client-and-server) for host and guest commands.
+The [`udp` client](../user/apps/udp.zig) uses `connect` and `sendmsg`, followed by `read` or `recvmsg`. See the [two-way demo](../README.md#udp-client-and-server) for host and guest commands.
 
 1. Use [`connect`](https://man7.org/linux/man-pages/man2/connect.2.html) with a unicast IPv4 address and nonzero port. This operation selects a peer without sending a handshake. A wildcard binding reports the interface address while connected. `getpeername` returns the selected peer.
 2. `write`, `writev`, or a send without a destination uses the selected peer. An explicit `sendto` or `sendmsg` destination overrides it for that packet alone. Only incoming datagrams matching both peer address and port enter the receive queue. A valid empty packet is readable and consumes one receive operation.
@@ -348,11 +348,28 @@ The [`udp` client](../user/apps/udp.zig) makes a request with `connect`, `write`
 
 #### Vectors and batches
 
-Each [`MsgHdr`](../src/abi/posix.zig) contains a pointer to at most 64 `IoVec` entries. `IoVec.input` and `IoVec.output` wrap user buffers. [`sendmsg`](https://man7.org/linux/man-pages/man2/sendmsg.2.html) gathers one datagram. The combined payload must fit 1472 bytes. [`recvmsg`](https://man7.org/linux/man-pages/man2/recvmsg.2.html) scatters one packet and updates the optional source length. Short buffers set `msg_flags` to `MSG_TRUNC`. Pass `MSG_TRUNC` as an input flag to return the original length. `MSG_PEEK` retains the packet. A fault copying a later vector or result field also retains the packet. Ancillary sends are unsupported. Receive calls return zero control bytes.
+Each [`MsgHdr`](../src/abi/posix.zig) contains a pointer to at most 64 `IoVec` entries. `IoVec.input` and `IoVec.output` wrap user buffers. [`sendmsg`](https://man7.org/linux/man-pages/man2/sendmsg.2.html) gathers one datagram. The combined payload must fit 1472 bytes. [`recvmsg`](https://man7.org/linux/man-pages/man2/recvmsg.2.html) scatters one packet and updates the optional source length. Short buffers set `msg_flags` to `MSG_TRUNC`. Pass `MSG_TRUNC` as an input flag to return the original length. `MSG_PEEK` retains the packet. A fault copying a later vector or result field also retains the packet. The optional control buffer carries [per-message IPv4 options](#udp-control-messages).
 
 [`sendmmsg`](https://man7.org/linux/man-pages/man2/sendmmsg.2.html) and [`recvmmsg`](https://man7.org/linux/man-pages/man2/recvmmsg.2.html) process up to 64 `MMsgHdr` entries in order. Each entry represents a separate datagram. The return value counts completed messages, including empty ones. Each `msg_len` records a byte count. On partial success retry only the unprocessed suffix. An error on the first message returns a negative errno.
 
 The optional relative `Timespec` is an input shared by the entire receive batch. `MSG_WAITFORONE` waits for the first packet and then drains available packets. `MSG_DONTWAIT` or `O_NONBLOCK` disables waiting. An empty queue at the deadline returns `EAGAIN` if there has been no progress. The four-packet queue still limits how many packets can arrive before a reader must drain it. See [stream messages](#stream-messages) for TCP short counts and EOF.
+
+#### UDP control messages
+
+The [SDK](../user/lib/udp.zig) provides `cater.udp.send`, `enableInfo` and `receive`. A [Linux control message](https://man7.org/linux/man-pages/man3/cmsg.3.html) has a 16-byte header followed by its payload. Headers start at eight-byte offsets. Use `CMSG_SPACE` to allocate and `CMSG_LEN` for the length in the header. The [ABI reader and writer](../src/abi/cmsg.zig) accept unaligned buffers and clear output padding.
+
+| Level | Option | Behavior on UDP sockets |
+| --- | --- | --- |
+| `IPPROTO_IP` | `IP_PKTINFO` | Receive [interface and destination](https://man7.org/linux/man-pages/man2/IP_PKTINFO.2const.html) in a 12-byte `InPktInfo`. Interface 1 is the primary NIC. Both addresses use wire byte order. On send, zero selects the default. An unknown interface returns `ENODEV` and an unavailable `ipi_spec_dst` returns `EADDRNOTAVAIL`. |
+| `IPPROTO_IP` | `IP_TTL`, `IP_TOS` | Set defaults or override a single send. TTL accepts a 32-bit integer from 1 to 255. A socket setting of −1 restores 64. Per-message type of service accepts an integer or byte from 0 to 255. |
+| `IPPROTO_IP` | `IP_RECVTTL`, `IP_RECVTOS` | Return [TTL](https://man7.org/linux/man-pages/man2/IP_RECVTTL.2const.html) as an integer and type of service as one byte in `IP_TTL` and `IP_TOS` records. |
+| `IPPROTO_IP` | `IP_RECVORIGDSTADDR` | Return the original local address and port as an `IP_ORIGDSTADDR` record containing `SockAddrIn`. |
+| `SOL_SOCKET` | `SO_TIMESTAMP`, `SO_TIMESTAMPNS` | Select a single arrival timestamp format, `Timeval` or `Timespec`. The explicit time64 variants also work. Cater's current realtime clock counts from boot with microsecond resolution. |
+| `SOL_SOCKET` | `SO_RXQ_OVFL` | Include the cumulative 32-bit queue overflow count at arrival when nonzero. Peer filtering and a change of peer do not increment it. |
+
+A send accepts up to 256 control bytes. An oversized list returns `EMSGSIZE`. Invalid headers, unsupported kinds and out-of-range per-message values return `EINVAL`. A blocking ARP lookup preserves the selected settings. Each batch entry samples its own options.
+
+A receive writes only the control bytes that fit and reports their length in `msg_controllen`. If fewer than 16 bytes remain for a new record, it omits the record. If a complete header fits, it can return a partial payload with the shortened length. Missing tail padding alone does not set [`MSG_CTRUNC`](https://man7.org/linux/man-pages/man2/recvmsg.2.html). Check that flag separately from payload `MSG_TRUNC`. A peek or failed user copy retains the original arrival time and queue position. An empty datagram carries metadata. A drained socket after read shutdown returns EOF with no controls.
 
 ### Cater Native Capability Personality (`a7 >= 0xCA7E_0000`, `src/personalities/native.zig`)
 
