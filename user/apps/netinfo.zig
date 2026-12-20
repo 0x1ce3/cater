@@ -1,0 +1,33 @@
+//! Userspace interface diagnostics. Read one copied snapshot so output never
+//! holds a kernel lock or borrows a live device buffer.
+
+const cater = @import("cater");
+
+/// Displays the primary Ethernet interface and cumulative frame counters.
+pub fn main(args: []const [:0]const u8) u8 {
+    if (args.len != 1) {
+        cater.io.eprint("usage: netinfo\n", .{});
+        return 2;
+    }
+    var info: cater.abi.native.NetInfo = .{};
+    const rc = cater.native.netInfo(&info);
+    if (rc < 0) {
+        if (rc == cater.abi.posix.negErrno(.ENODEV)) {
+            cater.io.eprint("netinfo: no network device\n", .{});
+        } else {
+            cater.io.eprint("netinfo: device error ({d})\n", .{rc});
+        }
+        return 1;
+    }
+    var addr: [15]u8 = undefined;
+    var gateway: [15]u8 = undefined;
+    const mac = info.mac;
+    cater.io.print("eth0  {x:0>2}:{x:0>2}:{x:0>2}:{x:0>2}:{x:0>2}:{x:0>2}\n", .{
+        mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+    });
+    cater.io.print("  IPv4 {s}/{d}  gateway {s}\n", .{
+        cater.ipv4.format(info.address, &addr), info.prefix_len, cater.ipv4.format(info.gateway, &gateway),
+    });
+    cater.io.print("  RX {d} frames  TX {d} frames  IRQs {d}\n", .{ info.rx_frames, info.tx_frames, info.interrupts });
+    return 0;
+}
