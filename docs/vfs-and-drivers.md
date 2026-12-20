@@ -105,9 +105,11 @@ The [TCP state machine](../src/subsystems/net/tcp.zig) implements active IPv4 op
 
 The SYN advertises an MSS of 1460 bytes. One segment can be outstanding. The sender respects the peer's MSS and window, tracks partial acknowledgments and retransmits only the remaining bytes. The initial retransmission interval is one second. Two retries with exponential backoff give a nominal seven-second timeout. The receiver buffers up to 4096 contiguous bytes, acknowledges the next expected sequence number and discards gaps for retransmission. Reading releases window space. See [TCP](https://www.rfc-editor.org/rfc/rfc9293.html) and the [retransmission timer](https://www.rfc-editor.org/rfc/rfc6298.html) for protocol background.
 
-The network mutex protects transitions. Callers release it during waits and usercopy. A retained [native handle](userspace-and-syscalls.md#tcp-stream-handles) pins the receive buffer during a read. Its final release publishes an atomic flag so even a non-sleepable context can drop a reference. The network timer or the next connect performs cleanup under the mutex. An unread stream is reset on abandonment. Clean shutdown handles either FIN order. Up to eight recent connections retain final ACK information for 120 seconds to answer duplicate FINs.
+The network mutex protects transitions. Callers release it during waits and usercopy. A retained [native handle](userspace-and-syscalls.md#tcp-stream-handles) or [socket file](userspace-and-syscalls.md#ipv4-stream-sockets) pins the receive buffer during a read. Its final release publishes an atomic flag so even a non-sleepable context can drop a reference. The network timer or the next connect performs cleanup under the mutex. An unread stream is reset on abandonment. Clean shutdown handles either FIN order. Up to eight recent connections retain final ACK information for 120 seconds to answer duplicate FINs.
 
-This is a bounded client for QEMU. It lacks passive opens, concurrent streams, adaptive retransmission timers, congestion-window growth, out-of-order buffering and a general socket API. `httpget` prints a raw HTTP/1.0 response over a single connection. It does not implement TLS, redirect following or content decoding.
+An anonymous [socket vnode](../src/subsystems/net/socket.zig) owns a stream after a successful `connect`. The socket spinlock protects the connection attempt and publication of the stream pointer. The caller drops it before waiting on the network. The VFS file reference keeps the stream alive across descriptor duplication, process inheritance and blocking calls. A read reserves a prefix until usercopy succeeds. A concurrent `SHUT_RD` clears the logical queue and acknowledges future data without overwriting that prefix.
+
+This client lacks passive opens, concurrent streams, adaptive retransmission timers, congestion-window growth and out-of-order buffering. `httpget` uses a blocking socket and prints a raw HTTP/1.0 response over a single connection. It does not implement TLS, redirect following or content decoding.
 
 ### Network tests
 
@@ -116,6 +118,8 @@ This is a bounded client for QEMU. It lacks passive opens, concurrent streams, a
 The test runner binds both UDP and TCP on `127.0.0.1:53535` for the duration of the two boots. Run these tests sequentially on a host. The guest queries `cater.test` through the virtual gateway and must receive `192.0.2.17`. This exercises DNS over the actual VirtIO path without a public resolver. Interactive lookups use port 53 on the DHCP-provided server.
 
 The TCP fixture verifies a 3001-byte request, waits for EOF and sends two copies back. The guest checks all 6002 bytes across receive-window updates, including a failed usercopy retry. Additional connections exercise last-handle cleanup, peer-first FIN and slot reuse. Host tests cover dropped SYN and data acknowledgments, retransmission deadlines, reset handling, malformed segments, sequence wraparound, checksum rejection, route changes and duplicate FINs.
+
+The twelfth user suite opens a socket and forks. The child sends `FORK`, replaces its image and sends `EXEC` through a surviving duplicate. The server checks that 2048 payload bytes arrive before `DONE` despite a short `writev`. It waits for FIN before replying. The parent retries a read across an unmapped page, verifies the full reply and reuses the released descriptor for a second connection. This also exercises descriptor exhaustion, close-on-exec and independent shutdown of both directions.
 
 ## 7. PCIe and VirtIO-PCI
 

@@ -35,7 +35,7 @@ zig build test
 # 3. 编译内核 ELF、11 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 11 组用户态测试，验证文件持久化和网络收发
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 12 组用户态测试，验证文件持久化和网络收发
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -70,7 +70,7 @@ ping example.com
 
 `netinfo` 显示 DHCP 租约、地址、网关、DNS 服务器和收发计数。默认配置通常会分配 `10.0.2.15/24`。`ping` 不带参数时探测虚拟网关。`nslookup` 通过 UDP 查询域名的 IPv4 地址。外部域名解析和 ICMP 回包取决于宿主机网络环境。
 
-`httpget` 通过 TCP 发送 HTTP/1.0 请求，输出状态行、响应头和正文。它支持 IPv4 地址和域名，仅支持明文 HTTP。要在本机试用，请在仓库根目录的另一个终端中运行 `python -m http.server 8080 --bind 127.0.0.1 --directory docs`，然后在 Cater 中运行以下命令。
+`httpget` 通过[阻塞式 IPv4 套接字](docs/userspace-and-syscalls.md#ipv4-stream-sockets)发送 HTTP/1.0 请求，输出状态行、响应头和正文。它支持 IPv4 地址和域名，仅支持明文 HTTP。内核目前一次支持一条活动 TCP 连接。要在本机试用，请在仓库根目录的另一个终端中运行 `python -m http.server 8080 --bind 127.0.0.1 --directory docs`，然后在 Cater 中运行以下命令。
 
 ```sh
 httpget http://10.0.2.2:8080/roadmap.md > /data/roadmap.txt
