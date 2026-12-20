@@ -8,9 +8,9 @@ Cater 是用 Zig 0.17.1 编写的 64 位操作系统内核，目前运行在 QEM
 
 - 内核默认在四个硬件线程上进行**抢占式调度**。用户程序可以使用 Linux RISC-V 系统调用子集，也可以通过 Cater 原生接口使用能力句柄、共享内存和通道 IPC。
 - **根文件系统** `/` 来自只读启动归档，`/tmp` 使用内存，`/dev` 提供控制台等设备，`/data` 挂载独立的 FAT32 数据盘。
-- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cat`、`echo`、`ping`、`netinfo` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm` 和 `sysinfo`。
+- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cat`、`echo`、`ping`、`netinfo`、`lspci` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm` 和 `sysinfo`。
 - **伙伴分配器和 Slab 分配器**分别管理物理页和内核堆。进程拥有独立的页表，支持写时复制、W^X 和保持 `SUM=0` 的用户内存拷贝。
-- **Limine** 提供启动信息。内核通过设备树发现串口、PLIC 和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
+- **Limine** 提供启动信息。内核通过设备树发现串口、PLIC、PCIe 主桥和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
 
 ## 环境依赖
 
@@ -28,7 +28,7 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、8 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、9 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
 # 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 9 组用户态测试，验证文件持久化和网络收发
@@ -39,6 +39,18 @@ zig build run
 ```
 
 > `tools/qemu_runner.zig` 会自动探测 Windows（`C:\Program Files\qemu\share\`）和常见 Linux（`/usr/share/qemu-efi-riscv64/`、`/usr/share/qemu/`）的 EDK2 固件路径。如需手动指定，可传入 `-Dfw-code=<路径>` 与 `-Dfw-vars=<路径>`。
+
+## PCIe 设备
+
+默认启动时，两个磁盘和网卡使用 VirtIO-MMIO。要改用 VirtIO-PCI，在宿主机运行以下命令。
+
+```sh
+zig build run -Dvirtio-pci=true
+```
+
+进入 Cater 后执行 `lspci`，可查看主桥、显示控制器、两个 VirtIO 磁盘和网卡的总线地址、设备编号和中断号。两种模式都可以使用 `netinfo` 和 `ping`，并共用同一个 `cater-data.img`。切换模式前请执行 `poweroff` 关机。
+
+执行 `zig build test-qemu -Dvirtio-pci=true` 可在临时数据盘上测试网卡直连和经过 PCIe 桥的两种配置。启动或测试时可加 `-Dqemu=<路径>` 指定 QEMU 可执行文件。详见 [PCIe 驱动说明](docs/vfs-and-drivers.md#7-pcie-and-virtio-pci)。
 
 ## 网络
 
