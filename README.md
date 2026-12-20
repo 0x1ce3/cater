@@ -35,7 +35,7 @@ zig build test
 # 3. Build kernel ELF, 24 U-mode ELF apps, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 37 userspace suites twice on 4 harts to check storage and networking
+# 4. Run 8 kernel and 39 userspace suites twice on 4 harts to check storage and networking
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -43,6 +43,8 @@ zig build run
 ```
 
 > `tools/qemu_runner.zig` automatically searches standard Windows (`C:\Program Files\qemu\share\`) and Linux (`/usr/share/qemu-efi-riscv64/`, `/usr/share/qemu/`) EDK2 paths. Override with `-Dfw-code=<path>` and `-Dfw-vars=<path>` if installed elsewhere.
+
+After builds and QEMU stop, use `zig build prune -- --dry-run` to preview obsolete images and `zig build prune` to remove them. This keeps two copies of each boot image and initrd name under `.zig-cache/o`. The installed image, interactive disk and downloaded dependencies stay in place.
 
 ## Static Linux programs
 
@@ -55,6 +57,12 @@ busybox echo hello Cater > /tmp/message
 busybox cp /tmp/message /data/message
 busybox ls -1 /data
 busybox cat /data/message
+```
+
+Run `musl-test --signals` to check signal handlers, process control and interrupted I/O. The following BusyBox script prints `caught` followed by `hello Cater`. The outer Cater shell passes the quoted script as a single argument.
+
+```sh
+busybox sh -c "trap 'echo caught' USR1; kill -USR1 $$; /bin/echo hello Cater | /bin/cat"
 ```
 
 The image includes a [musl C program](user/linux/musl_test.c) and the pinned RISC-V 64 BusyBox 1.37.0 musl executable. Zig builds the probe and extracts BusyBox without Docker or a separate cross compiler. Plain `cp`, `cat` and `ls` still select the Cater tools. See [Linux compatibility](docs/userspace-and-syscalls.md#static-linux-programs) for the tested subset, dependency details and limitations.

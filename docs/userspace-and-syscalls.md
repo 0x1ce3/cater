@@ -18,6 +18,7 @@ Every `Process` owns an isolated hardware page-table root (`hal.Mmu.createUserRo
 | `mmap` / VMO Window | `0x0000_0010_0000_0000`+ | Per-VMA (W^X) | `mmap`, file-backed VMO mappings, and `vmo_map` |
 | Stack Guard | Below `user_stack_top - 64 KiB` | Unmapped | Guard gap catching user stack overflow |
 | User Stack | `0x0000_003F_FFEF_0000` – `0x0000_003F_FFF0_0000` | `U, R, W` | 64 KiB initial stack carrying Linux RISC-V psABI frame |
+| Signal restorer | `user_stack_top + 4 KiB` | `U, R, X` | Dedicated page containing the HAL's `rt_sigreturn` stub |
 | Kernel Higher Half | `>= 0xFFFF_8000_0000_0000` | `S-mode (U=0)` | HHDM, `kernelVmar`, kernel ELF (hardware-inaccessible from U-mode) |
 
 ---
@@ -77,7 +78,7 @@ High Address (user_stack_top)
 | Executable | Source and build | Exercised behavior |
 | --- | --- | --- |
 | `/bin/musl-test` | Zig 0.17.1 cross-compiles [a C program](../user/linux/musl_test.c) for `riscv64-linux-musl` and links it statically with musl's CRT. | `ET_EXEC`, argument and environment vectors, `getauxval`, initialized and zeroed TLS, heap, anonymous mappings, errno, signal masks, rounding modes, fork, exec and wait. |
-| `/bin/busybox` | [BusyBox 1.37.0 musl](https://github.com/docker-library/busybox/tree/6cfd37926f21c6aab62861d803f1523a686a5490/latest-1/musl) for RISC-V 64. The [build manifest](../build.zig.zon) pins the Docker Library Git tree. | Self-relocating static `ET_DYN`, `echo`, `cat`, `ls -1` and `cp` using pipes, tarfs, ramfs and FAT32. |
+| `/bin/busybox` | [BusyBox 1.37.0 musl](https://github.com/docker-library/busybox/tree/6cfd37926f21c6aab62861d803f1523a686a5490/latest-1/musl) for RISC-V 64. The [build manifest](../build.zig.zon) pins the Docker Library Git tree. | Self-relocating static `ET_DYN`, `echo`, `cat`, `ls -1`, `cp` and noninteractive `sh -c` using pipes, tarfs, ramfs and FAT32. |
 
 [The initrd packer](../tools/mktar.zig) reads only the executable backing the hard-linked applets in `latest-1/musl/riscv64/rootfs.tar.gz`. It checks the file's SHA-256 before installing it as `bin/busybox`. The repository stores the dependency pin and no prebuilt executables. BusyBox is GPL-2.0-only. The [upstream source](https://busybox.net/downloads/busybox-1.37.0.tar.bz2) and [pinned build recipe](https://github.com/docker-library/busybox/blob/6cfd37926f21c6aab62861d803f1523a686a5490/latest-1/musl/Dockerfile.builder) describe this separate program.
 
@@ -91,11 +92,23 @@ The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `A
 
 - The first musl run reached `set_tid_address` and then faulted on an F/D instruction. The [trap frame](../src/hal/arch/riscv64/trap.zig) now carries user floating-point state. A process has one user thread, so `gettid` and `set_tid_address` return its PID. The latter records a 32-bit word to clear on exit. An exec discards that pointer. `clone` accepts the fork form with `SIGCHLD` and a zero stack argument.
 - BusyBox queried IDs and previously attempted credential changes after missing ID calls. Real and effective UID and GID now match the single zero-valued identity in `stat` and the auxiliary vector. There are no credential changes or permission checks based on separate users. `umask` starts at `0022` and affects ramfs file and directory creation. FAT32 retains its fixed modes.
-- `rt_sigprocmask` operates on an eight-byte kernel set, never blocks `SIGKILL` or `SIGSTOP`, and supports a null input to query the current mask. Both masks survive fork and exec. Signal delivery, handlers, futex wakeups and `ppoll` mask replacement remain open.
+- `rt_sigprocmask` operates on an eight-byte kernel set, never blocks `SIGKILL` or `SIGSTOP`, and supports a null input to query the current mask. The creation and signal masks survive fork and exec. See [signal delivery](#signal-delivery) for disposition and wait semantics.
 - musl and `ls` use `ioctl(TIOCGWINSZ)` for terminal detection. The serial console reports 80 columns and 24 rows. Pipes, other devices and unknown requests return `ENOTTY`. A bad descriptor returns `EBADF`.
 - `cat` and `cp` probed `sendfile` and fell back to `read` and `write` before the syscall was available. Each call can move up to 4096 bytes from a regular file. A supplied signed offset advances independently of the descriptor. With a null offset, duplicates and fork share the input position. Only bytes accepted by the destination advance it. Callers loop on short results. A nonregular source, a self-copy, an append destination or a negative offset returns `EINVAL`. An invalid offset pointer gives `EFAULT` before output.
 
-Suites 36 and 37 run on both boots of `zig build test-qemu`. The C probe also attempts five invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Other BusyBox applets, dynamically linked programs and multithreaded processes remain outside this acceptance scope.
+Suites 36–39 run on both boots of `zig build test-qemu`. The C probe also attempts five invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Dynamically linked programs and multithreaded processes remain outside this acceptance scope.
+
+### Signal delivery
+
+Each process has a [signal state](../src/subsystems/proc/signals.zig) protected by the process table lock. Signals 1–31 coalesce, retaining the first sender. Signals 32–64 share 32 queue entries. The lowest eligible number is selected first, FIFO within a number, with priority for `SIGKILL`. A full queue returns `EAGAIN`. Positive PID and TID targeting, signal zero probes and `SI_QUEUE` application values work. Each process has one thread. Process group targeting, interactive terminal job control, interval timers and core dumps remain open.
+
+- A fork copies dispositions, the mask and the alternate stack. The pending set starts empty. A successful exec keeps ignored dispositions, pending signals and the mask, resets caught handlers and disables the alternate stack.
+- The [return hook](../src/subsystems/proc/signal_delivery.zig) runs after syscalls, resolved user faults and interrupts from U-mode. An unhandled synchronous exception terminates the faulting process. A handler receives the signal number, `siginfo_t` and a [RISC-V context](../src/hal/arch/riscv64/signal.zig) on a 16-byte aligned user stack. The frame includes the user PC, integer registers, floating-point state and saved mask. Signal return rebuilds privileged status from constants. An inaccessible or malformed return frame terminates the caller with `SIGSEGV`.
+- `SA_ONSTACK`, `SA_SIGINFO`, `SA_NODEFER`, `SA_RESETHAND`, `SA_RESTART`, `SA_NOCLDSTOP` and `SA_NOCLDWAIT` are supported. A signal handler normally blocks its own signal and all signals in its action mask. The alternate stack must hold at least 2048 bytes. Its active range cannot be replaced during a handler.
+- `wait4` accepts `WNOHANG`, `WUNTRACED` and `WCONTINUED`. An explicit `SIG_IGN` for `SIGCHLD` or `SA_NOCLDWAIT` sends exited children to the kernel reaper. With the default disposition the parent still collects status. `SIGSTOP` and `SIGCONT` suspend and resume user execution.
+- An eligible signal interrupts pipe and console I/O, socket waits, poll, sleep or child waits. `SA_RESTART` can replay a read, write, accept, single-message transfer or child wait with no committed result. Timed socket receives, poll and sleep return `EINTR`. Relative sleeps report the remaining time. Partial writes return their byte count. A broken write can deliver `SIGPIPE` alongside `EPIPE`. `MSG_NOSIGNAL` suppresses that notification on sends.
+
+See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.html) and [RISC-V context definition](https://github.com/torvalds/linux/blob/master/arch/riscv/include/uapi/asm/ucontext.h) for the upstream interfaces.
 
 ---
 
@@ -126,9 +139,13 @@ Suites 36 and 37 run on both boots of `zig build test-qemu`. The C probe also at
 | `fstatat` / `fstat` | `79` / `80` | Populate 128-byte Linux generic `Stat` |
 | `exit` / `exit_group` | `93` / `94` | Terminate process, reparent orphans to PID 1, wake parent |
 | `set_tid_address` | `96` | Register the exit-clear address and return the Linux thread ID |
-| `nanosleep` / `clock_gettime` | `101` / `113` | Sleep or query monotonic uptime |
+| `nanosleep` / `clock_gettime` / `clock_nanosleep` | `101` / `113` / `115` | Interruptible relative or absolute sleep and monotonic uptime |
 | `sched_yield` | `124` | Voluntarily yield CPU |
-| `rt_sigprocmask` | `135` | Query or update the blocked signal set |
+| `kill` / `tkill` / `tgkill` | `129`–`131` | Send to a positive process or thread ID |
+| `sigaltstack` / `rt_sigsuspend` | `132` / `133` | Manage the alternate stack or wait with a temporary mask |
+| `rt_sigaction` / `rt_sigprocmask` | `134` / `135` | Query or update a disposition or the blocked set |
+| `rt_sigpending` / `rt_sigtimedwait` | `136` / `137` | Query or consume pending signals |
+| `rt_sigqueueinfo` / `rt_sigreturn` | `138` / `139` | Queue a value or restore a signal frame |
 | `uname` | `160` | Report `Cater 0.2.0 riscv64` system identification |
 | `umask` | `166` | Exchange the process creation mask |
 | `getuid` / `geteuid` / `getgid` / `getegid` | `174`–`177` | Query the single user and group identity |
@@ -206,7 +223,7 @@ Each `PollFd` occupies eight bytes. Set `fd` and `events` before calling `ppoll(
 - `POLLOUT` indicates write readiness. A TCP send may still be short. Keep the unsent suffix and wait for the next writable result. `POLLRDHUP` requests notification when the stream's read side shuts down.
 - Regular files are always ready. The console checks the UART receive ring and hardware status without consuming input. Each pipe end reports its own buffer state and peer closure.
 
-A null timeout waits indefinitely. A zero `Timespec` takes one snapshot. Positive timeouts use the monotonic clock and round up to microseconds. The SDK's `poll` accepts a negative millisecond count for an indefinite wait. Up to 64 entries are allowed. A non-null signal mask returns `EOPNOTSUPP`. The kernel [subscribes before sampling](concurrency-and-smp.md#io-waits-and-deadlines) and rescans on a matching event or deadline. Each scan reacquires the current file for each descriptor. No driver lock or descriptor reference spans the sleep. A readiness result can become stale if an alias consumes the data first.
+A null timeout waits indefinitely. A zero `Timespec` takes one snapshot. Positive timeouts use the monotonic clock and round up to microseconds. The SDK's `poll` accepts a negative millisecond count for an indefinite wait. Up to 64 entries are allowed. An optional eight-byte signal mask replaces the blocked set for the wait. On interruption the signal frame restores the original mask when the handler returns. The kernel [subscribes before sampling](concurrency-and-smp.md#io-waits-and-deadlines) and rescans on a matching event or deadline. Each scan reacquires the current file for each descriptor. No driver lock or descriptor reference spans the sleep. A readiness result can become stale if an alias consumes the data first.
 
 Use `cater.native.ioStats(&stats)` around a call to measure the current thread. The 40-byte `IoStats` record has five cumulative `u64` fields. `scans` counts descriptor passes. `sleeps` counts actual I/O parks, including transport waits. `notifications` and `timeouts` count the winning wakeups. `avoided_sleeps` counts a notification or deadline observed just before parking. Other scheduling, timer interrupts and ordinary blocking pipe reads do not contribute. The [mixed echo server](../user/apps/muxd.zig) prints the sleep and wake totals at exit.
 
@@ -229,7 +246,7 @@ The interface supports up to 16 TCP flows across native clients, POSIX clients a
 
 #### Stream messages
 
-`send` and `recv` in the [SDK](../user/lib/posix.zig) use `sendto` and `recvfrom` with null address arguments. TCP already has a peer. A supplied send destination with nonzero length returns `EISCONN`. The output source length is zero. `MSG_DONTWAIT` applies only to this call, including through aliases. Sends accept `MSG_NOSIGNAL` and report `EPIPE` directly. Receives accept `MSG_PEEK` to inspect the current prefix without consuming it or granting window credit.
+`send` and `recv` in the [SDK](../user/lib/posix.zig) use `sendto` and `recvfrom` with null address arguments. TCP already has a peer. A supplied send destination with nonzero length returns `EISCONN`. The output source length is zero. `MSG_DONTWAIT` applies only to this call, including through aliases. Sends accept `MSG_NOSIGNAL` to report `EPIPE` without delivering `SIGPIPE`. Receives accept `MSG_PEEK` to inspect the current prefix without consuming it or granting window credit.
 
 `sendmsg` and `recvmsg` use the same `MsgHdr` and 64-vector bound as UDP. A TCP call may stop anywhere in a vector, including at the end of the contiguous receive ring span. A send gathers at most 4096 bytes. A receive publishes the payload and all result fields before consuming bytes. A bad destination can leave partial copies in user memory, but a retry still sees the original bytes. A successful TCP receive clears the source length, control length and flags. Unsupported flags and outgoing ancillary data return `EOPNOTSUPP`.
 
