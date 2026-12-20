@@ -44,9 +44,18 @@ fn socketPair(proc: *Process, args: [6]u64) i64 {
 }
 
 fn sysSocket(proc: *Process, domain: u64, kind: u64, protocol: u64) i64 {
-    if (domain != posix.AF_INET) return negErrno(.EAFNOSUPPORT);
+    if (domain != posix.AF_INET and domain != posix.AF_UNIX) return negErrno(.EAFNOSUPPORT);
     const type_mask: u64 = 0xf;
     if (kind & ~(type_mask | posix.SOCK_CLOEXEC | posix.SOCK_NONBLOCK) != 0) return negErrno(.EINVAL);
+    if (domain == posix.AF_UNIX) {
+        if (protocol != 0) return negErrno(.EPROTONOSUPPORT);
+        const local_kind: u32 = @intCast(kind & type_mask);
+        if (local_kind != posix.SOCK_STREAM and local_kind != posix.SOCK_DGRAM and local_kind != posix.SOCK_SEQPACKET)
+            return negErrno(.ESOCKTNOSUPPORT);
+        const file = Socket.createLocal(mm_slab.allocator(), local_kind, kind & posix.SOCK_NONBLOCK != 0) catch |err| return mapError(err);
+        defer file.release();
+        return proc.fd_table.allocFd(file, 0, kind & posix.SOCK_CLOEXEC != 0) catch |err| mapError(err);
+    }
     const expected = switch (kind & type_mask) {
         posix.SOCK_STREAM => posix.IPPROTO_TCP,
         posix.SOCK_DGRAM => posix.IPPROTO_UDP,
@@ -65,13 +74,28 @@ fn sysConnect(proc: *Process, fd_raw: u64, address: u64, len: u64) i64 {
     const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
     defer file.release();
     const socket = Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
-    if (socket.localEndpoint() != null) return negErrno(.EISCONN);
+    if (socket.localEndpoint()) |ep| {
+        const name = readLocal(proc, address, len, ep.kind == posix.SOCK_DGRAM) catch |err| return mapError(err);
+        const cwd = proc.retainCwd();
+        defer if (cwd) |dir| dir.release();
+        ep.connect(name, cwd, .{ .pid = @intCast(proc.pid) }) catch |err| return mapError(err);
+        return 0;
+    }
     const peer = (readPeer(proc, address, len, socket.asDatagram() != null) catch |err| return mapError(err)) orelse {
         socket.asDatagram().?.connect(null) catch |err| return mapError(err);
         return 0;
     };
     socket.connect(peer.ip, peer.port) catch |err| return mapError(err);
     return 0;
+}
+
+/// Decode a counted local address. Only a datagram connect may disconnect.
+pub fn readLocal(proc: *Process, address: u64, len: u64, allow_disconnect: bool) !?posix.LocalAddress {
+    var wire: [@sizeOf(posix.SockAddrUn)]u8 = undefined;
+    if (len < 2 or len > wire.len) return error.InvalidArgument;
+    try mm_usercopy.copyFromUser(proc.address_space, wire[0..len], address);
+    if (allow_disconnect and mem.bytesToValue(u16, wire[0..2]) == posix.AF_UNSPEC) return null;
+    return try posix.LocalAddress.decode(wire[0..len]);
 }
 
 /// Decode a complete IPv4 socket address.
@@ -98,7 +122,8 @@ pub fn writeAddress(proc: *Process, addr_va: u64, len_va: u64, address: Address)
     try writeName(space, addr_va, len_va, mem.asBytes(&addr));
 }
 
-fn writeName(space: *@import("../mm/address_space.zig").AddressSpace, addr_va: u64, len_va: u64, name: []const u8) !void {
+/// Report the full address length after copying the prefix that fits.
+pub fn writeName(space: *@import("../mm/address_space.zig").AddressSpace, addr_va: u64, len_va: u64, name: []const u8) !void {
     const capacity = try mm_usercopy.readUserValue(i32, space, len_va);
     if (capacity < 0) return error.InvalidArgument;
     const len: u32 = @intCast(name.len);
@@ -115,8 +140,9 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
     const socket = Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
     const local = socket.localEndpoint();
     if (nr == posix.Sys.getsockname or nr == posix.Sys.getpeername) {
-        if (local != null) {
-            writeName(proc.address_space, args[1], args[2], mem.asBytes(&posix.AF_UNIX)) catch |err| return mapError(err);
+        if (local) |ep| {
+            const name = ep.address(nr == posix.Sys.getpeername) catch |err| return mapError(err);
+            writeName(proc.address_space, args[1], args[2], name.bytes()) catch |err| return mapError(err);
             return 0;
         }
         const address = socket.endpoint(nr == posix.Sys.getpeername) catch |err| return mapError(err);
@@ -167,13 +193,14 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
     if (args[2] == posix.SO_ERROR) {
         if (socket.takeError()) |err| pending = @intCast(-mapError(err));
     }
+    const credentials = if (local != null and args[2] == posix.SO_PEERCRED) local.?.peerCredentials() else null;
     const value: []const u8 = switch (args[2]) {
         posix.SO_ERROR => mem.asBytes(&pending),
         posix.SO_ACCEPTCONN => mem.asBytes(&listening),
         posix.SO_TYPE => mem.asBytes(&kind),
         posix.SO_DOMAIN => mem.asBytes(&domain),
         posix.SO_PROTOCOL => mem.asBytes(&protocol),
-        posix.SO_PEERCRED => if (local) |ep| mem.asBytes(&ep.peer) else return negErrno(.ENOPROTOOPT),
+        posix.SO_PEERCRED => if (credentials) |*value| mem.asBytes(value) else return negErrno(.ENOPROTOOPT),
         posix.SO_PASSCRED => if (local != null) mem.asBytes(&passcred) else return negErrno(.ENOPROTOOPT),
         posix.SO_SNDTIMEO => if (local != null) mem.asBytes(&send_timeout) else return negErrno(.ENOPROTOOPT),
         posix.SO_RCVTIMEO => mem.asBytes(&timeout),
@@ -201,13 +228,23 @@ fn sysServer(proc: *Process, nr: u64, args: [6]u64) i64 {
     const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
     defer file.release();
     const socket = Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
-    if (socket.localEndpoint() != null) return negErrno(.EOPNOTSUPP);
     if (nr == posix.Sys.bind) {
+        if (socket.localEndpoint()) |ep| {
+            const name = (readLocal(proc, args[1], args[2], false) catch |err| return mapError(err)).?;
+            const cwd = proc.retainCwd();
+            defer if (cwd) |dir| dir.release();
+            ep.bind(name, cwd, 0o777 & ~proc.creation_mask.load(.monotonic)) catch |err| return mapError(err);
+            return 0;
+        }
         const local = readAddress(proc, args[1], args[2]) catch |err| return mapError(err);
         socket.bind(local) catch |err| return mapError(err);
         return 0;
     }
     if (nr == posix.Sys.listen) {
+        if (socket.localEndpoint()) |ep| {
+            ep.listen(args[1], .{ .pid = @intCast(proc.pid) }) catch |err| return mapError(err);
+            return 0;
+        }
         socket.listen(args[1]) catch |err| return mapError(err);
         return 0;
     }
@@ -220,14 +257,28 @@ fn sysServer(proc: *Process, nr: u64, args: [6]u64) i64 {
     return acceptSocket(proc, socket, args[1], args[2], flags) catch |err| mapError(err);
 }
 
+const PeerCopy = struct {
+    proc: *Process,
+    address: u64,
+    length: u64,
+
+    fn deliver(self: PeerCopy, name: []const u8) !void {
+        if (self.address != 0) try writeName(self.proc.address_space, self.address, self.length, name);
+    }
+};
+
 // Reserve before dequeuing so EMFILE leaves the connection available. The
 // descriptor becomes visible only after the peer copy has succeeded.
 fn acceptSocket(proc: *Process, socket: *Socket, address: u64, length: u64, flags: u64) !i64 {
     const fd = try proc.fd_table.reserveFd();
     errdefer proc.fd_table.finishReservation(fd, null, false);
-    const child = try socket.accept();
+    const endpoint = socket.localEndpoint();
+    const child = if (endpoint) |ep|
+        try ep.accept(PeerCopy{ .proc = proc, .address = address, .length = length }, PeerCopy.deliver)
+    else
+        try socket.accept();
     defer child.release();
-    if (address != 0) {
+    if (address != 0 and endpoint == null) {
         const peer = try Socket.fromFile(child).?.endpoint(true);
         try writeAddress(proc, address, length, peer);
     }

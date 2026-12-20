@@ -9,7 +9,6 @@ const posix = @import("../abi/posix.zig");
 const Process = @import("../subsystems/proc/process.zig").Process;
 const Socket = @import("../subsystems/net/socket.zig").Socket;
 const datagram = @import("../subsystems/net/udp.zig");
-const Address = datagram.Address;
 const ip_options = @import("../subsystems/net/ip_options.zig");
 const common = @import("posix_common.zig");
 const mapError = common.mapError;
@@ -24,7 +23,6 @@ const sockets = @import("sockets.zig");
 const local = @import("../subsystems/net/local.zig");
 const controls_local = @import("local_controls.zig");
 const readAddress = sockets.readAddress;
-const writeAddress = sockets.writeAddress;
 
 /// Issue a scalar, vectored or batched transfer.
 pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
@@ -61,24 +59,26 @@ const MessageDestination = struct {
 
     fn deliver(self: *MessageDestination, packet: *const datagram.Packet) !void {
         self.metadata = packet.metadata;
-        try self.publish(packet.source, packet.data[0..packet.len]);
+        const name = posix.SockAddrIn.init(packet.source.ip, packet.source.port);
+        try self.publish(mem.asBytes(&name), packet.data[0..packet.len]);
     }
 
     noinline fn deliverLocal(self: *MessageDestination, delivery: local.Delivery) !void {
-        if (self.message == 0) return self.publish(null, delivery.bytes);
+        const source = if (delivery.source.len > 2) delivery.source.bytes() else "";
+        if (self.message == 0) return self.publish(source, delivery.bytes);
         var transaction = controls_local.Incoming{};
         self.local_controls = transaction.prepare(&self.proc.fd_table, delivery, self.passcred, self.control_capacity);
         defer self.local_controls = null;
         errdefer transaction.finish(&self.proc.fd_table, false, false);
-        try self.publish(null, delivery.bytes);
+        try self.publish(source, delivery.bytes);
         transaction.finish(&self.proc.fd_table, true, self.cloexec);
     }
 
     fn deliverStream(self: *MessageDestination, bytes: []const u8) !void {
-        try self.publish(null, bytes);
+        try self.publish("", bytes);
     }
 
-    fn publish(self: *MessageDestination, source: ?Address, bytes: []const u8) !void {
+    fn publish(self: *MessageDestination, source: []const u8, bytes: []const u8) !void {
         const space = self.proc.address_space;
         for (self.vectors) |vec| {
             if (self.copied == bytes.len) break;
@@ -88,21 +88,11 @@ const MessageDestination = struct {
             self.copied += size;
         }
         if (self.message == 0) {
-            if (self.address != 0) {
-                if (source) |src| {
-                    try writeAddress(self.proc, self.address, self.address_len, src);
-                } else {
-                    const len: u32 = 0;
-                    try mm_usercopy.writeUserValue(u32, space, self.address_len, &len);
-                }
-            }
+            if (self.address != 0) try sockets.writeName(space, self.address, self.address_len, source);
         } else {
-            const len: u32 = if (self.address != 0 and source != null) @sizeOf(posix.SockAddrIn) else 0;
+            const len: u32 = if (self.address != 0) @intCast(source.len) else 0;
             const size = @min(self.name_capacity, len);
-            if (size != 0) {
-                const address = posix.SockAddrIn.init(source.?.ip, source.?.port);
-                try mm_usercopy.copyToUser(space, self.address, mem.asBytes(&address)[0..size]);
-            }
+            if (size != 0) try mm_usercopy.copyToUser(space, self.address, source[0..size]);
             try mm_usercopy.writeUserValue(u32, space, self.message + @offsetOf(posix.MsgHdr, "msg_namelen"), &len);
             var control_len: u64 = 0;
             var flags: u32 = if (self.copied < bytes.len) posix.MSG_TRUNC else 0;
@@ -152,7 +142,7 @@ const MessageDestination = struct {
             self.passcred = socket.pass_credentials.load(.monotonic);
             const n = ep.receive(vectorLength(self.vectors), flags & posix.MSG_PEEK != 0, no_wait, wait, self, deliverLocal) catch |err| return mapError(err);
             if (n == null) {
-                if (self.batch == null) self.publish(null, "") catch |err| return mapError(err);
+                if (self.batch == null) self.publish("", "") catch |err| return mapError(err);
                 return 0;
             }
             return @intCast(if (self.full_length) n.? else self.copied);
@@ -161,7 +151,7 @@ const MessageDestination = struct {
             const capacity = vectorLength(self.vectors);
             const n = socket.receiveStream(capacity, wait, no_wait, flags & posix.MSG_PEEK != 0, self, deliverStream) catch |err| return mapError(err);
             // EOF and zero-length reads have no reserved data to deliver.
-            if (n == 0) self.publish(null, "") catch |err| return mapError(err);
+            if (n == 0) self.publish("", "") catch |err| return mapError(err);
             if (self.batch) |batch| batch.stop = n == 0;
             return @intCast(n);
         }
@@ -171,7 +161,7 @@ const MessageDestination = struct {
         // A drained SHUT_RD socket has no packet to publish. Do not expose
         // stale header fields or count EOF as a zero-length batch member.
         if (self.metadata == null and self.batch == null)
-            self.publish(null, "") catch |err| return mapError(err);
+            self.publish("", "") catch |err| return mapError(err);
         return @intCast(if (self.full_length) size else self.copied);
     }
 };
@@ -199,7 +189,7 @@ noinline fn sendMessage(proc: *Process, socket: *Socket, vectors: []const posix.
     if (endpoint) |ep| {
         if (ep.kind != posix.SOCK_STREAM and vectorLength(vectors) > local.max_payload) return negErrno(.EMSGSIZE);
     }
-    if (target.address != 0 and target.length != 0) return negErrno(.EISCONN);
+    if (target.address != 0 and target.length != 0 and (endpoint == null or endpoint.?.kind != posix.SOCK_DGRAM)) return negErrno(.EISCONN);
     const payload = proc.ioBuffer() catch return negErrno(.ENOMEM);
     var used: usize = 0;
     for (vectors) |vec| {
@@ -218,12 +208,15 @@ noinline fn sendMessage(proc: *Process, socket: *Socket, vectors: []const posix.
     return @intCast(count);
 }
 
-noinline fn sendLocal(proc: *Process, socket: *Socket, ep: *const local.Endpoint, target: SendTarget, payload: []const u8, no_wait: bool) !usize {
+noinline fn sendLocal(proc: *Process, socket: *Socket, ep: *local.Endpoint, target: SendTarget, payload: []const u8, no_wait: bool) !usize {
     const sender = posix.Ucred{ .pid = @intCast(proc.pid) };
     var rights = controls_local.Outgoing{};
     try rights.load(proc, target.control, target.control_len, sender);
     defer rights.release();
-    return ep.send(payload, rights.files[0..rights.count], sender, no_wait, socket.send_timeout.load(.monotonic));
+    const peer = if (target.address == 0 or target.length == 0) null else try sockets.readLocal(proc, target.address, target.length, false);
+    const cwd = if (peer != null and peer.?.pathName() != null) proc.retainCwd() else null;
+    defer if (cwd) |dir| dir.release();
+    return ep.send(payload, rights.files[0..rights.count], sender, no_wait, socket.send_timeout.load(.monotonic), peer, cwd);
 }
 
 noinline fn sendPacket(proc: *Process, socket: *Socket, vectors: []const posix.IoVec, target: SendTarget, flags: u64) i64 {
