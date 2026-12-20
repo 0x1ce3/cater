@@ -380,7 +380,7 @@ test "FAT32 moves live files and subtrees without cycles or stale directory link
     try testing.expect((try mounted.lookup(dir, "empty")).subdir.?.parent == dir);
 }
 
-const Mutation = enum { replace, grow, truncate, unlink, mkdir, move };
+const Mutation = enum { replace, grow, extend, shrink, truncate, unlink, mkdir, move };
 const long_target = "final destination name.bin";
 
 fn mutate(vol: *Volume, op: Mutation) !void {
@@ -388,6 +388,8 @@ fn mutate(vol: *Volume, op: Mutation) !void {
     switch (op) {
         .replace => try vol.rename(vol.root, "source", dir, long_target, false),
         .grow => _ = try vol.write(try vol.lookup(vol.root, "source"), 1, &@as([1100]u8, @splat(42))),
+        .extend => try vol.resize(try vol.lookup(vol.root, "source"), 1025),
+        .shrink => try vol.resize(try vol.lookup(vol.root, "pad"), 513),
         .truncate => try vol.truncate(try vol.lookup(vol.root, "source")),
         .unlink => try vol.unlink(dir, long_target, false),
         .mkdir => _ = try vol.create(dir, "another subdirectory", true),
@@ -404,7 +406,8 @@ fn validateState(vol: *Volume, op: Mutation, free: u32) !bool {
     const added = vol.lookup(dir, "another subdirectory") catch |e| if (e == error.NotFound) null else return e;
     const after = switch (op) {
         .replace => source == null,
-        .grow => source.?.size() > 3,
+        .grow, .extend => source.?.size() > 3,
+        .shrink => (try vol.lookup(vol.root, "pad")).size() == 513,
         .truncate => source.?.size() == 0,
         .unlink => target == null,
         .move => moved != null,
@@ -422,12 +425,15 @@ fn validateState(vol: *Volume, op: Mutation, free: u32) !bool {
     }
     if (source) |file| {
         const n = try vol.read(file, 0, &data);
-        if (after and op == .grow) {
+        if (after and op == .extend) {
+            try testing.expect(n == 1025 and mem.eql(u8, data[0..3], "abc") and mem.allEqual(u8, data[3..n], 0));
+        } else if (after and op == .grow) {
             try testing.expect(n == 1101 and data[0] == 'a' and mem.allEqual(u8, data[1..n], 42));
         } else try testing.expectEqualStrings(if (after and op == .truncate) "" else "abc", data[0..n]);
     }
     const final_free = switch (op) {
-        .grow => free - 2,
+        .grow, .extend => free - 2,
+        .shrink => free + 111,
         .mkdir => free - 1,
         .move => free,
         else => free + 1,
@@ -436,7 +442,7 @@ fn validateState(vol: *Volume, op: Mutation, free: u32) !bool {
     return after;
 }
 
-test "FAT32 recovers every sector and flush cut during six mutations and repeated replay" {
+test "FAT32 recovers every sector and flush cut during eight mutations and repeated replay" {
     var disk = try Disk.init();
     defer testing.allocator.free(disk.bytes);
     var free: u32 = undefined;
@@ -557,4 +563,38 @@ fn moveWithAllocationFailures(allocator: mem.Allocator) !void {
 
 test "FAT32 move allocation failures leave the original namespace intact" {
     try testing.checkAllAllocationFailures(testing.allocator, moveWithAllocationFailures, .{});
+}
+
+test "FAT32 resize preserves a partial sector, releases the suffix and never exposes stale bytes" {
+    var disk = try Disk.init();
+    defer testing.allocator.free(disk.bytes);
+    {
+        const vol = try Volume.mount(testing.allocator, disk.device());
+        defer vol.deinit();
+        const file = try vol.create(vol.root, "resize.bin", false);
+        const initial = vol.free;
+        _ = try vol.write(file, 0, &@as([1536]u8, @splat(0xad)));
+        try vol.resize(file, 513);
+        try testing.expectEqual(initial - 2, vol.free);
+        try vol.resize(file, 512);
+        try testing.expectEqual(initial - 1, vol.free);
+        try vol.resize(file, 37);
+        try vol.resize(file, 40);
+        try vol.resize(file, 4099);
+        try testing.expectEqual(initial - 9, vol.free);
+        try testing.expectError(error.NoSpace, vol.resize(file, std.math.maxInt(u32)));
+        try testing.expectError(error.NoSpace, vol.resize(file, std.math.maxInt(u64)));
+        try testing.expect(!vol.failed);
+        try testing.expectEqual(4099, file.size());
+    }
+    const vol = try Volume.mount(testing.allocator, disk.device());
+    defer vol.deinit();
+    const file = try vol.lookup(vol.root, "resize.bin");
+    var bytes: [4100]u8 = undefined;
+    try testing.expectEqual(4099, try vol.read(file, 0, &bytes));
+    try testing.expect(mem.allEqual(u8, bytes[0..37], 0xad));
+    try testing.expect(mem.allEqual(u8, bytes[37..4099], 0));
+    try vol.resize(file, 0);
+    try vol.resize(file, 0);
+    try testing.expectEqual(0, file.size());
 }

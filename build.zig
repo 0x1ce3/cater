@@ -189,6 +189,7 @@ fn buildInitrd(
         "find",
         "cat",
         "mmap",
+        "truncate",
         "echo",
         "ping",
         "netinfo",

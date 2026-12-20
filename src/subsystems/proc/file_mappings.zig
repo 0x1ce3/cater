@@ -36,9 +36,12 @@ pub const FileMappings = struct {
     }
 
     /// Caller has already synchronized writable ranges or cancelled a fork.
-    pub fn clear(self: *FileMappings, allocator: std.mem.Allocator) void {
-        for (self.ranges.items) |r| r.pages.release(r.pages);
-        self.ranges.deinit(allocator);
+    pub fn clear(self: *FileMappings, space: *mm.AddressSpace) void {
+        for (self.ranges.items) |r| {
+            r.pages.pager.detach(space, r.base, r.end);
+            r.pages.release(r.pages);
+        }
+        self.ranges.deinit(space.allocator);
         self.* = .{};
     }
 
@@ -49,7 +52,7 @@ pub const FileMappings = struct {
         try self.ranges.ensureUnusedCapacity(space.allocator, 1);
         const pages = try share(node);
         errdefer pages.release(pages);
-        const va = try space.mapVmoAt(pages.vmo, offset, length, true, writable, false, true);
+        const va = try space.reserveFile(&pages.pager, offset, length, writable);
         self.ranges.appendAssumeCapacity(.{
             .base = va,
             .end = std.mem.alignForward(u64, va + length, mm.page_size),
@@ -76,13 +79,13 @@ pub const FileMappings = struct {
     }
 
     /// Preserve other ranges on exit even if one device failed.
-    pub fn finish(self: *FileMappings, allocator: std.mem.Allocator) void {
+    pub fn finish(self: *FileMappings, space: *mm.AddressSpace) void {
         for (self.ranges.items) |r| {
             if (r.writable) r.pages.sync(r.offset, r.end - r.base) catch |err| {
                 @import("../../ke/log.zig").err(.proc, "file writeback on exit failed ({s})", .{@errorName(err)});
             };
         }
-        self.clear(allocator);
+        self.clear(space);
     }
 
     /// Flush before cutting the mapping. Failure keeps it available for retry.
@@ -95,6 +98,11 @@ pub const FileMappings = struct {
             }
         }
         try self.sync(start, end);
+        // Drop translations before the VMA cut. On metadata allocation
+        // failure the original view is still valid and can fault back in.
+        for (self.ranges.items) |r| {
+            if (r.overlaps(start, end)) r.pages.pager.detach(space, @max(start, r.base), @min(end, r.end));
+        }
         try space.unmapRange(start, len);
         var index: usize = 0;
         while (index < self.ranges.items.len) {

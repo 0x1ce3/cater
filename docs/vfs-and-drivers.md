@@ -32,7 +32,7 @@ Boot registers each mounted root and its containing directory. Descending throug
 
 ## 3. Deterministic USTAR Initrd Pipeline
 
-1. `build.zig` cross-compiles all standalone userspace applications under `user/apps/{init,sh,ls,cp,cmp,find,cat,mmap,echo,ping,netinfo,netstat,nslookup,httpget,echod,muxd,tcp,udp,udpechod,lspci,utest}.zig` for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.
+1. `build.zig` cross-compiles all standalone userspace applications under `user/apps/{init,sh,ls,cp,cmp,find,cat,mmap,truncate,echo,ping,netinfo,netstat,nslookup,httpget,echod,muxd,tcp,udp,udpechod,lspci,utest}.zig` for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.
 2. `tools/mktar.zig` packs `/bin/*`, `/etc/motd`, and mountpoint directories (`bin`, `etc`, `tmp`, `dev`, `data`) into `zig-out/img/initrd.tar` using Zig 0.17.1's `std.tar.Writer` with `mtime = 0`.
 3. `tools/mkimage.zig --initrd` places `initrd.tar` at `/boot/initrd.tar` inside the 64 MiB GPT+FAT32 UEFI image alongside `/boot/cater.elf`, `/limine.conf`, and `/EFI/BOOT/BOOTRISCV64.EFI`.
 4. Limine v11 loads `/boot/initrd.tar` via `LimineModuleRequest` (`src/boot/limine.zig`), exposing it cleanly through `BootInfo.modules`. `mm/kernel_space.zig` maps all boot modules in HHDM before `vfs.initFromBootInfo` mounts `tarfs`.
@@ -67,7 +67,7 @@ The kernel probes enabled `virtio,mmio` nodes first, then PCI endpoints. It sele
 
 - **Directories.** The launcher creates a `CATER DATA` volume with 512-byte clusters and an eight-cluster root. Each new subdirectory starts with one cluster containing `.` and `..`. All directories can grow and reuse deleted entries. Metadata stays in memory while the volume is mounted.
 - **Names.** `vfat.zig` converts UTF-8 to VFAT UTF-16 slots, associates each sequence with a unique 8.3 alias and verifies slot order, padding and the alias checksum at mount. Directory listings preserve long names and show short-only entries in lowercase. Both names refer to the same inode and open count. ASCII letters match case-insensitively. Other characters match exactly. Each name may occupy up to 128 UTF-8 bytes. Trailing spaces, trailing periods and reserved FAT characters are invalid.
-- **Operations.** Files support creation, reads, writes, append, seek, stat, truncation to zero and unlink. Directories support creation, traversal, listing and removal when empty. Removing a nonempty directory returns `ENOTEMPTY`. Removing an open file or open empty directory returns `EBUSY`. A [rename](userspace-and-syscalls.md#moving-files) moves the source record itself. Open descriptors and shared mappings continue to address that record. The volume mutex serializes both parent updates, alias allocation and changes to the moved directory’s `..` link.
+- **Operations.** Files support creation, reads, writes, append, seek, stat, [resizing](userspace-and-syscalls.md#changing-the-file-size) and unlink. Directories support creation, traversal, listing and removal when empty. Removing a nonempty directory returns `ENOTEMPTY`. Removing an open file or open empty directory returns `EBUSY`. A [rename](userspace-and-syscalls.md#moving-files) moves the source record itself. Open descriptors and shared mappings continue to address that record. The volume mutex serializes both parent updates, alias allocation and changes to the moved directory’s `..` link.
 - **Compatibility.** M14 reads existing M13 images in place. An M13 kernel expects an eight-cluster root containing only short file entries. Back up the disk before using subdirectories, long names or an expanded root if you need to return to M13.
 
 ### Write ordering and failures
@@ -81,11 +81,11 @@ The [journal](../src/subsystems/vfs/fat_journal.zig) uses reserved sectors of th
 
 Mount validates geometry before reading the log and checks both FATs and the directory tree after recovery. A nonempty valid log produces a `FAT32 recovery completed` message with `rollback` or `replay`. Invalid records and damaged replay data return `EIO` without authorizing repairs. An I/O failure freezes further transfers through that mount. Cluster exhaustion returns `ENOSPC`. FSInfo hints remain unknown.
 
-The protocol assumes atomic 512-byte sector writes, an exclusive writer and working flush barriers. A move, creation, unlink or truncation is one transaction. Writes and mapping writeback use transactions of at most 4096 payload bytes. A crash can preserve a prefix of a larger operation. Unsynchronized user stores may be lost. Keep backups, and recover interrupted images with a journal-aware kernel before using older releases.
+The protocol assumes atomic 512-byte sector writes, an exclusive writer and working flush barriers. A move, creation, unlink or resize is one transaction. Growth uses the zero-filled hole write path. Shrinking cuts the chain after the last retained cluster and commits the size and freed suffix together. Regrowth clears the old partial sector before exposing its bytes. Writes and mapping writeback use transactions of at most 4096 payload bytes. A crash can preserve a prefix of a larger operation. Unsynchronized user stores may be lost. Keep backups, and recover interrupted images with a journal-aware kernel before using older releases.
 
 ### Verification
 
-The fault-injection tests stop before each sector write or flush during six operations and interrupt replay again. Each remount checks old or new bytes, namespace, parent links and free space. Additional cases corrupt the header, a redo image and a selected FAT sector. All three must fail before any repair writes.
+The fault-injection tests stop before each sector write or flush during eight operations including growth and partial shrink, then interrupt replay again. Each remount checks old or new bytes, namespace, parent links and free space. Additional cases corrupt the header, a redo image and a selected FAT sector. All three must fail before any repair writes.
 
 The [QEMU runner](../tools/qemu_runner.zig) constructs a committed transaction on the temporary data disk after the first guest exits. It blanks the first FAT sector and root sector while retaining the second FAT and a logged root image. The next boot must report replay, verify all saved files and pass the mapping tests. After shutdown the host checks both FAT heads, the restored directory and the cleared header. Interactive disks never enter this fixture.
 
@@ -94,6 +94,8 @@ The [QEMU runner](../tools/qemu_runner.zig) constructs a committed transaction o
 `zig build test-qemu` runs two QEMU processes against the same temporary disk. The first PID 1 writes a three-sector file and a second file in a nested directory. The next PID 1 verifies both payloads, checks the long name in the directory listing, then removes the nested file and its directories. Both boots check that an open file cannot be unlinked through its alias. The launcher requires distinct save and restore markers and successful exits from both processes.
 
 Suite 32 moves a working directory's ancestor from a forked child on both writable mounts. It checks directory aliases, invalid bases, exhausted descriptors, cursor recovery after a failed copy, mount traversal and a working directory longer than a single input path. Suite 33 runs the installed `cp`, `cmp` and `find` binaries. It copies an 8209-byte binary and an empty file, rejects self-copy and a busy replacement, verifies the persisted bytes after replay, then removes the directories. Any leaked staging file prevents the final cleanup.
+
+Suite 34 reserves a 1 GiB range on an empty file, then grows it through live mappings. It exercises file and kernel-copy faults, append, shrink from a forked child, `SIGBUS` isolation, regrowth, insufficient space, `O_TRUNC` and the installed sizing and probing commands. Suite 35 touches 73 pages and checks that 64 translations remain in the primary view. It verifies alias revocation, dirty eviction, reverse traversal, a partial final page and a middle unmap. The second boot reads the saved markers again and removes the file.
 
 ## 6. Networking
 
@@ -214,8 +216,6 @@ The current target is QEMU `virt` with coherent identity DMA, firmware-assigned 
 
 ### Verification
 
-The fault-injection tests stop before each sector write or flush during six operations and interrupt replay again. Each remount checks old or new bytes, namespace, parent links and free space. Additional cases corrupt the header, a redo image and a selected FAT sector. All three must fail before any repair writes.
-
-The [QEMU runner](../tools/qemu_runner.zig) constructs a committed transaction on the temporary data disk after the first guest exits. It blanks the first FAT sector and root sector while retaining the second FAT and a logged root image. The next boot must report replay, verify all saved files and pass the mapping tests. After shutdown the host checks both FAT heads, the restored directory and the cleared header. Interactive disks never enter this fixture.
+Both PCI boots also run the [storage recovery and paging checks](#verification).
 
 `zig build test-qemu -Dvirtio-pci=true` boots once with a root-bus NIC and again with the NIC behind a PCIe root port. Each boot checks driver transport markers, two PCI disks, one NIC, the expected bridge placement and ten ICMP replies. The second boot must also read the first boot's temporary FAT32 data. `zig build test-qemu` retains the MMIO v1 and v2 checks.

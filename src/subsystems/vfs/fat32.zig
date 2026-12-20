@@ -425,18 +425,39 @@ pub const Volume = struct {
         }
     }
 
-    /// Truncates a regular file to zero before freeing its old chain.
-    pub fn truncate(self: *Volume, record: *Record) Error!void {
+    /// Resize in one journal transaction. Extending with a one-byte write
+    /// uses the normal zero-hole path, including any partial old sector.
+    pub fn resize(self: *Volume, record: *Record, size: u64) Error!void {
         if (self.failed) return error.IoError;
         if (record.subdir != null) return error.IsADirectory;
+        const old = record.size();
+        if (size == old) return;
+        if (size > old) {
+            _ = try self.write(record, size - 1, &.{0});
+            return;
+        }
+
         errdefer self.failed = true;
         const entry = record.entry();
-        const first = firstCluster(entry);
-        setFirst(entry, 0);
-        mem.writeInt(u32, entry[28..32], 0, .little);
-        self.releaseChain(first);
+        if (size == 0) {
+            self.releaseChain(firstCluster(entry));
+            setFirst(entry, 0);
+        } else if (clusters(size) < clusters(old)) {
+            const tail = self.clusterAt(record, size - 1);
+            const suffix = self.next(tail);
+            self.link(tail, eoc);
+            self.releaseChain(suffix);
+        }
+        // Bytes past EOF in the retained sector are never exposed. Growth
+        // zeros them before publishing a larger size in the directory.
+        mem.writeInt(u32, entry[28..32], @intCast(size), .little);
         try self.stageRecord(record);
         try self.commit();
+    }
+
+    /// Drop all clusters while preserving the directory entry.
+    pub fn truncate(self: *Volume, record: *Record) Error!void {
+        try self.resize(record, 0);
     }
 
     /// Removes only closed files or empty directories. Retire the short entry

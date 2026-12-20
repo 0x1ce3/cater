@@ -322,7 +322,7 @@ pub fn forkCow(parent: *Process, parent_frame: *const hal.Trap.TrapFrame) ProcEr
     child.cwd = parent.retainCwd();
     errdefer child.setCwd(null);
     try child.file_mappings.clone(gpa, &parent.file_mappings);
-    errdefer child.file_mappings.clear(gpa);
+    errdefer child.file_mappings.clear(child_as);
     child.fd_table.cloneFrom(&parent.fd_table);
     errdefer child.fd_table.closeAll();
 
@@ -366,7 +366,7 @@ pub fn execveFromVfs(
     const loaded = try elf_loader.loadIntoAddressSpace(new_as, elf_bytes, effective_argv, envp);
 
     try proc.file_mappings.sync(0, mm_as.user_va_max);
-    proc.file_mappings.clear(gpa);
+    proc.file_mappings.clear(proc.address_space);
 
     // Point of no return: swap address space, activate new satp, close O_CLOEXEC fds, reset trap frame.
     const old_as = proc.address_space;
@@ -401,7 +401,7 @@ fn terminateCurrent(wstatus: i32) noreturn {
     // cannot resume, so writeback may run as ordinary preemptible work.
     if (proc.file_mappings.ranges.items.len != 0) {
         hal.Cpu.enableIrq();
-        proc.file_mappings.finish(proc.allocator);
+        proc.file_mappings.finish(proc.address_space);
     }
 
     // Release all user resources before transitioning to zombie.
@@ -528,17 +528,22 @@ pub fn waitAndReapKernelChild(child: *Process) i32 {
 pub fn handleTrapException(info: hal.trap_types.TrapInfo, _: *anyopaque) bool {
     const proc = current() orelse return false;
 
-    if (info.kind == .page_fault_read or info.kind == .page_fault_write or info.kind == .page_fault_exec) {
-        if (proc.address_space.handlePageFault(info.fault_addr, info.kind == .page_fault_write)) {
+    var bus = false;
+    if (info.from_user and (info.kind == .page_fault_read or info.kind == .page_fault_write or info.kind == .page_fault_exec)) {
+        // A file fault can block for the volume mutex and disk I/O, exactly
+        // like a syscall. Trap return requires interrupts masked again.
+        hal.Cpu.enableIrq();
+        defer hal.Cpu.disableIrq();
+        if (proc.address_space.fault(info.fault_addr, info.kind == .page_fault_write, info.kind == .page_fault_exec)) {
             return true;
-        }
+        } else |err| bus = err == error.BusError;
     }
 
     if (info.from_user) {
         const sig: i32 = switch (info.kind) {
             .illegal_instruction => posix_abi.SIGILL,
             .breakpoint => posix_abi.SIGTRAP,
-            .page_fault_read, .page_fault_write, .page_fault_exec => posix_abi.SIGSEGV,
+            .page_fault_read, .page_fault_write, .page_fault_exec => if (bus) posix_abi.SIGBUS else posix_abi.SIGSEGV,
             else => posix_abi.SIGBUS,
         };
         log.warn(

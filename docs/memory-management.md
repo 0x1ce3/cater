@@ -41,3 +41,9 @@ Inspired by Zircon and Windows NT, virtual memory semantics are cleanly split fr
   - `.physical`: Contiguous physical/MMIO address range (used for device MMIO mappings and DMA).
 - **`VmAddressRegion` (VMAR)**: A reference-counted address-range manager backed by Zig's intrusive `std.Treap` (`key = base VirtAddr`). Tracks all mapped regions, enforces non-overlapping intervals, allocates free virtual gaps (including unmapped guard pages for kernel stacks), and commits/unmaps PTEs through `hal.Mmu`.
 - **Kernel Page Table Switch**: Before waking secondary CPUs, Cater constructs its own kernel root page table with strict **W^X** enforcement across kernel ELF sections (`.text` R+X, `.rodata` R, `.data`/`.bss` R+W), maps HHDM using 2 MiB / 1 GiB huge pages where aligned, maps discovered MMIO peripherals, and activates `satp` cleanly.
+
+### Shared file pages
+
+A [shared file mapping](userspace-and-syscalls.md#file-mappings-and-writeback) starts as a range in `AddressSpace` with a file offset and a `Pager` supplied by the filesystem. Reserving a large range allocates no data frames. A fault resolves the offset through the provider and installs a 4 KiB translation. The same path serves `SUM=0` user copies. Each translation and each in-flight user copy holds its own reference in addition to the cache's reference.
+
+The [FAT32 cache](../src/subsystems/vfs/fatfs.zig) holds up to 64 frames (256 KiB) per mapped file across all aliases. It reuses a frame in round-robin order when full or when allocation fails. [Revocation](concurrency-and-smp.md#file-mapping-lifetime) removes the translations before the cache compares the page with disk and writes any changes. Pinned frames are skipped. A fault that cannot obtain a frame, complete backing I/O or install a translation gives the user process `SIGBUS`. This policy bounds file data per cache. It does not provide system-wide reclamation or swapping.

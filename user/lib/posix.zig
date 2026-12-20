@@ -393,6 +393,22 @@ pub fn msync(addr: u64, length: usize, flags: u32) i64 {
     return syscall3(posix.Sys.msync, addr, length, flags);
 }
 
+/// Resize an existing file by name, zero-filling any extension.
+pub fn truncate(path: [*:0]const u8, size: i64) i64 {
+    return syscall2(posix.Sys.truncate, @intFromPtr(path), @bitCast(size));
+}
+
+/// Resize a writable file without changing its current offset.
+pub fn ftruncate(fd: i32, size: i64) i64 {
+    return syscall2(posix.Sys.ftruncate, @bitCast(@as(i64, fd)), @bitCast(size));
+}
+
+/// Return one residency byte per 4 KiB page, without populating the view.
+pub fn mincore(addr: u64, length: usize, vector: []u8) i64 {
+    if (length == 0 or vector.len <= (length - 1) / 4096) return posix.negErrno(.EINVAL);
+    return syscall3(posix.Sys.mincore, addr, length, @intFromPtr(vector.ptr));
+}
+
 /// Unmaps a virtual memory range previously mapped by `mmap`.
 pub fn munmap(addr: u64, length: usize) i64 {
     return syscall2(posix.Sys.munmap, addr, length);
