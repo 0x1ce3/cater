@@ -28,6 +28,10 @@ pub const Sys = struct {
     pub const net_info: u64 = syscall_base + 0x50;
     /// Sends one ICMP echo and returns the round-trip time in microseconds.
     pub const net_ping: u64 = syscall_base + 0x51;
+    /// Copies the current DHCP configuration and remaining lease time.
+    pub const net_config: u64 = syscall_base + 0x52;
+    /// Sends one datagram and returns the size of its matching reply.
+    pub const udp_exchange: u64 = syscall_base + 0x53;
     /// Copies one read-only PCI inventory entry by enumeration index.
     pub const pci_info: u64 = syscall_base + 0x60;
     pub const debug_poweroff: u64 = syscall_base + 0xFF;
@@ -92,6 +96,16 @@ pub const NetInfo = extern struct {
     interrupts: u64 = 0,
 };
 
+/// Maximum unfragmented UDP payload on an Ethernet link with MTU 1500.
+pub const udp_max_payload = 1472;
+
+/// A zero lease indicates that DHCP has not supplied an address yet.
+pub const NetConfig = extern struct {
+    info: NetInfo = .{},
+    dns: u32 = 0,
+    lease_seconds: u32 = 0,
+};
+
 /// Descriptor passed to `Sys.channel_send`.
 pub const ChannelSendMsg = extern struct {
     bytes_ptr: u64 = 0,
@@ -113,6 +127,7 @@ pub const ChannelRecvMsg = extern struct {
 comptime {
     std.debug.assert(@sizeOf(PciInfo) == 16);
     std.debug.assert(@sizeOf(NetInfo) == 40);
+    std.debug.assert(@sizeOf(NetConfig) == 48);
     std.debug.assert(@sizeOf(SysInfo) == 48);
     std.debug.assert(@sizeOf(ChannelSendMsg) == 32);
     std.debug.assert(@sizeOf(ChannelRecvMsg) == 48);

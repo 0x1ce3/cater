@@ -64,8 +64,30 @@ const Interface = struct {
         return true;
     }
 
+    fn leaseTimer(arg: usize) void {
+        const self: *Interface = @ptrFromInt(arg);
+        while (true) {
+            self.lock.lock();
+            const len = self.stack.tick(time.uptimeUs(), &self.tx);
+            if (!self.failed and len > 0) self.transmit(len) catch {
+                log.err(.net, "DHCP transmission failed", .{});
+            };
+            const failed = self.failed;
+            self.lock.unlock();
+            if (failed) return;
+            scheduler.sleepMs(250);
+        }
+    }
+
     fn worker(arg: usize) void {
         const self: *Interface = @ptrFromInt(arg);
+        _ = scheduler.spawn("dhcp", leaseTimer, arg, 0) catch {
+            self.lock.lock();
+            self.failed = true;
+            self.lock.unlock();
+            log.err(.net, "Cannot start DHCP worker", .{});
+            return;
+        };
         while (true) {
             self.waitForWork();
             while (self.drain() catch {
@@ -76,17 +98,17 @@ const Interface = struct {
     }
 };
 
-/// Initializes the QEMU user-network address before the BSP enables the IRQ.
+/// Publishes the interface before the BSP enables the IRQ. DHCP runs in thread context.
 pub fn start(device: net.Device, allocator: std.mem.Allocator) !void {
     const iface = try allocator.create(Interface);
     errdefer allocator.destroy(iface);
     iface.* = .{
         .device = device,
-        .stack = .{ .mac = device.mac, .address = 0x0a00020f, .gateway = 0x0a000202 },
+        .stack = .{ .mac = device.mac, .client_state = .{ .xid = std.mem.readInt(u32, device.mac[2..6], .big) } },
     };
     _ = try scheduler.spawn("net-rx", Interface.worker, @intFromPtr(iface), 0);
     primary.store(iface, .release);
-    log.info(.net, "eth0 up at 10.0.2.15/24, gateway 10.0.2.2", .{});
+    log.info(.net, "eth0 up, requesting an IPv4 lease", .{});
 }
 
 /// Signals the worker once for any number of completions before it runs.
@@ -103,31 +125,53 @@ pub fn handleIrq(irq: u32) bool {
 }
 
 /// Returns a consistent copy of the interface configuration and counters.
-pub fn snapshot() error{ NoDevice, IoError }!native.NetInfo {
+pub fn snapshot() error{ NoDevice, IoError }!native.NetConfig {
     const iface = primary.load(.acquire) orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
     if (iface.failed) return error.IoError;
+    const lease = iface.stack.client_state.lease;
     return .{
-        .mac = iface.device.mac,
-        .address = iface.stack.address,
-        .gateway = iface.stack.gateway,
-        .prefix_len = 24,
-        .rx_frames = iface.received,
-        .tx_frames = iface.sent,
-        .interrupts = iface.interrupts.load(.monotonic),
+        .dns = if (lease) |l| l.dns else 0,
+        .lease_seconds = if (lease) |l| @intCast(((l.expires -| time.uptimeUs()) + 999999) / 1_000_000) else 0,
+        .info = .{
+            .mac = iface.device.mac,
+            .address = iface.stack.address,
+            .gateway = iface.stack.gateway,
+            .prefix_len = @popCount(iface.stack.mask),
+            .rx_frames = iface.received,
+            .tx_frames = iface.sent,
+            .interrupts = iface.interrupts.load(.monotonic),
+        },
     };
 }
 
-/// Runs a bounded ARP/ICMP exchange. No lock is held while the caller sleeps.
-/// The worker timestamps the reply independently of the calling CPU's tick.
-pub fn ping(target: u32) error{ NoDevice, IoError, Busy, InvalidAddress, TimedOut }!u64 {
+const ExchangeError = error{ NoDevice, IoError, Busy, InvalidAddress, InvalidSize, TimedOut, WouldBlock };
+
+/// Runs a bounded ARP/ICMP exchange and reports wire time after ARP.
+pub fn ping(target: u32) ExchangeError!u64 {
+    return exchange(target, 0, &.{}, 0);
+}
+
+/// The caller owns the bounce buffer throughout the synchronous exchange.
+pub fn udpExchange(target: u32, port: u16, buffer: []u8, size: usize) ExchangeError!usize {
+    if (port == 0 or size > buffer.len) return error.InvalidSize;
+    return @intCast(try exchange(target, port, buffer, size));
+}
+
+// The worker timestamps replies independently of the calling CPU's tick.
+// The pending slot stays reserved while the caller sleeps without locks.
+fn exchange(target: u32, port: u16, buffer: []u8, size: usize) ExchangeError!u64 {
     const iface = primary.load(.acquire) orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
     if (iface.failed) return error.IoError;
+    if (iface.stack.address == 0) return error.WouldBlock;
     const start_us = time.uptimeUs();
-    const len = try iface.stack.begin(target, start_us, &iface.tx);
+    const len = if (port == 0)
+        try iface.stack.begin(target, start_us, &iface.tx)
+    else
+        try iface.stack.beginUdp(target, port, buffer[0..size], start_us, &iface.tx);
     defer iface.stack.finish();
     try iface.transmit(len);
     while (true) {
@@ -135,7 +179,14 @@ pub fn ping(target: u32) error{ NoDevice, IoError, Busy, InvalidAddress, TimedOu
         scheduler.sleepMs(1);
         iface.lock.lock();
         if (iface.failed) return error.IoError;
-        if (iface.stack.result()) |us| return us;
+        const probe = iface.stack.pending.?;
+        if (probe.invalidated) return error.WouldBlock;
+        if (probe.rtt_us) |us| {
+            if (port == 0) return us;
+            if (probe.size > buffer.len) return error.InvalidSize;
+            @memcpy(buffer[0..probe.size], iface.stack.payload[0..probe.size]);
+            return probe.size;
+        }
         if (time.uptimeUs() -| start_us >= timeout_us) return error.TimedOut;
     }
 }
