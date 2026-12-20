@@ -57,56 +57,6 @@ pub fn mount(mount_path: []const u8, root: *Vnode) VfsError!void {
     mount_count += 1;
 }
 
-/// Normalizes `raw_path` relative to `cwd` into a canonical absolute path inside `out_buf`.
-pub fn normalizePath(cwd: []const u8, raw_path: []const u8, out_buf: []u8) VfsError![]const u8 {
-    if (raw_path.len == 0) return error.InvalidPath;
-
-    var parts: [32][]const u8 = undefined;
-    var depth: usize = 0;
-
-    if (raw_path[0] != '/') {
-        var cwd_it = mem.splitScalar(u8, cwd, '/');
-        while (cwd_it.next()) |comp| {
-            if (comp.len == 0 or mem.eql(u8, comp, ".")) continue;
-            if (mem.eql(u8, comp, "..")) {
-                if (depth > 0) depth -= 1;
-            } else {
-                if (depth >= parts.len) return error.NameTooLong;
-                parts[depth] = comp;
-                depth += 1;
-            }
-        }
-    }
-
-    var it = mem.splitScalar(u8, raw_path, '/');
-    while (it.next()) |comp| {
-        if (comp.len == 0 or mem.eql(u8, comp, ".")) continue;
-        if (mem.eql(u8, comp, "..")) {
-            if (depth > 0) depth -= 1;
-        } else {
-            if (depth >= parts.len) return error.NameTooLong;
-            parts[depth] = comp;
-            depth += 1;
-        }
-    }
-
-    if (depth == 0) {
-        if (out_buf.len < 1) return error.NameTooLong;
-        out_buf[0] = '/';
-        return out_buf[0..1];
-    }
-
-    var pos: usize = 0;
-    for (parts[0..depth]) |comp| {
-        if (pos + 1 + comp.len > out_buf.len) return error.NameTooLong;
-        out_buf[pos] = '/';
-        pos += 1;
-        @memcpy(out_buf[pos .. pos + comp.len], comp);
-        pos += comp.len;
-    }
-    return out_buf[0..pos];
-}
-
 fn retained(node: *Vnode) *Vnode {
     node.retain();
     return node;
@@ -201,7 +151,10 @@ fn buildPath(base: ?*Vnode, buf: []u8) VfsError![]const u8 {
         buf[pos] = '/';
         @memcpy(buf[pos + 1 ..][0..name.len], name);
     }
-    if (pos == buf.len) return "/";
+    if (pos == buf.len) {
+        pos -= 1;
+        buf[pos] = '/';
+    }
     return buf[pos..];
 }
 
@@ -228,13 +181,57 @@ test "mutation paths preserve prefixes, reject final dots and guard root" {
     try t.expectError(error.NameTooLong, splitLeaf(&@as([129]u8, @splat('x'))));
 }
 
-test "normalizePath handles absolute, relative, dot, dotdot, and root clamping" {
-    const testing = std.testing;
-    var buf: [256]u8 = undefined;
-
-    try testing.expectEqualStrings("/", try normalizePath("/", "/", &buf));
-    try testing.expectEqualStrings("/", try normalizePath("/", "/../../../", &buf));
-    try testing.expectEqualStrings("/etc/motd", try normalizePath("/", "etc//./motd", &buf));
-    try testing.expectEqualStrings("/tmp/a", try normalizePath("/tmp/sub", "../a", &buf));
-    try testing.expectEqualStrings("/bin/sh", try normalizePath("/tmp", "/bin/./ls/../sh", &buf));
+test "component walks cross retained mount parents and never erase missing prefixes" {
+    const t = std.testing;
+    const Stub = struct {
+        const ops = vnode_mod.VnodeOps{
+            .stat = stat,
+            .destroy = destroy,
+            .lookup = lookup,
+        };
+        fn lookup(_: *Vnode, _: []const u8) VfsError!*Vnode {
+            return error.NotFound;
+        }
+        fn stat(_: *Vnode) vnode_mod.NodeStat {
+            unreachable;
+        }
+        fn destroy(_: *Vnode) void {
+            unreachable;
+        }
+    };
+    var root = Vnode.init(.directory, 0o755, &Stub.ops);
+    var tmp = Vnode.init(.directory, 0o755, &Stub.ops);
+    var nested = Vnode.init(.directory, 0o755, &Stub.ops);
+    var file = Vnode.init(.file, 0o644, &Stub.ops);
+    try t.expectEqual(0, mount_count);
+    defer {
+        for (mounts[0..mount_count]) |*m| {
+            m.root.?.release();
+            if (m.parent) |dir| dir.release();
+            m.* = .{};
+        }
+        mount_count = 0;
+    }
+    try mount("/", &root);
+    try mount("/tmp", &tmp);
+    try mount("/tmp/sub", &nested);
+    const child_dir = try resolve(&tmp, ".//sub/../../tmp/./sub/");
+    defer child_dir.release();
+    try t.expectEqual(&nested, child_dir);
+    const clamped = try resolve(child_dir, "../../../..");
+    defer clamped.release();
+    try t.expectEqual(&root, clamped);
+    const absolute = try resolve(&file, "/tmp");
+    defer absolute.release();
+    try t.expectEqual(&tmp, absolute);
+    try t.expectError(error.NotADirectory, resolve(&file, ".."));
+    try t.expectError(error.NotFound, resolve(&tmp, "missing/../sub"));
+    try t.expectError(error.Busy, mutationParent(&nested, "../sub"));
+    var buf: [8]u8 = undefined;
+    try t.expectEqualStrings("/", try pathOf(null, &buf));
+    try t.expectEqualStrings("/tmp/sub", try pathOf(child_dir, &buf));
+    try t.expectError(error.NameTooLong, pathOf(child_dir, buf[0..7]));
+    try t.expectEqual(3, nested.ref_count.load(.acquire));
+    try t.expectEqual(4, tmp.ref_count.load(.acquire));
+    try t.expectEqual(4, root.ref_count.load(.acquire));
 }

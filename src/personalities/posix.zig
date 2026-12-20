@@ -498,18 +498,16 @@ fn sysShutdown(proc: *Process, fd_raw: u64, how: u64) i64 {
     return 0;
 }
 
-fn sysGetcwd(proc: *Process, buf_va: u64, size: u64) i64 {
-    var cwd_buf: [256]u8 = undefined;
+noinline fn sysGetcwd(proc: *Process, buf_va: u64, size: u64) i64 {
+    var buf: [4096]u8 = undefined;
     const dir = proc.retainCwd();
     defer if (dir) |node| node.release();
-    const cwd = vfs.mount_mod.pathOf(dir, &cwd_buf) catch |e| return mapError(e);
+    // The reverse walk ends immediately before the reserved terminator.
+    const cwd = vfs.mount_mod.pathOf(dir, buf[0 .. buf.len - 1]) catch |e| return mapError(e);
     const need = cwd.len + 1;
     if (size < need) return negErrno(.ERANGE);
-
-    var out: [257]u8 = undefined;
-    @memcpy(out[0..cwd.len], cwd);
-    out[cwd.len] = 0;
-    mm_usercopy.copyToUser(proc.address_space, buf_va, out[0..need]) catch |e| return mapError(e);
+    buf[buf.len - 1] = 0;
+    mm_usercopy.copyToUser(proc.address_space, buf_va, buf[buf.len - need ..]) catch |e| return mapError(e);
     return @intCast(need);
 }
 

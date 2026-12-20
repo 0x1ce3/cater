@@ -2114,7 +2114,9 @@ fn suite32Directories() void {
     assert(api.chdir("/tmp") == 0, "suite32: long root");
     for (0..3) |_| assert(api.mkdir(part, 0o755) == 0 and api.chdir(part) == 0, "suite32: long path");
     var buf: [512]u8 = undefined;
-    assert(api.getcwd(&buf) == posix.negErrno(.ENAMETOOLONG) and api.mkdir("leaf", 0o755) == 0, "suite32: long cwd remains usable");
+    const long_path = "/tmp/" ++ part ++ "/" ++ part ++ "/" ++ part;
+    assert(api.getcwd(buf[0..256]) == posix.negErrno(.ERANGE) and api.getcwd(&buf) == long_path.len + 1, "suite32: long cwd length");
+    assert(mem.eql(u8, buf[0..long_path.len], long_path) and api.mkdir("leaf", 0o755) == 0, "suite32: long cwd remains usable");
     assert(api.unlink("leaf", posix.AT_REMOVEDIR) == 0, "suite32: leaf cleanup");
     for (0..3) |_| assert(api.chdir("..") == 0 and api.unlink(part, posix.AT_REMOVEDIR) == 0, "suite32: long cleanup");
     assert(api.chdir("/") == 0, "suite32: restore cwd");
