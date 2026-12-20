@@ -1,12 +1,12 @@
 # Cater Kernel roadmap
 
-Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M38**. The Linux userspace series passed local and hosted acceptance. Each verified merge is published to `main`. Hosted CI runs at module acceptance. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
+Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M39**. The Linux userspace series passed local and hosted acceptance. Each verified merge is published to `main`. Hosted CI runs at module acceptance. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
 
 | Status | Meaning | Current scope |
 | --- | --- | --- |
-| Complete | The milestone passed the required local checks. | M1–M38 |
+| Complete | The milestone passed the required local checks. | M1–M39 |
 | Implemented, awaiting verification | Code exists and a named acceptance check remains open. | None |
-| In progress | Part of a larger feature works. The remaining scope is listed below. | Networking, event descriptors and PCI |
+| In progress | Part of a larger feature works. The remaining scope is listed below. | Networking and PCI |
 | Planned | Work has yet to start. Unnumbered items have no committed order. | [Backlog](#open-work) |
 
 ## Milestone map
@@ -39,11 +39,12 @@ flowchart LR
     threads --> control["✓ M36<br/>IPv4 control messages"]
     control --> local["✓ M37<br/>Local socket pairs"]
     local --> named["✓ M38<br/>Named local sockets"]
-    named -.-> eventfds["In progress M39<br/>Linux event descriptors"]
+    named --> eventfds["✓ M39<br/>Linux event descriptors"]
+    eventfds -.-> signal_io["Planned M40<br/>Signal descriptors and timed commands"]
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
     classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
-    class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals,entropy,linking,threads,control,local,named complete
-    class eventfds planned
+    class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals,entropy,linking,threads,control,local,named,eventfds complete
+    class signal_io planned
 ```
 
 ## Completed milestones
@@ -105,6 +106,10 @@ flowchart LR
 - [x] **M37 — Local socket pairs.** [Streams, datagrams and sequenced packets](userspace-and-syscalls.md#local-socket-pairs) carry bytes, file references and sender credentials. The [SDK and fdcat](../README.md#local-sockets) exercise transfers across fork. Group reservations protect descriptor publication across failed copies.
 - [x] **M38 — Named local sockets.** [Abstract names and ramfs paths](userspace-and-syscalls.md#named-local-sockets) support queued streams, sequenced packets, addressed datagrams and passing open files across exec. [Socket inventory](userspace-and-syscalls.md#network-diagnostics) and [fdcat](../README.md#local-sockets) expose the new operations.
 
+### Linux event-driven I/O
+
+- [x] **M39 — Linux event descriptors.** [Counters, timers and epoll](userspace-and-syscalls.md#event-descriptors) support nonblocking, edge-triggered, one-shot and timed operations with descriptor transfer. The [SDK](../user/lib/events.zig) drives both echo servers and the [events diagnostic](../README.md#event-descriptors).
+
 ## Current capabilities
 
 | Area | Try it now | Current boundary |
@@ -115,6 +120,7 @@ flowchart LR
 | [TCP server](vfs-and-drivers.md#tcp-servers) | [Forward a host port](../README.md#tcp-echo-server), then run `echod 2222 1` in Cater. | Eight TCP bindings. Each listener queues 1–16 pending connections, including incomplete handshakes. `echod` serves eight clients at a time. |
 | [Socket descriptors](userspace-and-syscalls.md#ipv4-stream-sockets) | Use `SOCK_STREAM` with `AF_INET`. Run `zig build test-qemu` to exercise `dup`, `fork`, `execve`, `CLOEXEC` and half-close. | Blocking and nonblocking IPv4 clients and servers. Handshakes, queued connections and closing streams count toward the 16 slots. |
 | [Descriptor readiness](userspace-and-syscalls.md#descriptor-flags-and-readiness) | Use `poll` or `ppoll` on sockets, pipes, files and the console. Run `muxd` to mix TCP, UDP and stdin. | Up to 64 entries. Matching events and the original deadline trigger a rescan. Timeout precision depends on the scheduler tick. `ppoll` accepts a temporary signal mask. |
+| [Event descriptors](userspace-and-syscalls.md#event-descriptors) | Run `events 10 5`, `musl-test --epoll` and `dynamic-test --epoll-wait`. | Counters and timers use eight-byte records. Each epoll set allows 64 interests and two levels of nesting. Timeouts use the 100 Hz scheduler and all clocks advance with uptime. |
 | [Stream messages](userspace-and-syscalls.md#stream-messages) | Use `send`, `recv`, `sendmsg`, `recvmsg`, `sendmmsg` and `recvmmsg`. | Up to 64 messages and 64 vectors per message. TCP sends accept at most 4096 bytes per entry. Retry a short suffix before later entries. No ancillary data. |
 | [Network diagnostics](userspace-and-syscalls.md#network-diagnostics) | Run `netstat` for endpoints, TCP state and queue sizes. Use `netstat -t` for flow timing, windows and loss, and `netinfo` for DHCP and device counters. | Each call snapshots the primary interface across processes. Per-flow TCP statistics end at teardown. |
 | [UDP sockets](vfs-and-drivers.md#udp-sockets) | Try [`udp --info` and `udpechod`](../README.md#udp-client-and-server) or use `SOCK_DGRAM` with `AF_INET`. | IPv4 unicast, 16 ports, four queued packets per port and 1472 bytes per datagram. Up to 64 messages per batch, 64 vectors and 256 outgoing [control bytes](userspace-and-syscalls.md#udp-control-messages) per message. |
@@ -133,9 +139,9 @@ flowchart LR
 
 ## Open work
 
-The next milestone brings Linux event-driven I/O to the existing descriptor table.
+The next milestone completes the planned Linux event-driven I/O module.
 
-- [ ] **M39 — Linux event descriptors (in progress).** Counter and timer state, the Linux ABI, guarded reads and poll deadlines passed host checks and both four-hart MMIO boots. Both musl programs verified the new APIs in 58 user suites. Kernel fault injection verified cleanup, rearming and concurrent writes during an unlocked read. Both PCI boots passed 60 user suites with registered `epoll` interests, nested timers, alias and fd reuse, pipe and socket edges, signal masks and concurrent one-shot delivery. Kernel tests covered failed allocations and replacement during a partial event copy. SDK, server and diagnostic coverage and the complete local matrix remain open.
+- [ ] **M40 — Signal descriptors and timed commands.** Add `signalfd4` and `pselect6`, integrate them with queued signals and epoll, and implement a `timeout` command. Verify masks, process and thread isolation, child reaping and timer behavior across both musl builds. Run combined local and hosted acceptance for M39–M40.
 - [ ] **Network expansion.** Add IPv6, multicast, broadcast and support for multiple interfaces.
 - [ ] **Userspace compatibility.** Track the remaining [Linux ABI gaps](userspace-and-syscalls.md#system-calls-used-by-the-fixtures). Priority-inheritance futexes, CPU affinity changes, interactive job control and additional C runtimes remain open.
 - [ ] **PCIe.** Add resource assignment, MSI/MSI-X and hotplug.
@@ -145,9 +151,9 @@ The next milestone brings Linux event-driven I/O to the existing descriptor tabl
 
 | Check | Evidence |
 | --- | --- |
-| Formatting and build | `zig build fmt-check` and `zig build` produce the `fatcheck` executable and a bootable image with 28 user programs, a musl interpreter and two shared libraries. |
-| Host tests | `zig build test` covers the ABI, ELF interpreter paths and dynamic tables, entropy ownership, signal masks, Linux payload validation, directory record validation, component walks, memory, file sizing, storage fault injection, recovery projections, malformed images, CLI error handling, packet handling, lease transitions, DNS parsing, TCP loss, congestion control, RTT estimation, reassembly, passive opens, listener backlog limits, deferred FIN, nonblocking ARP resolution, connection isolation, socket timeouts, notification filtering, poll masks and deadlines, IPv4 socket layout, UDP peer filtering, queue limits, ICMP error matching, message layouts, unaligned control records, IPv4 overrides through ARP, overflow counters, local credentials and rights bounds, counted addresses, socket indexes, escaped names, ordered boot reports and HTTP request parsing. |
-| QEMU | `zig build test-qemu` runs eight kernel and 56 user suites on each of two four-hart boots. Both boots verify local descriptor transfer, credentials, interruption, accept and receive rollback, address reuse, backpressure, `fdcat`, `netstat -x`, atomic unlink, thread groups, futex queues, SDK joins, static and dynamic musl startup, guarded private mappings, entropy availability and signal delivery, BusyBox file operations, shell traps and exit status. Offline checks surround the staged transaction. The second boot recovers it, reads the first boot's files and uses a different DHCP subnet. Both verify UDP metadata, retries, truncated control buffers, queue overflow, DNS over UDP and TCP and exchange TCP streams and UDP datagrams with loopback clients and servers. |
+| Formatting and build | `zig build fmt-check` and `zig build` produce the `fatcheck` executable and a bootable image with 29 user programs, a musl interpreter and two shared libraries. |
+| Host tests | `zig build test` covers the ABI, event counters, timer arithmetic, weak object promotion, ELF interpreter paths and dynamic tables, entropy ownership, signal masks, Linux payload validation, directory record validation, component walks, memory, file sizing, storage fault injection, recovery projections, malformed images, CLI error handling, packet handling, lease transitions, DNS parsing, TCP loss, congestion control, RTT estimation, reassembly, passive opens, listener backlog limits, deferred FIN, nonblocking ARP resolution, connection isolation, socket timeouts, notification filtering, poll masks and deadlines, IPv4 socket layout, UDP peer filtering, queue limits, ICMP error matching, message layouts, unaligned control records, IPv4 overrides through ARP, overflow counters, local credentials and rights bounds, counted addresses, socket indexes, escaped names, ordered boot reports and HTTP request parsing. |
+| QEMU | `zig build test-qemu` runs eight kernel and 62 user suites on each of two four-hart boots. Both boots verify event counters, deadline propagation, descriptor reuse, one-shot delivery, mixed epoll servers, local descriptor transfer, credentials, interruption, accept and receive rollback, address reuse, backpressure, `fdcat`, `netstat -x`, atomic unlink, thread groups, futex queues, SDK joins, static and dynamic musl startup, guarded private mappings, entropy availability and signal delivery, BusyBox file operations, shell traps and exit status. Offline checks surround the staged transaction. The second boot recovers it, reads the first boot's files and uses a different DHCP subnet. Both verify UDP metadata, retries, truncated control buffers, queue overflow, DNS over UDP and TCP and exchange TCP streams and UDP datagrams with loopback clients and servers. |
 | PCI and optimization | Repeat with `-Dvirtio-pci=true`, `-Doptimize=safe` and both together to cover direct and bridged PCI NICs and optimized kernel stacks. |
 
 The [Actions history](https://github.com/0x1ce3/cater/actions/workflows/ci.yml) records remote results per commit. The [Ubuntu runner repair](https://github.com/0x1ce3/cater/actions/runs/50580752408) verified the explicit RISC-V emulator and Bochs ROM dependencies on the M16 baseline. [M17 CI](https://github.com/0x1ce3/cater/actions/runs/50582012325) passed the Windows and Linux host tests and the QEMU job.
@@ -230,3 +236,5 @@ Update this file with every completed task as required by [AGENTS.md](../AGENTS.
 **M37 local verification.** Formatting, 109 host tests, the 28-program image and cross-compilation of all three Linux host tools passed. The boot report checker now validates suite numbers, titles, order and totals at runtime. Kernel fault injection checked every pipe and socket pair allocation and verified reservation rollback. Both musl builds exercised control truncation, peek, full descriptor tables, failed copies, close-on-exec, interrupted timed waits, concurrent senders, SIGPIPE and chain teardown. The final debug and release-safe runs on MMIO and PCI passed all 8 kernel and 51 user suites on eight boots, plus 12 offline disk checks. An interactive PCI guest verified binary comparison, pipelines, error exits and repeated lifetime probes. Cleanup retired 280 obsolete files (1,721,218,262 bytes). The interactive disk checksum stayed unchanged. Hosted CI is deferred to M38.
 
 **M38 combined local verification.** Formatting, 114 host tests, the 28-program image and cross-compilation of the three Linux host tools passed. Transient Windows reads of Zig library files cleared on retry. A stopped PCI test left a temporary image which was removed before restarting the full check. All six final configurations passed. Debug and release-safe ran on MMIO and PCI, plus debug MMIO and release-safe PCI without an entropy device. Each of 12 boots passed 8 kernel and 56 user suites. The 18 offline disk checks passed. Each musl build exchanged descriptors after exec, exercised a one-slot backlog with four concurrent clients and 48 connections, and checked error rollback, reconnects and shutdown. Kernel fault injection covered all eight allocations through a queued send and shutdown during the accept copy. Both BusyBox shells ran named file transfers. Interactive PCI checks confirmed binary comparison, preserved files on name conflicts, timed cleanup and a live listener in netstat. Cleanup retired 376 obsolete files (2,258,063,368 bytes). The interactive disk checksum stayed unchanged. The [M36–M38 GitHub run](https://github.com/0x1ce3/cater/actions/runs/50637985953) passed both Windows and Ubuntu host jobs and the four-hart QEMU job on commit `ef2c331`.
+
+**M39 local verification.** Formatting, 120 host tests, the 29-program image and cross-compilation of all three Linux host tools passed. A new regression reproduced a spurious UDP read edge on peek. After separating reader wakeups from input notifications, TCP and UDP peek checks passed on both boots of debug and release-safe MMIO and PCI. Each of eight final boots passed 8 kernel and 62 user suites. All 12 offline disk checks passed. Kernel fault injection covered each allocation, a concurrent write or timer replacement during read, and a changed interest during partial output. Both musl builds exercised the 64-entry limit, simultaneous one-shot waiters, aliases, fd reuse, nested timers and interruption. The SDK exchanged epoll, counter and timer descriptors and both servers passed live traffic checks. Interactive PCI checks exercised `events` with short periods, invalid arguments and piped output. Cleanup retired 292 obsolete files (2,209,864,401 bytes). The interactive disk checksum stayed unchanged. Hosted CI is deferred to M40.

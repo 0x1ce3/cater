@@ -10,7 +10,7 @@ Cater is a 64-bit operating system kernel written in Zig 0.17.1. It runs on RISC
 
 - The **preemptive scheduler** runs across four harts by default. User programs can use a subset of the Linux RISC-V syscall ABI or the native Cater API for capability handles, shared memory and channel IPC.
 - The **virtual filesystem** provides a read-only boot archive at `/`, temporary storage at `/tmp`, devices at `/dev` and a separate FAT32 disk at `/data`.
-- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `truncate`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
+- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `truncate`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci`, `threads`, `fdcat`, `events` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
 - A **buddy allocator** manages physical frames and a slab allocator backs the kernel heap. Each process has its own page tables with copy-on-write support, W^X mappings and user copies that keep `SUM=0`.
 - **Limine** supplies boot information. The kernel discovers the UART, PLIC, PCIe host and VirtIO-MMIO devices through the device tree and uses Flanterm for framebuffer output. The HAL isolates CPU-specific code.
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 28 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 29 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 56 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 62 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -94,6 +94,21 @@ dynamic-test --lifecycle
 [`threads`](user/apps/threads.zig) starts 1–16 workers with the [Cater SDK](user/lib/thread.zig). It prints the process ID, each thread ID, its CPU and its affinity mask. On the default four-hart machine the last line reads `Joined 8 workers on 4 CPUs`.
 
 Both Linux probes accept `--threads`, `--futex` and `--lifecycle`. The last check deliberately faults a child after another thread makes the page read-only. A warning for that child followed by `musl lifecycle passed` is expected. With a writable data disk, `musl-test --thread-mappings` checks concurrent page faults and writeback through a temporary file on `/data`. See [thread and futex support](docs/userspace-and-syscalls.md#threads-and-futexes) for limits.
+
+## Event descriptors
+
+Use [`events`](user/apps/events.zig) to measure timer delivery and the cost of waking a worker and receiving its reply. In the guest, run
+
+```sh
+events
+events 10 5
+musl-test --epoll
+dynamic-test --epoll-wait
+```
+
+The first argument sets the number of samples and the second sets the period in milliseconds. Both accept 1–1000. The defaults are 5 samples and 100 ms. Each line shows the number of elapsed intervals, the delay since the latest deadline and the round trip through two eventfds. Times are in microseconds. The `missed` total counts extra expirations combined into reads. Host load and console output can affect the results.
+
+The [SDK](docs/userspace-and-syscalls.md#event-descriptors) also supports one-shot timers, event counters and epoll. The default `echod` and `muxd` loops use the same wait set.
 
 ## Local sockets
 
@@ -198,7 +213,7 @@ Run `echod 2222 1` in the guest. Once it reports that it is listening, run this 
 python -c "import socket; s = socket.create_connection(('127.0.0.1', 53536)); s.sendall(b'Cater'); s.shutdown(socket.SHUT_WR); print(s.makefile('rb').read()); s.close()"
 ```
 
-The client prints `b'Cater'` and the guest returns to the shell. [`echod`](docs/vfs-and-drivers.md#tcp-servers) defaults to port 2222. Omit the connection count to keep serving in the foreground. A single process uses [nonblocking sockets and `ppoll`](docs/userspace-and-syscalls.md#descriptor-flags-and-readiness) to handle up to eight clients, each with a 30-second idle timeout. Run `echod --fork 2222 1` to try the same exchange with a child process.
+The client prints `b'Cater'` and the guest returns to the shell. [`echod`](docs/vfs-and-drivers.md#tcp-servers) defaults to port 2222. Omit the connection count to keep serving in the foreground. A single process uses [nonblocking sockets and `epoll`](docs/userspace-and-syscalls.md#event-descriptors) to handle up to eight clients, each with a 30-second idle timeout. Run `echod --fork 2222 1` to try the same exchange with a child process.
 
 ### UDP client and server
 
