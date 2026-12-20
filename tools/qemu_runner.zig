@@ -288,6 +288,26 @@ fn inboundClients(io: Io, app: bool) !void {
     try checkEcho(io, first, data);
 }
 
+// Keep the first peer idle through both later transfers. A server that
+// blocks in accept, read or write cannot finish this exchange.
+fn eventClients(io: Io) !void {
+    const address: Io.net.IpAddress = .{ .ip4 = .loopback(53536) };
+    const idle = try address.connect(io, .{ .mode = .stream, .protocol = .tcp });
+    defer idle.close(io);
+    var payload: [8193]u8 = undefined;
+    for (&payload, 0..) |*byte, i| byte.* = @truncate(i * 43);
+    for ([_][]const u8{ &payload, "next" }) |bytes| {
+        const active = try address.connect(io, .{ .mode = .stream, .protocol = .tcp });
+        defer active.close(io);
+        try sendAll(io, active, bytes);
+        try active.shutdown(io, .send);
+        try checkEcho(io, active, bytes);
+    }
+    try sendAll(io, idle, "last");
+    try idle.shutdown(io, .send);
+    try checkEcho(io, idle, "last");
+}
+
 fn replyTcp(io: Io, stream: Io.net.Stream) !void {
     var request: [3002]u8 = undefined;
     var count: usize = 0;
@@ -339,6 +359,12 @@ fn replyTcp(io: Io, stream: Io.net.Stream) !void {
         return;
     }
     // The guest signals readiness over its existing outbound test channel.
+    if (mem.eql(u8, request[0..count], "POLL")) {
+        try eventClients(io);
+        try sendAll(io, stream, "OK");
+        try stream.shutdown(io, .send);
+        return;
+    }
     if (mem.eql(u8, request[0..count], "PAIR") or mem.eql(u8, request[0..count], "ECHO")) {
         try inboundClients(io, request[0] == 'E');
         try sendAll(io, stream, "OK");
@@ -468,17 +494,22 @@ fn runTestBoot(
 
     const found_marker = mem.indexOf(u8, captured.items, expect_marker) != null;
     const storage_ok = mem.indexOf(u8, captured.items, storage_marker) != null;
-    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/17] VirtIO Ethernet, ARP and ICMP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 10/17] DHCP, UDP and DNS") != null and
-        mem.indexOf(u8, captured.items, "[PASS 11/17] TCP streams") != null and
-        mem.indexOf(u8, captured.items, "[PASS 12/17] POSIX socket descriptors") != null and
-        mem.indexOf(u8, captured.items, "[PASS 13/17] UDP sockets") != null and
-        mem.indexOf(u8, captured.items, "[PASS 14/17] Parallel TCP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 15/17] TCP capacity") != null and
+    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/20] VirtIO Ethernet, ARP and ICMP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 10/20] DHCP, UDP and DNS") != null and
+        mem.indexOf(u8, captured.items, "[PASS 11/20] TCP streams") != null and
+        mem.indexOf(u8, captured.items, "[PASS 12/20] POSIX socket descriptors") != null and
+        mem.indexOf(u8, captured.items, "[PASS 13/20] UDP sockets") != null and
+        mem.indexOf(u8, captured.items, "[PASS 14/20] Parallel TCP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 15/20] TCP capacity") != null and
         mem.indexOf(u8, captured.items, "Recv-Q Send-Q Local address") != null and
         mem.indexOf(u8, captured.items, "ESTABLISHED") != null and
-        mem.indexOf(u8, captured.items, "[PASS 16/17] TCP listeners") != null and
-        mem.indexOf(u8, captured.items, "[PASS 17/17] Echo server") != null and
+        mem.indexOf(u8, captured.items, "[PASS 16/20] TCP listeners") != null and
+        mem.indexOf(u8, captured.items, "[PASS 17/20] Echo server") != null and
+        mem.indexOf(u8, captured.items, "[PASS 18/20] Descriptor readiness") != null and
+        mem.indexOf(u8, captured.items, "[PASS 19/20] Nonblocking sockets") != null and
+        mem.indexOf(u8, captured.items, "[PASS 20/20] Event-driven echo") != null and
+        mem.indexOf(u8, captured.items, "(ppoll)") != null and
+        mem.indexOf(u8, captured.items, "(fork)") != null and
         mem.indexOf(u8, captured.items, "LISTEN") != null and
         mem.indexOf(u8, captured.items, lease_marker) != null;
     const disk = try std.fmt.allocPrint(arena, "VirtIO block device ({s},", .{transport});

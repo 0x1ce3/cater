@@ -1,7 +1,7 @@
 //! Automated U-Mode Integration Self-Test Suite (`/bin/utest`).
 //!
 //! Runs as PID 1 in hardware RISC-V U-mode (`SPP=0`, `SUM=0`) during
-//! `zig build test-qemu`, verifying 17 end-to-end userspace suites across both
+//! `zig build test-qemu`, verifying 20 end-to-end userspace suites across both
 //! `posix_linux` and `cater_native` personalities before powering off QEMU.
 
 const std = @import("std");
@@ -35,8 +35,11 @@ pub fn main(args: []const [:0]const u8) u8 {
     suite15TcpCapacity();
     suite16Listeners();
     suite17Echo();
+    suite18Poll();
+    suite19Nonblocking();
+    suite20EventServer();
 
-    cater.io.writeAll(1, "[UTEST] === All 17 U-Mode Integration Suites Passed ===\n");
+    cater.io.writeAll(1, "[UTEST] === All 20 U-Mode Integration Suites Passed ===\n");
     cater.io.writeAll(1, "[KTEST] ALL TESTS PASSED\n");
     cater.native.debugPoweroff(0);
 }
@@ -70,7 +73,7 @@ fn suite1PrivilegeAndUsercopy() void {
         "suite1: read into .rodata did not return -EFAULT",
     );
 
-    cater.io.writeAll(1, "[UTEST] [PASS 1/17] U-mode PID 1, uname & SUM=0 usercopy -EFAULT guards\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 1/20] U-mode PID 1, uname & SUM=0 usercopy -EFAULT guards\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -119,7 +122,7 @@ fn suite2DynamicMemoryAndWx() void {
     );
     assert(rwx_rc == posix.negErrno(.EACCES), "suite2: RWX mmap was not rejected");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 2/17] Dynamic memory (brk, mmap, munmap) & W^X enforcement\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 2/20] Dynamic memory (brk, mmap, munmap) & W^X enforcement\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -189,7 +192,7 @@ fn suite3VfsAndMmapFile() void {
     assert(cater.posix.read(pfds[0], &pbuf) == 0, "suite3: pipe EOF expected");
     _ = cater.posix.close(pfds[0]);
 
-    cater.io.writeAll(1, "[UTEST] [PASS 3/17] VFS (tarfs, file mmap, ramfs, devfs & pipe2)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 3/20] VFS (tarfs, file mmap, ramfs, devfs & pipe2)\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -227,7 +230,7 @@ fn suite4CowForkAndWait4() void {
     assert(cell.* == 0xCAFE_BABE_1234_5678, "suite4: child CoW write leaked into parent page");
     assert(cater.posix.munmap(page_va, 4096) == 0, "suite4: munmap failed");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 4/17] Copy-on-Write fork, U-mode CoW page break & wait4\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 4/20] Copy-on-Write fork, U-mode CoW page break & wait4\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -265,7 +268,7 @@ fn suite5ExecvePipeAndPsAbi() void {
     assert(wstatus == 0, "suite5: /bin/echo exited non-zero");
     assert(mem.eql(u8, out_buf[0..total], "cater-umode-exec-ok\n"), "suite5: piped execve output mismatch");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 5/17] execve(/bin/echo), psABI argv & pipe2/dup3 stdout capture\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 5/20] execve(/bin/echo), psABI argv & pipe2/dup3 stdout capture\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -286,7 +289,7 @@ fn suite6UmodeFaultContainment() void {
     assert(reaped == pid, "suite6: wait4 failed");
     assert((wstatus & 0x7F) == posix.SIGSEGV, "suite6: expected SIGSEGV termination status");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 6/17] U-mode fault containment (child SIGSEGV isolated cleanly)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 6/20] U-mode fault containment (child SIGSEGV isolated cleanly)\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -375,7 +378,7 @@ fn suite7CaterNativeCapabilities() void {
     assert(sp_pid > 0, "suite7: processSpawn failed");
     assert(cater.posix.wait4(@intCast(sp_pid), &wstatus, 0) == sp_pid and wstatus == 0, "suite7: spawned child reap failed");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 7/17] Cater Native ABI (sys_info, VMO, file_as_vmo, Channel cap transfer & spawn)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 7/20] Cater Native ABI (sys_info, VMO, file_as_vmo, Channel cap transfer & spawn)\n");
 }
 
 // The runner requires different markers on two fresh boots of the same disk.
@@ -428,9 +431,9 @@ fn suite8Storage() void {
     checkDirectories(first);
 
     if (first) {
-        cater.io.writeAll(1, "[UTEST] [PASS 8/17] FAT32 saved\n");
+        cater.io.writeAll(1, "[UTEST] [PASS 8/20] FAT32 saved\n");
     } else {
-        cater.io.writeAll(1, "[UTEST] [PASS 8/17] FAT32 restored\n");
+        cater.io.writeAll(1, "[UTEST] [PASS 8/20] FAT32 restored\n");
     }
 }
 
@@ -531,7 +534,7 @@ fn suite9Network() void {
     assert(cater.native.netInfo(&after) == 0, "suite9: network snapshot failed");
     assert(after.interrupts > before.interrupts and after.tx_frames >= before.tx_frames + 11 and
         after.rx_frames >= before.rx_frames + 11, "suite9: missing interrupt or ring completions");
-    cater.io.print("[UTEST] [PASS 9/17] VirtIO Ethernet, ARP and ICMP (10 replies, first RTT {d} us)\n", .{first});
+    cater.io.print("[UTEST] [PASS 9/20] VirtIO Ethernet, ARP and ICMP (10 replies, first RTT {d} us)\n", .{first});
 }
 
 fn suite10Dns() void {
@@ -553,7 +556,7 @@ fn suite10Dns() void {
     };
     assert(answer == 0xc0000211, "suite10: wrong A record");
     var addr: [15]u8 = undefined;
-    cater.io.print("[UTEST] [PASS 10/17] DHCP, UDP and DNS (lease {s}/{d}, cater.test = 192.0.2.17)\n", .{
+    cater.io.print("[UTEST] [PASS 10/20] DHCP, UDP and DNS (lease {s}/{d}, cater.test = 192.0.2.17)\n", .{
         cater.ipv4.format(config.info.address, &addr), config.info.prefix_len,
     });
 }
@@ -612,7 +615,7 @@ fn suite11Tcp() void {
     assert(mem.eql(u8, buf[0..len], "done"), "suite11: peer close");
     _ = checkedTcp(api.tcpShutdown(next), "last ACK");
     assert(api.handleClose(next) == 0, "suite11: close");
-    cater.io.writeAll(1, "[UTEST] [PASS 11/17] TCP streams (3001 sent, 6002 received, both close orders)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 11/20] TCP streams (3001 sent, 6002 received, both close orders)\n");
 }
 
 // Exercise a real image replacement. The CLOEXEC socket and dup3 alias must
@@ -634,7 +637,7 @@ fn checkSocketErrors(fd: i32, peer: *const posix.SockAddrIn) void {
     assert(api.socket(10, posix.SOCK_STREAM, 0) == neg(.EAFNOSUPPORT), "suite12: address family");
     assert(api.socket(posix.AF_INET, 3, 0) == neg(.ESOCKTNOSUPPORT), "suite12: raw socket type");
     assert(api.socket(posix.AF_INET, posix.SOCK_STREAM, 17) == neg(.EPROTONOSUPPORT), "suite12: protocol");
-    assert(api.socket(posix.AF_INET, posix.SOCK_STREAM | posix.SOCK_NONBLOCK, 0) == neg(.EOPNOTSUPP), "suite12: blocking fallback");
+    assert(api.socket(posix.AF_INET, posix.SOCK_STREAM | 0x40000000, 0) == neg(.EINVAL), "suite12: unknown flags");
     assert(api.socket(posix.AF_INET, posix.SOCK_STREAM | 0x100, 0) == neg(.EINVAL), "suite12: unknown flags");
     assert(api.connect(-1, peer) == neg(.EBADF), "suite12: invalid fd");
     assert(api.connect(0, peer) == neg(.ENOTSOCK), "suite12: console connect");
@@ -757,7 +760,7 @@ fn suite12Sockets() void {
     assert(api.shutdown(59, posix.SHUT_RDWR) == 0, "suite12: full shutdown");
     assert(api.write(second, "x") == posix.negErrno(.EPIPE), "suite12: full shutdown write");
     assert(api.close(59) == 0 and api.close(second) == 0, "suite12: cleanup");
-    cater.io.writeAll(1, "[UTEST] [PASS 12/17] POSIX socket descriptors (dup, fork, exec, shutdown and reuse)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 12/20] POSIX socket descriptors (dup, fork, exec, shutdown and reuse)\n");
 }
 
 const udp_query = "\x20\x01\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05cater\x04test\x00\x00\x01\x00\x01";
@@ -876,7 +879,7 @@ fn suite13Datagrams() void {
     assert(api.close(sockets[0]) == 0 and api.bind(extra, &any) == 0, "suite13: endpoint recovery");
     for (sockets[1..]) |slot| assert(api.close(slot) == 0, "suite13: release endpoint");
     assert(api.close(extra) == 0, "suite13: release extra");
-    cater.io.writeAll(1, "[UTEST] [PASS 13/17] UDP sockets (bind, datagrams, truncation and port reuse)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 13/20] UDP sockets (bind, datagrams, truncation and port reuse)\n");
 }
 
 fn openStream() i32 {
@@ -1042,7 +1045,7 @@ fn suite14ParallelTcp() void {
     assert(total == 6144 and api.shutdown(stalled, posix.SHUT_WR) == 0, "suite14: resume full window");
     assert(api.close(stalled) == 0 and api.close(udp) == 0, "suite14: cleanup");
     waitForCleanup();
-    cater.io.writeAll(1, "[UTEST] [PASS 14/17] Parallel TCP (native, POSIX, flow control, timeouts and netstat)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 14/20] Parallel TCP (native, POSIX, flow control, timeouts and netstat)\n");
 }
 
 fn suite15TcpCapacity() void {
@@ -1070,7 +1073,7 @@ fn suite15TcpCapacity() void {
         finishTagged(fds[i], if (i == middle) 0xff else @intCast(i));
     }
     waitForCleanup();
-    cater.io.writeAll(1, "[UTEST] [PASS 15/17] TCP capacity (16 concurrent clients, slot reuse and cleanup)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 15/20] TCP capacity (16 concurrent clients, slot reuse and cleanup)\n");
 }
 
 fn startClients(request: []const u8) i32 {
@@ -1194,12 +1197,17 @@ fn suite16Listeners() void {
     var size: u32 = 4;
     assert(api.getsockopt(fd, posix.SOL_SOCKET, posix.SO_ACCEPTCONN, mem.asBytes(&enabled), &size) == 0 and enabled == 1, "suite16: SO_ACCEPTCONN");
     assert(api.setReceiveTimeout(fd, 30000) == 0 and api.accept(fd, null) == neg(.EAGAIN), "suite16: accept deadline");
-    assert(api.accept4(fd, null, posix.SOCK_NONBLOCK) == neg(.EINVAL), "suite16: accept flags");
+    assert(api.accept4(fd, null, 0x40000000) == neg(.EINVAL), "suite16: accept flags");
     assert(api.setReceiveTimeout(fd, 4000000) == 0 and api.listen(fd, 2) == 0, "suite16: resize");
     const alias: i32 = @intCast(api.dup(fd));
     assert(alias >= 0 and api.close(fd) == 0, "suite16: duplicate listener");
     assert(api.connect(alias, &tcpFixture()) == neg(.EINVAL), "suite16: connect listening socket");
+    assert(api.fcntl(alias, posix.F_SETFL, posix.O_NONBLOCK) == 0, "suite16: nonblocking listener");
+    assert(api.accept(alias, null) == neg(.EAGAIN), "suite16: empty accept");
+    var item = [_]posix.PollFd{.{ .fd = alias, .events = posix.POLLIN }};
+    assert(api.poll(&item, 0) == 0, "suite16: empty listener readiness");
     const control = startClients("PAIR");
+    assert(api.poll(&item, 4000) == 1 and item[0].revents == posix.POLLIN, "suite16: listener ready");
     waitForListener(2, 2);
     showNetstat();
     checkAcceptLimit(alias);
@@ -1208,9 +1216,14 @@ fn suite16Listeners() void {
     assert(first >= 0 and peer.sin_family == posix.AF_INET and peer.portValue() != 0, "suite16: first accept");
     assert(api.getpeername(first, &local) == 0 and mem.eql(u8, mem.asBytes(&peer), mem.asBytes(&local)), "suite16: peer");
     expectTimeout(first, 4000000);
-    const second: i32 = @intCast(api.accept4(alias, null, posix.SOCK_CLOEXEC));
+    assert(api.fcntl(first, posix.F_GETFL, 0) == posix.O_RDWR, "suite16: accept inherited O_NONBLOCK");
+    const second: i32 = @intCast(api.accept4(alias, null, posix.SOCK_CLOEXEC | posix.SOCK_NONBLOCK));
     assert(second >= 0 and api.getpeername(second, &local) == 0 and local.sin_port != peer.sin_port, "suite16: distinct peers");
     assert(api.getsockname(second, &local) == 0 and local.portValue() == 2222 and local.addressValue() != 0, "suite16: accepted local");
+    assert(api.poll(&item, 0) == 0, "suite16: listener drained");
+    assert(api.fcntl(second, posix.F_GETFL, 0) == posix.O_RDWR | posix.O_NONBLOCK, "suite16: accept4 mode");
+    assert(api.fcntl(second, posix.F_GETFD, 0) == posix.FD_CLOEXEC, "suite16: accept4 cloexec");
+    assert(api.fcntl(second, posix.F_SETFL, 0) == 0, "suite16: restore mode");
     assert(api.close(alias) == 0 and api.bind(replacement, &any) == 0, "suite16: rebind while children active");
     assert(api.close(replacement) == 0, "suite16: replacement close");
     echoAccepted(second);
@@ -1221,7 +1234,7 @@ fn suite16Listeners() void {
     assert(api.close(automatic) == 0, "suite16: close automatic listener");
     waitForCleanup();
     checkListenerCleanup();
-    cater.io.writeAll(1, "[UTEST] [PASS 16/17] TCP listeners (bind, backlog, accept, close and port reuse)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 16/20] TCP listeners (bind, backlog, accept, close and port reuse)\n");
 }
 
 fn suite17Echo() void {
@@ -1229,7 +1242,7 @@ fn suite17Echo() void {
     const pid = api.fork();
     assert(pid >= 0, "suite17: fork");
     if (pid == 0) {
-        const argv = [_:null]?[*:0]const u8{ "echod", "2222", "2", null };
+        const argv = [_:null]?[*:0]const u8{ "echod", "--fork", "2222", "2", null };
         const envp = [_:null]?[*:0]const u8{ "PATH=/bin", null };
         _ = api.execve("/bin/echod", &argv, &envp);
         api.exitGroup(127);
@@ -1240,5 +1253,197 @@ fn suite17Echo() void {
     var status: i32 = 0;
     assert(api.wait4(@intCast(pid), &status, 0) == pid and status == 0, "suite17: server exit");
     waitForCleanup();
-    cater.io.writeAll(1, "[UTEST] [PASS 17/17] Echo server (two concurrent host clients and binary data)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 17/20] Echo server (two concurrent host clients and binary data)\n");
+}
+
+fn suite18Poll() void {
+    const api = cater.posix;
+    const neg = posix.negErrno;
+    var pipes: [2]i32 = undefined;
+    assert(api.pipe2(&pipes, posix.O_CLOEXEC | posix.O_NONBLOCK) == 0, "suite18: pipe");
+    const reader = pipes[0];
+    const writer = pipes[1];
+    assert(api.fcntl(reader, posix.F_GETFD, 0) == posix.FD_CLOEXEC, "suite18: pipe flags");
+    const alias: i32 = @intCast(api.fcntl(reader, posix.F_DUPFD_CLOEXEC, 20));
+    assert(alias == 20 and api.fcntl(alias, posix.F_SETFD, 0) == 0, "suite18: duplicate");
+    assert(api.fcntl(alias, posix.F_GETFD, 0) == 0 and api.fcntl(reader, posix.F_GETFD, 0) == 1, "suite18: descriptor isolation");
+    assert(api.fcntl(reader, posix.F_DUPFD, 64) == neg(.EINVAL) and api.fcntl(-1, posix.F_GETFD, 0) == neg(.EBADF), "suite18: fcntl bounds");
+    assert(api.fcntl(alias, 999, 0) == neg(.EINVAL), "suite18: invalid command");
+    var events = [_]posix.PollFd{
+        .{ .fd = reader, .events = posix.POLLIN, .revents = 0xffff },
+        .{ .fd = writer, .events = posix.POLLOUT },
+        .{ .fd = -1, .events = 0xffff, .revents = 0xffff },
+        .{ .fd = 64 },
+        .{ .fd = alias, .events = posix.POLLIN },
+    };
+    assert(api.ppoll(&events, null) == 2, "suite18: ready count");
+    assert(events[0].revents == 0 and events[1].revents == posix.POLLOUT and events[2].revents == 0 and events[3].revents == posix.POLLNVAL, "suite18: selection");
+    assert(api.syscall6(posix.Sys.ppoll, 0, 65, 0, 0, 0, 0) == neg(.EINVAL), "suite18: array limit");
+    assert(api.syscall6(posix.Sys.ppoll, 0, 1, 0, 0, 0, 0) == neg(.EFAULT), "suite18: null array");
+    assert(api.syscall6(posix.Sys.ppoll, 0, 0, 1, 0, 0, 0) == neg(.EFAULT), "suite18: bad timeout");
+    assert(api.syscall6(posix.Sys.ppoll, 0, 0, 0, 1, 8, 0) == neg(.EOPNOTSUPP), "suite18: signal mask");
+    assert(api.ppoll(&events, &.{ .tv_nsec = -1 }) == neg(.EINVAL), "suite18: negative timeout");
+    const zero: posix.Timespec = .{};
+    assert(api.syscall6(posix.Sys.ppoll, @intFromPtr(ro_sentinel.ptr), 1, @intFromPtr(&zero), 0, 0, 0) == neg(.EFAULT), "suite18: read-only revents");
+    var start: posix.Timespec = .{};
+    var stop: posix.Timespec = .{};
+    assert(api.clockGettime(posix.CLOCK_MONOTONIC, &start) == 0, "suite18: start clock");
+    assert(api.poll(events[0..1], 15) == 0 and api.poll(events[0..0], 1) == 0, "suite18: timeout");
+    assert(api.clockGettime(posix.CLOCK_MONOTONIC, &stop) == 0, "suite18: stop clock");
+    assert((stop.tv_sec - start.tv_sec) * 1_000_000_000 + stop.tv_nsec - start.tv_nsec >= 16_000_000, "suite18: early timeout");
+    var page: [4096]u8 = @splat(0x71);
+    assert(api.read(reader, &page) == neg(.EAGAIN), "suite18: empty pipe");
+    assert(api.write(writer, &page) == page.len and api.write(writer, "x") == neg(.EAGAIN), "suite18: full pipe");
+    assert(api.poll(&events, 0) == 3 and events[1].revents == 0 and events[4].revents == posix.POLLIN, "suite18: duplicate readiness");
+    assert(api.close(writer) == 0 and api.poll(&events, 0) == 4, "suite18: close writer");
+    assert(events[0].revents == posix.POLLIN | posix.POLLHUP and events[1].revents == posix.POLLNVAL, "suite18: buffered hangup");
+    assert(api.read(alias, &page) == page.len and api.read(reader, &page) == 0, "suite18: pipe EOF");
+    assert(api.poll(events[0..1], 0) == 1 and events[0].revents == posix.POLLHUP, "suite18: drained hangup");
+    assert(api.close(reader) == 0 and api.close(alias) == 0, "suite18: cleanup");
+    cater.io.writeAll(1, "[UTEST] [PASS 18/20] Descriptor readiness (flags, pipes, deadlines, faults and hangups)\n");
+}
+
+fn socketError(fd: i32) u32 {
+    var value: u32 = 0xffff;
+    var len: u32 = @sizeOf(u32);
+    assert(cater.posix.getsockopt(fd, posix.SOL_SOCKET, posix.SO_ERROR, mem.asBytes(&value), &len) == 0 and len == 4, "suite19: SO_ERROR");
+    return value;
+}
+
+fn waitReady(fd: i32, interest: u16) u16 {
+    var item = [_]posix.PollFd{.{ .fd = fd, .events = interest }};
+    assert(cater.posix.poll(&item, 5000) == 1, "suite19: readiness deadline");
+    return item[0].revents;
+}
+
+fn checkAsyncOpen() void {
+    const api = cater.posix;
+    const neg = posix.negErrno;
+    // An unused on-link address in both isolated QEMU subnets never answers ARP.
+    const unreachable_peer = posix.SockAddrIn.init((tcpFixture().addressValue() & 0xffffff00) | 200, 53535);
+    for (0..2) |attempt| {
+        const fd: i32 = @intCast(api.socket(posix.AF_INET, posix.SOCK_STREAM | posix.SOCK_NONBLOCK, 0));
+        assert(api.connect(fd, &unreachable_peer) == neg(.EINPROGRESS), "suite19: deferred connect");
+        assert(api.connect(fd, &unreachable_peer) == neg(.EALREADY), "suite19: duplicate pending open");
+        if (attempt != 0) {
+            assert(waitReady(fd, 0) == posix.POLLERR | posix.POLLHUP, "suite19: async failure");
+            var size: u32 = 4;
+            assert(api.syscall6(posix.Sys.getsockopt, @intCast(fd), posix.SOL_SOCKET, posix.SO_ERROR, 0, @intFromPtr(&size), 0) == neg(.EFAULT), "suite19: SO_ERROR copy fault");
+            assert(waitReady(fd, 0) == posix.POLLERR | posix.POLLHUP, "suite19: lost error on copy fault");
+            assert(socketError(fd) == @backingInt(posix.Errno.ETIMEDOUT) and socketError(fd) == 0, "suite19: consume pending error once");
+            assert(waitReady(fd, 0) == posix.POLLHUP, "suite19: error cleared");
+        }
+        assert(api.close(fd) == 0, "suite19: cancel or release open");
+    }
+    waitForCleanup();
+}
+
+fn checkAsyncTcp() void {
+    const api = cater.posix;
+    const neg = posix.negErrno;
+    const fd = openStream();
+    const alias: i32 = @intCast(api.fcntl(fd, posix.F_DUPFD, 10));
+    assert(alias == 10 and api.fcntl(alias, posix.F_GETFD, 0) == 0, "suite19: duplicate socket");
+    const pid = api.fork();
+    assert(pid >= 0, "suite19: fork flags");
+    if (pid == 0) {
+        if (api.fcntl(alias, posix.F_SETFL, posix.O_RDWR | posix.O_NONBLOCK) != 0) api.exitGroup(1);
+        api.exitGroup(0);
+    }
+    var status: i32 = 0;
+    assert(api.wait4(@intCast(pid), &status, 0) == pid and status == 0, "suite19: shared flags");
+    assert(api.fcntl(fd, posix.F_GETFL, 0) == posix.O_RDWR | posix.O_NONBLOCK, "suite19: flag sharing across fork");
+    assert(api.connect(fd, &tcpFixture()) == neg(.EINPROGRESS), "suite19: start TCP");
+    assert(waitReady(alias, posix.POLLOUT) == posix.POLLOUT and socketError(alias) == 0, "suite19: finish TCP");
+    assert(api.close(fd) == 0, "suite19: retain alias");
+    var payload: [3001]u8 = undefined;
+    assert(api.read(alias, &payload) == neg(.EAGAIN), "suite19: idle TCP");
+    for (&payload, 0..) |*b, i| b.* = @intCast(i % 251);
+    var sent: usize = 0;
+    while (sent < payload.len) {
+        const n = api.write(alias, payload[sent..]);
+        if (n == neg(.EAGAIN)) {
+            assert(waitReady(alias, posix.POLLOUT) == posix.POLLOUT, "suite19: writable again");
+            continue;
+        }
+        assert(n > 0 and n <= 1460, "suite19: short write");
+        sent += @intCast(n);
+    }
+    assert(api.shutdown(alias, posix.SHUT_WR) == 0 and api.write(alias, "x") == neg(.EPIPE), "suite19: deferred FIN");
+    var count: usize = 0;
+    var buf: [800]u8 = undefined;
+    while (true) {
+        const mask = waitReady(alias, posix.POLLIN | posix.POLLRDHUP);
+        assert(mask & posix.POLLIN != 0, "suite19: read readiness");
+        const n = api.read(alias, &buf);
+        if (n == 0) {
+            assert(mask & (posix.POLLRDHUP | posix.POLLHUP) == posix.POLLRDHUP | posix.POLLHUP, "suite19: stream hangup");
+            break;
+        }
+        assert(n > 0, "suite19: read");
+        for (buf[0..@intCast(n)]) |byte| {
+            assert(byte == payload[count % payload.len], "suite19: corrupt stream");
+            count += 1;
+        }
+    }
+    assert(count == 2 * payload.len and api.close(alias) == 0, "suite19: complete reply");
+    waitForCleanup();
+}
+
+fn checkMixedPoll(udp: i32) void {
+    const api = cater.posix;
+    var pipes: [2]i32 = undefined;
+    assert(api.pipe2(&pipes, 0) == 0, "suite19: mixed pipe");
+    const file: i32 = @intCast(api.open("/etc/motd", posix.O_RDONLY, 0));
+    assert(file >= 0, "suite19: mixed file");
+    var events: [64]posix.PollFd = @splat(.{});
+    events[0] = .{ .fd = file, .events = posix.POLLIN };
+    events[1] = .{ .fd = 1, .events = posix.POLLOUT };
+    events[2] = .{ .fd = pipes[0], .events = posix.POLLIN };
+    events[63] = .{ .fd = udp, .events = posix.POLLIN };
+    assert(api.poll(&events, 0) == 3, "suite19: mixed ready count");
+    assert(events[0].revents == posix.POLLIN and events[1].revents == posix.POLLOUT and events[2].revents == 0 and events[63].revents == posix.POLLIN, "suite19: mixed results");
+    assert(api.close(pipes[0]) == 0 and waitReady(pipes[1], 0) == posix.POLLERR, "suite19: pipe reader gone");
+    assert(api.close(pipes[1]) == 0 and api.close(file) == 0, "suite19: mixed cleanup");
+}
+
+fn suite19Nonblocking() void {
+    const api = cater.posix;
+    const neg = posix.negErrno;
+    checkAsyncOpen();
+    checkAsyncTcp();
+    const fd: i32 = @intCast(api.socket(posix.AF_INET, posix.SOCK_DGRAM | posix.SOCK_NONBLOCK, 0));
+    var buf: [2]u8 = undefined;
+    assert(api.recvfrom(fd, &buf, 0, null) == neg(.EAGAIN) and api.read(fd, &buf) == neg(.EAGAIN), "suite19: idle UDP");
+    const peer = tcpFixture();
+    var rc = api.sendto(fd, "", posix.MSG_DONTWAIT, &peer);
+    if (rc == neg(.EAGAIN)) {
+        assert(waitReady(fd, posix.POLLOUT) == posix.POLLOUT, "suite19: UDP ARP");
+        rc = api.sendto(fd, "", 0, &peer);
+    }
+    assert(rc == 0 and waitReady(fd, posix.POLLIN) == posix.POLLIN, "suite19: zero byte packet");
+    checkMixedPoll(fd);
+    assert(api.recvfrom(fd, &buf, posix.MSG_PEEK, null) == 0 and waitReady(fd, posix.POLLIN) == posix.POLLIN, "suite19: peek readiness");
+    assert(api.read(fd, &buf) == 0 and api.recvfrom(fd, &buf, 0, null) == neg(.EAGAIN), "suite19: UDP drained");
+    assert(api.close(fd) == 0, "suite19: close UDP");
+    waitForCleanup();
+    cater.io.writeAll(1, "[UTEST] [PASS 19/20] Nonblocking sockets (connect, SO_ERROR, short writes, EOF and UDP)\n");
+}
+
+fn suite20EventServer() void {
+    const api = cater.posix;
+    const pid = api.fork();
+    assert(pid >= 0, "suite20: fork");
+    if (pid == 0) {
+        const argv = [_:null]?[*:0]const u8{ "echod", "2222", "3", null };
+        const envp = [_:null]?[*:0]const u8{ "PATH=/bin", null };
+        _ = api.execve("/bin/echod", &argv, &envp);
+        api.exitGroup(127);
+    }
+    waitForListener(0, 8);
+    finishClients(startClients("POLL"));
+    var status: i32 = 0;
+    assert(api.wait4(@intCast(pid), &status, 0) == pid and status == 0, "suite20: server exit");
+    waitForCleanup();
+    cater.io.writeAll(1, "[UTEST] [PASS 20/20] Event-driven echo (idle peer, binary echo and slot reuse)\n");
 }

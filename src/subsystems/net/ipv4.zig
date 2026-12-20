@@ -223,6 +223,9 @@ pub const Stack = struct {
         self.gateway = gateway;
         self.mask = mask;
         self.neighbor = null;
+        for (self.ports.slots) |slot| {
+            if (slot) |ep| ep.resolving = null;
+        }
         if (self.pending) |*probe| probe.invalidated = true;
         for (self.flows) |entry| {
             const flow = entry orelse continue;
@@ -284,21 +287,27 @@ pub const Stack = struct {
         return if (probe.send_only or probe.port == 0) 0 else probe.local;
     }
 
-    /// An ARP miss reserves the shared probe slot until transmission.
+    /// An ARP miss requires a probe before the payload can be transmitted.
     pub const DatagramTx = union(enum) { packet: usize, arp: usize };
 
-    /// A cached route needs no probe state. A native request can keep its
-    /// payload and sequence number while this datagram goes out.
-    pub fn beginDatagram(self: *Stack, local: udp.Address, peer: udp.Address, data: []const u8, now: u64, out: *Frame) !DatagramTx {
+    /// A cache miss on a blocking socket reserves the native probe slot.
+    /// Nonblocking sends retain only the next hop and never queue the payload.
+    pub fn beginDatagram(self: *Stack, ep: *udp.Endpoint, peer: udp.Address, data: []const u8, dont_wait: bool, now: u64, out: *Frame) !DatagramTx {
+        const local = ep.local;
         if (local.ip != 0 and local.ip != self.address) return error.AddressNotAvailable;
         if (peer.port == 0 or local.port == 0) return error.InvalidAddress;
         if (data.len > max_payload) return error.MessageTooLarge;
         const hop = try self.route(peer.ip);
         if (self.cachedMac(hop, now)) |mac| {
+            ep.resolving = null;
             @memcpy(out[42..][0..data.len], data);
             return .{ .packet = self.udpFrame(mac, self.address, peer.ip, local.port, peer.port, data.len, out) };
         }
-        return .{ .arp = try self.beginProbe(peer.ip, peer.port, local.port, data, now, out) };
+        if (!dont_wait) return .{ .arp = try self.beginProbe(peer.ip, peer.port, local.port, data, now, out) };
+        if (ep.resolving == hop and !ep.writable(now)) return error.WouldBlock;
+        ep.resolving = hop;
+        ep.retry_us = now +| 1_000_000;
+        return .{ .arp = self.arp(hop, null, out) };
     }
 
     fn cachedMac(self: *const Stack, hop: u32, now: u64) ?Mac {
@@ -567,6 +576,13 @@ pub const Stack = struct {
                 if (!self.onLink(ip) or !self.unicast(ip)) return 0;
                 if (op == 1) return self.arp(ip, src, out);
                 if (op != 2 or !ours or !mem.eql(u8, data[32..38], &self.mac)) return 0;
+                for (self.ports.slots) |slot| {
+                    const ep = slot orelse continue;
+                    if (ep.resolving == ip and !ep.dropped.load(.acquire) and now < ep.retry_us) {
+                        self.neighbor = .{ .ip = ip, .mac = src, .learned_us = now };
+                        ep.resolving = null;
+                    }
+                }
                 var first: ?*TcpFlow = null;
                 for (self.flows) |entry| {
                     const flow = entry orelse continue;
@@ -905,7 +921,7 @@ test "UDP socket ARP, checksum and receive routing coexist with native exchanges
         ep.release();
         a.ports.reap(testing.allocator);
     }
-    try testing.expectEqual(60, (try a.beginDatagram(ep.local, peer, "", 0, &x)).arp);
+    try testing.expectEqual(60, (try a.beginDatagram(ep, peer, "", false, 0, &x)).arp);
     try testing.expectEqual(0x0806, get16(x[12..]));
     _ = b.receive(x[0..60], 1, &y);
     try testing.expectEqual(60, a.receive(y[0..60], 2, &x));
@@ -924,7 +940,7 @@ test "UDP socket ARP, checksum and receive routing coexist with native exchanges
     _ = try a.beginUdp(b.address, 53, "probe", 5, &x);
     try testing.expectEqual(0x0800, get16(x[12..]));
     try testing.expect(a.nativePort() != ep.local.port);
-    try testing.expectEqual(60, (try a.beginDatagram(ep.local, peer, "two", 6, &x)).packet);
+    try testing.expectEqual(60, (try a.beginDatagram(ep, peer, "two", false, 6, &x)).packet);
     try testing.expectEqual(ep.local.port, get16(x[34..]));
     try testing.expectEqualStrings("two", x[42..45]);
     try testing.expectEqualStrings("probe", a.payload[0..5]);
@@ -1149,4 +1165,27 @@ test "expired passive handshake releases its queue slot and bound ports stay exc
     sim.stack.detachTcp(&sim.flows[1], 7_000_003);
     try testing.expectEqual(0, server.count);
     try testing.expectEqual(0, server.pending);
+}
+
+test "nonblocking UDP resolves ARP without queuing or duplicating payload" {
+    var a = client;
+    var b = router;
+    var x: Frame = undefined;
+    var y: Frame = undefined;
+    const peer: udp.Address = .{ .ip = b.address, .port = 53 };
+    const ep = try a.ports.bind(testing.allocator, .{ .ip = 0, .port = 0 }, a.address, 0);
+    defer {
+        ep.release();
+        a.ports.reap(testing.allocator);
+    }
+    try testing.expectEqual(60, (try a.beginDatagram(ep, peer, "discard", true, 0, &x)).arp);
+    try testing.expect(!ep.writable(1) and ep.writable(1_000_000));
+    try testing.expect(a.pending == null);
+    try testing.expectError(error.WouldBlock, a.beginDatagram(ep, peer, "again", true, 2, &x));
+    try testing.expectEqual(60, b.receive(x[0..60], 3, &y));
+    try testing.expectEqual(0, a.receive(y[0..60], 4, &x));
+    try testing.expect(ep.writable(4));
+    try testing.expectEqual(60, (try a.beginDatagram(ep, peer, "send", true, 5, &x)).packet);
+    try testing.expectEqualStrings("send", x[42..46]);
+    try testing.expect(a.pending == null);
 }

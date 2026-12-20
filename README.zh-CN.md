@@ -35,7 +35,7 @@ zig build test
 # 3. 编译内核 ELF、13 个 U-mode 用户态 ELF、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 17 组用户态测试，验证文件持久化和网络收发
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 20 组用户态测试，验证文件持久化和网络收发
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -90,7 +90,7 @@ cat /data/roadmap.txt
 python -c "import socket; s = socket.create_connection(('127.0.0.1', 53536)); s.sendall(b'Cater'); s.shutdown(socket.SHUT_WR); print(s.makefile('rb').read()); s.close()"
 ```
 
-宿主机会输出 `b'Cater'`，Cater 会返回 Shell。[`echod [端口 [连接总数]]`](docs/vfs-and-drivers.md#tcp-servers) 默认监听 2222 端口。省略连接总数时，服务会持续在前台运行，最多同时处理 8 个客户端，每个客户端的接收超时为 30 秒。
+宿主机会输出 `b'Cater'`，Cater 会返回 Shell。[`echod`](docs/vfs-and-drivers.md#tcp-servers) 默认监听 2222 端口。省略连接总数时，服务会持续在前台运行。默认模式用一个进程通过[非阻塞套接字和 `ppoll`](docs/userspace-and-syscalls.md#descriptor-flags-and-readiness) 同时处理最多 8 个客户端，每个客户端的空闲超时为 30 秒。运行 `echod --fork 2222 1` 可用子进程模式重复上述测试。
 
 ## 保存文件
 

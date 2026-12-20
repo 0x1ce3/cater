@@ -70,6 +70,23 @@ pub inline fn syscall6(nr: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5:
         : .{ .memory = true });
 }
 
+/// Reads or changes descriptor and file status flags, or duplicates a file.
+pub fn fcntl(fd: i32, command: u32, arg: u32) i64 {
+    return syscall3(posix.Sys.fcntl, @bitCast(@as(i64, fd)), command, arg);
+}
+
+/// Waits for descriptor readiness. Null means indefinite, zero is a snapshot.
+pub fn ppoll(fds: []posix.PollFd, timeout: ?*const posix.Timespec) i64 {
+    return syscall6(posix.Sys.ppoll, @intFromPtr(fds.ptr), fds.len, @intFromPtr(timeout), 0, 0, 0);
+}
+
+/// Millisecond wrapper. A negative timeout waits indefinitely.
+pub fn poll(fds: []posix.PollFd, timeout_ms: i32) i64 {
+    if (timeout_ms < 0) return ppoll(fds, null);
+    const ts = posix.Timespec{ .tv_sec = @divTrunc(timeout_ms, 1000), .tv_nsec = @rem(timeout_ms, 1000) * 1_000_000 };
+    return ppoll(fds, &ts);
+}
+
 /// Creates an IPv4 stream or datagram socket. The returned fd uses ordinary close and dup.
 pub fn socket(domain: u32, kind: u32, protocol: u32) i64 {
     return syscall3(posix.Sys.socket, domain, kind, protocol);
@@ -91,7 +108,7 @@ pub fn accept(fd: i32, peer: ?*posix.SockAddrIn) i64 {
     return syscall3(posix.Sys.accept, @bitCast(@as(i64, fd)), @intFromPtr(peer), if (peer == null) 0 else @intFromPtr(&len));
 }
 
-/// Accepts a TCP connection with optional SOCK_CLOEXEC.
+/// Accepts a TCP connection with optional SOCK_CLOEXEC and SOCK_NONBLOCK.
 pub fn accept4(fd: i32, peer: ?*posix.SockAddrIn, flags: u32) i64 {
     var len: u32 = @sizeOf(posix.SockAddrIn);
     return syscall4(posix.Sys.accept4, @bitCast(@as(i64, fd)), @intFromPtr(peer), if (peer == null) 0 else @intFromPtr(&len), flags);

@@ -35,7 +35,7 @@ zig build test
 # 3. Build kernel ELF, 13 U-mode ELF apps, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 17 userspace suites twice on 4 harts to check storage and networking
+# 4. Run 8 kernel and 20 userspace suites twice on 4 harts to check storage and networking
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -90,7 +90,7 @@ Run `echod 2222 1` in the guest. Once it reports that it is listening, run this 
 python -c "import socket; s = socket.create_connection(('127.0.0.1', 53536)); s.sendall(b'Cater'); s.shutdown(socket.SHUT_WR); print(s.makefile('rb').read()); s.close()"
 ```
 
-The client prints `b'Cater'` and the guest returns to the shell. [`echod [port [connections]]`](docs/vfs-and-drivers.md#tcp-servers) defaults to port 2222. Omit the connection count to keep serving in the foreground. Up to eight workers can handle clients concurrently, each with a 30-second receive timeout.
+The client prints `b'Cater'` and the guest returns to the shell. [`echod`](docs/vfs-and-drivers.md#tcp-servers) defaults to port 2222. Omit the connection count to keep serving in the foreground. A single process uses [nonblocking sockets and `ppoll`](docs/userspace-and-syscalls.md#descriptor-flags-and-readiness) to handle up to eight clients, each with a 30-second idle timeout. Run `echod --fork 2222 1` to try the same exchange with a child process.
 
 ## Saving files
 

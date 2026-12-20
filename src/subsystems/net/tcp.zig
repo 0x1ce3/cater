@@ -154,6 +154,7 @@ pub const Client = struct {
     peer_fin: bool = false,
     read_shutdown: bool = false,
     sent_fin: bool = false,
+    fin_pending: bool = false,
     buffered: usize = 0,
     peer_mss: u16 = 536,
     peer_window: u16 = 0,
@@ -224,7 +225,7 @@ pub const Client = struct {
 
     /// Largest write currently possible without exceeding the advertised window.
     pub fn writable(self: *const Client) usize {
-        if (!self.connected or self.sent_fin or self.outstanding() or self.failed != null) return 0;
+        if (!self.connected or self.sent_fin or self.fin_pending or self.outstanding() or self.failed != null) return 0;
         return @min(self.peer_mss, self.peer_window);
     }
 
@@ -235,9 +236,15 @@ pub const Client = struct {
         return self.start(@intCast(bytes.len), now, out);
     }
 
-    /// Half-closes the sender after the last write completes.
+    /// Queue FIN behind the last nonblocking write. Its retained bytes and
+    /// retransmission timer remain valid until the final data ACK arrives.
     pub fn shutdown(self: *Client, now: u64, out: []u8) usize {
         std.debug.assert(self.connected and !self.sent_fin);
+        if (self.outstanding()) {
+            self.fin_pending = true;
+            return 0;
+        }
+        self.fin_pending = false;
         self.sent_fin = true;
         return self.start(1, now, out);
     }
@@ -339,6 +346,7 @@ pub const Client = struct {
         const seq = if (seg.flags & syn != 0) seg.seq +% 1 else seg.seq;
         const skip = self.rcv -% seq;
         if (skip > seg.data.len or self.peer_fin) {
+            if (self.fin_pending and !self.outstanding()) return self.shutdown(now, out);
             return if (seg.data.len != 0 or seg.flags & fin != 0 or skip != 0) self.emit(self.snd, ack, out) else 0;
         }
         const data = seg.data[skip..];
@@ -354,6 +362,7 @@ pub const Client = struct {
             self.rcv +%= 1;
             self.peer_fin = true;
         }
+        if (self.fin_pending and !self.outstanding()) return self.shutdown(now, out);
         reply = reply or seg.data.len != 0 or seg.flags & fin != 0;
         return if (reply) self.emit(self.snd, ack, out) else 0;
     }
@@ -540,4 +549,29 @@ test "passive SYN rejects malformed options and reset only cancels a matching se
     put32(rx[4..], 100);
     _ = c.receive(rx[0..20], 2, &tx);
     try t.expectEqual(error.ConnectionReset, c.failed.?);
+}
+
+test "nonblocking shutdown queues FIN behind partial ACKs and peer EOF" {
+    var buffers: Buffers = undefined;
+    var c = testClient(&buffers);
+    var tx: [1480]u8 = undefined;
+    var rx: [1480]u8 = undefined;
+    try handshake(&c, &rx, &tx);
+    try t.expectEqual(24, c.write("test", 11, &tx));
+    try t.expectEqual(0, c.shutdown(12, &tx));
+    try t.expect(c.fin_pending and !c.sent_fin);
+    _ = header(&rx, c.port, c.local, c.rcv, c.snd -% 2, ack | fin, 4096);
+    try t.expectEqual(20, c.receive(rx[0..20], 13, &tx));
+    try t.expect(c.peer_fin and c.fin_pending and c.writable() == 0);
+    try t.expectEqual(22, c.tick(1_000_020, &tx));
+    try t.expectEqualStrings("st", tx[20..22]);
+    const last = c.snd;
+    _ = header(&rx, c.port, c.local, c.rcv, last, ack, 4096);
+    try t.expectEqual(20, c.receive(rx[0..20], 1_000_021, &tx));
+    try t.expectEqual(fin | ack, tx[13]);
+    try t.expectEqual(last, get32(tx[4..]));
+    try t.expect(c.sent_fin and !c.fin_pending);
+    _ = header(&rx, c.port, c.local, c.rcv, c.snd, ack, 4096);
+    try t.expectEqual(0, c.receive(rx[0..20], 1_000_022, &tx));
+    try t.expect(c.complete());
 }

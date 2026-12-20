@@ -80,11 +80,13 @@ High Address (user_stack_top)
 | :--- | :---: | :--- |
 | `getcwd` / `chdir` | `17` / `49` | Query or change normalized canonical working directory |
 | `dup` / `dup3` | `23` / `24` | Duplicate POSIX file descriptors with optional `O_CLOEXEC` |
+| `fcntl` | `25` | Duplicate descriptors, control close-on-exec and change socket or pipe blocking mode |
 | `mkdirat` / `unlinkat` | `34` / `35` | Create or unlink files and empty directories on writable mounts |
 | `openat` / `close` | `56` / `57` | Open VFS `FileObject` into `FdTable` / close descriptor |
 | `pipe2` | `59` | Create connected POSIX anonymous pipe pair |
 | `getdents64` | `61` | Read Linux `linux_dirent64` directory entries |
 | `lseek` / `read` / `write` / `writev` | `62` / `63` / `64` / `66` | File, pipe, socket and console I/O. Only regular files support seeking. |
+| `ppoll` | `73` | Wait for descriptor readiness with an optional timeout |
 | `fstatat` / `fstat` | `79` / `80` | Populate 128-byte Linux generic `Stat` |
 | `exit` / `exit_group` | `93` / `94` | Terminate process, reparent orphans to PID 1, wake parent |
 | `set_tid_address` | `96` | Return current thread ID |
@@ -92,24 +94,46 @@ High Address (user_stack_top)
 | `sched_yield` | `124` | Voluntarily yield CPU |
 | `uname` | `160` | Report `Cater 0.2.0 riscv64` system identification |
 | `getpid` / `getppid` / `gettid` | `172` / `173` / `178` | Process and thread identifiers |
-| `socket` | `198` | Create a blocking IPv4 stream or datagram socket |
+| `socket` | `198` | Create an IPv4 stream or datagram socket with optional nonblocking I/O |
 | `bind` | `200` | Reserve a local TCP or UDP port |
 | `listen` / `accept` / `accept4` | `201` / `202` / `242` | Listen for incoming TCP connections and accept a new descriptor |
 | `getsockname` / `getpeername` | `204` / `205` | Query a local IPv4 endpoint or connected TCP peer |
-| `setsockopt` / `getsockopt` | `208` / `209` | Set or query the receive timeout and query the socket type |
+| `setsockopt` / `getsockopt` | `208` / `209` | Manage the receive timeout and query type, listener state or pending error |
 | `connect` / `shutdown` | `203` / `210` | Connect a TCP stream or close one or both directions |
 | `sendto` / `recvfrom` | `206` / `207` | Send or receive one IPv4 datagram |
 | `brk` / `munmap` / `mmap` | `214` / `215` / `222` | Dynamic heap, anonymous & file-backed W^X mappings |
 | `clone` / `execve` / `wait4` | `220` / `221` / `260` | CoW `fork`, atomic ELF image replacement, and SMP-safe zombie reaping |
 
+### Descriptor flags and readiness
+
+The [SDK](../user/lib/posix.zig) exposes [`fcntl`](https://man7.org/linux/man-pages/man2/fcntl.2.html), [`ppoll`](https://man7.org/linux/man-pages/man2/poll.2.html) and a millisecond `poll` wrapper. The kernel uses the [generic Linux syscall numbers](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/unistd.h). [`echod`](../user/apps/echod.zig) shows how a single process can serve multiple clients.
+
+| Operation | Scope and effect |
+| --- | --- |
+| `F_GETFD`, `F_SETFD` | Inspect or set `FD_CLOEXEC` on just this descriptor. |
+| `F_DUPFD`, `F_DUPFD_CLOEXEC` | Allocate the lowest free descriptor at or above the argument. Only the second command sets close-on-exec on the new descriptor. |
+| `F_GETFL`, `F_SETFL` | Read file status flags or change `O_NONBLOCK` on a socket or pipe end. Aliases from `dup` and `fork` see the same mode. The access mode stays fixed. Other mutable flags are unsupported. |
+
+Each `PollFd` occupies eight bytes. Set `fd` and `events` before calling `ppoll(fds, timeout)`. The result counts entries with nonzero `revents`, including duplicate descriptors. The kernel ignores negative numbers, reports `POLLNVAL` for an invalid nonnegative descriptor and writes only `revents`. `POLLERR` and `POLLHUP` are reported even if omitted from `events`.
+
+- `POLLIN` indicates a completed connection on a listener, data or EOF on a stream, or a queued UDP packet of any length. A pipe can report buffered data and a hangup together. Drain the bytes before closing.
+- `POLLOUT` indicates write readiness. A TCP send may still be short. Keep the unsent suffix and wait for the next writable result. `POLLRDHUP` requests notification when the stream's read side shuts down.
+- Regular files are always ready. The console checks the UART receive ring and hardware status without consuming input. Each pipe end reports its own buffer state and peer closure.
+
+A null timeout waits indefinitely. A zero `Timespec` takes one snapshot. Positive timeouts use the monotonic clock and round up to microseconds. The SDK's `poll` accepts a negative millisecond count for an indefinite wait. Up to 64 entries are allowed. A non-null signal mask returns `EOPNOTSUPP`. The kernel rescans after `sleepMs(1)`, so wakeup latency depends on the scheduler tick. No driver lock or descriptor reference spans the sleep. A readiness result can become stale if an alias consumes the data first.
+
 ### IPv4 stream sockets
 
-The [POSIX SDK](../user/lib/posix.zig) supports blocking IPv4 TCP clients and [servers](#tcp-listeners). The syscall numbers follow the [Linux generic syscall table](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/unistd.h). See [httpget](../user/apps/httpget.zig) for a complete caller.
+The [POSIX SDK](../user/lib/posix.zig) supports blocking and nonblocking IPv4 TCP clients and [servers](#tcp-listeners). The syscall numbers follow the [Linux generic syscall table](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/unistd.h). See [httpget](../user/apps/httpget.zig) for a complete caller.
 
-1. Call [`socket`](https://man7.org/linux/man-pages/man2/socket.2.html) with `AF_INET`, `SOCK_STREAM` and protocol `0` or `IPPROTO_TCP`. Add `SOCK_CLOEXEC` to close this descriptor on a successful `execve`. `SOCK_NONBLOCK` returns `EOPNOTSUPP`.
+1. Call [`socket`](https://man7.org/linux/man-pages/man2/socket.2.html) with `AF_INET`, `SOCK_STREAM` and protocol `0` or `IPPROTO_TCP`. Add `SOCK_CLOEXEC` to close this descriptor on a successful `execve`. Add `SOCK_NONBLOCK` to enable [nonblocking I/O](#descriptor-flags-and-readiness).
 2. Build the peer with `SockAddrIn.init(address, port)` and pass its address to [`connect`](https://man7.org/linux/man-pages/man2/connect.2.html). Both constructor inputs use host byte order. The 16-byte [IPv4 address structure](https://man7.org/linux/man-pages/man7/ip.7.html) contains a native-endian family, a big-endian port and address, and eight padding bytes. The raw syscall copies 16 to 128 bytes and decodes the first 16.
 3. Use `read`, `write` and `writev`. Retry short writes from the first unsent byte, even within a vector. A failed receive copy returns `EFAULT` and leaves the bytes queued for retry. A zero-byte result from a nonempty read indicates EOF.
 4. [`shutdown`](https://man7.org/linux/man-pages/man2/shutdown.2.html) affects every descriptor sharing the connection. `SHUT_WR` sends FIN and permits further reads. Later writes fail with `EPIPE`. `SHUT_RD` discards queued input and makes subsequent reads return EOF. `SHUT_RDWR` applies both operations. Close each descriptor with `close`.
+
+For a nonblocking [`connect`](https://man7.org/linux/man-pages/man2/connect.2.html), `EINPROGRESS` means the kernel started the open. Wait for `POLLOUT` or an error and then read `SO_ERROR`. A successful open reports zero. A failed open reports a positive errno. Close the failed socket before retrying with a new one. Closing a pending connection cancels it.
+
+A nonblocking read with no data and no EOF returns `EAGAIN`. A nonblocking write returns after the kernel has buffered up to one segment for transmission. While data remains unacknowledged or the peer window is closed, another write returns `EAGAIN`. `SHUT_WR` queues FIN after the last data acknowledgment. The receive direction remains open.
 
 `dup`, `dup3` and `fork` share one open file description. Close-on-exec belongs to each descriptor individually. The final file reference releases the [TCP stream](vfs-and-drivers.md#tcp-client). `fstat` reports `S_IFSOCK`. Seeking returns `ESPIPE` and file-backed `mmap` returns `ENODEV`.
 
@@ -121,20 +145,21 @@ The [echo server](../user/apps/echod.zig) demonstrates the complete passive open
 
 1. Open `socket(AF_INET, SOCK_STREAM, 0)`. Use `bind` to select the interface address or `INADDR_ANY`. Port zero requests an ephemeral port. A nonlocal address returns `EADDRNOTAVAIL` and a conflicting binding returns `EADDRINUSE`. TCP and UDP have separate port spaces. A client can also bind before `connect`.
 2. Call `listen(fd, backlog)`. An unbound socket gets an ephemeral port automatically. Cater supports eight explicit TCP bindings and clamps the queue limit to 1–16. A new limit leaves existing children queued. Use `getsockname` to discover the port.
-3. Call [`accept` or `accept4`](https://man7.org/linux/man-pages/man2/accept.2.html) to get a new socket for the oldest completed handshake. Pass a null peer pointer to omit the address. Otherwise supply a 32-bit length pointer as for `getpeername`. `accept4` accepts zero or `SOCK_CLOEXEC`. Other flags return `EINVAL`. Each accepted file inherits the receive timeout. Close-on-exec is set only when requested on the accepted descriptor.
+3. Call [`accept` or `accept4`](https://man7.org/linux/man-pages/man2/accept.2.html) to get a new socket for the oldest completed handshake. Pass a null peer pointer to omit the address. Otherwise supply a 32-bit length pointer as for `getpeername`. `accept4` accepts any combination of `SOCK_NONBLOCK` and `SOCK_CLOEXEC`, including zero. The listener's blocking mode controls the wait. Plain `accept` always returns a blocking child. Other flags return `EINVAL`. Each accepted file inherits the receive timeout. Close-on-exec is set only when requested on the accepted descriptor.
 4. Use ordinary stream I/O on each child. Closing the last listener reference discards pending handshakes and unaccepted children. Already accepted streams continue to work and the server port can be rebound.
 
-The listener's `SO_RCVTIMEO` controls the wait for a connection. Expiry returns `EAGAIN`. A full descriptor table returns `EMFILE` before dequeue. The kernel reserves an invisible descriptor before waiting and publishes it after copying the optional peer address. A failed address copy releases the new file and reservation. A datagram socket cannot listen or accept (`EOPNOTSUPP`).
+An empty nonblocking listener returns `EAGAIN` immediately. On a blocking listener `SO_RCVTIMEO` controls the wait for a connection. Expiry returns `EAGAIN`. A full descriptor table returns `EMFILE` before dequeue. The kernel reserves an invisible descriptor before waiting and publishes it after copying the optional peer address. A failed address copy releases the new file and reservation. A datagram socket cannot listen or accept (`EOPNOTSUPP`).
 
 ### Socket addresses and options
 
 `getsockname` returns the local address and port of a TCP or UDP socket. Both fields are zero before a TCP bind or open. `getpeername` returns the remote TCP endpoint or `ENOTCONN` for an unconnected socket. Both syscalls accept a `SockAddrIn` buffer and a pointer to its 32-bit capacity. A short buffer receives a prefix and the returned length is still 16.
 
-The [socket options](https://man7.org/linux/man-pages/man7/socket.7.html) use `SOL_SOCKET`. `getsockopt` returns the actual number of bytes copied. Unknown options and attempts to set `SO_TYPE` or `SO_ACCEPTCONN` return `ENOPROTOOPT`.
+The [socket options](https://man7.org/linux/man-pages/man7/socket.7.html) use `SOL_SOCKET`. `getsockopt` returns the actual number of bytes copied. Unknown options and attempts to set `SO_TYPE`, `SO_ERROR` or `SO_ACCEPTCONN` return `ENOPROTOOPT`.
 
 | Option | Value | Behavior |
 | --- | --- | --- |
 | `SO_TYPE` | 32-bit integer | Read-only `SOCK_STREAM` or `SOCK_DGRAM` |
+| `SO_ERROR` | 32-bit integer | Read and clear the pending TCP error shared by all aliases. A failed user copy preserves the error for retry. |
 | `SO_ACCEPTCONN` | 32-bit integer | Read-only, 1 for a listening socket and 0 otherwise |
 | `SO_RCVTIMEO` | 16-byte `Timeval` | Seconds and microseconds as signed 64-bit integers. Defaults to eight seconds for TCP and one second for UDP. Zero disables the receive deadline. |
 
@@ -145,11 +170,11 @@ The [socket options](https://man7.org/linux/man-pages/man7/socket.7.html) use `S
 Use `socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP)` to open a UDP socket. Protocol `0` selects UDP as well. See the [SDK wrappers](../user/lib/posix.zig) and [DNS lookup](../user/lib/native.zig) for a working caller. Cater implements a subset of the [Linux UDP interface](https://man7.org/linux/man-pages/man7/udp.7.html).
 
 - `bind` accepts `INADDR_ANY` or the current interface address. A zero port requests an ephemeral port. `getsockname` returns the local address and port, both zero before binding. The first send or receive automatically binds an unbound socket. The binding and receive queue survive `dup` and `fork` until the final file reference is released.
-- [`sendto`](https://man7.org/linux/man-pages/man2/sendto.2.html) takes a destination `SockAddrIn` and flags of zero. A successful call sends one complete datagram of 0 to 1472 bytes. Larger messages return `EMSGSIZE`. An ARP miss may wait up to one second for the next hop. Sending never waits for the peer's application to respond.
-- [`recvfrom`](https://man7.org/linux/man-pages/man2/recvfrom.2.html) returns one packet, including a possible empty packet. A short buffer receives a prefix and discards the tail. `MSG_TRUNC` returns the original packet length. `MSG_PEEK` leaves the packet queued. `MSG_DONTWAIT` returns `EAGAIN` immediately for an empty queue. Otherwise the [receive timeout](#socket-addresses-and-options) applies. A nonempty `read` buffer receives one datagram without source metadata.
+- [`sendto`](https://man7.org/linux/man-pages/man2/sendto.2.html) takes a destination `SockAddrIn` and either zero or `MSG_DONTWAIT`. A successful call sends one complete datagram of 0 to 1472 bytes. Larger messages return `EMSGSIZE`. A blocking ARP miss may wait up to one second for the next hop. With `O_NONBLOCK` or `MSG_DONTWAIT`, a cold route triggers an ARP request and returns `EAGAIN` without queuing the payload. Wait for `POLLOUT` before retrying. Sending never waits for the peer's application to respond.
+- [`recvfrom`](https://man7.org/linux/man-pages/man2/recvfrom.2.html) returns one packet, including a possible empty packet. A short buffer receives a prefix and discards the tail. `MSG_TRUNC` returns the original packet length. `MSG_PEEK` leaves the packet queued. `MSG_DONTWAIT` or `O_NONBLOCK` returns `EAGAIN` immediately for an empty queue. Otherwise the [receive timeout](#socket-addresses-and-options) applies. A nonempty `read` buffer receives one datagram without source metadata.
 - The raw receive syscall accepts a null source pointer. If supplied, the source address uses the same layout as TCP. Pass its capacity through a 32-bit length pointer. The kernel writes at most that many address bytes and returns the full length of 16 through the pointer. A copy fault leaves the packet available for retry.
 
-The [port table](vfs-and-drivers.md#udp-sockets) rejects conflicting bindings and DHCP port 68 with `EADDRINUSE`, foreign addresses with `EADDRNOTAVAIL` and a full table with `ENOBUFS`. A repeated bind on the same socket returns `EINVAL`. UDP `connect`, multicast, broadcast and socket-wide nonblocking mode remain unsupported. Supply a destination with each send. A nonempty `write` without a peer returns `EDESTADDRREQ`.
+The [port table](vfs-and-drivers.md#udp-sockets) rejects conflicting bindings and DHCP port 68 with `EADDRINUSE`, foreign addresses with `EADDRNOTAVAIL` and a full table with `ENOBUFS`. A repeated bind on the same socket returns `EINVAL`. UDP `connect`, multicast and broadcast remain unsupported. Supply a destination with each send. A nonempty `write` without a peer returns `EDESTADDRREQ`.
 
 ### Cater Native Capability Personality (`a7 >= 0xCA7E_0000`, `src/personalities/native.zig`)
 
