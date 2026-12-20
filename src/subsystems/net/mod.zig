@@ -502,7 +502,9 @@ pub const Datagram = struct {
         ep.reading = true;
         defer {
             ep.reading = false;
-            if (ep.peek() != null) io_wait.notify(ep);
+            // Releasing a reservation can unblock a competing reader.
+            // Only packet arrival represents new input for an edge watch.
+            if (ep.peek() != null) io_wait.notifyEvents(ep, 0);
         }
         const start_us = time.uptimeUs();
         while (ep.peek() == null) {
@@ -639,7 +641,7 @@ pub const TcpStream = struct {
         self.writing = true;
         defer {
             self.writing = false;
-            if (signal_release) io_wait.notify(&self.flow);
+            if (signal_release) io_wait.notifyEvents(&self.flow, posix.POLLOUT);
         }
         var count: usize = 0;
         if (bytes) |data| {
@@ -704,7 +706,8 @@ pub const TcpStream = struct {
         self.reading = true;
         defer {
             self.reading = false;
-            if (self.flow.client.buffered != 0) io_wait.notify(&self.flow);
+            // A peek or short read has not produced another segment.
+            if (self.flow.client.buffered != 0) io_wait.notifyEvents(&self.flow, 0);
         }
         const wait_us = socket_timeout orelse stream_timeout_us;
         const deadline = if (wait_us == 0) std.math.maxInt(u64) else time.uptimeUs() +| wait_us;
