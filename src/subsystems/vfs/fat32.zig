@@ -149,6 +149,11 @@ pub const Geometry = struct {
     pub fn read(disk: block.Device) Error!Geometry {
         var boot: Sector = undefined;
         try disk.read(0, &boot);
+        return parse(&boot, disk.sectors);
+    }
+
+    /// Decode a boot record against the actual device size.
+    pub fn parse(boot: *const Sector, sectors: u64) Error!Geometry {
         const reserved = mem.readInt(u16, boot[14..16], .little);
         const total = mem.readInt(u32, boot[32..36], .little);
         const fat_size = mem.readInt(u32, boot[36..40], .little);
@@ -157,7 +162,7 @@ pub const Geometry = struct {
             boot[13] != 1 or reserved != 32 or boot[16] != 2 or mem.readInt(u32, boot[17..21], .little) != 0 or
             mem.readInt(u16, boot[22..24], .little) != 0 or mem.readInt(u32, boot[28..32], .little) != 0 or
             mem.readInt(u32, boot[40..44], .little) != 0 or mem.readInt(u32, boot[44..48], .little) != 2 or
-            total != disk.sectors or fat_size == 0 or fat_size > max_fat_sectors) return error.NotSupported;
+            total != sectors or fat_size == 0 or fat_size > max_fat_sectors) return error.NotSupported;
         const data_start = reserved + 2 * fat_size;
         if (total < data_start + 65_525 or total - data_start + 2 > fat_size * 128) return error.IoError;
 
