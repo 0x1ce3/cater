@@ -45,6 +45,26 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
+    const fat_check = b.createModule(.{
+        .root_source_file = b.path("src/fat_check.zig"),
+        .target = host_target,
+        .optimize = .safe,
+    });
+    const checker = b.addExecutable(.{
+        .name = "fatcheck",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/fatcheck.zig"),
+            .target = host_target,
+            .optimize = .safe,
+        }),
+    });
+    checker.root_module.addImport("fat_check", fat_check);
+    b.installArtifact(checker);
+    const check_disk = b.addRunArtifact(checker);
+    check_disk.addPassthruArgs();
+    check_disk.has_side_effects = true;
+    b.step("fatcheck", "Inspect an offline Cater data image without modifying it").dependOn(&check_disk.step);
+
     const qemu_runner_exe = b.addExecutable(.{
         .name = "qemu-runner",
         .root_module = b.createModule(.{
@@ -53,6 +73,8 @@ pub fn build(b: *std.Build) void {
             .optimize = .safe,
         }),
     });
+
+    qemu_runner_exe.root_module.addImport("fat_check", fat_check);
 
     // An opt-in loopback peer for interactive transfers and measurements.
     const echo_step = b.step("tcp-echo", "Serve TCP echo on host loopback port 53538");
@@ -105,6 +127,14 @@ pub fn build(b: *std.Build) void {
 
     // Host-side unit tests covering pure libraries, memory algorithms, handles, and build tools.
     const test_step = b.step("test", "Run host-side unit tests");
+    // Exercise the installed command's JSON and error-exit path in host CI.
+    const malformed = b.addWriteFiles().add("partial.img", "incomplete");
+    const check_partial = b.addRunArtifact(checker);
+    check_partial.addArg("--json");
+    check_partial.addFileArg(malformed);
+    check_partial.expectExitCode(2);
+    check_partial.expectStdErrEqual("");
+    test_step.dependOn(&check_partial.step);
     const host_test_files = [_][]const u8{
         "tools/mkimage.zig",
         "tools/mktar.zig",

@@ -737,3 +737,31 @@ test "offline scan releases partial state after allocation failure without any d
     try testing.checkAllAllocationFailures(testing.allocator, auditAllocation, .{&disk});
     try testing.expectEqual(before, disk.writes);
 }
+
+test "offline and mount reject duplicate redo destinations and out-of-range FAT bitmaps before writes" {
+    var disk = try Disk.init();
+    defer testing.allocator.free(disk.bytes);
+    const header = &disk.bytes[8];
+    const crc = std.hash.Crc32.hash;
+    @memcpy(header[0..8], "CATERJ01");
+    header[8] = 2;
+    header[9] = 2;
+    mem.writeInt(u32, header[12..16], fat_len, .little);
+    mem.writeInt(u32, header[16..20], total, .little);
+    mem.writeInt(u32, header[160..164], root, .little);
+    mem.writeInt(u32, header[164..168], root, .little);
+    mem.writeInt(u32, header[252..256], crc(&disk.bytes[9]), .little);
+    mem.writeInt(u32, header[256..260], crc(&disk.bytes[10]), .little);
+    mem.writeInt(u32, header[508..512], crc(header[0..508]), .little);
+    try expectProblem(&disk, "DuplicateDestination", 8);
+    try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
+    mem.writeInt(u32, header[164..168], 8, .little);
+    mem.writeInt(u32, header[508..512], crc(header[0..508]), .little);
+    try expectProblem(&disk, "InvalidDestination", 8);
+    try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
+    header[32 + fat_len / 8] = 1;
+    mem.writeInt(u32, header[508..512], crc(header[0..508]), .little);
+    try expectProblem(&disk, "InvalidBitmap", 8);
+    try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
+    try testing.expectEqual(0, disk.writes);
+}
