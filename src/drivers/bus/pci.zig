@@ -104,7 +104,11 @@ pub const Host = struct {
         const buses = layout.BusRange.parse(dt.getProperty(node, "bus-range") orelse return null, reg.size) orelse return null;
         if (!reg.phys_base.isAligned(bus_bytes) or reg.phys_base.value > std.math.maxInt(u64) - reg.size) return null;
         const controller = dt.findFirstCompatible(&.{ "riscv,plic0", "sifive,plic-1.0.0" });
-        const phandle = if (controller) |c| dt.readU32Property(c, "phandle") orelse 0 else 0;
+        const phandle = if (controller) |c| blk: {
+            if ((dt.readU32Property(c, "#address-cells") orelse 0) != 0 or
+                dt.readU32Property(c, "#interrupt-cells") != 1) break :blk 0;
+            break :blk dt.readU32Property(c, "phandle") orelse 0;
+        } else 0;
         log.info(.pci, "PCIe ECAM at 0x{x}, buses {d}-{d}", .{ reg.phys_base.value, buses.first, buses.last });
         return .{
             .ecam = reg.phys_base,

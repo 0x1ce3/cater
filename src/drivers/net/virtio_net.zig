@@ -1,10 +1,10 @@
-//! Layer 3 VirtIO-MMIO Ethernet driver for coherent, identity-addressed DMA.
+//! Layer 3 VirtIO Ethernet driver for coherent, identity-addressed DMA.
 //! The interface mutex serializes ring access. The PLIC handler only acks.
 //! Never free or reuse pinned buffers after a device error or TX timeout.
 
 const std = @import("std");
 const net = @import("device.zig");
-const bus = @import("../bus/virtio_mmio.zig");
+const bus = @import("../bus/virtio.zig");
 const Cpu = @import("../../hal/hal.zig").Cpu;
 const log = @import("../../ke/log.zig");
 const time = @import("../../ke/time.zig");
@@ -31,14 +31,17 @@ comptime {
 }
 
 /// Claims a single-queue-pair NIC with a device-provided MAC and FDT IRQ.
-pub fn probe(regs: bus.Registers, allocator: std.mem.Allocator) ?net.Device {
-    const nic = allocator.create(Nic) catch return null;
-    const dev = nic.start(regs) catch |err| {
+pub fn probe(regs: bus.Registers, irq: ?u32, allocator: std.mem.Allocator) ?net.Device {
+    const nic = allocator.create(Nic) catch {
+        regs.abandon();
+        return null;
+    };
+    const dev = nic.start(regs, irq) catch |err| {
         allocator.destroy(nic);
         log.warn(.net, "VirtIO network probe failed ({s})", .{@errorName(err)});
         return null;
     };
-    log.info(.net, "VirtIO Ethernet (MMIO v{d}, IRQ {d})", .{ regs.read(.version), dev.irq });
+    log.info(.net, "VirtIO Ethernet ({s}, IRQ {d})", .{ regs.name(), dev.irq });
     return dev;
 }
 
@@ -50,33 +53,33 @@ const Nic = struct {
     tx_done: u16 = 0,
     failed: bool = false,
 
-    fn start(self: *Nic, regs: bus.Registers) !net.Device {
-        const irq = regs.irq orelse return error.NoInterrupt;
+    fn start(self: *Nic, transport: bus.Registers, irq_id: ?u32) !net.Device {
+        var regs = transport;
+        errdefer regs.abandon();
+        const irq = irq_id orelse return error.NoInterrupt;
         if (irq == 0 or irq >= 1024) return error.NoInterrupt;
-        errdefer regs.write(.status, 0);
         try regs.negotiate(feature_mac, 0);
-        const generation = if (regs.modern) regs.read(.config_generation) else 0;
+        const generation = regs.generation();
         var mac: net.Mac = undefined;
         // Config-space MAC is six bytes, independent of guest word order.
         for (&mac, 0..) |*byte, i| {
-            const ptr: *const volatile u8 = regs.base.add(0x100 + i).toPtr(u8);
-            byte.* = ptr.*;
+            byte.* = regs.readConfig(u8, i);
         }
         Cpu.ioBarrier();
-        if ((regs.modern and generation != regs.read(.config_generation)) or
+        if ((regs.modern() and generation != regs.generation()) or
             mac[0] & 1 != 0 or std.mem.allEqual(u8, &mac, 0)) return error.InvalidMac;
         try regs.checkQueue(0);
         try regs.checkQueue(1);
         const phys = frame.allocPages(order) orelse return error.OutOfMemory;
         const tx_phys = phys.add(@offsetOf(Dma, "tx"));
-        if (!regs.modern and tx_phys.toPfn() > std.math.maxInt(u32)) {
+        if (!regs.modern() and tx_phys.toPfn() > std.math.maxInt(u32)) {
             frame.freePages(phys, order);
             return error.InvalidAddress;
         }
 
         // No checksum offload, segmentation or merged buffers. Legacy headers
         // omit num_buffers. Keep headers in separate descriptors for v1.
-        const header_len: u32 = if (regs.modern) 12 else 10;
+        const header_len: u32 = if (regs.modern()) 12 else 10;
         const dma = phys.toPtr(Dma);
         self.* = .{ .regs = regs, .dma = dma, .header_len = header_len };
         @memset(std.mem.asBytes(dma), 0);
@@ -104,7 +107,7 @@ const Nic = struct {
         regs.attach(0, RxQueue, phys);
         regs.attach(1, TxQueue, tx_phys);
         regs.ready();
-        regs.write(.notify, 0);
+        regs.notify(0);
         return .{ .context = self, .mac = mac, .irq = irq, .ops = &.{
             .acknowledge = acknowledge,
             .receive = receive,
@@ -135,7 +138,7 @@ const Nic = struct {
         if (valid) @memcpy(dst[0..n], buffer.packet[0..n]);
         self.rx_done +%= 1;
         q.publish(@intCast(used.id));
-        self.regs.write(.notify, 0);
+        self.regs.notify(0);
         return if (valid) n else 0;
     }
 
@@ -147,7 +150,7 @@ const Nic = struct {
         @memcpy(q.payload.packet[0..packet.len], packet);
         q.desc[1].len = @intCast(packet.len);
         q.publish(0);
-        self.regs.write(.notify, 1);
+        self.regs.notify(1);
 
         const started = time.uptimeUs();
         while (q.usedIndex() == self.tx_done) {
@@ -158,6 +161,6 @@ const Nic = struct {
         self.tx_done +%= 1;
         // Some legacy devices report the transmitted length for read-only TX.
         if (q.usedIndex() != self.tx_done or used.id != 0 or
-            (self.regs.modern and used.len != 0)) return error.IoError;
+            (self.regs.modern() and used.len != 0)) return error.IoError;
     }
 };

@@ -1,11 +1,11 @@
-//! Layer 3 VirtIO-MMIO block driver for coherent, identity-addressed DMA.
+//! Layer 3 VirtIO block driver for coherent, identity-addressed DMA.
 //! Boot probes run on the BSP. Each volume exclusively owns one split queue
 //! and serializes submission, polling and completion under its sleepable lock.
 //! DMA pages stay pinned for the device lifetime, even after a timeout.
 
 const std = @import("std");
 const block = @import("device.zig");
-const bus = @import("../bus/virtio_mmio.zig");
+const bus = @import("../bus/virtio.zig");
 const Cpu = @import("../../hal/hal.zig").Cpu;
 const log = @import("../../ke/log.zig");
 const time = @import("../../ke/time.zig");
@@ -33,13 +33,16 @@ comptime {
 
 /// Claims a writable disk with flush support. Ignore the read-only boot disk.
 pub fn probe(regs: Registers, allocator: std.mem.Allocator) ?block.Device {
-    const disk = allocator.create(Disk) catch return null;
+    const disk = allocator.create(Disk) catch {
+        regs.abandon();
+        return null;
+    };
     const dev = disk.start(regs) catch |err| {
         allocator.destroy(disk);
         if (err != error.ReadOnly) log.warn(.block, "VirtIO probe failed ({s})", .{@errorName(err)});
         return null;
     };
-    log.info(.block, "VirtIO block device (MMIO v{d}, {d} sectors)", .{ regs.read(.version), dev.sectors });
+    log.info(.block, "VirtIO block device ({s}, {d} sectors)", .{ regs.name(), dev.sectors });
     return dev;
 }
 
@@ -50,14 +53,15 @@ const Disk = struct {
     completed: u16 = 0,
     failed: bool = false,
 
-    fn start(self: *Disk, regs: Registers) !block.Device {
-        errdefer regs.write(.status, 0);
+    fn start(self: *Disk, transport: Registers) !block.Device {
+        var regs = transport;
+        errdefer regs.abandon();
         try regs.negotiate(feature_flush, feature_ro);
-        const modern = regs.modern;
-        const generation = if (modern) regs.read(.config_generation) else 0;
-        const low = regs.read(.config_low);
-        const sectors = low | (@as(u64, regs.read(.config_high)) << 32);
-        if (sectors == 0 or (modern and generation != regs.read(.config_generation))) return error.InvalidCapacity;
+        const modern = regs.modern();
+        const generation = regs.generation();
+        const low = regs.readConfig(u32, 0);
+        const sectors = low | (@as(u64, regs.readConfig(u32, 4)) << 32);
+        if (sectors == 0 or (modern and generation != regs.generation())) return error.InvalidCapacity;
         try regs.checkQueue(0);
         const phys = frame.allocPages(1) orelse return error.OutOfMemory;
         if (!modern and phys.toPfn() > std.math.maxInt(u32)) {
@@ -117,7 +121,7 @@ const Disk = struct {
         const slot = self.completed % queue_size;
         const expected = self.completed +% 1;
         q.publish(0);
-        self.regs.write(.notify, 0);
+        self.regs.notify(0);
 
         const started = time.uptimeUs();
         while (q.usedIndex() == self.completed) {

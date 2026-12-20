@@ -18,7 +18,8 @@ const scheduler = @import("ke/sched/scheduler.zig");
 const fdt = @import("drivers/bus/fdt.zig");
 const ns16550a = @import("drivers/serial/ns16550a.zig");
 const pci = @import("drivers/bus/pci.zig");
-const virtio = @import("drivers/bus/virtio_mmio.zig");
+const virtio_mmio = @import("drivers/bus/virtio_mmio.zig");
+const virtio_pci = @import("drivers/bus/virtio_pci.zig");
 const block = @import("drivers/block/device.zig");
 const virtio_net = @import("drivers/net/virtio_net.zig");
 const ethernet = @import("drivers/net/device.zig");
@@ -124,14 +125,27 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     var data_disk: ?block.Device = null;
     var nic: ?ethernet.Device = null;
     if (device_tree) |dt| {
+        const allocator = mm_slab.allocator();
+        var slots = virtio_mmio.Iterator{ .tree = dt };
+        while (slots.next()) |regs| {
+            if (regs.id == 1 and nic == null and plic.primary.initialized)
+                nic = virtio_net.probe(.{ .mmio = regs }, regs.irq, allocator);
+            if (regs.id == 2 and data_disk == null)
+                data_disk = virtio_blk.probe(.{ .mmio = regs }, allocator);
+        }
         if (pci.Host.discover(dt)) |host| {
             var bus = host;
-            while (bus.next()) |_| {}
-        }
-        var slots = virtio.Iterator{ .tree = dt };
-        while (slots.next()) |regs| {
-            if (regs.id == 1 and nic == null and plic.primary.initialized) nic = virtio_net.probe(regs, mm_slab.allocator());
-            if (regs.id == 2 and data_disk == null) data_disk = virtio_blk.probe(regs, mm_slab.allocator());
+            while (bus.next()) |ep| {
+                const id = virtio_pci.deviceId(ep) orelse continue;
+                if (id == 1 and (nic != null or !plic.primary.initialized)) continue;
+                if (id == 2 and data_disk != null) continue;
+                const regs = virtio_pci.Registers.init(ep) catch |err| {
+                    log.warn(.pci, "Skipping VirtIO device {x} ({s})", .{ ep.device, @errorName(err) });
+                    continue;
+                };
+                if (id == 1) nic = virtio_net.probe(.{ .pci = regs }, ep.irq, allocator);
+                if (id == 2) data_disk = virtio_blk.probe(.{ .pci = regs }, allocator);
+            }
         }
     }
 

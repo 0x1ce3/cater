@@ -140,7 +140,8 @@ pub const Capabilities = struct {
             const kind = cap[3];
             if (kind == 0 or kind > 4) continue;
             if (cap[2] < 16 or cap[2] > cap.len) return null;
-            if (regions[kind - 1] != null) continue;
+            // Skip reserved BAR selectors so a later valid instance can win.
+            if (cap[4] >= 6 or regions[kind - 1] != null) continue;
             const region = Region{
                 .bar = cap[4],
                 .offset = mem.readInt(u32, cap[8..12], .little),
@@ -148,7 +149,7 @@ pub const Capabilities = struct {
             };
             const minimum = [_]u32{ 56, 2, 1, device_bytes };
             const alignment = [_]u32{ 4, 2, 1, 4 };
-            if (region.bar >= 6 or region.length < minimum[kind - 1] or
+            if (region.length < minimum[kind - 1] or
                 region.offset % alignment[kind - 1] != 0) return null;
             if (kind == 2) {
                 if (cap[2] < 20) return null;
