@@ -67,12 +67,13 @@ Cater is a **64-bit, multi-architecture operating system kernel** written in **Z
 
 | Command | Purpose |
 | :--- | :--- |
-| `zig build` | Compile `cater.elf`, all 12 U-mode ELF apps, `initrd.tar`, and GPT+FAT32 UEFI disk image (`zig-out/img/cater-riscv64.img`). |
+| `zig build` | Compile `cater.elf`, all 13 U-mode ELF apps, `initrd.tar`, and GPT+FAT32 UEFI disk image (`zig-out/img/cater-riscv64.img`). |
 | `zig build fmt` | Format all Zig files in place (`build.zig`, `src/`, `tools/`, `user/`). |
 | `zig build fmt-check` | Verify zero formatting diffs (CI & pre-commit gate). |
-| `zig build test` | Run native host unit tests (`tools/mkimage.zig`, `tools/mktar.zig`, `src/abi/*`, `src/lib/*`, Buddy PMM, Slab, `HandleTable`, VFS path normalization, FAT32, IPv4, UDP, DHCP, DNS, TCP, IPv4 socket addresses, UDP port allocation and receive queues, TCP flow isolation, socket timeouts, HTTP request parsing and PCI resources). |
-| `zig build test-qemu` | Boot 4-hart QEMU twice on a temporary data disk. Verify 8 kernel suites, 15 user suites, persistent storage, VirtIO-MMIO v1/v2, two DHCP subnets, DNS, 16 concurrent TCP clients, `netstat` and POSIX TCP and UDP sockets on host loopback port 53535 and clean `sifive_test` exits. |
+| `zig build test` | Run native host unit tests (`tools/mkimage.zig`, `tools/mktar.zig`, `src/abi/*`, `src/lib/*`, Buddy PMM, Slab, `HandleTable`, VFS path normalization, FAT32, IPv4, UDP, DHCP, DNS, TCP, IPv4 socket addresses, UDP port allocation and receive queues, TCP flow isolation, passive handshakes, listener backlogs, socket timeouts, HTTP request parsing and PCI resources). |
+| `zig build test-qemu` | Boot 4-hart QEMU twice on a temporary data disk. Verify 8 kernel suites, 17 user suites, persistent storage, VirtIO-MMIO v1/v2, two DHCP subnets, DNS, 16 concurrent TCP clients, `netstat` and POSIX TCP and UDP sockets on host loopback port 53535, inbound TCP and `echod` on port 53536, and clean `sifive_test` exits. |
 | `zig build test-qemu -Dvirtio-pci=true` | Run both boots with modern VirtIO-PCI disks and direct then bridged PCI Ethernet. Check the userspace PCI inventory. |
+| `zig build run -Decho-port=53536` | Forward host loopback port 53536 to guest TCP port 2222 for `echod`. |
 | `zig build run` | Launch interactive QEMU (`-machine virt,acpi=off -smp 4`) booting PID 1 `/bin/init` -> `/bin/sh` with `bochs-display` Flanterm output and interrupt-driven stdio serial. |
 | `zig build setup-hooks` | Point Git `core.hooksPath` to `scripts/git-hooks` so `pre-commit` checks formatting automatically. |
 

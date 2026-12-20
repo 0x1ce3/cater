@@ -30,7 +30,7 @@ POSIX file descriptors and native handles can refer to the same open `FileObject
 
 ## 3. Deterministic USTAR Initrd Pipeline
 
-1. `build.zig` cross-compiles all standalone userspace applications under `user/apps/{init,sh,ls,cat,echo,ping,netinfo,netstat,nslookup,httpget,lspci,utest}.zig` for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.
+1. `build.zig` cross-compiles all standalone userspace applications under `user/apps/{init,sh,ls,cat,echo,ping,netinfo,netstat,nslookup,httpget,echod,lspci,utest}.zig` for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.
 2. `tools/mktar.zig` packs `/bin/*`, `/etc/motd`, and mountpoint directories (`bin`, `etc`, `tmp`, `dev`, `data`) into `zig-out/img/initrd.tar` using Zig 0.17.1's `std.tar.Writer` with `mtime = 0`.
 3. `tools/mkimage.zig --initrd` places `initrd.tar` at `/boot/initrd.tar` inside the 64 MiB GPT+FAT32 UEFI image alongside `/boot/cater.elf`, `/limine.conf`, and `/EFI/BOOT/BOOTRISCV64.EFI`.
 4. Limine v11 loads `/boot/initrd.tar` via `LimineModuleRequest` (`src/boot/limine.zig`), exposing it cleanly through `BootInfo.modules`. `mm/kernel_space.zig` maps all boot modules in HHDM before `vfs.initFromBootInfo` mounts `tarfs`.
@@ -111,9 +111,9 @@ A cached next hop allows socket sends during a native exchange. A cache miss use
 
 ### TCP client
 
-The [IPv4 stack](../src/subsystems/net/ipv4.zig) registers up to 16 TCP clients, including handshakes and deferred closes. Each entry pins its local address, next hop and MAC alongside a separate [TCP state machine](../src/subsystems/net/tcp.zig). Incoming segments must match both IPv4 addresses and both ports and pass header and checksum validation. A lease change invalidates affected streams. A failed open detaches only its own entry.
+The [IPv4 stack](../src/subsystems/net/ipv4.zig) registers up to 16 TCP flows, including active opens, inbound handshakes, accepted connections and deferred closes. Each entry stores the local address and link-layer peer alongside a separate [TCP state machine](../src/subsystems/net/tcp.zig). Incoming segments must match both IPv4 addresses and both ports and pass header and checksum validation. A lease change invalidates affected streams. A failed open detaches only its own entry.
 
-TCP source ports rotate through 49152–65535 and skip active ports and unexpired close records. Port allocation leaves ICMP sequence numbers untouched. A single ARP response can resolve multiple handshakes and a native probe. The receive worker emits one immediate frame and the timer starts any remaining resolved handshakes. Each timer pass services every flow independently, including timeouts and final reference cleanup.
+Automatic port selection rotates through 49152–65535 and skips bound ports, active flows and unexpired close records. Port allocation leaves ICMP sequence numbers untouched. A single ARP response can resolve multiple handshakes and a native probe. The receive worker emits one immediate frame and the timer starts any remaining resolved handshakes. Each timer pass services every flow independently, including timeouts and final reference cleanup.
 
 The SYN advertises an MSS of 1460 bytes. Each connection can have one outstanding segment. The sender respects the peer's MSS and window, tracks partial acknowledgments and retransmits only the remaining bytes. The initial retransmission interval is one second. Two retries with exponential backoff give a nominal seven-second timeout. The receiver buffers up to 4096 contiguous bytes, acknowledges the next expected sequence number and discards gaps for retransmission. Reading releases window space. See [TCP](https://www.rfc-editor.org/rfc/rfc9293.html) and the [retransmission timer](https://www.rfc-editor.org/rfc/rfc6298.html) for protocol background.
 
@@ -121,13 +121,21 @@ The network mutex protects transitions. Callers release it during waits and user
 
 An anonymous [socket vnode](../src/subsystems/net/socket.zig) owns a stream after a successful `connect`. The socket spinlock protects the connection attempt and publication of the stream pointer. The caller drops it before waiting on the network. The VFS file reference keeps the stream alive across descriptor duplication, process inheritance and blocking calls. A read reserves a prefix until usercopy succeeds. A concurrent `SHUT_RD` clears the logical queue and acknowledges future data without overwriting that prefix.
 
-Run [`netstat`](userspace-and-syscalls.md#network-diagnostics) to inspect TCP state, queued bytes and bound UDP ports. The client lacks passive opens, adaptive retransmission timers, congestion-window growth and out-of-order buffering. `httpget` uses a blocking socket and prints a raw HTTP/1.0 response over a single connection. It does not implement TLS, redirect following or content decoding.
+Run [`netstat`](userspace-and-syscalls.md#network-diagnostics) to inspect listener queues, TCP state, queued bytes and bound UDP ports. The transport lacks adaptive retransmission timers, congestion-window growth and out-of-order buffering. `httpget` uses a blocking socket and prints a raw HTTP/1.0 response over a single connection. It does not implement TLS, redirect following or content decoding.
+
+### TCP servers
+
+The [listener API](userspace-and-syscalls.md#tcp-listeners) reserves local ports independently of active flow slots. A validated SYN matching an open port allocates one stream and consumes one backlog entry. The [TCP state machine](../src/subsystems/net/tcp.zig) retains the original SYN-ACK for retransmission. A duplicate SYN reuses the same flow. The final ACK must match both sequence numbers before the flow joins the ready queue. That ACK may carry application data or FIN. See [RFC 9293](https://www.rfc-editor.org/rfc/rfc9293.html) for TCP state transitions.
+
+Half-open and ready connections share the backlog. A full backlog or flow table drops new SYNs so the peer can retry. A valid SYN to a closed port elicits a reset. The interface mutex protects lookup, queue order and ownership transfer. The timer reclaims failed handshakes. Until `accept` succeeds, the interface owns the child. Acceptance detaches it from the listener and transfers a retained stream to the new file. The last listener close publishes a flag. The timer or a new bind resets unaccepted children and frees the binding without taking a sleepable lock on the close path.
+
+[`echod`](../user/apps/echod.zig) forks up to eight workers. Each closes its inherited listener and echoes binary input until EOF or a 30-second idle timeout. The parent closes its copy of each accepted descriptor and reaps workers. An optional connection count lets the foreground command return after all requested clients finish.
 
 ### Network tests
 
 `zig build test` covers malformed frames, checksums, wrong endpoints, stale responses, DHCP transitions and DNS parsing. `zig build test-qemu` uses MMIO v1 then v2, or direct then bridged PCI with `-Dvirtio-pci=true`. The two boots must obtain `10.0.2.15/24` and `10.42.1.42/16` respectively. Each checks ten gateway echoes, ring wraparound, interrupts and invalid user pointers.
 
-The test runner binds both UDP and TCP on `127.0.0.1:53535` for the duration of the two boots. Run these tests sequentially on a host. The guest queries `cater.test` through the virtual gateway and must receive `192.0.2.17`. This exercises DNS over the actual VirtIO path without a public resolver. Interactive lookups use port 53 on the DHCP-provided server.
+The test runner binds UDP and TCP on `127.0.0.1:53535` and forwards `127.0.0.1:53536` to TCP port 2222 at each guest lease address. Run these tests sequentially on a host. The guest queries `cater.test` through the virtual gateway and must receive `192.0.2.17`. This exercises DNS over the actual VirtIO path without a public resolver. Interactive lookups use port 53 on the DHCP-provided server.
 
 The TCP fixture verifies a 3001-byte request, waits for EOF and sends two copies back. The guest checks all 6002 bytes across receive-window updates, including a failed usercopy retry. Additional connections exercise last-handle cleanup, peer-first FIN and slot reuse. Host tests cover dropped SYN and data acknowledgments, retransmission deadlines, reset handling, malformed segments, sequence wraparound, checksum rejection, route changes and duplicate FINs.
 
@@ -138,6 +146,8 @@ The thirteenth suite sends two DNS questions before reading either reply. It ver
 The fourteenth suite races opens from two processes, then runs native TCP, POSIX TCP, UDP and ICMP together. One peer sends 6144 bytes to a 4096-byte receive window. The guest lets less than one full segment of space remain, runs `netstat` and checks that a different socket can time out and recover. It then verifies every byte of the stalled transfer. A deterministic host test fills the window completely and checks retransmission and timeout isolation.
 
 The fifteenth suite fills all 16 TCP slots to the same server, checks unique source ports, rejects a seventeenth connection through both ABIs and retries after releasing a middle slot. Each connection must return its own tag. The guest waits for deferred cleanup and verifies an empty endpoint snapshot.
+
+The sixteenth suite checks the listener backlog, aliases, accept timeout, descriptor exhaustion, peer addresses, close with queued children and port reuse. The host opens two forwarded connections after the guest signals readiness. The seventeenth suite runs `/bin/echod 2222 2`. The host requires the second client's complete echo before sending EOF on the first. It compares all 6145 binary bytes on the first stream and checks for clean EOF. Host unit tests cover backlog overflow, duplicate SYNs, retransmission, timeout, reset and out-of-order handshake completion.
 
 ## 7. PCIe and VirtIO-PCI
 
