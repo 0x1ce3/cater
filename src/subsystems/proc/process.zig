@@ -427,7 +427,10 @@ fn terminateCurrent(wstatus: i32) noreturn {
                 break;
             }
         }
-        proc_table_lock.unlock(guard);
+        // A parent can now remove the zombie and wait for on_cpu to clear.
+        // A preemption here would also clear on_cpu, even though this thread
+        // was still runnable and would later resume on the reclaimed stack.
+        proc_table_lock.unlockKeepIrqDisabled(guard);
     }
 
     scheduler.exitCurrentThread();

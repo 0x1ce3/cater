@@ -1260,6 +1260,13 @@ fn suite16Listeners() void {
 }
 
 fn suite17Echo() void {
+    // Reuse kernel stack addresses across CPUs while handlers and their
+    // parent exit, drop inherited sockets and wake wait4 concurrently.
+    for (0..4) |_| runForkedEcho();
+    cater.io.writeAll(1, "[UTEST] [PASS 17/26] Echo server (four rounds of paired clients and child reaping)\n");
+}
+
+fn runForkedEcho() void {
     const api = cater.posix;
     const pid = api.fork();
     assert(pid >= 0, "suite17: fork");
@@ -1275,7 +1282,6 @@ fn suite17Echo() void {
     var status: i32 = 0;
     assert(api.wait4(@intCast(pid), &status, 0) == pid and status == 0, "suite17: server exit");
     waitForCleanup();
-    cater.io.writeAll(1, "[UTEST] [PASS 17/26] Echo server (two concurrent host clients and binary data)\n");
 }
 
 fn suite18Poll() void {

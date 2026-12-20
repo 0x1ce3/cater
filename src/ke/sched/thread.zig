@@ -162,6 +162,8 @@ pub const Thread = struct {
         while (self.on_cpu.load(.acquire)) {
             hal.Cpu.pause();
         }
+        // The final switch publishes .exited before its release of on_cpu.
+        std.debug.assert(self.state == .exited);
         if (self.stack_vmo) |vmo| {
             mm_kernel.kernelVmar().unmap(self.stack_base, stack_guard_size) catch {};
             vmo.release();
