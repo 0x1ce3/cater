@@ -1,8 +1,8 @@
 //! Common U-mode process entry runtime linking `crt0.S` to each user application's `main`.
 //!
-//! Unpacks the Linux RISC-V ELF psABI stack (`argc`, `argv[]`), installs a
+//! Unpacks the Linux RISC-V ELF psABI stack (`argc`, `argv[]`, `envp[]`), installs a
 //! freestanding `std.debug.FullPanic` handler writing to stderr, invokes
-//! `app.main(args)`, and terminates cleanly via `SYS_exit_group`.
+//! `app.main(args)` or `app.main(args, env)`, and terminates cleanly via `SYS_exit_group`.
 
 const std = @import("std");
 const cater = @import("cater");
@@ -28,6 +28,11 @@ export fn _cater_user_entry(raw_sp: [*]const usize) callconv(.c) noreturn {
         args_storage[i] = std.mem.span(cstr);
     }
 
-    const exit_code = app.main(args_storage[0..count]);
+    // The environment immediately follows the null argv terminator. Only
+    // programs that request this borrowed second argument receive it.
+    const exit_code = if (@typeInfo(@TypeOf(app.main)).@"fn".param_types.len == 2)
+        app.main(args_storage[0..count], @as(cater.command.Environment, @ptrCast(raw_sp + argc + 2)))
+    else
+        app.main(args_storage[0..count]);
     cater.posix.exitGroup(exit_code);
 }
