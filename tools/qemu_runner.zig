@@ -698,37 +698,39 @@ fn runTestBoot(
     const found_marker = mem.indexOf(u8, captured.items, expect_marker) != null;
     const recovered = mem.indexOf(u8, captured.items, "FAT32 recovery completed (replay)") != null;
     const storage_ok = recovered == (boot == .second) and mem.indexOf(u8, captured.items, storage_marker) != null and
-        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 30/35] FAT32 moves saved" else "[PASS 30/35] FAT32 moves restored") != null and
-        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 31/35] File mappings saved" else "[PASS 31/35] File mappings restored") != null and
-        mem.indexOf(u8, captured.items, "[PASS 32/35] Directory descriptors and moved working directories") != null and
-        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 33/35] File tools saved" else "[PASS 33/35] File tools restored and cleaned") != null and
-        mem.indexOf(u8, captured.items, "[PASS 34/35] Live resize, remote invalidation and SIGBUS") != null and
-        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 35/35] Paging saved (73 pages, 64 resident)" else "[PASS 35/35] Paging restored and cleaned (73 pages, 64 resident)") != null;
-    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/35] VirtIO Ethernet, ARP and ICMP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 10/35] DHCP, UDP and DNS") != null and
-        mem.indexOf(u8, captured.items, "[PASS 11/35] TCP streams") != null and
-        mem.indexOf(u8, captured.items, "[PASS 12/35] POSIX socket descriptors") != null and
-        mem.indexOf(u8, captured.items, "[PASS 13/35] UDP sockets") != null and
-        mem.indexOf(u8, captured.items, "[PASS 14/35] Parallel TCP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 15/35] TCP capacity") != null and
+        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 30/37] FAT32 moves saved" else "[PASS 30/37] FAT32 moves restored") != null and
+        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 31/37] File mappings saved" else "[PASS 31/37] File mappings restored") != null and
+        mem.indexOf(u8, captured.items, "[PASS 32/37] Directory descriptors and moved working directories") != null and
+        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 33/37] File tools saved" else "[PASS 33/37] File tools restored and cleaned") != null and
+        mem.indexOf(u8, captured.items, "[PASS 34/37] Live resize, remote invalidation and SIGBUS") != null and
+        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 35/37] Paging saved (73 pages, 64 resident)" else "[PASS 35/37] Paging restored and cleaned (73 pages, 64 resident)") != null;
+    const linux_ok = mem.indexOf(u8, captured.items, "[PASS 36/37] Linux musl startup") != null and
+        mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 37/37] BusyBox saved (8211 bytes)" else "[PASS 37/37] BusyBox restored and cleaned (8211 bytes)") != null;
+    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/37] VirtIO Ethernet, ARP and ICMP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 10/37] DHCP, UDP and DNS") != null and
+        mem.indexOf(u8, captured.items, "[PASS 11/37] TCP streams") != null and
+        mem.indexOf(u8, captured.items, "[PASS 12/37] POSIX socket descriptors") != null and
+        mem.indexOf(u8, captured.items, "[PASS 13/37] UDP sockets") != null and
+        mem.indexOf(u8, captured.items, "[PASS 14/37] Parallel TCP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 15/37] TCP capacity") != null and
         mem.indexOf(u8, captured.items, "Recv-Q Send-Q Local address") != null and
         mem.indexOf(u8, captured.items, "us retransmits=") != null and
         mem.indexOf(u8, captured.items, "ESTABLISHED") != null and
-        mem.indexOf(u8, captured.items, "[PASS 16/35] TCP listeners") != null and
-        mem.indexOf(u8, captured.items, "[PASS 17/35] Echo server") != null and
-        mem.indexOf(u8, captured.items, "[PASS 18/35] Descriptor readiness") != null and
-        mem.indexOf(u8, captured.items, "[PASS 19/35] Nonblocking sockets") != null and
-        mem.indexOf(u8, captured.items, "[PASS 20/35] Event-driven echo") != null and
-        mem.indexOf(u8, captured.items, "[PASS 21/35] Connected UDP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 22/35] UDP messages") != null and
-        mem.indexOf(u8, captured.items, "[PASS 23/35] UDP echo service") != null and
-        mem.indexOf(u8, captured.items, "[PASS 24/35] DNS TCP fallback and UDP client") != null and
-        mem.indexOf(u8, captured.items, "[PASS 25/35] UDP batches") != null and
-        mem.indexOf(u8, captured.items, "[PASS 26/35] TCP transfers") != null and
-        mem.indexOf(u8, captured.items, "[PASS 27/35] Event waits") != null and
+        mem.indexOf(u8, captured.items, "[PASS 16/37] TCP listeners") != null and
+        mem.indexOf(u8, captured.items, "[PASS 17/37] Echo server") != null and
+        mem.indexOf(u8, captured.items, "[PASS 18/37] Descriptor readiness") != null and
+        mem.indexOf(u8, captured.items, "[PASS 19/37] Nonblocking sockets") != null and
+        mem.indexOf(u8, captured.items, "[PASS 20/37] Event-driven echo") != null and
+        mem.indexOf(u8, captured.items, "[PASS 21/37] Connected UDP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 22/37] UDP messages") != null and
+        mem.indexOf(u8, captured.items, "[PASS 23/37] UDP echo service") != null and
+        mem.indexOf(u8, captured.items, "[PASS 24/37] DNS TCP fallback and UDP client") != null and
+        mem.indexOf(u8, captured.items, "[PASS 25/37] UDP batches") != null and
+        mem.indexOf(u8, captured.items, "[PASS 26/37] TCP transfers") != null and
+        mem.indexOf(u8, captured.items, "[PASS 27/37] Event waits") != null and
         mem.indexOf(u8, captured.items, "idle 120 ms, 64 fds, scans=2 sleeps=1 signals=0 timeouts=1") != null and
-        mem.indexOf(u8, captured.items, "[PASS 28/35] Stream messages") != null and
-        mem.indexOf(u8, captured.items, "[PASS 29/35] Mixed echo") != null and
+        mem.indexOf(u8, captured.items, "[PASS 28/37] Stream messages") != null and
+        mem.indexOf(u8, captured.items, "[PASS 29/37] Mixed echo") != null and
         mem.indexOf(u8, captured.items, "muxd: streams=2 datagrams=3 sleeps=") != null and
         mem.indexOf(u8, captured.items, "tcp: 4 streams, 262156 sent, 262156 verified,") != null and
         multipleSegments(captured.items) and
@@ -747,10 +749,10 @@ fn runTestBoot(
     const transport_ok = mem.indexOf(u8, captured.items, disk) != null and mem.indexOf(u8, captured.items, nic) != null and
         mem.indexOf(u8, captured.items, inventory) != null;
     if (!transport_ok) std.debug.print("Missing {s} disk, NIC or topology marker\n", .{transport});
-    if (!term.success() or !found_marker or !storage_ok or !network_ok or !transport_ok) {
+    if (!term.success() or !found_marker or !storage_ok or !network_ok or !linux_ok or !transport_ok) {
         std.debug.print(
-            "\n[qemu_runner] FAIL: term={f}, marker_found={} (expected \"{s}\"), network_ok={}, storage_ok={} (expected \"{s}\")\n",
-            .{ term, found_marker, expect_marker, network_ok, storage_ok, storage_marker },
+            "\n[qemu_runner] FAIL: term={f}, marker_found={} (expected \"{s}\"), linux_ok={}, network_ok={}, storage_ok={} (expected \"{s}\")\n",
+            .{ term, found_marker, expect_marker, linux_ok, network_ok, storage_ok, storage_marker },
         );
         return error.KernelSelfTestFailed;
     }

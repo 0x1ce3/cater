@@ -13,6 +13,7 @@ const ob = @import("../../ob/object.zig");
 const ob_handle = @import("../../ob/handle.zig");
 const mm_as = @import("../../mm/address_space.zig");
 const mm_slab = @import("../../mm/slab.zig");
+const usercopy = @import("../../mm/usercopy.zig");
 const mm_addr = @import("../../mm/addr.zig");
 const log = @import("../../ke/log.zig");
 const spinlock = @import("../../ke/sync/spinlock.zig");
@@ -60,6 +61,11 @@ pub const Process = struct {
     state: ProcessState = .running,
     /// Linux-encoded `wait4` exit/signal status (`(code & 0xFF) << 8` or `sig & 0x7F`).
     wait_status: i32 = 0,
+    // Only the process's single user thread reads and updates these fields.
+    signal_mask: u64 = 0,
+    creation_mask: u32 = 0o022,
+    clear_child_tid: u64 = 0,
+    io_scratch: ?*[4096]u8 = null,
     address_space: *mm_as.AddressSpace,
     file_mappings: @import("file_mappings.zig").FileMappings = .{},
     fd_table: FdTable,
@@ -73,6 +79,15 @@ pub const Process = struct {
     const object_vtable = ob.ObjectVTable{
         .destroy = destroyFromHeader,
     };
+
+    /// Borrow a page for one synchronous syscall. The sole user thread owns
+    /// this buffer across sleeps and migration. Nested IRQs never borrow it.
+    pub fn ioBuffer(self: *Process) error{OutOfMemory}!*[4096]u8 {
+        if (self.io_scratch) |page| return page;
+        const page = try self.allocator.create([4096]u8);
+        self.io_scratch = page;
+        return page;
+    }
 
     /// Safely downcasts a generic `*ob.ObjectHeader` to `*Process`.
     pub fn fromHeader(hdr: *ob.ObjectHeader) ?*Process {
@@ -132,6 +147,7 @@ pub const Process = struct {
             t.destroyExited(alloc);
             self.main_thread = null;
         }
+        if (self.io_scratch) |page| alloc.destroy(page);
         self.address_space.destroy();
         alloc.destroy(self);
     }
@@ -186,7 +202,7 @@ pub fn spawnFromVfs(
     errdefer as.destroy();
 
     const effective_argv: []const []const u8 = if (argv.len > 0) argv else &.{path};
-    const loaded = try elf_loader.loadIntoAddressSpace(as, elf_bytes, effective_argv, envp);
+    const loaded = try elf_loader.loadIntoAddressSpace(as, elf_bytes, path, effective_argv, envp);
 
     const proc = try gpa.create(Process);
     errdefer gpa.destroy(proc);
@@ -199,6 +215,8 @@ pub fn spawnFromVfs(
         .allocator = gpa,
         .pid = next_pid.fetchAdd(1, .monotonic),
         .ppid = if (parent) |p| p.pid else 0,
+        .creation_mask = if (parent) |p| p.creation_mask else 0o022,
+        .signal_mask = if (parent) |p| p.signal_mask else 0,
         .address_space = as,
         .fd_table = FdTable.init(),
         .handle_table = htab,
@@ -314,6 +332,8 @@ pub fn forkCow(parent: *Process, parent_frame: *const hal.Trap.TrapFrame) ProcEr
         .allocator = gpa,
         .pid = next_pid.fetchAdd(1, .monotonic),
         .ppid = parent.pid,
+        .creation_mask = parent.creation_mask,
+        .signal_mask = parent.signal_mask,
         .address_space = child_as,
         .fd_table = FdTable.init(),
         .handle_table = child_htab,
@@ -363,7 +383,7 @@ pub fn execveFromVfs(
     errdefer new_as.destroy();
 
     const effective_argv: []const []const u8 = if (argv.len > 0) argv else &.{path};
-    const loaded = try elf_loader.loadIntoAddressSpace(new_as, elf_bytes, effective_argv, envp);
+    const loaded = try elf_loader.loadIntoAddressSpace(new_as, elf_bytes, path, effective_argv, envp);
 
     try proc.file_mappings.sync(0, mm_as.user_va_max);
     proc.file_mappings.clear(proc.address_space);
@@ -371,6 +391,7 @@ pub fn execveFromVfs(
     // Point of no return: swap address space, activate new satp, close O_CLOEXEC fds, reset trap frame.
     const old_as = proc.address_space;
     proc.address_space = new_as;
+    proc.clear_child_tid = 0;
     const cur_thread = scheduler.currentThread();
     cur_thread.user_pt_root = new_as.pt_root;
     new_as.pt_root.activate();
@@ -399,9 +420,15 @@ fn terminateCurrent(wstatus: i32) noreturn {
 
     // A fatal U-mode exception enters with IRQs masked. The user context
     // cannot resume, so writeback may run as ordinary preemptible work.
-    if (proc.file_mappings.ranges.items.len != 0) {
+    if (proc.clear_child_tid != 0 or proc.file_mappings.ranges.items.len != 0) {
         hal.Cpu.enableIrq();
-        proc.file_mappings.finish(proc.address_space);
+        // Linux ignores a failed store during exit. The mapping may already
+        // be gone. There are no other threads in this address space to wake.
+        if (proc.clear_child_tid != 0) {
+            const zero: u32 = 0;
+            usercopy.writeUserValue(u32, proc.address_space, proc.clear_child_tid, &zero) catch {};
+        }
+        if (proc.file_mappings.ranges.items.len != 0) proc.file_mappings.finish(proc.address_space);
     }
 
     // Release all user resources before transitioning to zombie.

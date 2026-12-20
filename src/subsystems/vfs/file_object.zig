@@ -2,7 +2,7 @@
 //!
 //! Bridges Cater's capability-based Object Model (`src/ob/`) and POSIX file
 //! descriptors (`FdTable`). Every open file, directory, device, pipe or socket
-//! is a reference-counted `FileObject` (`ObjectType.file`) supporting atomic
+//! is a reference-counted `FileObject` (`ObjectType.file`) supporting serialized
 //! stream cursor tracking, VMO export (`asVmo` for `mmap` & `file_as_vmo`), and
 //! capability transfer across `Channel` IPC.
 //!
@@ -29,10 +29,9 @@ pub const FileObject = struct {
     allocator: mem.Allocator,
     vnode: *Vnode,
     flags: u32,
-    /// Atomic byte offset for seekable regular files.
-    offset: std.atomic.Value(u64) = .init(0),
-    /// Duplicates share one cursor. Directory I/O and usercopy can both block.
-    dir_lock: Mutex = .{},
+    /// Serialize cursor selection, blocking I/O and advancement across dup and fork.
+    cursor_lock: Mutex = .{},
+    offset: u64 = 0,
     dir_cursor: usize = 0,
 
     const object_vtable = ob.ObjectVTable{
@@ -75,16 +74,22 @@ pub const FileObject = struct {
         if (self.vnode.kind == .directory) return error.IsADirectory;
         const read_fn = self.vnode.ops.read orelse return error.NotSupported;
 
-        const cur_off = self.offset.load(.acquire);
-        const n = try read_fn(self.vnode, cur_off, buf);
-        if (self.vnode.kind == .file and n > 0) {
-            _ = self.offset.fetchAdd(@as(u64, n), .acq_rel);
-        }
+        if (self.vnode.kind != .file) return read_fn(self.vnode, 0, buf);
+        self.cursor_lock.lock();
+        defer self.cursor_lock.unlock();
+        const n = try read_fn(self.vnode, self.offset, buf);
+        self.offset += n;
         return n;
     }
 
     /// Writes `data` at the current cursor (or EOF when `O_APPEND` is set).
     pub fn write(self: *FileObject, data: []const u8) VfsError!usize {
+        if (self.vnode.kind == .file) self.cursor_lock.lock();
+        defer if (self.vnode.kind == .file) self.cursor_lock.unlock();
+        return self.writeLocked(data);
+    }
+
+    fn writeLocked(self: *FileObject, data: []const u8) VfsError!usize {
         const acc = self.flags & posix_abi.O_ACCMODE;
         if (acc == posix_abi.O_RDONLY) {
             return error.PermissionDenied;
@@ -92,21 +97,44 @@ pub const FileObject = struct {
         if (self.vnode.kind == .directory) return error.IsADirectory;
         const write_fn = self.vnode.ops.write orelse return error.ReadOnlyFs;
 
-        var cur_off = self.offset.load(.acquire);
+        var cur_off = self.offset;
         if (self.vnode.kind == .file and (self.flags & posix_abi.O_APPEND) != 0) {
             if (self.vnode.ops.append) |append| {
                 const end = try append(self.vnode, data);
-                self.offset.store(end, .release);
+                self.offset = end;
                 return data.len;
             }
             cur_off = self.vnode.ops.stat(self.vnode).size;
-            self.offset.store(cur_off, .release);
         }
         const n = try write_fn(self.vnode, cur_off, data);
         if (self.vnode.kind == .file and n > 0) {
-            self.offset.store(cur_off + @as(u64, n), .release);
+            self.offset = cur_off + @as(u64, n);
         }
         return n;
+    }
+
+    /// Copy one chunk from a regular file, advancing only by the written prefix.
+    /// Opposite transfers acquire the two open descriptions in address order.
+    pub fn transferTo(self: *FileObject, dst: *FileObject, offset: ?u64, buf: []u8) VfsError!usize {
+        if (self.vnode.kind != .file or self.vnode == dst.vnode) return error.NotSupported;
+        if (self.flags & posix_abi.O_ACCMODE == posix_abi.O_WRONLY) return error.PermissionDenied;
+        const read_fn = self.vnode.ops.read orelse return error.NotSupported;
+        // An explicit offset is independent of the input file position.
+        const lock_src = offset == null;
+        const lock_dst = dst.vnode.kind == .file;
+        const dst_first = lock_dst and @intFromPtr(dst) < @intFromPtr(self);
+        if (dst_first) dst.cursor_lock.lock();
+        defer if (dst_first) dst.cursor_lock.unlock();
+        if (lock_src) self.cursor_lock.lock();
+        defer if (lock_src) self.cursor_lock.unlock();
+        if (lock_dst and !dst_first) dst.cursor_lock.lock();
+        defer if (lock_dst and !dst_first) dst.cursor_lock.unlock();
+
+        const n = try read_fn(self.vnode, offset orelse self.offset, buf);
+        if (n == 0) return 0;
+        const written = try dst.writeLocked(buf[0..n]);
+        if (lock_src) self.offset += written;
+        return written;
     }
 
     /// Repositions a regular file or restores a directory entry offset.
@@ -114,9 +142,9 @@ pub const FileObject = struct {
         if (self.vnode.kind == .fifo or self.vnode.kind == .char_dev or self.vnode.kind == .socket) {
             return error.InvalidSeek;
         }
+        self.cursor_lock.lock();
+        defer self.cursor_lock.unlock();
         if (self.vnode.kind == .directory) {
-            self.dir_lock.lock();
-            defer self.dir_lock.unlock();
             const start: i64 = switch (whence) {
                 posix_abi.SEEK_SET => 0,
                 posix_abi.SEEK_CUR => @intCast(self.dir_cursor),
@@ -129,14 +157,14 @@ pub const FileObject = struct {
         }
         const base: i64 = switch (whence) {
             posix_abi.SEEK_SET => 0,
-            posix_abi.SEEK_CUR => @intCast(self.offset.load(.acquire)),
+            posix_abi.SEEK_CUR => @intCast(self.offset),
             posix_abi.SEEK_END => @intCast(self.vnode.ops.stat(self.vnode).size),
             else => return error.InvalidSeek,
         };
         const target = std.math.add(i64, base, delta) catch return error.InvalidSeek;
         if (target < 0) return error.InvalidSeek;
         const next_off: u64 = @intCast(target);
-        self.offset.store(next_off, .release);
+        self.offset = next_off;
         return next_off;
     }
 

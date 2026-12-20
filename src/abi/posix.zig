@@ -13,6 +13,8 @@ pub const Sys = struct {
     pub const dup3: u64 = 24;
     /// Descriptor and open file status operations.
     pub const fcntl: u64 = 25;
+    /// Query a device through its descriptor.
+    pub const ioctl: u64 = 29;
     pub const mkdirat: u64 = 34;
     pub const unlinkat: u64 = 35;
     /// Set the length of an existing file by path.
@@ -32,6 +34,8 @@ pub const Sys = struct {
     /// Scatter one read across multiple output buffers.
     pub const readv: u64 = 65;
     pub const writev: u64 = 66;
+    /// Transfer a regular file directly to an output descriptor.
+    pub const sendfile: u64 = 71;
     /// Wait for a set of descriptors with a timespec timeout.
     pub const ppoll: u64 = 73;
     pub const fstatat: u64 = 79;
@@ -46,9 +50,21 @@ pub const Sys = struct {
     pub const nanosleep: u64 = 101;
     pub const clock_gettime: u64 = 113;
     pub const sched_yield: u64 = 124;
+    /// Query or update the calling thread's signal mask.
+    pub const rt_sigprocmask: u64 = 135;
     pub const uname: u64 = 160;
+    /// Exchange the process creation mask.
+    pub const umask: u64 = 166;
     pub const getpid: u64 = 172;
     pub const getppid: u64 = 173;
+    /// Real user ID.
+    pub const getuid: u64 = 174;
+    /// Effective user ID.
+    pub const geteuid: u64 = 175;
+    /// Real group ID.
+    pub const getgid: u64 = 176;
+    /// Effective group ID.
+    pub const getegid: u64 = 177;
     pub const gettid: u64 = 178;
     /// Allocate a socket descriptor.
     pub const socket: u64 = 198;
@@ -105,6 +121,8 @@ pub const Errno = enum(u16) {
     ESRCH = 3,
     EINTR = 4,
     EIO = 5,
+    /// An argument vector or an individual string exceeds the exec limit.
+    E2BIG = 7,
     ENOEXEC = 8,
     EBADF = 9,
     ECHILD = 10,
@@ -120,6 +138,8 @@ pub const Errno = enum(u16) {
     EISDIR = 21,
     EINVAL = 22,
     EMFILE = 24,
+    /// The descriptor does not support this terminal operation.
+    ENOTTY = 25,
     EFBIG = 27,
     ENOSPC = 28,
     ESPIPE = 29,
@@ -316,6 +336,49 @@ pub const SIGTRAP: i32 = 5;
 pub const SIGBUS: i32 = 7;
 pub const SIGSEGV: i32 = 11;
 pub const SIGPIPE: i32 = 13;
+
+/// The only supported clone exit signal for a new process.
+pub const SIGCHLD: u32 = 17;
+
+/// Linux terminal size query.
+pub const TIOCGWINSZ: u32 = 0x5413;
+
+/// Linux terminal dimensions, in characters and optional pixels.
+pub const Winsize = extern struct {
+    rows: u16,
+    cols: u16,
+    xpixel: u16 = 0,
+    ypixel: u16 = 0,
+};
+
+/// Add the selected signals to the blocked set.
+pub const SIG_BLOCK: u32 = 0;
+/// Remove the selected signals from the blocked set.
+pub const SIG_UNBLOCK: u32 = 1;
+/// Replace the blocked set.
+pub const SIG_SETMASK: u32 = 2;
+
+/// Compute a Linux signal mask, keeping SIGKILL and SIGSTOP unblocked.
+pub fn updateSignalMask(old: u64, how: u32, set: u64) error{InvalidArgument}!u64 {
+    const requested = switch (how) {
+        SIG_BLOCK => old | set,
+        SIG_UNBLOCK => old & ~set,
+        SIG_SETMASK => set,
+        else => return error.InvalidArgument,
+    };
+    return requested & ~@as(u64, (1 << (9 - 1)) | (1 << (19 - 1)));
+}
+
+test "Linux terminal layout and signal masks include the highest signal" {
+    const t = std.testing;
+    try t.expectEqual(8, @sizeOf(Winsize));
+    try t.expectEqual(2, @offsetOf(Winsize, "cols"));
+    const high = @as(u64, 1) << 63;
+    try t.expectEqual(high | 1, try updateSignalMask(1, SIG_BLOCK, high | 0x40100));
+    try t.expectEqual(high, try updateSignalMask(high | 1, SIG_UNBLOCK, 1));
+    try t.expectEqual(0, try updateSignalMask(high, SIG_SETMASK, 0x40100));
+    try t.expectError(error.InvalidArgument, updateSignalMask(0, 3, 0));
+}
 
 /// Clock IDs for `clock_gettime`.
 pub const CLOCK_REALTIME: u32 = 0;

@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 22 U-mode ELF apps, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 24 U-mode ELF apps, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 35 userspace suites twice on 4 harts to check storage and networking
+# 4. Run 8 kernel and 37 userspace suites twice on 4 harts to check storage and networking
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -43,6 +43,21 @@ zig build run
 ```
 
 > `tools/qemu_runner.zig` automatically searches standard Windows (`C:\Program Files\qemu\share\`) and Linux (`/usr/share/qemu-efi-riscv64/`, `/usr/share/qemu/`) EDK2 paths. Override with `-Dfw-code=<path>` and `-Dfw-vars=<path>` if installed elsewhere.
+
+## Static Linux programs
+
+Run these commands in the Cater shell after `zig build run`. The first prints `musl-test passed`. The pipeline and the final read should both print `hello Cater`.
+
+```sh
+musl-test
+busybox echo hello Cater | busybox cat
+busybox echo hello Cater > /tmp/message
+busybox cp /tmp/message /data/message
+busybox ls -1 /data
+busybox cat /data/message
+```
+
+The image includes a [musl C program](user/linux/musl_test.c) and the pinned RISC-V 64 BusyBox 1.37.0 musl executable. Zig builds the probe and extracts BusyBox without Docker or a separate cross compiler. Plain `cp`, `cat` and `ls` still select the Cater tools. See [Linux compatibility](docs/userspace-and-syscalls.md#static-linux-programs) for the tested subset, dependency details and limitations.
 
 ## PCIe devices
 

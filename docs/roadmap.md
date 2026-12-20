@@ -1,10 +1,10 @@
 # Cater Kernel roadmap
 
-Cater runs on RISC-V 64 under QEMU `virt`. The current milestone is **M30**. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
+Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M31**. The Linux userspace series is in progress locally. Publication and hosted CI are deferred until the series passes acceptance. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
 
 | Status | Meaning | Current scope |
 | --- | --- | --- |
-| Complete | The milestone passed the required local checks. | M1–M30 |
+| Complete | The milestone passed the required local checks. | M1–M31 |
 | Implemented, awaiting verification | Code exists and a named acceptance check remains open. | None |
 | In progress | Part of a larger feature works. The remaining scope is listed below. | Networking, PCI and Linux compatibility |
 | Planned | Work has yet to start. Unnumbered items have no committed order. | [Backlog](#open-work) |
@@ -31,11 +31,12 @@ flowchart LR
     files --> paths["✓ M28<br/>Directory descriptors and file tools"]
     paths --> paging["✓ M29<br/>Mapped file resizing and demand paging"]
     paging --> offline["✓ M30<br/>Offline FAT32 integrity checks"]
-    offline -.-> linux["Proposed M31<br/>Static musl and BusyBox programs"]
+    offline --> linux["✓ M31<br/>Static musl and BusyBox programs"]
+    linux -.-> signals["Proposed M32<br/>Linux signals and BusyBox shell"]
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
     classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
-    class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline complete
-    class linux planned
+    class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux complete
+    class signals planned
 ```
 
 ## Completed milestones
@@ -79,6 +80,10 @@ flowchart LR
 - [x] **M29 — Mapped file resizing and demand paging.** [Shared FAT32 pages](memory-management.md#shared-file-pages) load on access and remain coherent across descriptors, mappings and fork. [Resizing](userspace-and-syscalls.md#changing-the-file-size) invalidates affected translations across CPUs. `truncate`, `ftruncate` and `mincore` are available in the SDK. The [shell tools](../README.md#resizing-and-probing-files) resize files and measure first access.
 - [x] **M30 — Offline FAT32 integrity checks.** The [host checker](../README.md#checking-a-data-disk) validates boot records, both FATs, VFAT names, directory links, cluster ownership and exact file lengths. It [projects journal recovery](vfs-and-drivers.md#offline-integrity-checks) without modifying the disk. Text and JSON reports distinguish clean, pending and corrupt volumes.
 
+### Linux userspace
+
+- [x] **M31 — Static musl and BusyBox programs.** The [Linux startup and syscall tests](userspace-and-syscalls.md#static-linux-programs) run a statically linked C program and a pinned BusyBox 1.37.0 static PIE alongside the Cater tools. They cover TLS and floating-point isolation, argument limits, invalid images, signal masks, identity, terminal detection, creation masks, shared file positions, pipes and persistent copies.
+
 ## Current capabilities
 
 | Area | Try it now | Current boundary |
@@ -99,14 +104,15 @@ flowchart LR
 | [Mapped files](userspace-and-syscalls.md#file-mappings-and-writeback) | Run `truncate -s 12345 /data/probe` and `mmap --probe /data/probe 9000`. A new view goes from 0 to 1 resident page. | Shared views on FAT32 only, 64 cache pages per file, eager private snapshots. A whole page past EOF faults with `SIGBUS`. |
 | [PCIe](vfs-and-drivers.md#7-pcie-and-virtio-pci) | Start with `zig build run -Dvirtio-pci=true` and run `lspci`. | The firmware assigns BARs and configures bridges. Device interrupts use INTx. |
 | [Userspace](userspace-and-syscalls.md) | Run `ls /bin`, `sysinfo` or `echo hello \| cat`. | The SDK covers a subset of Linux calls and a separate native ABI. |
+| [Static Linux programs](../README.md#static-linux-programs) | Run `musl-test`, then `busybox echo hello Cater \| busybox cat`. | RISC-V 64 static ELF with one user thread. Verified BusyBox applets are `echo`, `cat`, `ls` and `cp`. |
 
 ## Open work
 
-**Proposed M31 — Static musl and BusyBox programs.** Build a reproducible RISC-V 64 static userspace fixture and run it alongside the existing Cater programs. Exercise startup, arguments, environment, auxiliary vectors and thread-local storage. Record missing Linux system calls, implement the subset required by the chosen commands and verify return codes and errors. Acceptance should cover a musl test program and BusyBox `echo`, `cat`, `ls` and `cp` working with pipes, `/tmp` and `/data` across both QEMU boots.
+**Proposed M32 — Linux signals and the BusyBox shell.** Implement handler installation, pending and blocked signals, delivery and safe return to userspace. Integrate interruption with blocking calls and child reaping. Exercise `busybox sh -c` with external programs, pipelines, redirection, command exit status and signal traps. Verify masked delivery and register restoration in musl, then check script output and cleanup on both QEMU boots across the MMIO and PCI matrix.
 
 - [ ] **Sockets.** Add ancillary data support and define control-message truncation behavior.
 - [ ] **Network expansion.** Add IPv6, multicast, broadcast and support for multiple interfaces.
-- [ ] **Userspace compatibility.** Bring up musl and BusyBox and track the Linux syscall gaps exposed by each program.
+- [ ] **Userspace compatibility.** Track the remaining [Linux ABI gaps](userspace-and-syscalls.md#system-calls-used-by-the-fixtures). Plan separate checks for runtime linking, threads and futex waits, and an entropy source for process startup. Keep the combined Linux acceptance run and push pending.
 - [ ] **PCIe.** Add resource assignment, MSI/MSI-X and hotplug.
 - [ ] **Architecture ports.** Bring up x86_64 and AArch64 with the shared `BootInfo` contract. LoongArch64 is a longer-term HAL target.
 
@@ -114,9 +120,9 @@ flowchart LR
 
 | Check | Evidence |
 | --- | --- |
-| Formatting and build | `zig build fmt-check` and `zig build` produce the `fatcheck` executable and a bootable image with 22 user programs. |
-| Host tests | `zig build test` covers the ABI, directory record validation, component walks, memory, file sizing, storage fault injection, recovery projections, malformed images, CLI error handling, packet handling, lease transitions, DNS parsing, TCP loss, congestion control, RTT estimation, reassembly, passive opens, listener backlog limits, deferred FIN, nonblocking ARP resolution, connection isolation, socket timeouts, notification filtering, poll masks and deadlines, IPv4 socket layout, UDP peer filtering, queue limits, ICMP error matching, message layouts and HTTP request parsing. |
-| QEMU | `zig build test-qemu` runs eight kernel and 35 user suites on each of two four-hart boots. Offline checks surround the staged transaction. The second boot recovers it, reads the first boot's files and uses a different DHCP subnet. Both verify DNS over UDP and TCP and exchange TCP streams and UDP datagrams with loopback clients and servers. |
+| Formatting and build | `zig build fmt-check` and `zig build` produce the `fatcheck` executable and a bootable image with 24 user programs. |
+| Host tests | `zig build test` covers the ABI, signal masks, BusyBox payload validation, directory record validation, component walks, memory, file sizing, storage fault injection, recovery projections, malformed images, CLI error handling, packet handling, lease transitions, DNS parsing, TCP loss, congestion control, RTT estimation, reassembly, passive opens, listener backlog limits, deferred FIN, nonblocking ARP resolution, connection isolation, socket timeouts, notification filtering, poll masks and deadlines, IPv4 socket layout, UDP peer filtering, queue limits, ICMP error matching, message layouts and HTTP request parsing. |
+| QEMU | `zig build test-qemu` runs eight kernel and 37 user suites on each of two four-hart boots. Both boots verify the musl probe and BusyBox output. Offline checks surround the staged transaction. The second boot recovers it, reads the first boot's files and uses a different DHCP subnet. Both verify DNS over UDP and TCP and exchange TCP streams and UDP datagrams with loopback clients and servers. |
 | PCI and optimization | Repeat with `-Dvirtio-pci=true`, `-Doptimize=safe` and both together to cover direct and bridged PCI NICs and optimized kernel stacks. |
 
 The [Actions history](https://github.com/0x1ce3/cater/actions/workflows/ci.yml) records remote results per commit. The [Ubuntu runner repair](https://github.com/0x1ce3/cater/actions/runs/50580752408) verified the explicit RISC-V emulator and Bochs ROM dependencies on the M16 baseline. [M17 CI](https://github.com/0x1ce3/cater/actions/runs/50582012325) passed the Windows and Linux host tests and the QEMU job.
@@ -167,6 +173,10 @@ An interactive MMIO boot probed a four-page file, wrote at offset 9000 and synce
 The four combinations of MMIO or PCI with debug or release-safe builds passed eight four-hart boots, each with 8 kernel and 35 user suites. All 12 offline checks passed. Each temporary disk went from `clean` to `replay` and back to `clean`, preserving the projected seven files and six directories before recovery. After cleanup only the 1031-byte fixture remained. The interactive disk was clean and unchanged. This completes the planned M27–M30 filesystem work. The combined push passed [all three CI jobs](https://github.com/0x1ce3/cater/actions/runs/50602997444).
 
 M29 and M30 use `feat/mapped-files` and `feat/fat32-check` under the [branch naming rules](../AGENTS.md#4-git-development-workflow). Both merge messages now use the same names. All six affected published commits retain their original file trees, authors, timestamps and parent order.
+
+**M31 local verification.** Formatting, the 24-program image, all 86 host tests and Linux cross-compilation of the QEMU runner and `fatcheck` passed. All four combinations of MMIO or PCI with debug or release-safe builds completed two four-hart boots each. Each boot passed 8 kernel and 37 user suites. The 12 offline checks saw eight files and six directories before and during replay and only the original 1031-byte file after cleanup. Suites 36 and 37 verified shared input across fork, failed copies, an 8211-byte BusyBox transfer and readback after recovery.
+
+An early debug boot hit a kernel stack guard when a timer interrupted a FAT32 journal write. Synchronous POSIX I/O now borrows a process-owned scratch page. The fault did not recur in either full matrix after this change. A separate shell session ran the [examples](../README.md#static-linux-programs), saved a message on a temporary MMIO disk and read it back on PCI. The interactive disk retained its original SHA-256. On this Windows host the installed QEMU failed to initialize, so the tests ran with a workspace copy of the same executable and its matching libraries. The pinned BusyBox Git tree and extracted ELF both passed digest checks. Direct Zig access to GitHub failed locally. Git retrieved the dependency through the system proxy and Zig verified it from a local mirror.
 
 **M25 watch item.** An earlier optimized bridged PCI boot faulted during a context switch in the forked echo test. The exit path now keeps interrupts masked until the final switch and invalidates shared stack translations before reuse. The precise trigger remains unconfirmed. Suite 17 now runs four rounds per boot. The fault did not recur in the final matrix, a second pair of optimized PCI boots or the separate 32-connection run.
 

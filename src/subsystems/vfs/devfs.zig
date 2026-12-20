@@ -74,6 +74,11 @@ pub fn rootVnode() *Vnode {
     return &root_node.vnode;
 }
 
+/// Identify the shared serial console without casting arbitrary device nodes.
+pub fn isConsole(v: *const Vnode) bool {
+    return v == &console_node.vnode;
+}
+
 fn devPoll(v: *Vnode, waiter: ?*@import("../../ke/sync/io_wait.zig").Waiter) u16 {
     if (waiter) |w| {
         if (DevNode.fromVnode(v).dev_kind == .console) w.watch(&ns16550a.primary);

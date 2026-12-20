@@ -212,11 +212,11 @@ fn ramReaddir(dir_v: *Vnode, index: usize) VfsError!?DirEntry {
 }
 
 fn ramCreate(dir_v: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode {
-    return ramCreateChild(dir_v, name, .file, if (mode != 0) mode else 0o644);
+    return ramCreateChild(dir_v, name, .file, mode);
 }
 
 fn ramMkdir(dir_v: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode {
-    return ramCreateChild(dir_v, name, .directory, if (mode != 0) mode else 0o755);
+    return ramCreateChild(dir_v, name, .directory, mode);
 }
 
 fn ramCreateChild(dir_v: *Vnode, name: []const u8, kind: vnode_mod.NodeKind, mode: u32) VfsError!*Vnode {

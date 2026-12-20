@@ -10,21 +10,26 @@ const csr = @import("csr.zig");
 const trap_types = @import("../../trap.zig");
 const log = @import("../../../ke/log.zig");
 
-/// Full architectural register state saved by `trap_entry.S` (288 bytes).
+/// Full architectural register state saved by `trap_entry.S` (560 bytes).
 pub const TrapFrame = extern struct {
     regs: [32]u64,
     sstatus: u64,
     sepc: u64,
     stval: u64,
     scause: u64,
+    fp: [32]u64,
+    fcsr: u64,
+    reserved: u64,
 };
 
 comptime {
-    std.debug.assert(@sizeOf(TrapFrame) == 288);
+    std.debug.assert(@sizeOf(TrapFrame) == 560);
     std.debug.assert(@offsetOf(TrapFrame, "sstatus") == 256);
     std.debug.assert(@offsetOf(TrapFrame, "sepc") == 264);
     std.debug.assert(@offsetOf(TrapFrame, "stval") == 272);
     std.debug.assert(@offsetOf(TrapFrame, "scause") == 280);
+    std.debug.assert(@offsetOf(TrapFrame, "fp") == 288);
+    std.debug.assert(@offsetOf(TrapFrame, "fcsr") == 544);
 }
 
 extern fn riscvTrapVector() callconv(.c) void;
@@ -51,7 +56,7 @@ pub fn initUserFrame(entry_pc: u64, user_sp: u64, arg0: u64) TrapFrame {
     frame.regs[2] = user_sp; // sp
     frame.regs[10] = arg0; // a0
     // SPP=0 (return to U-mode), SPIE=1 (enable interrupts upon sret), SUM=0 (S-mode cannot touch U pages).
-    frame.sstatus = csr.Sstatus.spie;
+    frame.sstatus = csr.Sstatus.spie | csr.Sstatus.fs_initial;
     frame.sepc = entry_pc;
     return frame;
 }
