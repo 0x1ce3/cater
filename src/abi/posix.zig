@@ -168,6 +168,8 @@ pub const Errno = enum(u16) {
     ESRCH = 3,
     EINTR = 4,
     EIO = 5,
+    /// A filesystem socket cannot be opened as a regular file.
+    ENXIO = 6,
     /// An argument vector or an individual string exceeds the exec limit.
     E2BIG = 7,
     ENOEXEC = 8,
@@ -201,6 +203,8 @@ pub const Errno = enum(u16) {
     ENOTSOCK = 88,
     EDESTADDRREQ = 89,
     EMSGSIZE = 90,
+    /// A local socket at a pathname has a different transport type.
+    EPROTOTYPE = 91,
     ENOPROTOOPT = 92,
     EPROTONOSUPPORT = 93,
     ESOCKTNOSUPPORT = 94,
@@ -382,6 +386,93 @@ pub const Timeval = extern struct {
         return .{ .tv_sec = @intCast(us / 1_000_000), .tv_usec = @intCast(us % 1_000_000) };
     }
 };
+
+/// Linux sockaddr_un. Abstract names may contain any byte.
+pub const SockAddrUn = extern struct {
+    sun_family: u16 = AF_UNIX,
+    sun_path: [108]u8 = @splat(0),
+};
+
+/// A counted local address. The extra return byte permits the Linux
+/// terminator for a pathname occupying the entire sun_path on input.
+pub const LocalAddress = struct {
+    storage: [@sizeOf(SockAddrUn) + 1]u8 = std.mem.toBytes(AF_UNIX) ++ @as([109]u8, @splat(0)),
+    len: u32 = 2,
+
+    /// Preserve all bytes of an abstract name, including trailing zeroes.
+    pub fn abstract(name: []const u8) !LocalAddress {
+        if (name.len > 107) return error.NameTooLong;
+        var result = LocalAddress{ .len = @intCast(name.len + 3) };
+        @memcpy(result.storage[3..result.len], name);
+        return result;
+    }
+
+    /// Build a pathname address. Only the optional final NUL may be omitted.
+    pub fn pathname(path: []const u8) !LocalAddress {
+        if (path.len == 0 or std.mem.indexOfScalar(u8, path, 0) != null) return error.InvalidArgument;
+        if (path.len > 108) return error.NameTooLong;
+        var result = LocalAddress{ .len = @intCast(path.len + 3) };
+        @memcpy(result.storage[2..][0..path.len], path);
+        return result;
+    }
+
+    /// Decode a family-only, abstract or filesystem name without reading padding.
+    pub fn decode(wire: []const u8) !LocalAddress {
+        if (wire.len < 2 or wire.len > @sizeOf(SockAddrUn)) return error.InvalidArgument;
+        if (std.mem.bytesToValue(u16, wire[0..2]) != AF_UNIX) return error.AddressFamilyUnsupported;
+        if (wire.len == 2) return .{};
+        if (wire[2] == 0) return abstract(wire[3..]);
+        return pathname(std.mem.sliceTo(wire[2..], 0));
+    }
+
+    /// Slice for bind, connect and addressed datagram sends.
+    pub fn input(self: *const LocalAddress) []const u8 {
+        return self.storage[0..@min(self.len, @sizeOf(SockAddrUn))];
+    }
+
+    /// Return the exact address, including any appended pathname terminator.
+    pub fn bytes(self: *const LocalAddress) []const u8 {
+        return self.storage[0..self.len];
+    }
+
+    /// Return a filesystem path excluding NUL, or null for any other address.
+    pub fn pathName(self: *const LocalAddress) ?[]const u8 {
+        if (self.len <= 2 or self.storage[2] == 0) return null;
+        return self.storage[2 .. self.len - 1];
+    }
+};
+
+test "local addresses preserve embedded zeroes and distinguish unnamed sockets" {
+    const t = std.testing;
+    const unnamed = try LocalAddress.decode(std.mem.asBytes(&AF_UNIX));
+    const empty = try LocalAddress.abstract("");
+    try t.expectEqual(2, unnamed.len);
+    try t.expectEqual(3, empty.len);
+    const name = try LocalAddress.abstract("a\x00b\x00");
+    const copy = try LocalAddress.decode(name.input());
+    try t.expectEqualSlices(u8, "a\x00b\x00", copy.bytes()[3..]);
+    try t.expect(copy.pathName() == null);
+    try t.expectError(error.NameTooLong, LocalAddress.abstract(&@as([108]u8, @splat('x'))));
+    try t.expectError(error.AddressFamilyUnsupported, LocalAddress.decode(std.mem.asBytes(&AF_INET)));
+    try t.expectError(error.InvalidArgument, LocalAddress.decode(&.{0}));
+}
+
+test "local pathname lengths include one terminator even at the 108-byte boundary" {
+    const t = std.testing;
+    var padded = SockAddrUn{};
+    @memcpy(padded.sun_path[0..5], "abc\x00d");
+    const name = try LocalAddress.decode(std.mem.asBytes(&padded));
+    try t.expectEqual(6, name.len);
+    try t.expectEqualSlices(u8, "abc", name.pathName().?);
+    const full = try LocalAddress.pathname(&@as([108]u8, @splat('z')));
+    try t.expectEqual(110, full.input().len);
+    const returned = try LocalAddress.decode(full.input());
+    try t.expectEqual(111, returned.len);
+    try t.expectEqual(0, returned.bytes()[110]);
+    try t.expectEqualSlices(u8, &@as([108]u8, @splat('z')), returned.pathName().?);
+    try t.expectError(error.NameTooLong, LocalAddress.pathname(&@as([109]u8, @splat('z'))));
+    try t.expectError(error.InvalidArgument, LocalAddress.pathname("a\x00b"));
+}
 
 /// Linux sockaddr_in. The family is native endian, the port and address
 /// are stored in wire order independently of host endianness.
@@ -855,6 +946,8 @@ comptime {
     std.debug.assert(@sizeOf(Timeval) == 16);
     std.debug.assert(@sizeOf(InPktInfo) == 12);
     std.debug.assert(@sizeOf(Ucred) == 12);
+    std.debug.assert(@sizeOf(SockAddrUn) == 110);
+    std.debug.assert(@offsetOf(SockAddrUn, "sun_path") == 2);
     std.debug.assert(@sizeOf(SockAddrIn) == 16);
     std.debug.assert(@offsetOf(SockAddrIn, "sin_port") == 2);
     std.debug.assert(@offsetOf(SockAddrIn, "sin_addr") == 4);

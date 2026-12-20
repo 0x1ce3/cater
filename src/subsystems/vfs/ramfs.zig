@@ -45,6 +45,7 @@ const ram_vnode_ops = VnodeOps{
     .rename = ramRename,
     .readdir = ramReaddir,
     .create = ramCreate,
+    .create_socket = ramSocket,
     .mkdir = ramMkdir,
     .unlink = ramUnlink,
     .truncate = ramTruncate,
@@ -213,6 +214,10 @@ fn ramReaddir(dir_v: *Vnode, index: usize) VfsError!?DirEntry {
 
 fn ramCreate(dir_v: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode {
     return ramCreateChild(dir_v, name, .file, mode);
+}
+
+fn ramSocket(dir_v: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode {
+    return ramCreateChild(dir_v, name, .socket, mode);
 }
 
 fn ramMkdir(dir_v: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode {

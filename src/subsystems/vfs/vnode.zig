@@ -31,6 +31,7 @@ pub const VfsError = error{
     TimedOut,
     WouldBlock,
     NotSupported,
+    SocketPath,
     OutOfMemory,
     PermissionDenied,
 };
@@ -91,6 +92,8 @@ pub const VnodeOps = struct {
     lookup: ?*const fn (dir: *Vnode, name: []const u8) VfsError!*Vnode = null,
     readdir: ?*const fn (dir: *Vnode, index: usize) VfsError!?DirEntry = null,
     create: ?*const fn (dir: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode = null,
+    /// Create a socket inode. The transport binding is kept outside the VFS.
+    create_socket: ?*const fn (dir: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode = null,
     mkdir: ?*const fn (dir: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode = null,
     unlink: ?*const fn (dir: *Vnode, name: []const u8, is_dir: bool) VfsError!void = null,
     rename: ?*const fn (*Vnode, []const u8, *Vnode, []const u8, bool) VfsError!void = null,

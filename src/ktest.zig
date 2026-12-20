@@ -497,10 +497,25 @@ noinline fn testDescriptorPublication() !void {
     if (table.getRetained(0) != error.BadFd or table.getRetained(1) != error.BadFd) return error.InheritedPair;
 }
 
+fn testSocketInodes() !void {
+    const first = "/tmp/ktest.sock";
+    const second = "/tmp/ktest-moved.sock";
+    const ino = try vfs.createSocket(null, first, 0o750);
+    if (vfs.createSocket(null, first, 0o700) != error.AlreadyExists) return error.DuplicateSocket;
+    if (vfs.open(null, first, posix_abi.O_RDONLY, 0) != error.SocketPath) return error.OpenSocket;
+    try vfs.rename(null, first, null, second, true);
+    const metadata = try vfs.statPath(null, second);
+    if (metadata.kind != .socket or metadata.mode != 0o750 or metadata.ino != ino) return error.MovedSocket;
+    if (try vfs.createSocket(null, first, 0o700) == ino) return error.ReusedSocket;
+    try vfs.unlink(null, first, false);
+    try vfs.unlink(null, second, false);
+}
+
 fn testVfsAndPipes() void {
     testDescriptorPublication() catch |err| @panic(@errorName(err));
     const gpa = mm_slab.allocator();
     if (!vfs.isReady()) @panic("ktest[6]: VFS not ready");
+    testSocketInodes() catch |err| @panic(@errorName(err));
 
     // 1. Verify Limine-loaded USTAR Initrd via tarfs (`/etc/motd` + FileObject.asVmo).
     const motd = vfs.readFileAlloc(gpa, null, "/etc/motd") catch @panic("ktest[6]: read /etc/motd failed");

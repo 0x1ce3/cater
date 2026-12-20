@@ -38,7 +38,7 @@ flowchart LR
     linking --> threads["✓ M35<br/>Linux threads and futexes"]
     threads --> control["✓ M36<br/>IPv4 control messages"]
     control --> local["✓ M37<br/>Local socket pairs"]
-    local -.-> named["Proposed M38<br/>Named local sockets"]
+    local -.-> named["In progress M38<br/>Named local sockets"]
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
     classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
     class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals,entropy,linking,threads,control,local complete
@@ -133,7 +133,7 @@ flowchart LR
 
 The next milestone lets independent processes find each other and exchange open files.
 
-- [ ] **M38 — Named local sockets.** Add abstract names and filesystem addresses, listening, connection queues and acceptance. Exercise name collisions, address lengths, backpressure, peer identity, descriptor exchange across independently opened sockets, unlink, fork and exec. Run combined M36–M38 acceptance locally and on GitHub.
+- [ ] **M38 — Named local sockets (in progress).** The counted address ABI, inode and abstract name indexes, and ramfs socket nodes pass host checks and a two-boot MMIO regression. Connect them to listening, connection queues, datagram delivery and acceptance. Exercise name collisions, address lengths, backpressure, peer identity, descriptor exchange across independently opened sockets, unlink, fork and exec. Run combined M36–M38 acceptance locally and on GitHub.
 - [ ] **M39 — Linux event descriptors.** Plan for `eventfd`, `timerfd` and `epoll`. Verify blocking, nonblocking and timed waits, descriptor reuse, simultaneous socket and pipe activity, and shutdown under both musl runtimes.
 - [ ] **Network expansion.** Add IPv6, multicast, broadcast and support for multiple interfaces.
 - [ ] **Userspace compatibility.** Track the remaining [Linux ABI gaps](userspace-and-syscalls.md#system-calls-used-by-the-fixtures). Priority-inheritance futexes, CPU affinity changes, interactive job control and additional C runtimes remain open.
