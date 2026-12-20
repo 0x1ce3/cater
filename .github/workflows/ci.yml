@@ -52,3 +52,6 @@ jobs:
 
       - name: Build kernel image and run 4-hart QEMU self-test
         run: zig build test-qemu
+
+      - name: Check optimized syscall stack usage under QEMU
+        run: zig build test-qemu -Doptimize=safe

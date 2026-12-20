@@ -27,7 +27,9 @@ const negErrno = posix.negErrno;
 ///
 /// Returns `null` when `execve` has already replaced the entire `TrapFrame`,
 /// or a signed syscall return value to place in `a0`.
-pub fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i64 {
+/// Separate stack frames keep the 4 KiB scratch buffers of unrelated calls
+/// out of the common dispatch path. IRQs can nest on the 16 KiB thread stack.
+pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i64 {
     return switch (nr) {
         posix.Sys.getcwd => sysGetcwd(proc, args[0], args[1]),
         posix.Sys.dup => sysDup(proc, args[0]),
@@ -203,7 +205,7 @@ fn sysPipe2(proc: *Process, pipefd_va: u64, flags_raw: u64) i64 {
     return 0;
 }
 
-fn sysGetdents64(proc: *Process, fd_raw: u64, dirp_va: u64, count: u64) i64 {
+noinline fn sysGetdents64(proc: *Process, fd_raw: u64, dirp_va: u64, count: u64) i64 {
     const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
     defer file.release();
@@ -263,7 +265,7 @@ fn sysLseek(proc: *Process, fd_raw: u64, offset_raw: u64, whence_raw: u64) i64 {
     return @intCast(new_off);
 }
 
-fn sysRead(proc: *Process, fd_raw: u64, buf_va: u64, count: u64) i64 {
+noinline fn sysRead(proc: *Process, fd_raw: u64, buf_va: u64, count: u64) i64 {
     const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
     defer file.release();
@@ -284,7 +286,7 @@ fn sysRead(proc: *Process, fd_raw: u64, buf_va: u64, count: u64) i64 {
     return @intCast(n);
 }
 
-fn sysWrite(proc: *Process, fd_raw: u64, buf_va: u64, count: u64) i64 {
+noinline fn sysWrite(proc: *Process, fd_raw: u64, buf_va: u64, count: u64) i64 {
     const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
     defer file.release();
@@ -432,7 +434,7 @@ fn sysClone(proc: *Process, frame: *const hal.Trap.TrapFrame) i64 {
     return @intCast(child_pid);
 }
 
-fn sysExecve(
+noinline fn sysExecve(
     proc: *Process,
     frame: *hal.Trap.TrapFrame,
     path_va: u64,
