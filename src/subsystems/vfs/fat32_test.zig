@@ -445,6 +445,9 @@ test "FAT32 recovers every sector and flush cut during six mutations and repeate
         defer vol.deinit();
         const dir = (try vol.create(vol.root, "folder", true)).subdir.?;
         _ = try vol.create(vol.root, "nested", true);
+        // Keep the growing file close to a FAT-sector boundary. The next
+        // allocation crosses that boundary while the original chain is live.
+        _ = try vol.write(try vol.create(vol.root, "pad", false), 112 * 512, "x");
         _ = try vol.write(try vol.create(vol.root, "source", false), 0, "abc");
         for (0..13) |i| {
             var buf: [12]u8 = undefined;
@@ -496,4 +499,62 @@ test "FAT32 rejects corrupt recovery records before writing to the device" {
     disk.bytes[8][9] = 1;
     try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
     try testing.expectEqual(0, disk.writes);
+}
+
+test "FAT32 validates the entire redo set before repairing the first mirror" {
+    var disk = try Disk.init();
+    defer testing.allocator.free(disk.bytes);
+    const vol = try Volume.mount(testing.allocator, disk.device());
+    defer vol.deinit();
+    const file = try vol.create(vol.root, "data", false);
+    _ = try vol.write(file, 0, "old");
+    // Leave a committed update pending even if journal I/O counts change.
+    const initial = try testing.allocator.dupe(Sector, disk.bytes);
+    defer testing.allocator.free(initial);
+    var cut: usize = 0;
+    while (cut < 50) : (cut += 1) {
+        @memcpy(disk.bytes, initial);
+        const mounted = try Volume.mount(testing.allocator, disk.device());
+        defer mounted.deinit();
+        disk.remaining = cut;
+        _ = mounted.write(try mounted.lookup(mounted.root, "data"), 1, &@as([700]u8, @splat(1))) catch |e| {
+            try testing.expectEqual(error.IoError, e);
+            disk.remaining = null;
+            if (disk.bytes[8][8] == 2) break;
+            continue;
+        };
+        return error.MissedCommit;
+    } else return error.MissedCommit;
+    const writes = disk.writes;
+    disk.bytes[10][77] ^= 1;
+    try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
+    try testing.expectEqual(writes, disk.writes);
+    disk.bytes[10][77] ^= 1;
+    disk.bytes[fat_start + fat_len][16] ^= 1;
+    try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
+    try testing.expectEqual(writes, disk.writes);
+}
+
+fn moveWithAllocationFailures(allocator: mem.Allocator) !void {
+    var disk = try Disk.init();
+    defer testing.allocator.free(disk.bytes);
+    const vol = try Volume.mount(allocator, disk.device());
+    defer vol.deinit();
+    const dir = (try vol.create(vol.root, "folder", true)).subdir.?;
+    const file = try vol.create(vol.root, "before", false);
+    const longest: [128]u8 = @splat('z');
+    _ = try vol.create(dir, &longest, false);
+    const before = disk.writes;
+    const dest = "another long name across a page boundary.txt";
+    vol.rename(vol.root, "before", dir, dest, false) catch |err| {
+        try testing.expectEqual(before, disk.writes);
+        try testing.expectEqual(file, try vol.lookup(vol.root, "before"));
+        try testing.expectError(error.NotFound, vol.lookup(dir, dest));
+        return err;
+    };
+    try testing.expectEqual(file, try vol.lookup(dir, dest));
+}
+
+test "FAT32 move allocation failures leave the original namespace intact" {
+    try testing.checkAllAllocationFailures(testing.allocator, moveWithAllocationFailures, .{});
 }

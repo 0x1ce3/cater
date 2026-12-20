@@ -147,6 +147,7 @@ pub const Volume = struct {
     directories: std.DoublyLinkedList = .{},
     dirty: journal.Dirty = .empty,
     log: journal.Journal = .{},
+    recovery: journal.Recovery = .clean,
     hint: u32 = 2,
     free: u32 = 0,
     failed: bool = false,
@@ -167,12 +168,16 @@ pub const Volume = struct {
         const data_start = reserved + 2 * fat_size;
         if (total < data_start + 65_525 or total - data_start + 2 > fat_size * 128) return error.IoError;
 
-        try journal.recover(disk, fat_size);
+        const fs_info = mem.readInt(u16, boot[48..50], .little);
+        const backup = mem.readInt(u16, boot[50..52], .little);
+        if ((fs_info != 0 and fs_info != 1) or (backup != 0 and backup != 6)) return error.NotSupported;
+        const recovery = try journal.recover(disk, fat_size);
         const self = try allocator.create(Volume);
         errdefer allocator.destroy(self);
         self.* = .{
             .allocator = allocator,
             .disk = disk,
+            .recovery = recovery,
             .fat_start = reserved,
             .data_start = data_start,
             .limit = total - data_start + 2,

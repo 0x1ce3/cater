@@ -307,5 +307,8 @@ pub fn mount(allocator: std.mem.Allocator, disk: block.Device) Error!*Vnode {
         .root = .{ .vnode = Vnode.init(.directory, 0o755, &Node.dir_ops), .fs = fs, .record = null },
         .volume = try fat.Volume.mount(allocator, disk),
     };
+    if (fs.volume.recovery != .clean) {
+        @import("../../ke/log.zig").info(.vfs, "FAT32 recovery completed ({s})", .{@tagName(fs.volume.recovery)});
+    }
     return &fs.root.vnode;
 }

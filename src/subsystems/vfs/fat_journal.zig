@@ -89,16 +89,20 @@ pub const Journal = struct {
     }
 };
 
+/// The mount reports a completed recovery only after the final barrier.
+pub const Recovery = enum { clean, rollback, replay };
+
 /// Called after geometry validation and before comparing FATs. An unknown
 /// or corrupt record never authorizes a write, even to a reserved sector.
-pub fn recover(disk: Device, fat_len: usize) !void {
+pub fn recover(disk: Device, fat_len: usize) !Recovery {
     var buf: Sector = undefined;
     try disk.read(header_lba, &buf);
-    if (mem.allEqual(u8, &buf, 0)) return;
+    if (mem.allEqual(u8, &buf, 0)) return .clean;
     if (!mem.eql(u8, buf[0..8], magic) or get(&buf, checksum) != Crc.hash(buf[0..checksum]) or
         (buf[8] != prepare and buf[8] != committed) or buf[9] > capacity or
         get(&buf, 12) != fat_len or get(&buf, 16) != disk.sectors) return error.IoError;
     try replay(disk, fat_len, &buf);
+    return if (buf[8] == committed) .replay else .rollback;
 }
 
 fn replay(disk: Device, fat_len: usize, buf: *const Sector) !void {

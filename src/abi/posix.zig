@@ -526,3 +526,14 @@ test "Linux 64-bit datagram vectors and message layout" {
     try t.expectEqual(2, header.msg_iovlen);
     try t.expectEqual(@intFromPtr(&vectors), header.msg_iov);
 }
+
+test "Linux file mapping, durability and rename wire values" {
+    const t = std.testing;
+    try t.expectEqual(82, Sys.fsync);
+    try t.expectEqual(83, Sys.fdatasync);
+    try t.expectEqual(227, Sys.msync);
+    try t.expectEqual(276, Sys.renameat2);
+    try t.expectEqual(4, MS_SYNC);
+    try t.expectEqual(1, RENAME_NOREPLACE);
+    try t.expectEqual(-18, negErrno(.EXDEV));
+}

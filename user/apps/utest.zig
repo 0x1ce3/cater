@@ -1955,6 +1955,9 @@ fn suite31Mappings() void {
     if (first) {
         const fd: i32 = @intCast(api.open(original, posix.O_RDWR | posix.O_CREAT, 0o644));
         assert(fd >= 0 and api.lseek(fd, length - 1, posix.SEEK_SET) == length - 1 and api.write(fd, "!") == 1, "suite31: grow file");
+        const wo: i32 = @intCast(api.open(original, posix.O_WRONLY, 0));
+        assert(api.mmap(0, page, rw, posix.MAP_PRIVATE, wo, 0) == neg(.EACCES) and cater.native.fileAsVmo(wo) == neg(.EACCES), "suite31: write-only descriptor");
+        assert(api.close(wo) == 0, "suite31: close writer");
         const ro: i32 = @intCast(api.open(original, posix.O_RDONLY, 0));
         assert(api.mmap(0, page, rw, posix.MAP_SHARED, ro, 0) == neg(.EACCES), "suite31: access");
         assert(api.mmap(0, page, rw, posix.MAP_PRIVATE, fd, 1) == neg(.EINVAL), "suite31: unaligned offset");

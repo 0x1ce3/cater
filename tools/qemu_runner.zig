@@ -685,7 +685,8 @@ fn runTestBoot(
     }
 
     const found_marker = mem.indexOf(u8, captured.items, expect_marker) != null;
-    const storage_ok = mem.indexOf(u8, captured.items, storage_marker) != null and
+    const recovered = mem.indexOf(u8, captured.items, "FAT32 recovery completed (replay)") != null;
+    const storage_ok = recovered == (boot == .second) and mem.indexOf(u8, captured.items, storage_marker) != null and
         mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 30/31] FAT32 moves saved" else "[PASS 30/31] FAT32 moves restored") != null and
         mem.indexOf(u8, captured.items, if (boot == .first) "[PASS 31/31] File mappings saved" else "[PASS 31/31] File mappings restored") != null;
     const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/31] VirtIO Ethernet, ARP and ICMP") != null and
