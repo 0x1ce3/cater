@@ -107,7 +107,7 @@ Each [datagram socket](userspace-and-syscalls.md#ipv4-datagram-sockets) can own 
 
 Each endpoint holds four complete datagrams in arrival order. A full queue drops new arrivals. One reader reserves the head while copying data and the source address outside the interface mutex. Only a successful consuming read advances the queue. Final file release publishes an atomic flag. The network timer or the next bind reclaims the endpoint under the interface mutex, so an immediate rebind can reuse the port.
 
-A cached next hop allows socket sends during a native exchange. A cache miss uses the shared probe slot until ARP completes and can return `EBUSY` if another operation owns it. The DNS resolver checks the reply source and transaction ID before parsing the answer.
+A cached next hop allows socket sends during a native exchange. A blocking send with a cache miss uses the shared probe slot until ARP completes and can return `EBUSY` if another operation owns it. A [nonblocking send](userspace-and-syscalls.md#ipv4-datagram-sockets) reserves only a next-hop address and retry deadline in its own endpoint. It returns `EAGAIN`. The caller retains the payload and can retry after a matching ARP response or a one-second retry interval. The DNS resolver checks the reply source and transaction ID before parsing the answer.
 
 ### TCP client
 
@@ -119,7 +119,7 @@ The SYN advertises an MSS of 1460 bytes. Each connection can have one outstandin
 
 The network mutex protects transitions. Callers release it during waits and usercopy. A retained [native handle](userspace-and-syscalls.md#tcp-stream-handles) or [socket file](userspace-and-syscalls.md#ipv4-stream-sockets) pins the receive buffer during a read. Its final release publishes an atomic flag so even a non-sleepable context can drop a reference. The network timer or the next connect performs cleanup under the mutex. An unread stream is reset on abandonment. Clean shutdown handles either FIN order. Up to 32 recent connections retain final ACK information for 120 seconds to answer duplicate FINs.
 
-An anonymous [socket vnode](../src/subsystems/net/socket.zig) owns a stream after a successful `connect`. The socket spinlock protects the connection attempt and publication of the stream pointer. The caller drops it before waiting on the network. The VFS file reference keeps the stream alive across descriptor duplication, process inheritance and blocking calls. A read reserves a prefix until usercopy succeeds. A concurrent `SHUT_RD` clears the logical queue and acknowledges future data without overwriting that prefix.
+An anonymous [socket vnode](../src/subsystems/net/socket.zig) owns a stream after `accept` or a successful `connect`. A nonblocking active open publishes its stream as soon as resolution starts. The timer can release a cancelled open before a MAC address is known. The socket spinlock protects the connection attempt and publication of the stream pointer. The caller drops it before waiting on the network. The VFS file reference keeps the stream alive across descriptor duplication, process inheritance and blocking calls. A read reserves a prefix until usercopy succeeds. A concurrent `SHUT_RD` clears the logical queue and acknowledges future data without overwriting that prefix.
 
 Run [`netstat`](userspace-and-syscalls.md#network-diagnostics) to inspect listener queues, TCP state, queued bytes and bound UDP ports. The transport lacks adaptive retransmission timers, congestion-window growth and out-of-order buffering. `httpget` uses a blocking socket and prints a raw HTTP/1.0 response over a single connection. It does not implement TLS, redirect following or content decoding.
 
@@ -129,7 +129,9 @@ The [listener API](userspace-and-syscalls.md#tcp-listeners) reserves local ports
 
 Half-open and ready connections share the backlog. A full backlog or flow table drops new SYNs so the peer can retry. A valid SYN to a closed port elicits a reset. The interface mutex protects lookup, queue order and ownership transfer. The timer reclaims failed handshakes. Until `accept` succeeds, the interface owns the child. Acceptance detaches it from the listener and transfers a retained stream to the new file. The last listener close publishes a flag. The timer or a new bind resets unaccepted children and frees the binding without taking a sleepable lock on the close path.
 
-[`echod`](../user/apps/echod.zig) forks up to eight workers. Each closes its inherited listener and echoes binary input until EOF or a 30-second idle timeout. The parent closes its copy of each accepted descriptor and reaps workers. An optional connection count lets the foreground command return after all requested clients finish.
+[`echod`](../user/apps/echod.zig) uses one [`ppoll` loop](userspace-and-syscalls.md#descriptor-flags-and-readiness) to handle up to eight clients. It stops polling the listener while all eight slots are occupied. Each slot holds a 2048-byte buffer and a 30-second idle deadline. A short write switches that slot to write interest until the unsent suffix drains. A client that stops reading cannot block the others. The optional connection count closes the listener after the last accept and lets active clients finish.
+
+`echod --fork` selects the blocking version. Each worker closes its inherited listener and echoes binary input until EOF or a 30-second receive timeout. The parent closes its copy of each accepted descriptor and reaps up to eight workers.
 
 ### Network tests
 
@@ -147,7 +149,11 @@ The fourteenth suite races opens from two processes, then runs native TCP, POSIX
 
 The fifteenth suite fills all 16 TCP slots to the same server, checks unique source ports, rejects a seventeenth connection through both ABIs and retries after releasing a middle slot. Each connection must return its own tag. The guest waits for deferred cleanup and verifies an empty endpoint snapshot.
 
-The sixteenth suite checks the listener backlog, aliases, accept timeout, descriptor exhaustion, peer addresses, close with queued children and port reuse. The host opens two forwarded connections after the guest signals readiness. The seventeenth suite runs `/bin/echod 2222 2`. The host requires the second client's complete echo before sending EOF on the first. It compares all 6145 binary bytes on the first stream and checks for clean EOF. Host unit tests cover backlog overflow, duplicate SYNs, retransmission, timeout, reset and out-of-order handshake completion.
+The sixteenth suite checks the listener backlog, aliases, accept timeout, descriptor exhaustion, peer addresses, close with queued children and port reuse. The host opens two forwarded connections after the guest signals readiness. The seventeenth suite runs `/bin/echod --fork 2222 2`. The host requires the second client's complete echo before sending EOF on the first. It compares all 6145 binary bytes on the first stream and checks for clean EOF. Host unit tests cover backlog overflow, duplicate SYNs, retransmission, timeout, reset and out-of-order handshake completion.
+
+The eighteenth suite covers per-descriptor flags, pipe capacity and EOF, timeout duration, invalid descriptors and read-only result buffers. The nineteenth suite starts and cancels a TCP open on an unused address on the guest subnet. A second open times out and reports `SO_ERROR` once, even after a failed user copy. A successful connection transfers 3001 bytes using short writes and verifies 6002 reply bytes after shutdown. A mixed 64-entry poll includes an empty UDP datagram, a file, the console and a pipe.
+
+The twentieth suite runs `/bin/echod 2222 3`. The host holds the first connection idle until two later clients finish, then verifies that the first can still exchange data. The 8193-byte binary transfer spans several receive windows. Both echo modes must exit cleanly and release their sockets.
 
 ## 7. PCIe and VirtIO-PCI
 
