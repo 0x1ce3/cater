@@ -16,6 +16,8 @@ pub fn build(b: *std.Build) void {
     const arch = b.option(Arch, "arch", "Target CPU architecture (default: riscv64)") orelse .riscv64;
     const optimize = b.standardOptimizeOption(.{});
     const smp_count = b.option(u32, "smp", "Number of QEMU virtual CPUs (default: 4)") orelse 4;
+    const qemu = b.option([]const u8, "qemu", "Override the QEMU executable used for run and test-qemu");
+    const virtio_pci = b.option(bool, "virtio-pci", "Use modern PCI VirtIO devices instead of MMIO in QEMU") orelse false;
     const ktest = b.option(bool, "ktest", "Enable in-kernel QEMU integration self-test suite") orelse false;
     const fw_code = b.option([]const u8, "fw-code", "Override path to EDK2 UEFI code firmware");
     const fw_vars = b.option([]const u8, "fw-vars", "Override path to EDK2 UEFI vars firmware");
@@ -72,6 +74,8 @@ pub fn build(b: *std.Build) void {
     run_qemu.addFileArg(normal_img.disk_img);
     run_qemu.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}) });
     if (ktest) run_qemu.addArg("--test");
+    if (qemu) |path| run_qemu.addArgs(&.{ "--qemu", path });
+    if (virtio_pci) run_qemu.addArg("--virtio-pci");
     if (fw_code) |p| run_qemu.addArgs(&.{ "--fw-code", p });
     if (fw_vars) |p| run_qemu.addArgs(&.{ "--fw-vars", p });
     run_step.dependOn(&run_qemu.step);
@@ -83,6 +87,8 @@ pub fn build(b: *std.Build) void {
     run_qemu_test.addArg("--image");
     run_qemu_test.addFileArg(ktest_img.disk_img);
     run_qemu_test.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}), "--test" });
+    if (qemu) |path| run_qemu_test.addArgs(&.{ "--qemu", path });
+    if (virtio_pci) run_qemu_test.addArg("--virtio-pci");
     if (fw_code) |p| run_qemu_test.addArgs(&.{ "--fw-code", p });
     if (fw_vars) |p| run_qemu_test.addArgs(&.{ "--fw-vars", p });
     test_qemu_step.dependOn(&run_qemu_test.step);
@@ -170,6 +176,7 @@ fn buildInitrd(
         "echo",
         "ping",
         "netinfo",
+        "lspci",
         "utest",
     };
 

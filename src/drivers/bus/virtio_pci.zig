@@ -1,0 +1,133 @@
+//! Layer 3 modern VirtIO PCI transport. Only the BSP selects queues and
+//! changes PCI configuration. After handoff each device owns its doorbells,
+//! and a read of the ISR byte acknowledges a level-triggered INTx interrupt.
+
+const pci = @import("pci.zig");
+const layout = @import("pci_layout.zig");
+const addr = @import("../../mm/addr.zig");
+const kernel = @import("../../mm/kernel_space.zig");
+const Access = pci.Access;
+
+const memory_enable = 1 << 1;
+const bus_master = 1 << 2;
+const disable_intx = 1 << 10;
+const no_vector = 0xffff;
+
+/// Matches modern PCI IDs for Ethernet and block endpoints.
+pub fn deviceId(endpoint: pci.Endpoint) ?u32 {
+    if (endpoint.vendor != 0x1af4) return null;
+    return switch (endpoint.device) {
+        0x1041 => 1,
+        0x1042 => 2,
+        else => null,
+    };
+}
+
+fn regionBase(ep: pci.Endpoint, bars: *const [6]?layout.Bar, reg: layout.Region) !addr.PhysAddr {
+    const bar = bars[reg.bar] orelse return error.UnassignedBar;
+    if (!reg.fits(bar)) return error.InvalidRegion;
+    const base = layout.translate(ep.ranges, bar.base, bar.size) orelse return error.OutsideWindow;
+    return base.add(reg.offset);
+}
+
+/// Mapped common, device-specific, interrupt and notification regions.
+pub const Registers = struct {
+    config: Access,
+    original_command: u16,
+    common: Access,
+    device: Access,
+    isr: Access,
+    notify_base: addr.PhysAddr,
+    caps: layout.Capabilities,
+    doorbells: [2]Access = undefined,
+    use_intx: bool,
+
+    /// Only enable MMIO after all required capabilities pass bounds checks.
+    /// DMA remains disabled until the driver has posted its own queues.
+    pub fn init(ep: pci.Endpoint) !Registers {
+        const id = deviceId(ep) orelse return error.Unsupported;
+        if (id == 1 and ep.irq == null) return error.NoInterrupt;
+        var buf: [256]u8 = undefined;
+        ep.snapshot(&buf);
+        const device_bytes: u32 = if (id == 1) 6 else 8;
+        const caps = layout.Capabilities.parse(&buf, device_bytes) orelse return error.InvalidCapabilities;
+        const bars = ep.memoryBars();
+        const common = try regionBase(ep, &bars, caps.common);
+        const device = try regionBase(ep, &bars, caps.device);
+        const isr = try regionBase(ep, &bars, caps.isr);
+        const notify = try regionBase(ep, &bars, caps.notify);
+        if (!common.isAligned(4) or !device.isAligned(4) or !notify.isAligned(2)) return error.InvalidRegion;
+        const regs = Registers{
+            .config = ep.config,
+            .original_command = ep.config.read(u16, 4),
+            .common = .{ .base = try kernel.mapMmio(common, 56) },
+            .device = .{ .base = try kernel.mapMmio(device, device_bytes) },
+            .isr = .{ .base = try kernel.mapMmio(isr, 1) },
+            .notify_base = notify,
+            .caps = caps,
+            .use_intx = id == 1,
+        };
+        ep.config.write(u16, 4, (regs.original_command | memory_enable | disable_intx) & ~@as(u16, bus_master));
+        return regs;
+    }
+
+    /// Restores command bits when the driver declines an endpoint before DMA.
+    pub fn abandon(self: *const Registers) void {
+        self.config.write(u16, 4, self.original_command);
+    }
+
+    /// Uses exactly the 8-bit common status field.
+    pub fn status(self: *const Registers) u8 {
+        return self.common.read(u8, 20);
+    }
+
+    /// Updates only device status, leaving config_generation untouched.
+    pub fn setStatus(self: *const Registers, value: u8) void {
+        self.common.write(u8, 20, value);
+    }
+
+    /// Reads one selected 32-bit feature word.
+    pub fn features(self: *const Registers, page: u32) u32 {
+        self.common.write(u32, 0, page);
+        return self.common.read(u32, 4);
+    }
+
+    /// Publishes one feature word before FEATURES_OK.
+    pub fn accept(self: *const Registers, page: u32, value: u32) void {
+        self.common.write(u32, 8, page);
+        self.common.write(u32, 12, value);
+    }
+
+    /// Validates queue capacity and maps only the selected 16-bit doorbell.
+    pub fn checkQueue(self: *Registers, index: u16, size: u16) !void {
+        const c = self.common;
+        if (index >= self.doorbells.len or index >= c.read(u16, 18)) return error.QueueUnavailable;
+        c.write(u16, 22, index);
+        if (c.read(u16, 28) != 0 or c.read(u16, 24) < size) return error.QueueUnavailable;
+        const off = self.caps.doorbell(c.read(u16, 30)) orelse return error.InvalidDoorbell;
+        self.doorbells[index] = .{ .base = try kernel.mapMmio(self.notify_base.add(off), 2) };
+    }
+
+    fn writeAddress(self: *const Registers, offset: u64, pa: addr.PhysAddr) void {
+        self.common.write(u32, offset, @truncate(pa.value));
+        self.common.write(u32, offset + 4, @truncate(pa.value >> 32));
+    }
+
+    /// Installs all physical ring addresses before enabling this queue.
+    pub fn attach(self: *const Registers, index: u16, size: u16, desc: addr.PhysAddr, driver: addr.PhysAddr, device: addr.PhysAddr) void {
+        self.common.write(u16, 22, index);
+        self.common.write(u16, 24, size);
+        self.common.write(u16, 26, no_vector);
+        self.writeAddress(32, desc);
+        self.writeAddress(40, driver);
+        self.writeAddress(48, device);
+        self.common.write(u16, 28, 1);
+    }
+
+    /// Enable bus mastering after setup. Only RX requires line interrupts.
+    pub fn enable(self: *const Registers) void {
+        self.common.write(u16, 16, no_vector);
+        const command = self.original_command | memory_enable | bus_master;
+        self.config.write(u16, 4, if (self.use_intx) command & ~@as(u16, disable_intx) else command | disable_intx);
+    }
+};

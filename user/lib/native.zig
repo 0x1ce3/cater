@@ -97,6 +97,11 @@ pub fn processSpawn(
     return posix_wrap.syscall3(native.Sys.process_spawn, @intFromPtr(path), @intFromPtr(argv), @intFromPtr(envp));
 }
 
+/// Returns one for a copied PCI function, zero at the end or negative errno.
+pub fn pciInfo(index: u64, info: *native.PciInfo) i64 {
+    return posix_wrap.syscall2(native.Sys.pci_info, index, @intFromPtr(info));
+}
+
 /// Reads network configuration and counters for the primary interface.
 pub fn netInfo(info: *native.NetInfo) i64 {
     return posix_wrap.syscall1(native.Sys.net_info, @intFromPtr(info));

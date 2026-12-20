@@ -5,6 +5,7 @@
 
 comptime {
     _ = @import("abi/mod.zig");
+    _ = @import("drivers/bus/pci_layout.zig");
     _ = @import("lib/align.zig");
     _ = @import("lib/bitmap.zig");
     _ = @import("lib/ring_buffer.zig");

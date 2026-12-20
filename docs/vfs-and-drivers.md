@@ -23,14 +23,14 @@ POSIX file descriptors and native handles can refer to the same open `FileObject
 | `/` | `tarfs` (`src/subsystems/vfs/tarfs.zig`) | Read-only USTAR archive backed by Limine `BootModule` (`/boot/initrd.tar`). Parsed via freestanding `std.tar.Iterator` over `std.Io.Reader.fixed` with **zero-copy** payload slices directly into HHDM memory (`fixed_reader.seek`). |
 | `/tmp` | `ramfs` (`src/subsystems/vfs/ramfs.zig`) | Writable heap-backed filesystem supporting `create`, `mkdir`, `write`, `truncate`, `readdir`, `unlink`, and `asVmo`. Protected by a Rank-3 `IrqSpinLock` with zero blocking I/O under lock. |
 | `/dev` | `devfs` (`src/subsystems/vfs/devfs.zig`) | Pseudo-devices `/dev/null`, `/dev/zero`, and `/dev/console`. |
-| `/data` | `fatfs` (`src/subsystems/vfs/fatfs.zig`) | Writable FAT32 volume on an optional VirtIO-MMIO disk. |
+| `/data` | `fatfs` (`src/subsystems/vfs/fatfs.zig`) | Writable FAT32 volume on an optional VirtIO disk. |
 | *(anonymous)* | `pipe` (`src/subsystems/vfs/pipe.zig`) | Connected `(read_file, write_file)` `FileObject` pair backed by a 4 KiB `RingBuffer` and paired `WaitQueue`s under a Rank-4 `IrqSpinLock` (`.ipc_channel < .scheduler_rq`). Delivers immediate EOF when all writers close and `error.BrokenPipe` (`-EPIPE`) when all readers close. |
 
 ---
 
 ## 3. Deterministic USTAR Initrd Pipeline
 
-1. `build.zig` cross-compiles all standalone userspace applications under `user/apps/{init,sh,ls,cat,echo,ping,netinfo,utest}.zig` for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.
+1. `build.zig` cross-compiles all standalone userspace applications under `user/apps/{init,sh,ls,cat,echo,ping,netinfo,lspci,utest}.zig` for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.
 2. `tools/mktar.zig` packs `/bin/*`, `/etc/motd`, and mountpoint directories (`bin`, `etc`, `tmp`, `dev`, `data`) into `zig-out/img/initrd.tar` using Zig 0.17.1's `std.tar.Writer` with `mtime = 0`.
 3. `tools/mkimage.zig --initrd` places `initrd.tar` at `/boot/initrd.tar` inside the 64 MiB GPT+FAT32 UEFI image alongside `/boot/cater.elf`, `/limine.conf`, and `/EFI/BOOT/BOOTRISCV64.EFI`.
 4. Limine v11 loads `/boot/initrd.tar` via `LimineModuleRequest` (`src/boot/limine.zig`), exposing it cleanly through `BootInfo.modules`. `mm/kernel_space.zig` maps all boot modules in HHDM before `vfs.initFromBootInfo` mounts `tarfs`.
@@ -51,13 +51,13 @@ POSIX file descriptors and native handles can refer to the same open `FileObject
 
 `tools/qemu_runner.zig` attaches the generated EFI image read-only. For interactive runs it reuses `cater-data.img` in the project root. If the file is missing, `tools/mkimage.zig` initializes a 128,990-sector FAT32 volume and publishes it with an atomic link that cannot replace an existing file. This image has a FAT boot sector at LBA 0 and no partition table. Rebuilding or cleaning `zig-out` leaves it intact.
 
-The driver scans enabled `virtio,mmio` nodes and selects the first writable block device that supports flush. An absent device or failed volume check leaves the read-only initrd mountpoint in place. The kernel never formats media.
+The kernel probes enabled `virtio,mmio` nodes first, then PCI endpoints. It selects the first writable block device that supports flush. An absent device or failed volume check leaves the read-only initrd mountpoint in place. The kernel never formats media.
 
 ### Block I/O
 
 `src/drivers/block/device.zig` checks sector numbers against capacity and exposes read, write and flush operations. The [VirtIO specification](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html) describes the split ring, MMIO transport and block requests in sections 2.7, 4.2 and 5.2.
 
-`virtio_blk.zig` supports legacy and modern MMIO on the coherent QEMU platform. Two pinned physical pages hold an eight-entry queue, a request header, a 512-byte bounce buffer and status. Only one request can be outstanding. A rank-1 mutex serializes volume operations and queue access in thread context with interrupts enabled. The HAL orders DMA memory and MMIO writes. The driver polls for completion for up to two seconds. A timeout or invalid completion stops further submissions and keeps the DMA pages pinned to isolate late writes.
+`virtio_blk.zig` supports legacy MMIO, modern MMIO and modern PCI on the coherent QEMU platform. Two pinned physical pages hold an eight-entry queue, a request header, a 512-byte bounce buffer and status. Only one request can be outstanding. A rank-1 mutex serializes volume operations and queue access in thread context with interrupts enabled. The HAL orders DMA memory and MMIO writes. The driver polls for completion for up to two seconds. A timeout or invalid completion stops further submissions and keeps the DMA pages pinned to isolate late writes.
 
 ### Supported volume
 
@@ -82,11 +82,11 @@ Cluster exhaustion returns `ENOSPC`. Device errors return `EIO` and disable furt
 
 ## 6. Networking
 
-The QEMU launcher attaches `virtio-net-device` to a [user-mode network](https://www.qemu.org/docs/master/system/devices/net.html#using-the-user-mode-network-stack). It needs no TAP interface, bridge or host port forwarding. Cater uses the fixed address `10.0.2.15/24`, MAC `52:54:00:ca:7e:15` and gateway `10.0.2.2`. The kernel reads the MAC from the device. The guest can still boot without a NIC.
+The QEMU launcher attaches `virtio-net-device` or `virtio-net-pci` to a [user-mode network](https://www.qemu.org/docs/master/system/devices/net.html#using-the-user-mode-network-stack). It needs no TAP interface, bridge or host port forwarding. Cater uses the fixed address `10.0.2.15/24`, MAC `52:54:00:ca:7e:15` and gateway `10.0.2.2`. The kernel reads the MAC from the device. The guest can still boot without a NIC.
 
 ### Device and interrupt ownership
 
-`src/drivers/bus/virtio_mmio.zig` discovers enabled FDT slots once and supplies both the block and network drivers with feature negotiation, queue setup and DMA ordering. The network driver follows [VirtIO 1.2 section 5.1](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html). It negotiates the MAC feature, disables offloads and uses separate descriptors for the header and Ethernet frame. The legacy header spans 10 bytes and the modern header spans 12 bytes.
+`src/drivers/bus/virtio.zig` supplies both the block and network drivers with feature negotiation, queue setup and DMA ordering. The network driver follows [VirtIO 1.2 section 5.1](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html). It negotiates the MAC feature, disables offloads and uses separate descriptors for the header and Ethernet frame. The legacy header spans 10 bytes and the modern header spans 12 bytes.
 
 The NIC owns two eight-entry split queues in pinned memory. Four receive buffers stay posted. The PLIC handler acknowledges completions and signals a rank-4 wait queue. A worker copies received frames, returns descriptors and handles up to 16 packets per pass. A rank-1 mutex serializes protocol state and DMA submission. TX uses one synchronous request at a time with a 100 ms timeout. Invalid completions or TX timeouts disable transfers and leave DMA memory pinned.
 
@@ -100,3 +100,23 @@ The NIC owns two eight-entry split queues in pinned memory. Four receive buffers
 ### Network tests
 
 `zig build test` exercises packet exchange, address parsing, cache expiry, stale replies, malformed frames and odd-length payloads. `zig build test-qemu` selects MMIO v1 for the first boot and v2 for the second. On each boot `/bin/utest` requires ten gateway replies, checks the RX/TX and IRQ counters and verifies the user memory boundary. This crosses both ring boundaries without contacting an external host. The launcher checks the network result alongside the storage and full-suite markers.
+
+## 7. PCIe and VirtIO-PCI
+
+Use `zig build run -Dvirtio-pci=true` to attach both disks and the NIC as modern PCI devices. The default launcher keeps the MMIO configuration. Both modes use the same kernel image and interactive `cater-data.img`. Shut down the guest before switching modes.
+
+### Enumeration and resource ownership
+
+The BSP finds the first enabled `pci-host-ecam-generic` node in the FDT. `src/drivers/bus/pci.zig` checks `reg` and `bus-range` and maps one MiB of ECAM per reachable bus. It scans multifunction slots and follows the secondary bus numbers of bridges configured by UEFI. The kernel publishes a read-only snapshot before starting secondary CPUs. `lspci` reads it through the [native PCI syscall](userspace-and-syscalls.md).
+
+For supported VirtIO endpoints, the driver temporarily disables decoding and bus mastering to measure assigned 32-bit and 64-bit memory BARs. It restores the original BAR and command values after probing. `pci_layout.zig` translates each aperture using the host's `ranges`, checks conventional capability links for cycles, and validates lengths, alignments and notification offsets before the driver uses them. PCI interrupt pins are swizzled at each bridge. The root slot and pin select a PLIC source through `interrupt-map-mask` and `interrupt-map`.
+
+### Transport
+
+The [VirtIO PCI transport](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html) in `virtio_pci.zig` recognizes modern device IDs `1af4:1041` (Ethernet) and `1af4:1042` (block). It uses the common configuration, notification, ISR and device-specific capabilities. Each queue gets a 16-bit notification register selected by its offset and the device multiplier. Bus mastering starts after queue setup. The NIC acknowledges INTx by reading its ISR byte. Block completions remain polled.
+
+The current target is QEMU `virt` with coherent identity DMA, firmware-assigned memory BARs and a PLIC. PCI resource assignment, hotplug, legacy PCI I/O ports, MSI and MSI-X remain unsupported.
+
+### Verification
+
+`zig build test-qemu -Dvirtio-pci=true` boots once with a root-bus NIC and again with the NIC behind a PCIe root port. Each boot checks driver transport markers, two PCI disks, one NIC, the expected bridge placement and ten ICMP replies. The second boot must also read the first boot's temporary FAT32 data. `zig build test-qemu` retains the MMIO v1 and v2 checks.

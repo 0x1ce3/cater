@@ -109,7 +109,10 @@ High Address (user_stack_top)
 | `process_spawn` | `0xCA7E_0040` | Zero-copy native process spawn from VFS without intermediate `fork` |
 | `net_info` | `0xCA7E_0050` | Copy a 40-byte `NetInfo` snapshot to the user address in `a0` |
 | `net_ping` | `0xCA7E_0051` | Send one ICMP echo to the IPv4 address in `a0` and return the round-trip time in microseconds |
+| `pci_info` | `0xCA7E_0060` | Copy one 16-byte `PciInfo` entry at index `a0` to user address `a1` |
 | `debug_poweroff` | `0xCA7E_00FF` | Controlled QEMU/platform shutdown via SiFive Test Finisher |
+
+`pci_info` returns 1 for an entry, 0 at the end of the boot inventory and `-EFAULT` for an invalid output buffer when an entry exists. The read-only record contains the bus, slot, function, vendor and device IDs, class, subclass, programming interface, revision, header type and routed INTx IRQ. A zero IRQ means no route was found. The ABI exposes no configuration writes, BAR addresses or DMA mappings.
 
 IPv4 addresses are unsigned 32-bit integers with the first octet in bits 31–24. For example, `10.0.2.2` is `0x0a000202`. The kernel copies the interface snapshot through `usercopy`. The ping call accepts one remote unicast address and returns a signed result. A negative result reports `ENODEV` for a missing interface, `EINVAL` for an invalid target, `EBUSY` for a concurrent probe, `ETIMEDOUT` for an unanswered request or `EIO` for a failed device.
 

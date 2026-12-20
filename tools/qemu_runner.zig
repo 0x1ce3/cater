@@ -42,6 +42,8 @@ pub fn main(init: std.process.Init) !void {
     var smp_str: []const u8 = "4";
     var memory_str: []const u8 = "256M";
     var test_mode: bool = false;
+    var pci = false;
+    var executable: []const u8 = "qemu-system-riscv64";
     var headless: bool = false;
     var expect_marker: []const u8 = "[KTEST] ALL TESTS PASSED";
     var timeout_sec: u64 = 60;
@@ -73,6 +75,11 @@ pub fn main(init: std.process.Init) !void {
         } else if (mem.eql(u8, arg, "--timeout") and idx + 1 < args.len) {
             idx += 1;
             timeout_sec = try std.fmt.parseInt(u64, args[idx], 10);
+        } else if (mem.eql(u8, arg, "--qemu") and idx + 1 < args.len) {
+            idx += 1;
+            executable = args[idx];
+        } else if (mem.eql(u8, arg, "--virtio-pci")) {
+            pci = true;
         } else if (mem.eql(u8, arg, "--test")) {
             test_mode = true;
             headless = true;
@@ -119,7 +126,7 @@ pub fn main(init: std.process.Init) !void {
 
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(arena, &.{
-        "qemu-system-riscv64",
+        executable,
         "-machine",
         "virt,acpi=off",
         "-cpu",
@@ -136,15 +143,13 @@ pub fn main(init: std.process.Init) !void {
         "-drive",
         drive_hd0,
         "-device",
-        "virtio-blk-device,drive=hd0,bootindex=1",
+        if (pci) "virtio-blk-pci,disable-legacy=on,drive=hd0,bootindex=1" else "virtio-blk-device,drive=hd0,bootindex=1",
         "-drive",
         drive_data,
         "-device",
-        "virtio-blk-device,drive=data",
+        if (pci) "virtio-blk-pci,disable-legacy=on,drive=data" else "virtio-blk-device,drive=data",
         "-netdev",
         "user,id=net0,ipv6=off",
-        "-device",
-        "virtio-net-device,netdev=net0,mac=52:54:00:ca:7e:15",
         "-device",
         "bochs-display",
     });
@@ -155,6 +160,10 @@ pub fn main(init: std.process.Init) !void {
         try argv.appendSlice(arena, &.{ "-serial", "stdio" });
     }
 
+    const mmio_net = "virtio-net-device,netdev=net0,mac=52:54:00:ca:7e:15";
+    const pci_net = "virtio-net-pci,disable-legacy=on,netdev=net0,mac=52:54:00:ca:7e:15";
+    const common_len = argv.items.len;
+    try argv.appendSlice(arena, &.{ "-device", if (pci) pci_net else mmio_net });
     if (!test_mode) {
         var child = try std.process.spawn(io, .{
             .argv = argv.items,
@@ -170,11 +179,18 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
-    // Exercise both MMIO transports without adding another firmware boot.
-    try argv.appendSlice(arena, &.{ "-global", "virtio-mmio.force-legacy=true" });
-    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, "FAT32 saved");
-    argv.items[argv.items.len - 1] = "virtio-mmio.force-legacy=false";
-    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, "FAT32 restored");
+    if (!pci) try argv.appendSlice(arena, &.{ "-global", "virtio-mmio.force-legacy=true" });
+    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, "FAT32 saved", if (pci) "PCI" else "MMIO v1", false);
+    if (pci) {
+        // The second boot must find the NIC behind a firmware-configured
+        // bridge and route its INTx pin through a different root slot.
+        argv.shrinkRetainingCapacity(common_len);
+        try argv.appendSlice(arena, &.{
+            "-device", "pcie-root-port,id=netport,addr=6,chassis=1",
+            "-device", pci_net ++ ",bus=netport,addr=0",
+        });
+    } else argv.items[argv.items.len - 1] = "virtio-mmio.force-legacy=false";
+    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, "FAT32 restored", if (pci) "PCI" else "MMIO v2", pci);
 }
 
 fn runTestBoot(
@@ -184,6 +200,8 @@ fn runTestBoot(
     timeout_sec: u64,
     expect_marker: []const u8,
     storage_marker: []const u8,
+    transport: []const u8,
+    bridged: bool,
 ) !void {
     var child = try std.process.spawn(io, .{
         .argv = argv,
@@ -253,7 +271,16 @@ fn runTestBoot(
     const found_marker = mem.indexOf(u8, captured.items, expect_marker) != null;
     const storage_ok = mem.indexOf(u8, captured.items, storage_marker) != null;
     const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/9] VirtIO Ethernet, ARP and ICMP") != null;
-    if (!term.success() or !found_marker or !storage_ok or !network_ok) {
+    const disk = try std.fmt.allocPrint(arena, "VirtIO block device ({s},", .{transport});
+    const nic = try std.fmt.allocPrint(arena, "VirtIO Ethernet ({s},", .{transport});
+    const inventory = if (mem.eql(u8, transport, "PCI"))
+        (if (bridged) "PCI inventory: disks=2 nics=1 bridged=true" else "PCI inventory: disks=2 nics=1 bridged=false")
+    else
+        "PCI inventory: disks=0 nics=0 bridged=false";
+    const transport_ok = mem.indexOf(u8, captured.items, disk) != null and mem.indexOf(u8, captured.items, nic) != null and
+        mem.indexOf(u8, captured.items, inventory) != null;
+    if (!transport_ok) std.debug.print("Missing {s} disk, NIC or topology marker\n", .{transport});
+    if (!term.success() or !found_marker or !storage_ok or !network_ok or !transport_ok) {
         std.debug.print(
             "\n[qemu_runner] FAIL: term={f}, marker_found={} (expected \"{s}\"), network_ok={}, storage_ok={} (expected \"{s}\")\n",
             .{ term, found_marker, expect_marker, network_ok, storage_ok, storage_marker },

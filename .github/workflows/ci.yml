@@ -55,3 +55,6 @@ jobs:
 
       - name: Check optimized syscall stack usage under QEMU
         run: zig build test-qemu -Doptimize=safe
+
+      - name: Verify PCI storage and direct and bridged VirtIO networking
+        run: zig build test-qemu -Dvirtio-pci=true

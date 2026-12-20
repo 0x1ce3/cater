@@ -17,6 +17,7 @@ const rights_mod = @import("../ob/rights.zig");
 const channel_mod = @import("../ipc/channel.zig");
 const percpu = @import("../ke/percpu.zig");
 const time = @import("../ke/time.zig");
+const pci = @import("../drivers/bus/pci.zig");
 const net = @import("../subsystems/net/mod.zig");
 const proc_mod = @import("../subsystems/proc/process.zig");
 const fd_table_mod = @import("../subsystems/proc/fd_table.zig");
@@ -35,6 +36,7 @@ const negErrno = posix.negErrno;
 /// out of the common dispatch path. IRQs can nest on the 16 KiB thread stack.
 pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
     return switch (nr) {
+        native.Sys.pci_info => pciInfo(proc, args[0], args[1]),
         native.Sys.net_info => netInfo(proc, args[0]),
         native.Sys.net_ping => netPing(args[0]),
         native.Sys.sys_info => sysInfo(proc, args[0]),
@@ -78,6 +80,12 @@ fn mapNativeError(err: anyerror) i64 {
         => negErrno(.EINVAL),
         else => negErrno(.EINVAL),
     };
+}
+
+fn pciInfo(proc: *Process, index: u64, info_va: u64) i64 {
+    const entry = pci.info(index) orelse return 0;
+    mm_usercopy.writeUserValue(native.PciInfo, proc.address_space, info_va, &entry) catch |err| return mapNativeError(err);
+    return 1;
 }
 
 fn netInfo(proc: *Process, info_va: u64) i64 {

@@ -28,6 +28,8 @@ pub const Sys = struct {
     pub const net_info: u64 = syscall_base + 0x50;
     /// Sends one ICMP echo and returns the round-trip time in microseconds.
     pub const net_ping: u64 = syscall_base + 0x51;
+    /// Copies one read-only PCI inventory entry by enumeration index.
+    pub const pci_info: u64 = syscall_base + 0x60;
     pub const debug_poweroff: u64 = syscall_base + 0xFF;
 };
 
@@ -59,6 +61,22 @@ pub const SysInfo = extern struct {
     free_frames: u64 = 0,
     active_processes: u32 = 0,
     _pad: u32 = 0,
+};
+
+/// Firmware-discovered PCI function. IRQ zero means no routed INTx line.
+/// No physical address or configuration-space access crosses the ABI.
+pub const PciInfo = extern struct {
+    vendor: u16,
+    device: u16,
+    bus: u8,
+    slot: u8,
+    function: u8,
+    class_code: u8,
+    subclass: u8,
+    prog_if: u8,
+    revision: u8,
+    header_type: u8,
+    irq: u32,
 };
 
 /// Primary interface snapshot. IPv4 addresses are numeric with the first
@@ -93,6 +111,7 @@ pub const ChannelRecvMsg = extern struct {
 };
 
 comptime {
+    std.debug.assert(@sizeOf(PciInfo) == 16);
     std.debug.assert(@sizeOf(NetInfo) == 40);
     std.debug.assert(@sizeOf(SysInfo) == 48);
     std.debug.assert(@sizeOf(ChannelSendMsg) == 32);
