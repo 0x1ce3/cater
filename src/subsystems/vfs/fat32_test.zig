@@ -7,6 +7,7 @@ const testing = std.testing;
 const block = @import("../../drivers/block/device.zig");
 const fat = @import("fat32.zig");
 const Volume = fat.Volume;
+const audit = @import("../../fat_check.zig");
 const Sector = block.Sector;
 
 const fat_start = 32;
@@ -487,8 +488,11 @@ test "FAT32 recovers every sector and flush cut during eight mutations and repea
                 } else |err| try testing.expectEqual(error.IoError, err);
             }
             disk.remaining = null;
+            const projected = try inspectUnchanged(&disk);
             const mounted = try Volume.mount(testing.allocator, disk.device());
             defer mounted.deinit();
+            try testing.expectEqualStrings(@tagName(mounted.recovery), @tagName(projected.status));
+            try testing.expectEqual(mounted.free, projected.free_clusters);
             const after = try validateState(mounted, op, free);
             if (success) {
                 try testing.expect(after and rolled_back and replayed);
@@ -503,6 +507,7 @@ test "FAT32 rejects corrupt recovery records before writing to the device" {
     var disk = try Disk.init();
     defer testing.allocator.free(disk.bytes);
     disk.bytes[8][9] = 1;
+    try expectProblem(&disk, "InvalidHeader", 8);
     try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
     try testing.expectEqual(0, disk.writes);
 }
@@ -533,10 +538,12 @@ test "FAT32 validates the entire redo set before repairing the first mirror" {
     } else return error.MissedCommit;
     const writes = disk.writes;
     disk.bytes[10][77] ^= 1;
+    try expectProblem(&disk, "InvalidRedoDigest", 10);
     try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
     try testing.expectEqual(writes, disk.writes);
     disk.bytes[10][77] ^= 1;
     disk.bytes[fat_start + fat_len][16] ^= 1;
+    try expectProblem(&disk, "InvalidFatDigest", 8);
     try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
     try testing.expectEqual(writes, disk.writes);
 }
@@ -597,4 +604,164 @@ test "FAT32 resize preserves a partial sector, releases the suffix and never exp
     try vol.resize(file, 0);
     try vol.resize(file, 0);
     try testing.expectEqual(0, file.size());
+}
+
+fn inspectUnchanged(disk: *Disk) !audit.Report {
+    const snapshot = try testing.allocator.dupe(Sector, disk.bytes);
+    defer testing.allocator.free(snapshot);
+    const writes = disk.writes;
+    const report = try audit.inspect(testing.allocator, disk.device());
+    try testing.expectEqual(writes, disk.writes);
+    try testing.expect(mem.eql(u8, mem.sliceAsBytes(snapshot), mem.sliceAsBytes(disk.bytes)));
+    return report;
+}
+
+fn expectProblem(disk: *Disk, problem: []const u8, sector: u64) !void {
+    const report = try inspectUnchanged(disk);
+    try testing.expectEqual(audit.Status.corrupt, report.status);
+    try testing.expectEqualStrings(problem, report.problem.?);
+    try testing.expectEqual(sector, report.location.?.sector);
+}
+
+test "offline inspection rejects invalid geometry, partial sectors, damaged backups and FAT mirrors" {
+    try testing.expectEqualStrings("EmptyImage", (try audit.inspectImage(testing.allocator, "")).problem.?);
+    try testing.expectEqualStrings("PartialSector", (try audit.inspectImage(testing.allocator, "x")).problem.?);
+    var disk = try Disk.init();
+    defer testing.allocator.free(disk.bytes);
+    disk.bytes[0][13] = 0;
+    try expectProblem(&disk, "InvalidGeometry", 0);
+    disk.bytes[0][13] = 1;
+    disk.bytes[0][48] = 1;
+    disk.bytes[0][50] = 6;
+    try expectProblem(&disk, "BackupBootMismatch", 6);
+    disk.bytes[6] = disk.bytes[0];
+    try expectProblem(&disk, "InvalidFsInfo", 1);
+    const fsi = &disk.bytes[1];
+    mem.writeInt(u32, fsi[0..4], 0x41615252, .little);
+    mem.writeInt(u32, fsi[484..488], 0x61417272, .little);
+    @memset(fsi[488..496], 0xff);
+    mem.writeInt(u32, fsi[508..512], 0xaa550000, .little);
+    try expectProblem(&disk, "BackupFsInfoMismatch", 7);
+    disk.bytes[7] = fsi.*;
+    try testing.expectEqual(audit.Status.clean, (try inspectUnchanged(&disk)).status);
+    disk.bytes[fat_start + fat_len][400] ^= 1;
+    try expectProblem(&disk, "FatMirrorMismatch", fat_start);
+    const loc = (try inspectUnchanged(&disk)).location.?;
+    try testing.expectEqual(100, loc.cluster.?);
+    try testing.expectEqual(fat_start + fat_len, loc.other_sector.?);
+}
+
+test "offline cluster owners distinguish loops, shared chains, invalid links, length errors and orphans" {
+    var disk = try Disk.init();
+    defer testing.allocator.free(disk.bytes);
+    {
+        const vol = try Volume.mount(testing.allocator, disk.device());
+        defer vol.deinit();
+        _ = try vol.write(try vol.create(vol.root, "a", false), 512, "A");
+        _ = try vol.write(try vol.create(vol.root, "b", false), 0, "B");
+    }
+    const good = try inspectUnchanged(&disk);
+    try testing.expectEqual(audit.Status.clean, good.status);
+    try testing.expectEqual(2, good.files);
+    try testing.expectEqual(514, good.bytes);
+    try testing.expectEqual(11, good.used_clusters);
+    disk.setLink(10, 10);
+    try expectProblem(&disk, "ClusterCycle", root);
+    disk.setLink(10, 12);
+    try expectProblem(&disk, "CrossLinkedCluster", root);
+    const cross = (try inspectUnchanged(&disk)).location.?;
+    try testing.expectEqual(12, cross.cluster.?);
+    try testing.expectEqual(1, cross.slot.?);
+    try testing.expectEqual(0, cross.other_slot.?);
+    disk.setLink(10, 0x0fff_fff7);
+    try expectProblem(&disk, "InvalidFatLink", root);
+    disk.setLink(10, 0);
+    try expectProblem(&disk, "ReferencedFreeCluster", root);
+    disk.setLink(10, 0x0fff_ffff);
+    try expectProblem(&disk, "ShortChain", root);
+    disk.setLink(10, 11);
+    disk.setLink(11, 13);
+    disk.setLink(13, 0x0fff_ffff);
+    try expectProblem(&disk, "LongChain", root);
+    disk.setLink(11, 0x0fff_ffff);
+    try expectProblem(&disk, "OrphanCluster", fat_start);
+    try testing.expectEqual(1, (try inspectUnchanged(&disk)).orphan_clusters);
+    disk.setLink(13, 0);
+    disk.bytes[root][32] = 'A';
+    try expectProblem(&disk, "DuplicateName", root);
+}
+
+test "offline directory scan verifies long names across sectors, dot links and end markers" {
+    var disk = try Disk.init();
+    defer testing.allocator.free(disk.bytes);
+    {
+        const vol = try Volume.mount(testing.allocator, disk.device());
+        defer vol.deinit();
+        const dir = (try vol.create(vol.root, "dir", true)).subdir.?;
+        for (0..13) |i| {
+            var buf: [8]u8 = undefined;
+            _ = try vol.create(dir, try std.fmt.bufPrint(&buf, "x{d}", .{i}), false);
+        }
+        _ = try vol.create(dir, "cross-sector \xc3\xa9 file.txt", false);
+    }
+    const good = try inspectUnchanged(&disk);
+    try testing.expectEqual(audit.Status.clean, good.status);
+    try testing.expectEqual(2, good.directories);
+    try testing.expectEqual(1, good.long_names);
+    const sub = root + 8;
+    disk.bytes[sub][32 + 26] = 2;
+    try expectProblem(&disk, "InvalidDotEntry", sub);
+    disk.bytes[sub][32 + 26] = 0;
+    disk.bytes[sub][15 * 32 + 13] ^= 1;
+    try expectProblem(&disk, "InvalidLongSlot", sub + 1);
+    disk.bytes[sub][15 * 32 + 13] ^= 1;
+    disk.bytes[sub + 1][32 + 1] = 'F';
+    try expectProblem(&disk, "InvalidLongName", sub + 1);
+    disk.bytes[sub + 1][32] = 0;
+    try expectProblem(&disk, "DanglingLongName", sub + 1);
+    disk.bytes[sub][2 * 32] = 0;
+    try expectProblem(&disk, "EntryAfterEnd", sub);
+}
+
+fn auditAllocation(allocator: mem.Allocator, disk: *Disk) !void {
+    try testing.expectEqual(audit.Status.clean, (try audit.inspect(allocator, disk.device())).status);
+}
+
+test "offline scan releases partial state after allocation failure without any device writes" {
+    var disk = try Disk.init();
+    defer testing.allocator.free(disk.bytes);
+    const vol = try Volume.mount(testing.allocator, disk.device());
+    defer vol.deinit();
+    _ = try vol.create(vol.root, "file with a long name", false);
+    const before = disk.writes;
+    try testing.checkAllAllocationFailures(testing.allocator, auditAllocation, .{&disk});
+    try testing.expectEqual(before, disk.writes);
+}
+
+test "offline and mount reject duplicate redo destinations and out-of-range FAT bitmaps before writes" {
+    var disk = try Disk.init();
+    defer testing.allocator.free(disk.bytes);
+    const header = &disk.bytes[8];
+    const crc = std.hash.Crc32.hash;
+    @memcpy(header[0..8], "CATERJ01");
+    header[8] = 2;
+    header[9] = 2;
+    mem.writeInt(u32, header[12..16], fat_len, .little);
+    mem.writeInt(u32, header[16..20], total, .little);
+    mem.writeInt(u32, header[160..164], root, .little);
+    mem.writeInt(u32, header[164..168], root, .little);
+    mem.writeInt(u32, header[252..256], crc(&disk.bytes[9]), .little);
+    mem.writeInt(u32, header[256..260], crc(&disk.bytes[10]), .little);
+    mem.writeInt(u32, header[508..512], crc(header[0..508]), .little);
+    try expectProblem(&disk, "DuplicateDestination", 8);
+    try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
+    mem.writeInt(u32, header[164..168], 8, .little);
+    mem.writeInt(u32, header[508..512], crc(header[0..508]), .little);
+    try expectProblem(&disk, "InvalidDestination", 8);
+    try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
+    header[32 + fat_len / 8] = 1;
+    mem.writeInt(u32, header[508..512], crc(header[0..508]), .little);
+    try expectProblem(&disk, "InvalidBitmap", 8);
+    try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
+    try testing.expectEqual(0, disk.writes);
 }

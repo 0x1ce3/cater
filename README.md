@@ -166,6 +166,26 @@ Use single or double quotes around paths containing spaces. Each file or directo
 
 M13 data images work without reformatting. Back up `cater-data.img` with QEMU shut down before using new features. M13 kernels cannot mount images containing subdirectories or long names. Automated tests use a temporary disk and keep the boot image read-only.
 
+### Checking a data disk
+
+Shut down the guest and stop other writers first. Run on the host from the project root. The default input is `cater-data.img`. The checker accepts unpartitioned Cater data disks. The GPT/UEFI boot image has a different layout.
+
+```sh
+zig build fatcheck
+zig build fatcheck -- --json cater-data.img
+```
+
+`zig build` also installs `zig-out/bin/fatcheck` (`fatcheck.exe` on Windows). Run the executable directly to preserve its exit code in scripts. The Zig build runner treats any nonzero exit as a failed step.
+
+| Exit | Result | Next action |
+| --- | --- | --- |
+| 0 | `clean` | The supported metadata checks passed. |
+| 1 | `rollback` or `replay` | Save a backup. Let a journal-aware Cater kernel mount a copy, shut down and check that copy again. |
+| 2 | `corrupt` | Preserve the original. Inspect the reported sector, directory slot or cluster on a copy. |
+| 3 | Usage or host error | Check the path, file size, permissions and whether a writer is active. |
+
+The [offline checker](docs/vfs-and-drivers.md#offline-integrity-checks) never repairs the image. It checks the file's SHA-256 before and after inspection. This confirms that the two reads agree. It cannot tell whether arbitrary file contents match their intended values.
+
 ### Moving and editing files
 
 In Cater, create a file on the data disk, move it to a new name and overwrite the first five bytes.

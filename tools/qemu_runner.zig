@@ -9,6 +9,7 @@
 const std = @import("std");
 const Io = std.Io;
 const mkimage = @import("mkimage.zig");
+const inspect_disk = @import("inspect_disk.zig");
 const mem = std.mem;
 
 const pflash_size: usize = 32 * 1024 * 1024;
@@ -233,7 +234,14 @@ pub fn main(init: std.process.Init) !void {
 
     if (!pci) try argv.appendSlice(arena, &.{ "-global", "virtio-mmio.force-legacy=true" });
     try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, .first);
+    const original = try inspect_disk.expect(io, data_path, .clean);
     try recoveryFixture(io, data_path, .stage);
+    const projected = try inspect_disk.expect(io, data_path, .replay);
+    // The fixture erases home sectors but retains their logged contents.
+    // The projected namespace must still describe the first guest's files.
+    if (original.files != projected.files or original.directories != projected.directories or
+        original.long_names != projected.long_names or original.bytes != projected.bytes or
+        original.free_clusters != projected.free_clusters) return error.BadProjectedVolume;
     // A different lease and prefix expose a guest that still hardcodes SLIRP defaults.
     argv.items[netdev_index] = "user,id=net0,ipv6=off,net=10.42.0.0/16,host=10.42.0.2,dns=10.42.0.3,dhcpstart=10.42.1.42,hostfwd=tcp:127.0.0.1:53536-10.42.1.42:2222,hostfwd=udp:127.0.0.1:53537-10.42.1.42:2223";
     if (pci) {
@@ -247,6 +255,9 @@ pub fn main(init: std.process.Init) !void {
     } else argv.items[argv.items.len - 1] = "virtio-mmio.force-legacy=false";
     try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, .second);
     try recoveryFixture(io, data_path, .verify);
+    const final = try inspect_disk.expect(io, data_path, .clean);
+    // Only /check.bin should remain on the scratch disk after reboot.
+    if (final.files != 1 or final.directories != 1 or final.bytes != 1031) return error.IncompleteGuestCleanup;
 }
 
 // Independently construct the on-disk state after a commit but before its
