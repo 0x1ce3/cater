@@ -82,6 +82,7 @@ fn verifyArchContract(comptime Impl: type) void {
         expectFn(Impl.Cpu.memoryBarrier, &.{}, void);
         expectFn(Impl.Cpu.ioBarrier, &.{}, void);
         expectFn(Impl.Cpu.syncInstructionCache, &.{}, void);
+        expectFn(Impl.Cpu.syncSharedInstructions, &.{}, void);
     }
 
     // Verify PerCpu primitives.
@@ -97,6 +98,7 @@ fn verifyArchContract(comptime Impl: type) void {
         expectFn(Impl.Trap.setHooks, &.{trap_types.TrapHooks}, void);
         expectFn(Impl.Trap.initUserFrame, &.{ u64, u64, u64 }, TF);
         expectFn(Impl.Trap.cloneForkFrame, &.{*const TF}, TF);
+        expectFn(Impl.Trap.cloneThreadFrame, &.{ *const TF, u64, ?u64 }, TF);
         expectFn(Impl.Trap.syscallNumber, &.{*const TF}, u64);
         expectFn(Impl.Trap.syscallArgs, &.{*const TF}, [6]u64);
         expectFn(Impl.Trap.setSyscallResult, &.{ *TF, i64 }, void);
