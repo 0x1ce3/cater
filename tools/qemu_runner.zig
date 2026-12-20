@@ -249,6 +249,45 @@ fn serveClient(io: Io, stream: Io.net.Stream) void {
     };
 }
 
+fn sendAll(io: Io, stream: Io.net.Stream, data: []const u8) !void {
+    var scratch: [512]u8 = undefined;
+    var writer = stream.writer(io, &scratch);
+    try writer.interface.writeAll(data);
+    try writer.interface.flush();
+}
+
+fn checkEcho(io: Io, stream: Io.net.Stream, expected: []const u8) !void {
+    var buf: [1024]u8 = undefined;
+    var count: usize = 0;
+    while (true) {
+        var parts = [_][]u8{&buf};
+        const n = try stream.read(io, &parts);
+        if (n == 0) break;
+        if (count + n > expected.len or !mem.eql(u8, buf[0..n], expected[count..][0..n])) return error.BadEcho;
+        count += n;
+    }
+    if (count != expected.len) return error.ShortEcho;
+}
+
+fn inboundClients(io: Io, app: bool) !void {
+    const address: Io.net.IpAddress = .{ .ip4 = .loopback(53536) };
+    const first = try address.connect(io, .{ .mode = .stream, .protocol = .tcp });
+    defer first.close(io);
+    const second = try address.connect(io, .{ .mode = .stream, .protocol = .tcp });
+    defer second.close(io);
+    var payload: [6145]u8 = undefined;
+    for (&payload, 0..) |*byte, i| byte.* = @truncate(i * 37);
+    const data: []const u8 = if (app) &payload else "first";
+    try sendAll(io, first, data);
+    try sendAll(io, second, "second");
+    try second.shutdown(io, .send);
+    // The server must service the second client before the first reaches EOF.
+    if (app) try checkEcho(io, second, "second");
+    try first.shutdown(io, .send);
+    if (!app) try checkEcho(io, second, "second");
+    try checkEcho(io, first, data);
+}
+
 fn replyTcp(io: Io, stream: Io.net.Stream) !void {
     var request: [3002]u8 = undefined;
     var count: usize = 0;
@@ -280,6 +319,29 @@ fn replyTcp(io: Io, stream: Io.net.Stream) !void {
     if (count == 5 and mem.eql(u8, request[0..4], "SLOT")) {
         try writer.interface.writeAll(request[4..5]);
         try writer.interface.flush();
+        try stream.shutdown(io, .send);
+        return;
+    }
+    if (mem.eql(u8, request[0..count], "DROPQ")) {
+        const address: Io.net.IpAddress = .{ .ip4 = .loopback(53536) };
+        const queued = try address.connect(io, .{ .mode = .stream, .protocol = .tcp });
+        defer queued.close(io);
+        try sendAll(io, queued, "unaccepted");
+        var byte: [1]u8 = undefined;
+        var parts = [_][]u8{&byte};
+        const n = queued.read(io, &parts) catch |err| switch (err) {
+            error.ConnectionResetByPeer => 0,
+            else => return err,
+        };
+        if (n != 0) return error.ExpectedEof;
+        try sendAll(io, stream, "OK");
+        try stream.shutdown(io, .send);
+        return;
+    }
+    // The guest signals readiness over its existing outbound test channel.
+    if (mem.eql(u8, request[0..count], "PAIR") or mem.eql(u8, request[0..count], "ECHO")) {
+        try inboundClients(io, request[0] == 'E');
+        try sendAll(io, stream, "OK");
         try stream.shutdown(io, .send);
         return;
     }
@@ -406,15 +468,18 @@ fn runTestBoot(
 
     const found_marker = mem.indexOf(u8, captured.items, expect_marker) != null;
     const storage_ok = mem.indexOf(u8, captured.items, storage_marker) != null;
-    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/15] VirtIO Ethernet, ARP and ICMP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 10/15] DHCP, UDP and DNS") != null and
-        mem.indexOf(u8, captured.items, "[PASS 11/15] TCP streams") != null and
-        mem.indexOf(u8, captured.items, "[PASS 12/15] POSIX socket descriptors") != null and
-        mem.indexOf(u8, captured.items, "[PASS 13/15] UDP sockets") != null and
-        mem.indexOf(u8, captured.items, "[PASS 14/15] Parallel TCP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 15/15] TCP capacity") != null and
+    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/17] VirtIO Ethernet, ARP and ICMP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 10/17] DHCP, UDP and DNS") != null and
+        mem.indexOf(u8, captured.items, "[PASS 11/17] TCP streams") != null and
+        mem.indexOf(u8, captured.items, "[PASS 12/17] POSIX socket descriptors") != null and
+        mem.indexOf(u8, captured.items, "[PASS 13/17] UDP sockets") != null and
+        mem.indexOf(u8, captured.items, "[PASS 14/17] Parallel TCP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 15/17] TCP capacity") != null and
         mem.indexOf(u8, captured.items, "Recv-Q Send-Q Local address") != null and
         mem.indexOf(u8, captured.items, "ESTABLISHED") != null and
+        mem.indexOf(u8, captured.items, "[PASS 16/17] TCP listeners") != null and
+        mem.indexOf(u8, captured.items, "[PASS 17/17] Echo server") != null and
+        mem.indexOf(u8, captured.items, "LISTEN") != null and
         mem.indexOf(u8, captured.items, lease_marker) != null;
     const disk = try std.fmt.allocPrint(arena, "VirtIO block device ({s},", .{transport});
     const nic = try std.fmt.allocPrint(arena, "VirtIO Ethernet ({s},", .{transport});
