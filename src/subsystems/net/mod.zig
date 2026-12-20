@@ -271,6 +271,14 @@ pub fn endpoints(records: []native.EndpointInfo) error{NoDevice}!usize {
     return iface.stack.endpoints(records);
 }
 
+/// Copy TCP counters under the same lock as sequence and window updates.
+pub fn tcpStats(records: []native.TcpStats) error{NoDevice}!usize {
+    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    iface.lock.lock();
+    defer iface.lock.unlock();
+    return iface.stack.tcpStats(records);
+}
+
 const ExchangeError = error{ NoDevice, IoError, Busy, InvalidAddress, InvalidSize, TimedOut, WouldBlock };
 
 /// Runs a bounded ARP/ICMP exchange and reports wire time after ARP.

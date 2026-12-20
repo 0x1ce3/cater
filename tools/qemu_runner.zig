@@ -577,6 +577,7 @@ fn runTestBoot(
         mem.indexOf(u8, captured.items, "[PASS 14/25] Parallel TCP") != null and
         mem.indexOf(u8, captured.items, "[PASS 15/25] TCP capacity") != null and
         mem.indexOf(u8, captured.items, "Recv-Q Send-Q Local address") != null and
+        mem.indexOf(u8, captured.items, "us retransmits=") != null and
         mem.indexOf(u8, captured.items, "ESTABLISHED") != null and
         mem.indexOf(u8, captured.items, "[PASS 16/25] TCP listeners") != null and
         mem.indexOf(u8, captured.items, "[PASS 17/25] Echo server") != null and

@@ -76,6 +76,21 @@ pub const TcpFlow = struct {
     mac: ?Mac = null,
     listener: ?*TcpListener = null,
 
+    fn endpoint(flow: *const TcpFlow) native.EndpointInfo {
+        const c = &flow.client;
+        return .{
+            .local_address = flow.source,
+            .local_port = c.local,
+            .remote_address = c.target,
+            .remote_port = c.port,
+            .rx_bytes = @intCast(c.buffered),
+            .tx_bytes = if (c.connected and !c.sent_fin) @intCast(c.snd -% c.una) else 0,
+            .state = flow.state(),
+            .retries = c.retries,
+            .peer_window = c.peer_window,
+        };
+    }
+
     fn state(self: *const TcpFlow) native.EndpointState {
         const c = &self.client;
         if (c.failed != null) return .failed;
@@ -505,6 +520,34 @@ pub const Stack = struct {
         return count;
     }
 
+    /// TCP rows retain the original endpoint layout and add lifetime counters.
+    pub fn tcpStats(self: *const Stack, records: []native.TcpStats) usize {
+        var count: usize = 0;
+        for (self.flows) |slot| {
+            const flow = slot orelse continue;
+            if (count == records.len) break;
+            const c = &flow.client;
+            records[count] = .{
+                .endpoint = flow.endpoint(),
+                .acked = c.acked,
+                .received = c.received,
+                .srtt_us = @intCast(c.srtt),
+                .rto_us = @intCast(c.rto),
+                .cwnd = @intCast(c.cwnd),
+                .threshold = @intCast(c.threshold),
+                .sparse = @intCast(c.sparse),
+                .peak_flight = @intCast(c.peak_flight),
+                .retransmits = c.retransmits,
+                .reordered = c.reordered,
+                .probes = c.probes,
+                .peer_mss = c.peer_mss,
+                .receive_window = @intCast(tcp.receive_window - c.buffered),
+            };
+            count += 1;
+        }
+        return count;
+    }
+
     /// Copies live transport metadata under the caller's interface mutex.
     /// The returned prefix is independent of subsequent port or slot reuse.
     pub fn endpoints(self: *const Stack, records: []native.EndpointInfo) usize {
@@ -512,18 +555,7 @@ pub const Stack = struct {
         for (self.flows) |slot| {
             const flow = slot orelse continue;
             if (count == records.len) return count;
-            const c = &flow.client;
-            records[count] = .{
-                .local_address = flow.source,
-                .local_port = c.local,
-                .remote_address = c.target,
-                .remote_port = c.port,
-                .rx_bytes = @intCast(c.buffered),
-                .tx_bytes = if (c.connected and !c.sent_fin) @intCast(c.snd -% c.una) else 0,
-                .state = flow.state(),
-                .retries = c.retries,
-                .peer_window = c.peer_window,
-            };
+            records[count] = flow.endpoint();
             count += 1;
         }
         for (self.bindings) |slot| {
@@ -1058,6 +1090,15 @@ test "TCP isolates endpoints, receive windows, retransmissions and timeout clean
     try testing.expectEqual(1, rows[0].retries);
     try testing.expectEqual(0, rows[1].rx_bytes);
     try testing.expectEqual(0, rows[1].retries);
+    var stats: [2]native.TcpStats = undefined;
+    try testing.expectEqual(0, a.tcpStats(stats[0..0]));
+    try testing.expectEqual(2, a.tcpStats(&stats));
+    try testing.expectEqual(rows[0], stats[0].endpoint);
+    try testing.expectEqual(1, stats[0].retransmits);
+    try testing.expectEqual(0, stats[1].retransmits);
+    try testing.expectEqual(7, stats[0].peak_flight);
+    try testing.expectEqual(0, stats[0].receive_window);
+    try testing.expectEqual(tcp.receive_window, stats[0].received);
     _ = a.tickTcp(&x, 3_000_010, &tx);
     _ = a.tickTcp(&x, 7_000_010, &tx);
     try testing.expectEqual(error.TimedOut, x.client.failed.?);

@@ -936,11 +936,15 @@ fn checkOptions(fd: i32, kind: u32) void {
 }
 
 fn showNetstat() void {
+    runNetstat(false);
+}
+
+fn runNetstat(details: bool) void {
     const api = cater.posix;
     const pid = api.fork();
     assert(pid >= 0, "suite14: fork netstat");
     if (pid == 0) {
-        const argv = [_:null]?[*:0]const u8{ "netstat", null };
+        const argv = [_:null]?[*:0]const u8{ "netstat", if (details) "-t" else null, null };
         const envp = [_:null]?[*:0]const u8{ "PATH=/bin", null };
         _ = api.execve("/bin/netstat", &argv, &envp);
         api.exitGroup(127);
@@ -1020,6 +1024,18 @@ fn suite14ParallelTcp() void {
         _ = api.nanosleep(&.{ .tv_nsec = 10_000_000 });
     }
     showNetstat();
+    var stats: [native.tcp_capacity]native.TcpStats = undefined;
+    assert(api.syscall2(native.Sys.tcp_stats, 0, 1) == posix.negErrno(.EFAULT), "suite14: stats fault");
+    assert(cater.native.tcpStats(stats[0..0]) == 0 and cater.native.tcpStats(stats[0..1]) == 1, "suite14: stats capacity");
+    assert(cater.native.tcpStats(&stats) == 3, "suite14: TCP flow count");
+    var matched = false;
+    for (stats[0..3]) |row| {
+        if (row.endpoint.local_port != port) continue;
+        matched = row.acked == 4 and row.received >= stalled_bytes and row.endpoint.rx_bytes + row.receive_window == 12288 and
+            row.cwnd >= row.peer_mss and row.rto_us != 0;
+    }
+    assert(matched, "suite14: flow statistics");
+    runNetstat(true);
     assert(stalled_bytes > 12288 - 1460 and stalled_bytes <= 12288 and records[3].state == .udp_bound, "suite14: receive window or UDP state");
     var buf: [512]u8 = undefined;
     checkOptions(slow, posix.SOCK_STREAM);
