@@ -1,7 +1,7 @@
 //! Automated U-Mode Integration Self-Test Suite (`/bin/utest`).
 //!
 //! Runs as PID 1 in hardware RISC-V U-mode (`SPP=0`, `SUM=0`) during
-//! `zig build test-qemu`, verifying 13 end-to-end userspace suites across both
+//! `zig build test-qemu`, verifying 15 end-to-end userspace suites across both
 //! `posix_linux` and `cater_native` personalities before powering off QEMU.
 
 const std = @import("std");
@@ -31,8 +31,10 @@ pub fn main(args: []const [:0]const u8) u8 {
     suite11Tcp();
     suite12Sockets();
     suite13Datagrams();
+    suite14ParallelTcp();
+    suite15TcpCapacity();
 
-    cater.io.writeAll(1, "[UTEST] === All 13 U-Mode Integration Suites Passed ===\n");
+    cater.io.writeAll(1, "[UTEST] === All 15 U-Mode Integration Suites Passed ===\n");
     cater.io.writeAll(1, "[KTEST] ALL TESTS PASSED\n");
     cater.native.debugPoweroff(0);
 }
@@ -66,7 +68,7 @@ fn suite1PrivilegeAndUsercopy() void {
         "suite1: read into .rodata did not return -EFAULT",
     );
 
-    cater.io.writeAll(1, "[UTEST] [PASS 1/13] U-mode PID 1, uname & SUM=0 usercopy -EFAULT guards\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 1/15] U-mode PID 1, uname & SUM=0 usercopy -EFAULT guards\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -115,7 +117,7 @@ fn suite2DynamicMemoryAndWx() void {
     );
     assert(rwx_rc == posix.negErrno(.EACCES), "suite2: RWX mmap was not rejected");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 2/13] Dynamic memory (brk, mmap, munmap) & W^X enforcement\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 2/15] Dynamic memory (brk, mmap, munmap) & W^X enforcement\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -185,7 +187,7 @@ fn suite3VfsAndMmapFile() void {
     assert(cater.posix.read(pfds[0], &pbuf) == 0, "suite3: pipe EOF expected");
     _ = cater.posix.close(pfds[0]);
 
-    cater.io.writeAll(1, "[UTEST] [PASS 3/13] VFS (tarfs, file mmap, ramfs, devfs & pipe2)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 3/15] VFS (tarfs, file mmap, ramfs, devfs & pipe2)\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -223,7 +225,7 @@ fn suite4CowForkAndWait4() void {
     assert(cell.* == 0xCAFE_BABE_1234_5678, "suite4: child CoW write leaked into parent page");
     assert(cater.posix.munmap(page_va, 4096) == 0, "suite4: munmap failed");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 4/13] Copy-on-Write fork, U-mode CoW page break & wait4\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 4/15] Copy-on-Write fork, U-mode CoW page break & wait4\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -261,7 +263,7 @@ fn suite5ExecvePipeAndPsAbi() void {
     assert(wstatus == 0, "suite5: /bin/echo exited non-zero");
     assert(mem.eql(u8, out_buf[0..total], "cater-umode-exec-ok\n"), "suite5: piped execve output mismatch");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 5/13] execve(/bin/echo), psABI argv & pipe2/dup3 stdout capture\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 5/15] execve(/bin/echo), psABI argv & pipe2/dup3 stdout capture\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -282,7 +284,7 @@ fn suite6UmodeFaultContainment() void {
     assert(reaped == pid, "suite6: wait4 failed");
     assert((wstatus & 0x7F) == posix.SIGSEGV, "suite6: expected SIGSEGV termination status");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 6/13] U-mode fault containment (child SIGSEGV isolated cleanly)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 6/15] U-mode fault containment (child SIGSEGV isolated cleanly)\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -371,7 +373,7 @@ fn suite7CaterNativeCapabilities() void {
     assert(sp_pid > 0, "suite7: processSpawn failed");
     assert(cater.posix.wait4(@intCast(sp_pid), &wstatus, 0) == sp_pid and wstatus == 0, "suite7: spawned child reap failed");
 
-    cater.io.writeAll(1, "[UTEST] [PASS 7/13] Cater Native ABI (sys_info, VMO, file_as_vmo, Channel cap transfer & spawn)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 7/15] Cater Native ABI (sys_info, VMO, file_as_vmo, Channel cap transfer & spawn)\n");
 }
 
 // The runner requires different markers on two fresh boots of the same disk.
@@ -424,9 +426,9 @@ fn suite8Storage() void {
     checkDirectories(first);
 
     if (first) {
-        cater.io.writeAll(1, "[UTEST] [PASS 8/13] FAT32 saved\n");
+        cater.io.writeAll(1, "[UTEST] [PASS 8/15] FAT32 saved\n");
     } else {
-        cater.io.writeAll(1, "[UTEST] [PASS 8/13] FAT32 restored\n");
+        cater.io.writeAll(1, "[UTEST] [PASS 8/15] FAT32 restored\n");
     }
 }
 
@@ -527,7 +529,7 @@ fn suite9Network() void {
     assert(cater.native.netInfo(&after) == 0, "suite9: network snapshot failed");
     assert(after.interrupts > before.interrupts and after.tx_frames >= before.tx_frames + 11 and
         after.rx_frames >= before.rx_frames + 11, "suite9: missing interrupt or ring completions");
-    cater.io.print("[UTEST] [PASS 9/13] VirtIO Ethernet, ARP and ICMP (10 replies, first RTT {d} us)\n", .{first});
+    cater.io.print("[UTEST] [PASS 9/15] VirtIO Ethernet, ARP and ICMP (10 replies, first RTT {d} us)\n", .{first});
 }
 
 fn suite10Dns() void {
@@ -549,7 +551,7 @@ fn suite10Dns() void {
     };
     assert(answer == 0xc0000211, "suite10: wrong A record");
     var addr: [15]u8 = undefined;
-    cater.io.print("[UTEST] [PASS 10/13] DHCP, UDP and DNS (lease {s}/{d}, cater.test = 192.0.2.17)\n", .{
+    cater.io.print("[UTEST] [PASS 10/15] DHCP, UDP and DNS (lease {s}/{d}, cater.test = 192.0.2.17)\n", .{
         cater.ipv4.format(config.info.address, &addr), config.info.prefix_len,
     });
 }
@@ -608,7 +610,7 @@ fn suite11Tcp() void {
     assert(mem.eql(u8, buf[0..len], "done"), "suite11: peer close");
     _ = checkedTcp(api.tcpShutdown(next), "last ACK");
     assert(api.handleClose(next) == 0, "suite11: close");
-    cater.io.writeAll(1, "[UTEST] [PASS 11/13] TCP streams (3001 sent, 6002 received, both close orders)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 11/15] TCP streams (3001 sent, 6002 received, both close orders)\n");
 }
 
 // Exercise a real image replacement. The CLOEXEC socket and dup3 alias must
@@ -753,7 +755,7 @@ fn suite12Sockets() void {
     assert(api.shutdown(59, posix.SHUT_RDWR) == 0, "suite12: full shutdown");
     assert(api.write(second, "x") == posix.negErrno(.EPIPE), "suite12: full shutdown write");
     assert(api.close(59) == 0 and api.close(second) == 0, "suite12: cleanup");
-    cater.io.writeAll(1, "[UTEST] [PASS 12/13] POSIX socket descriptors (dup, fork, exec, shutdown and reuse)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 12/15] POSIX socket descriptors (dup, fork, exec, shutdown and reuse)\n");
 }
 
 const udp_query = "\x20\x01\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05cater\x04test\x00\x00\x01\x00\x01";
@@ -872,5 +874,199 @@ fn suite13Datagrams() void {
     assert(api.close(sockets[0]) == 0 and api.bind(extra, &any) == 0, "suite13: endpoint recovery");
     for (sockets[1..]) |slot| assert(api.close(slot) == 0, "suite13: release endpoint");
     assert(api.close(extra) == 0, "suite13: release extra");
-    cater.io.writeAll(1, "[UTEST] [PASS 13/13] UDP sockets (bind, datagrams, truncation and port reuse)\n");
+    cater.io.writeAll(1, "[UTEST] [PASS 13/15] UDP sockets (bind, datagrams, truncation and port reuse)\n");
+}
+
+fn openStream() i32 {
+    const fd = cater.posix.socket(posix.AF_INET, posix.SOCK_STREAM | posix.SOCK_CLOEXEC, 0);
+    assert(fd >= 3, "TCP: open socket");
+    return @intCast(fd);
+}
+
+fn tcpFixture() posix.SockAddrIn {
+    var info: native.NetInfo = .{};
+    assert(cater.native.netInfo(&info) == 0, "TCP: no interface");
+    return posix.SockAddrIn.init(info.gateway, 53535);
+}
+
+fn localPort(fd: i32, peer: posix.SockAddrIn) u16 {
+    const api = cater.posix;
+    var remote: posix.SockAddrIn = undefined;
+    var local: posix.SockAddrIn = undefined;
+    var info: native.NetInfo = .{};
+    assert(cater.native.netInfo(&info) == 0, "TCP: missing interface");
+    assert(api.getpeername(fd, &remote) == 0 and mem.eql(u8, mem.asBytes(&remote), mem.asBytes(&peer)), "TCP: peer endpoint");
+    assert(api.getsockname(fd, &local) == 0 and local.addressValue() == info.address and local.portValue() >= 49152, "TCP: local endpoint");
+    return local.portValue();
+}
+
+fn expectTimeout(fd: i32, us: u64) void {
+    const api = cater.posix;
+    var value: posix.Timeval = undefined;
+    var len: u32 = @sizeOf(posix.Timeval);
+    assert(api.getsockopt(fd, posix.SOL_SOCKET, posix.SO_RCVTIMEO, mem.asBytes(&value), &len) == 0 and len == 16, "timeout: get");
+    assert(value.tv_sec == us / 1_000_000 and value.tv_usec == us % 1_000_000, "timeout: value");
+}
+
+fn checkOptions(fd: i32, kind: u32) void {
+    const api = cater.posix;
+    var actual: u32 = 0;
+    var len: u32 = 4;
+    assert(api.getsockopt(fd, posix.SOL_SOCKET, posix.SO_TYPE, mem.asBytes(&actual), &len) == 0 and actual == kind, "options: type");
+    const bad: posix.Timeval = .{ .tv_usec = 1000000 };
+    assert(api.setsockopt(fd, posix.SOL_SOCKET, posix.SO_RCVTIMEO, mem.asBytes(&bad)) == posix.negErrno(.EINVAL), "options: invalid timeval");
+    assert(api.setsockopt(fd, posix.SOL_SOCKET, posix.SO_RCVTIMEO, "x") == posix.negErrno(.EINVAL), "options: short input");
+    assert(api.setsockopt(fd, posix.SOL_SOCKET, posix.SO_TYPE, "x") == posix.negErrno(.ENOPROTOOPT), "options: read only");
+    assert(api.syscall6(posix.Sys.getsockopt, @intCast(fd), posix.SOL_SOCKET, posix.SO_TYPE, 0, @intFromPtr(&len), 0) == posix.negErrno(.EFAULT), "options: bad pointer");
+    assert(api.setReceiveTimeout(fd, 0) == 0, "options: clear deadline");
+    expectTimeout(fd, 0);
+    const dup: i32 = @intCast(api.dup(fd));
+    assert(api.setReceiveTimeout(dup, 30000) == 0 and api.close(dup) == 0, "options: alias");
+    expectTimeout(fd, 30000);
+}
+
+fn showNetstat() void {
+    const api = cater.posix;
+    const pid = api.fork();
+    assert(pid >= 0, "suite14: fork netstat");
+    if (pid == 0) {
+        const argv = [_:null]?[*:0]const u8{ "netstat", null };
+        const envp = [_:null]?[*:0]const u8{ "PATH=/bin", null };
+        _ = api.execve("/bin/netstat", &argv, &envp);
+        api.exitGroup(127);
+    }
+    var status: i32 = 0;
+    assert(api.wait4(@intCast(pid), &status, 0) == pid and status == 0, "suite14: netstat");
+}
+
+fn waitForCleanup() void {
+    var records: [native.endpoint_capacity]native.EndpointInfo = undefined;
+    for (0..300) |_| {
+        if (cater.native.netEndpoints(&records) == 0) return;
+        _ = cater.posix.nanosleep(&.{ .tv_nsec = 10_000_000 });
+    }
+    showNetstat();
+    assert(false, "TCP: deferred cleanup");
+}
+
+fn finishTagged(fd: i32, tag: u8) void {
+    const api = cater.posix;
+    const request = [_]u8{ 'S', 'L', 'O', 'T', tag };
+    var reply: [2]u8 = undefined;
+    assert(api.write(fd, &request) == request.len and api.shutdown(fd, posix.SHUT_WR) == 0, "TCP: send tag");
+    assert(api.read(fd, &reply) == 1 and reply[0] == tag and api.read(fd, &reply) == 0, "TCP: wrong tag or EOF");
+    assert(api.close(fd) == 0, "TCP: close tagged socket");
+}
+
+fn checkParallelOpens(peer: *const posix.SockAddrIn) void {
+    const api = cater.posix;
+    const pid = api.fork();
+    assert(pid >= 0, "suite14: fork clients");
+    // Both processes issue active opens against the same server without
+    // waiting for the other process to finish its handshake or teardown.
+    const fd = openStream();
+    assert(api.connect(fd, peer) == 0, "suite14: process connect");
+    finishTagged(fd, if (pid == 0) 'C' else 'P');
+    if (pid == 0) api.exitGroup(0);
+    var status: i32 = 0;
+    assert(api.wait4(@intCast(pid), &status, 0) == pid and status == 0, "suite14: parallel child");
+}
+
+fn suite14ParallelTcp() void {
+    const api = cater.posix;
+    const peer = tcpFixture();
+    const gateway = peer.addressValue();
+    checkParallelOpens(&peer);
+    waitForCleanup();
+    const stalled = openStream();
+    var addr: posix.SockAddrIn = undefined;
+    assert(api.getsockname(stalled, &addr) == 0 and addr.portValue() == 0, "suite14: unconnected endpoint");
+    assert(api.getpeername(stalled, &addr) == posix.negErrno(.ENOTCONN), "suite14: missing peer");
+    assert(api.connect(stalled, &peer) == 0, "suite14: stalled connection");
+    const port = localPort(stalled, peer);
+    const slow = openStream();
+    assert(api.connect(slow, &peer) == 0 and localPort(slow, peer) != port, "suite14: second connection");
+    const rc = cater.native.tcpConnect(gateway, peer.portValue());
+    assert(rc >= 0, "suite14: native connection");
+    const h: u32 = @intCast(rc);
+    const udp = openUdp(0);
+    assert(api.getpeername(udp, &addr) == posix.negErrno(.ENOTCONN), "suite14: UDP peer");
+    assert(api.bind(udp, &posix.SockAddrIn.init(0, 0)) == 0, "suite14: UDP bind");
+    assert(api.write(stalled, "FILL") == 4, "suite14: fill window");
+    var records: [native.endpoint_capacity]native.EndpointInfo = undefined;
+    assert(api.syscall2(native.Sys.net_endpoints, 0, 1) == posix.negErrno(.EFAULT), "suite14: snapshot fault");
+    assert(cater.native.netEndpoints(records[0..1]) == 1, "suite14: snapshot bound");
+    // A TCP sender may hold a short segment when less than one MSS fits.
+    // Host tests fill all 4096 bytes deterministically. Here require that a
+    // full segment cannot fit and that other sockets still make progress.
+    var stalled_bytes: u16 = 0;
+    for (0..200) |_| {
+        assert(cater.native.netEndpoints(&records) == 4, "suite14: endpoint count");
+        for (records[0..3]) |row| {
+            assert(row.state == .established and row.remote_port == peer.portValue(), "suite14: TCP state");
+            if (row.local_port == port) stalled_bytes = row.rx_bytes;
+        }
+        if (stalled_bytes > 4096 - 1460) break;
+        _ = api.nanosleep(&.{ .tv_nsec = 10_000_000 });
+    }
+    showNetstat();
+    assert(stalled_bytes > 4096 - 1460 and stalled_bytes <= 4096 and records[3].state == .udp_bound, "suite14: receive window or UDP state");
+    var buf: [512]u8 = undefined;
+    checkOptions(slow, posix.SOCK_STREAM);
+    checkOptions(udp, posix.SOCK_DGRAM);
+    assert(api.read(slow, &buf) == posix.negErrno(.EAGAIN), "suite14: TCP timeout");
+    assert(api.recvfrom(udp, &buf, 0, null) == posix.negErrno(.EAGAIN), "suite14: UDP timeout");
+    assert(api.setReceiveTimeout(slow, 2000000) == 0, "suite14: restore timeout");
+    assert(cater.native.tcpWriteAll(h, "SLOTN") == 5 and cater.native.tcpShutdown(h) == 0, "suite14: native write");
+    assert(cater.native.tcpRead(h, &buf) == 1 and buf[0] == 'N' and cater.native.tcpRead(h, &buf) == 0, "suite14: native reply");
+    assert(cater.native.handleClose(h) == 0, "suite14: native close");
+    assert(cater.native.ping(gateway) >= 0, "suite14: concurrent ICMP");
+    assert((cater.native.lookup("cater.test", gateway, 53535) catch 0) == 0xc0000211, "suite14: concurrent DNS");
+    finishTagged(slow, 'P');
+    const count = cater.native.netEndpoints(&records);
+    assert(count >= 2, "suite14: active endpoints");
+    var preserved = false;
+    for (records[0..@intCast(count)]) |row| {
+        if (row.local_port == port and row.state == .established and row.rx_bytes >= stalled_bytes) preserved = true;
+    }
+    assert(preserved, "suite14: stalled stream changed during independent I/O");
+    var total: usize = 0;
+    while (true) {
+        const n = api.read(stalled, &buf);
+        assert(n >= 0 and mem.allEqual(u8, buf[0..@intCast(n)], 0x6b), "suite14: mixed bytes");
+        if (n == 0) break;
+        total += @intCast(n);
+    }
+    assert(total == 6144 and api.shutdown(stalled, posix.SHUT_WR) == 0, "suite14: resume full window");
+    assert(api.close(stalled) == 0 and api.close(udp) == 0, "suite14: cleanup");
+    waitForCleanup();
+    cater.io.writeAll(1, "[UTEST] [PASS 14/15] Parallel TCP (native, POSIX, flow control, timeouts and netstat)\n");
+}
+
+fn suite15TcpCapacity() void {
+    const api = cater.posix;
+    const peer = tcpFixture();
+    var fds: [native.tcp_capacity]i32 = undefined;
+    var ports: [native.tcp_capacity]u16 = undefined;
+    for (&fds, 0..) |*fd, i| {
+        fd.* = openStream();
+        assert(api.connect(fd.*, &peer) == 0, "suite15: fill table");
+        const port = localPort(fd.*, peer);
+        assert(mem.indexOfScalar(u16, ports[0..i], port) == null, "suite15: repeated local port");
+        ports[i] = port;
+    }
+    const extra = openStream();
+    assert(api.connect(extra, &peer) == posix.negErrno(.ENOBUFS), "suite15: table limit");
+    assert(cater.native.tcpConnect(peer.addressValue(), peer.portValue()) == posix.negErrno(.ENOBUFS), "suite15: shared limit");
+    const middle = fds.len / 2;
+    finishTagged(fds[middle], middle);
+    assert(api.connect(extra, &peer) == 0, "suite15: reuse after close");
+    assert(mem.indexOfScalar(u16, &ports, localPort(extra, peer)) == null, "suite15: premature port reuse");
+    fds[middle] = extra;
+    for (0..fds.len) |index| {
+        const i = fds.len - 1 - index;
+        finishTagged(fds[i], if (i == middle) 0xff else @intCast(i));
+    }
+    waitForCleanup();
+    cater.io.writeAll(1, "[UTEST] [PASS 15/15] TCP capacity (16 concurrent clients, slot reuse and cleanup)\n");
 }

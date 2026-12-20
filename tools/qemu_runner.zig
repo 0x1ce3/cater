@@ -215,17 +215,27 @@ pub fn main(init: std.process.Init) !void {
 }
 
 fn serveTcp(io: Io, server: *Io.net.Server) void {
+    var clients: Io.Group = .init;
+    defer clients.cancel(io);
     while (true) {
         const stream = server.accept(io) catch |err| {
             if (err != error.Canceled) std.debug.print("TCP fixture accept: {s}\n", .{@errorName(err)});
             return;
         };
-        defer stream.close(io);
-        replyTcp(io, stream) catch |err| {
-            if (err == error.Canceled) return;
-            std.debug.print("TCP fixture exchange: {s}\n", .{@errorName(err)});
+        // A blocked client must not prevent accept or a different reply.
+        clients.concurrent(io, serveClient, .{ io, stream }) catch |err| {
+            stream.close(io);
+            std.debug.print("TCP fixture worker: {s}\n", .{@errorName(err)});
+            return;
         };
     }
+}
+
+fn serveClient(io: Io, stream: Io.net.Stream) void {
+    defer stream.close(io);
+    replyTcp(io, stream) catch |err| {
+        if (err != error.Canceled) std.debug.print("TCP fixture exchange: {s}\n", .{@errorName(err)});
+    };
 }
 
 fn replyTcp(io: Io, stream: Io.net.Stream) !void {
@@ -238,6 +248,15 @@ fn replyTcp(io: Io, stream: Io.net.Stream) !void {
         const n = try stream.read(io, &parts);
         if (n == 0) break;
         count += n;
+        if (count == 4 and mem.eql(u8, request[0..4], "FILL")) {
+            // Send more than one guest window while other clients run.
+            const block: [1024]u8 = @splat(0x6b);
+            for (0..6) |_| try writer.interface.writeAll(&block);
+            try writer.interface.flush();
+            try stream.shutdown(io, .send);
+            if (try stream.read(io, &parts) != 0) return error.ExpectedEof;
+            return;
+        }
         if (count == 4 and mem.eql(u8, request[0..4], "NEXT")) {
             // This connection closes in the opposite order.
             try writer.interface.writeAll("done");
@@ -246,6 +265,12 @@ fn replyTcp(io: Io, stream: Io.net.Stream) !void {
             if (try stream.read(io, &parts) != 0) return error.ExpectedEof;
             return;
         }
+    }
+    if (count == 5 and mem.eql(u8, request[0..4], "SLOT")) {
+        try writer.interface.writeAll(request[4..5]);
+        try writer.interface.flush();
+        try stream.shutdown(io, .send);
+        return;
     }
     if (mem.eql(u8, request[0..count], "DROP")) {
         try stream.shutdown(io, .send);
@@ -370,11 +395,15 @@ fn runTestBoot(
 
     const found_marker = mem.indexOf(u8, captured.items, expect_marker) != null;
     const storage_ok = mem.indexOf(u8, captured.items, storage_marker) != null;
-    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/13] VirtIO Ethernet, ARP and ICMP") != null and
-        mem.indexOf(u8, captured.items, "[PASS 10/13] DHCP, UDP and DNS") != null and
-        mem.indexOf(u8, captured.items, "[PASS 11/13] TCP streams") != null and
-        mem.indexOf(u8, captured.items, "[PASS 12/13] POSIX socket descriptors") != null and
-        mem.indexOf(u8, captured.items, "[PASS 13/13] UDP sockets") != null and
+    const network_ok = mem.indexOf(u8, captured.items, "[PASS 9/15] VirtIO Ethernet, ARP and ICMP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 10/15] DHCP, UDP and DNS") != null and
+        mem.indexOf(u8, captured.items, "[PASS 11/15] TCP streams") != null and
+        mem.indexOf(u8, captured.items, "[PASS 12/15] POSIX socket descriptors") != null and
+        mem.indexOf(u8, captured.items, "[PASS 13/15] UDP sockets") != null and
+        mem.indexOf(u8, captured.items, "[PASS 14/15] Parallel TCP") != null and
+        mem.indexOf(u8, captured.items, "[PASS 15/15] TCP capacity") != null and
+        mem.indexOf(u8, captured.items, "Recv-Q Send-Q Local address") != null and
+        mem.indexOf(u8, captured.items, "ESTABLISHED") != null and
         mem.indexOf(u8, captured.items, lease_marker) != null;
     const disk = try std.fmt.allocPrint(arena, "VirtIO block device ({s},", .{transport});
     const nic = try std.fmt.allocPrint(arena, "VirtIO Ethernet ({s},", .{transport});
