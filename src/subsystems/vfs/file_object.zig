@@ -1,7 +1,7 @@
 //! Unified `FileObject` embedding `ob.ObjectHeader`.
 //!
 //! Bridges Cater's capability-based Object Model (`src/ob/`) and POSIX file
-//! descriptors (`FdTable`). Every open file, directory, device, or pipe endpoint
+//! descriptors (`FdTable`). Every open file, directory, device, pipe or socket
 //! is a reference-counted `FileObject` (`ObjectType.file`) supporting atomic
 //! stream cursor tracking, VMO export (`asVmo` for `mmap` & `file_as_vmo`), and
 //! capability transfer across `Channel` IPC.
@@ -109,7 +109,7 @@ pub const FileObject = struct {
 
     /// Repositions the stream cursor on seekable regular files (`SEEK_SET`, `SEEK_CUR`, `SEEK_END`).
     pub fn seek(self: *FileObject, delta: i64, whence: u32) VfsError!u64 {
-        if (self.vnode.kind == .fifo or self.vnode.kind == .char_dev) {
+        if (self.vnode.kind == .fifo or self.vnode.kind == .char_dev or self.vnode.kind == .socket) {
             return error.InvalidSeek;
         }
         const base: i64 = switch (whence) {

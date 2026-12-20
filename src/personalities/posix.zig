@@ -15,6 +15,7 @@ const mm_usercopy = @import("../mm/usercopy.zig");
 const time = @import("../ke/time.zig");
 const scheduler = @import("../ke/sched/scheduler.zig");
 const vfs = @import("../subsystems/vfs/mod.zig");
+const Socket = @import("../subsystems/net/socket.zig").Socket;
 const proc_mod = @import("../subsystems/proc/process.zig");
 const fd_table_mod = @import("../subsystems/proc/fd_table.zig");
 const posix = @import("../abi/posix.zig");
@@ -31,6 +32,9 @@ const negErrno = posix.negErrno;
 /// out of the common dispatch path. IRQs can nest on the 16 KiB thread stack.
 pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i64 {
     return switch (nr) {
+        posix.Sys.socket => sysSocket(proc, args[0], args[1], args[2]),
+        posix.Sys.connect => sysConnect(proc, args[0], args[1], args[2]),
+        posix.Sys.shutdown => sysShutdown(proc, args[0], args[1]),
         posix.Sys.getcwd => sysGetcwd(proc, args[0], args[1]),
         posix.Sys.dup => sysDup(proc, args[0]),
         posix.Sys.dup3 => sysDup3(proc, args[0], args[1], args[2]),
@@ -85,9 +89,17 @@ fn mapError(err: anyerror) i64 {
         error.Busy => negErrno(.EBUSY),
         error.IoError => negErrno(.EIO),
         error.NoSpace => negErrno(.ENOSPC),
-        error.InvalidPath, error.InvalidRange, error.InvalidAlignment, error.InvalidAddress => negErrno(.EINVAL),
+        error.InvalidArgument, error.InvalidPath, error.InvalidRange, error.InvalidAlignment, error.InvalidAddress => negErrno(.EINVAL),
         error.InvalidSeek => negErrno(.ESPIPE),
-        error.BrokenPipe => negErrno(.EPIPE),
+        error.BrokenPipe, error.PeerClosed => negErrno(.EPIPE),
+        error.AlreadyConnected => negErrno(.EISCONN),
+        error.AlreadyConnecting => negErrno(.EALREADY),
+        error.NotConnected => negErrno(.ENOTCONN),
+        error.ConnectionReset => negErrno(.ECONNRESET),
+        error.ConnectionRefused => negErrno(.ECONNREFUSED),
+        error.TimedOut => negErrno(.ETIMEDOUT),
+        error.WouldBlock => negErrno(.EAGAIN),
+        error.NoDevice => negErrno(.ENODEV),
         error.PermissionDenied, error.AccessDenied => negErrno(.EACCES),
         error.BadFd => negErrno(.EBADF),
         error.TooManyOpenFiles => negErrno(.EMFILE),
@@ -96,6 +108,43 @@ fn mapError(err: anyerror) i64 {
         error.InvalidElf, error.UnsupportedArch, error.WxViolation, error.SegmentOutOfBounds => negErrno(.ENOEXEC),
         else => negErrno(.EINVAL),
     };
+}
+
+fn sysSocket(proc: *Process, domain: u64, kind: u64, protocol: u64) i64 {
+    if (domain != posix.AF_INET) return negErrno(.EAFNOSUPPORT);
+    const type_mask: u64 = 0xf;
+    if (kind & ~(type_mask | posix.SOCK_CLOEXEC | posix.SOCK_NONBLOCK) != 0) return negErrno(.EINVAL);
+    if (kind & type_mask != posix.SOCK_STREAM) return negErrno(.ESOCKTNOSUPPORT);
+    if (protocol != 0 and protocol != posix.IPPROTO_TCP) return negErrno(.EPROTONOSUPPORT);
+    if (kind & posix.SOCK_NONBLOCK != 0) return negErrno(.EOPNOTSUPP);
+    const file = Socket.create(mm_slab.allocator()) catch |err| return mapError(err);
+    defer file.release();
+    const fd = proc.fd_table.allocFd(file, 0, kind & posix.SOCK_CLOEXEC != 0) catch |err| return mapError(err);
+    return @intCast(fd);
+}
+
+fn sysConnect(proc: *Process, fd_raw: u64, address: u64, len: u64) i64 {
+    const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
+    const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
+    defer file.release();
+    const socket = Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
+    // Linux accepts a sockaddr_storage-sized envelope for an IPv4 address.
+    if (len < @sizeOf(posix.SockAddrIn) or len > 128) return negErrno(.EINVAL);
+    var storage: [128]u8 = undefined;
+    mm_usercopy.copyFromUser(proc.address_space, storage[0..len], address) catch |err| return mapError(err);
+    const peer = mem.bytesToValue(posix.SockAddrIn, storage[0..@sizeOf(posix.SockAddrIn)]);
+    if (peer.sin_family != posix.AF_INET) return negErrno(.EAFNOSUPPORT);
+    socket.connect(peer.addressValue(), peer.portValue()) catch |err| return mapError(err);
+    return 0;
+}
+
+fn sysShutdown(proc: *Process, fd_raw: u64, how: u64) i64 {
+    const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
+    const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
+    defer file.release();
+    const socket = Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
+    socket.shutdown(how) catch |err| return mapError(err);
+    return 0;
 }
 
 fn sysGetcwd(proc: *Process, buf_va: u64, size: u64) i64 {
@@ -120,7 +169,7 @@ fn sysDup(proc: *Process, old_fd_raw: u64) i64 {
 fn sysDup3(proc: *Process, old_fd_raw: u64, new_fd_raw: u64, flags: u64) i64 {
     const old_fd = castFd(old_fd_raw) orelse return negErrno(.EBADF);
     const new_fd = castFd(new_fd_raw) orelse return negErrno(.EBADF);
-    if (old_fd == new_fd) return negErrno(.EINVAL);
+    if (old_fd == new_fd or flags & ~@as(u64, posix.O_CLOEXEC) != 0) return negErrno(.EINVAL);
     const cloexec = (flags & posix.O_CLOEXEC) != 0;
     const res = proc.fd_table.dup3(old_fd, new_fd, cloexec) catch |e| return mapError(e);
     return @intCast(res);
@@ -242,6 +291,7 @@ noinline fn sysGetdents64(proc: *Process, fd_raw: u64, dirp_va: u64, count: u64)
                 .directory => posix.DT_DIR,
                 .char_dev => posix.DT_CHR,
                 .fifo => posix.DT_FIFO,
+                .socket => posix.DT_SOCK,
             },
         };
         @memset(kbuf[pos .. pos + rec_len], 0);
@@ -277,6 +327,11 @@ noinline fn sysRead(proc: *Process, fd_raw: u64, buf_va: u64, count: u64) i64 {
     const first_pa = proc.address_space.pinUserPageForCopy(buf_va, true) orelse return negErrno(.EFAULT);
     _ = mm_frame.decRef(first_pa);
 
+    if (Socket.fromFile(file)) |socket| {
+        // A usercopy fault must leave the receive cursor unchanged.
+        const dest = mm_usercopy.ReadDestination{ .space = proc.address_space, .address = buf_va };
+        return @intCast(socket.readInto(count, dest, mm_usercopy.ReadDestination.deliver) catch |err| return mapError(err));
+    }
     const chunk_len: usize = @intCast(@min(count, 4096));
     var bounce: [4096]u8 = undefined;
     const n = file.read(bounce[0..chunk_len]) catch |e| return mapError(e);
@@ -323,6 +378,7 @@ fn sysWritev(proc: *Process, fd_raw: u64, iov_va: u64, iov_cnt_raw: u64) i64 {
         const n = sysWrite(proc, fd_raw, vec.iov_base, vec.iov_len);
         if (n < 0) return if (total > 0) total else n;
         total += n;
+        if (@as(u64, @intCast(n)) < vec.iov_len) break;
     }
     return total;
 }
@@ -421,6 +477,7 @@ fn sysMmap(
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
     defer file.release();
 
+    if (Socket.fromFile(file) != null) return negErrno(.ENODEV);
     const vmo = file.asVmo() catch |e| return mapError(e);
     defer vmo.release();
 
@@ -513,6 +570,7 @@ fn buildPosixStat(st: vfs.NodeStat) posix.Stat {
         .directory => posix.S_IFDIR,
         .char_dev => posix.S_IFCHR,
         .fifo => posix.S_IFIFO,
+        .socket => posix.S_IFSOCK,
     };
     return .{
         .st_ino = st.ino,

@@ -1,7 +1,7 @@
 //! Polymorphic Virtual Filesystem Node (`Vnode`) interface.
 //!
 //! Layer 3 Executive VFS core defining the filesystem-agnostic operations
-//! VTable implemented by `tarfs`, `ramfs`, `devfs`, and anonymous `pipe`s.
+//! VTable implemented by `tarfs`, `ramfs`, `devfs`, and anonymous pipes and sockets.
 //! All `Vnode` lifetimes are tracked with atomic reference counting.
 
 const std = @import("std");
@@ -23,6 +23,10 @@ pub const VfsError = error{
     NameTooLong,
     InvalidSeek,
     BrokenPipe,
+    NotConnected,
+    ConnectionReset,
+    TimedOut,
+    WouldBlock,
     NotSupported,
     OutOfMemory,
     PermissionDenied,
@@ -34,6 +38,7 @@ pub const NodeKind = enum(u8) {
     directory = 2,
     char_dev = 3,
     fifo = 4,
+    socket = 5,
 };
 
 /// Single directory entry returned by `VnodeOps.readdir`.

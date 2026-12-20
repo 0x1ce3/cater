@@ -34,6 +34,12 @@ pub const Sys = struct {
     pub const getpid: u64 = 172;
     pub const getppid: u64 = 173;
     pub const gettid: u64 = 178;
+    /// Allocate a socket descriptor.
+    pub const socket: u64 = 198;
+    /// Connect a socket to a remote address.
+    pub const connect: u64 = 203;
+    /// Disable one or both directions of a connected socket.
+    pub const shutdown: u64 = 210;
     pub const brk: u64 = 214;
     pub const munmap: u64 = 215;
     pub const clone: u64 = 220;
@@ -71,9 +77,17 @@ pub const Errno = enum(u16) {
     ENAMETOOLONG = 36,
     ENOSYS = 38,
     ENOTEMPTY = 39,
+    ENOTSOCK = 88,
+    EPROTONOSUPPORT = 93,
+    ESOCKTNOSUPPORT = 94,
+    EOPNOTSUPP = 95,
+    EAFNOSUPPORT = 97,
     ECONNRESET = 104,
+    EISCONN = 106,
+    ENOTCONN = 107,
     ETIMEDOUT = 110,
     ECONNREFUSED = 111,
+    EALREADY = 114,
 };
 
 /// Encodes an `Errno` as a negative Linux syscall return value.
@@ -98,6 +112,50 @@ pub const O_NONBLOCK: u32 = 0o4000;
 pub const O_DIRECTORY: u32 = 0o200000;
 pub const O_CLOEXEC: u32 = 0o2000000;
 
+/// IPv4 socket address family.
+pub const AF_INET: u16 = 2;
+/// Reliable byte stream socket type.
+pub const SOCK_STREAM: u32 = 1;
+/// Set the per-descriptor close-on-exec flag at creation.
+pub const SOCK_CLOEXEC: u32 = O_CLOEXEC;
+/// Request nonblocking I/O, currently unsupported.
+pub const SOCK_NONBLOCK: u32 = O_NONBLOCK;
+/// TCP protocol number.
+pub const IPPROTO_TCP: u32 = 6;
+/// Stop receiving bytes.
+pub const SHUT_RD: u32 = 0;
+/// Send FIN after all previously written bytes.
+pub const SHUT_WR: u32 = 1;
+/// Stop reading and writing.
+pub const SHUT_RDWR: u32 = 2;
+
+/// Linux sockaddr_in. The family is native endian, the port and address
+/// are stored in wire order independently of host endianness.
+pub const SockAddrIn = extern struct {
+    sin_family: u16 = AF_INET,
+    sin_port: u16,
+    sin_addr: u32,
+    sin_zero: [8]u8 = @splat(0),
+
+    /// Encodes a numeric IPv4 address and port, both in host byte order.
+    pub fn init(address: u32, port: u16) SockAddrIn {
+        return .{
+            .sin_port = std.mem.nativeToBig(u16, port),
+            .sin_addr = std.mem.nativeToBig(u32, address),
+        };
+    }
+
+    /// Returns the IPv4 address with its first octet in bits 31 through 24.
+    pub fn addressValue(self: SockAddrIn) u32 {
+        return std.mem.bigToNative(u32, self.sin_addr);
+    }
+
+    /// Returns the destination port in host byte order.
+    pub fn portValue(self: SockAddrIn) u16 {
+        return std.mem.bigToNative(u16, self.sin_port);
+    }
+};
+
 /// File seek origin constants (`lseek`).
 pub const SEEK_SET: u32 = 0;
 pub const SEEK_CUR: u32 = 1;
@@ -121,12 +179,16 @@ pub const WNOHANG: u32 = 1;
 /// Directory entry type codes (`getdents64`).
 pub const DT_UNKNOWN: u8 = 0;
 pub const DT_FIFO: u8 = 1;
+/// Linux directory entry type for a socket.
+pub const DT_SOCK: u8 = 12;
 pub const DT_CHR: u8 = 2;
 pub const DT_DIR: u8 = 4;
 pub const DT_REG: u8 = 8;
 
 /// File type mode bits (`Stat.st_mode`).
 pub const S_IFMT: u32 = 0o170000;
+/// Socket inode type for fstat.
+pub const S_IFSOCK: u32 = 0o140000;
 pub const S_IFIFO: u32 = 0o010000;
 pub const S_IFCHR: u32 = 0o020000;
 pub const S_IFDIR: u32 = 0o040000;
@@ -197,9 +259,24 @@ pub const Dirent64Header = extern struct {
 };
 
 comptime {
+    std.debug.assert(@sizeOf(SockAddrIn) == 16);
+    std.debug.assert(@offsetOf(SockAddrIn, "sin_port") == 2);
+    std.debug.assert(@offsetOf(SockAddrIn, "sin_addr") == 4);
     std.debug.assert(@sizeOf(Timespec) == 16);
     std.debug.assert(@sizeOf(IoVec) == 16);
     std.debug.assert(@sizeOf(UtsName) == 390);
     std.debug.assert(@sizeOf(Stat) == 128);
     std.debug.assert(@sizeOf(Dirent64Header) == 19);
+}
+
+test "Linux IPv4 sockaddr layout and RISC-V socket numbers" {
+    const t = std.testing;
+    const endpoint = SockAddrIn.init(0x0a2a012a, 0x1234);
+    try t.expectEqual(2, endpoint.sin_family);
+    try t.expectEqualSlices(u8, "\x12\x34\x0a\x2a\x01\x2a" ++ "\x00\x00\x00\x00\x00\x00\x00\x00", std.mem.asBytes(&endpoint)[2..]);
+    try t.expectEqual(0x0a2a012a, endpoint.addressValue());
+    try t.expectEqual(0x1234, endpoint.portValue());
+    try t.expectEqual(198, Sys.socket);
+    try t.expectEqual(203, Sys.connect);
+    try t.expectEqual(210, Sys.shutdown);
 }
