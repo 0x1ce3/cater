@@ -186,10 +186,12 @@ pub fn readFileAlloc(allocator: mem.Allocator, base: ?*Vnode, raw_path: []const 
     var total: usize = 0;
     while (total < size) {
         const n = try file.read(buf[total..]);
-        if (n == 0) break;
+        // An image truncated after stat is incomplete. Free the original
+        // allocation with its full length and keep the current process live.
+        if (n == 0) return error.IoError;
         total += n;
     }
-    return buf[0..total];
+    return buf;
 }
 
 /// Creates a connected POSIX anonymous pipe pair.

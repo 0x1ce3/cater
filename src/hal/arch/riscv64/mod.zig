@@ -10,6 +10,9 @@ const riscv_mmu = @import("mmu.zig");
 const riscv_smp = @import("smp.zig");
 const cpu_types = @import("../../cpu.zig");
 
+/// ELF e_machine identifier for RISC-V user programs.
+pub const elf_machine: u16 = 243;
+
 /// RISC-V 64 CPU control, interrupt masking, and memory barrier primitives.
 pub const Cpu = struct {
     /// Halts the current hart until the next enabled interrupt arrives.

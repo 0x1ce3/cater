@@ -15,6 +15,7 @@ comptime {
     _ = @import("mm/slab.zig");
     _ = @import("ob/handle.zig");
     _ = @import("subsystems/entropy.zig");
+    _ = @import("subsystems/proc/elf_loader.zig");
     _ = @import("subsystems/net/ipv4.zig");
     _ = @import("subsystems/proc/signals.zig");
     _ = @import("subsystems/vfs/mount.zig");

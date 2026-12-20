@@ -1,6 +1,8 @@
-//! Architecture-independent ELF64 W^X executable loader and Linux psABI stack builder.
+//! Layer 3 ELF64 W^X executable loader and Linux psABI stack builder.
+//! The caller owns a fresh address space until every image and the stack
+//! have passed validation. On failure it tears down the entire new space.
 //!
-//! Validates 64-bit little-endian RISC-V ELF executables (`ET_EXEC` and `ET_DYN`),
+//! Validates native 64-bit little-endian ELF executables (`ET_EXEC` and `ET_DYN`),
 //! rejects any segment violating W^X (`PF_W | PF_X`), maps all `PT_LOAD` segments
 //! into a target `mm.AddressSpace`, synchronizes instruction caches (`fence.i`),
 //! initializes `brk`, and builds a 16-byte-aligned Linux ELF psABI user stack
@@ -14,6 +16,7 @@ const hal = @import("../../hal/hal.zig");
 const time = @import("../../ke/time.zig");
 const align_util = @import("../../lib/align.zig");
 const entropy = @import("../entropy.zig");
+const vfs = @import("../vfs/mod.zig");
 
 const page_size = mm_addr.page_size;
 
@@ -25,14 +28,15 @@ const elf_class_64: u8 = 2;
 const elf_data_lsb: u8 = 1;
 const et_exec: u16 = 2;
 const et_dyn: u16 = 3;
-const em_riscv: u16 = 243;
 const pt_load: u32 = 1;
+const pt_dynamic: u32 = 2;
 const pt_interp: u32 = 3;
 const pf_x: u32 = 1;
 const pf_w: u32 = 2;
 const pf_r: u32 = 4;
 
 const default_pie_base: u64 = 0x0000_0000_0040_0000;
+const interpreter_base: u64 = mm_as.user_mmap_base - 256 * 1024 * 1024;
 
 /// Standard Linux ELF auxiliary vector (`auxv`) tag constants.
 const AuxTag = struct {
@@ -98,7 +102,7 @@ pub const ElfLoadError = error{
     TooManyArguments,
     StackOverflow,
     IoError,
-} || mm_as.AddressSpaceError;
+} || mm_as.AddressSpaceError || vfs.VfsError;
 
 /// Entry coordinates returned after successfully loading an ELF64 image into an `AddressSpace`.
 pub const LoadResult = struct {
@@ -107,21 +111,60 @@ pub const LoadResult = struct {
     brk_base: u64,
 };
 
-/// Loads `elf_bytes` into fresh `target_as` and constructs the initial Linux psABI user stack.
-pub fn loadIntoAddressSpace(
-    target_as: *mm_as.AddressSpace,
-    elf_bytes: []const u8,
-    path: []const u8,
-    argv: []const []const u8,
-    envp: []const []const u8,
-) ElfLoadError!LoadResult {
+const Image = struct {
+    entry: u64,
+    end: u64,
+    phdr: u64,
+    phent: u16,
+    phnum: u16,
+    interpreter: ?[]const u8,
+};
+
+fn interpreterPath(bytes: []const u8, offset: u64, size: u64) error{InvalidElf}![]const u8 {
+    if (size < 2 or size > 256 or offset > bytes.len or size > bytes.len - offset) return error.InvalidElf;
+    const path = bytes[offset..][0..size];
+    if (path[0] != '/' or path[path.len - 1] != 0 or mem.indexOfScalar(u8, path[0 .. path.len - 1], 0) != null)
+        return error.InvalidElf;
+    return path[0 .. path.len - 1];
+}
+
+fn headerAt(bytes: []const u8, ehdr: *const Elf64Ehdr, index: usize) Elf64Phdr {
+    // The caller validated the complete table, including its stride.
+    const off = ehdr.e_phoff + index * @sizeOf(Elf64Phdr);
+    return mem.bytesToValue(Elf64Phdr, bytes[off..][0..@sizeOf(Elf64Phdr)]);
+}
+
+fn dynamicBytes(bytes: []const u8, header: *const Elf64Phdr) error{InvalidElf}!void {
+    const size = header.p_filesz;
+    const offset = header.p_offset;
+    // The runtime linker walks Elf64_Dyn entries until DT_NULL. Do not
+    // accept a terminator in a zero-filled page outside the declared table.
+    if (size == 0 or size % 16 != 0 or size > header.p_memsz or
+        offset > bytes.len or size > bytes.len - offset) return error.InvalidElf;
+    var cursor = offset;
+    while (cursor < offset + size) : (cursor += 16) {
+        if (mem.readInt(u64, bytes[cursor..][0..8], .little) == 0) return;
+    }
+    return error.InvalidElf;
+}
+
+fn containsTable(load: *const Elf64Phdr, table: *const Elf64Phdr) bool {
+    if (load.p_type != pt_load or load.p_flags & pf_r == 0 or
+        table.p_offset < load.p_offset or table.p_vaddr < load.p_vaddr) return false;
+    const delta = table.p_offset - load.p_offset;
+    return delta == table.p_vaddr - load.p_vaddr and delta <= load.p_filesz and
+        table.p_filesz <= load.p_filesz - delta;
+}
+
+fn mapImage(target_as: *mm_as.AddressSpace, elf_bytes: []const u8, is_interpreter: bool) ElfLoadError!Image {
     if (elf_bytes.len < @sizeOf(Elf64Ehdr)) return error.InvalidElf;
     const ehdr = mem.bytesToValue(Elf64Ehdr, elf_bytes[0..@sizeOf(Elf64Ehdr)]);
 
     if (!mem.eql(u8, ehdr.e_ident[0..4], &elf_magic)) return error.InvalidElf;
     if (ehdr.e_ident[4] != elf_class_64 or ehdr.e_ident[5] != elf_data_lsb) return error.InvalidElf;
     if (ehdr.e_type != et_exec and ehdr.e_type != et_dyn) return error.InvalidElf;
-    if (ehdr.e_machine != em_riscv) return error.UnsupportedArch;
+    if (is_interpreter and ehdr.e_type != et_dyn) return error.InvalidElf;
+    if (ehdr.e_machine != hal.elf_machine) return error.UnsupportedArch;
     if (ehdr.e_ident[6] != 1 or ehdr.e_version != 1 or ehdr.e_ehsize != @sizeOf(Elf64Ehdr)) return error.InvalidElf;
     if (ehdr.e_phnum == 0 or ehdr.e_phentsize != @sizeOf(Elf64Phdr)) return error.InvalidElf;
 
@@ -129,18 +172,25 @@ pub fn loadIntoAddressSpace(
     const ph_table_end = std.math.add(u64, ehdr.e_phoff, ph_table_bytes) catch return error.InvalidElf;
     if (ph_table_end > elf_bytes.len) return error.InvalidElf;
 
-    const load_bias: u64 = if (ehdr.e_type == et_dyn) default_pie_base else 0;
+    const load_bias: u64 = if (is_interpreter) interpreter_base else if (ehdr.e_type == et_dyn) default_pie_base else 0;
+    var interpreter: ?[]const u8 = null;
+    var dynamic: ?Elf64Phdr = null;
     var max_vaddr: u64 = mm_as.user_va_min;
     var phdr_vaddr: u64 = 0;
     const entry_pc = std.math.add(u64, ehdr.e_entry, load_bias) catch return error.SegmentOutOfBounds;
     var executable_entry = false;
 
     for (0..ehdr.e_phnum) |i| {
-        const off: usize = @intCast(ehdr.e_phoff + @as(u64, i) * @as(u64, ehdr.e_phentsize));
-        const phdr = mem.bytesToValue(Elf64Phdr, elf_bytes[off .. off + @sizeOf(Elf64Phdr)]);
-        // An interpreter must install its own mappings and relocate the program.
-        // Reject it before exec commits an unusable address space.
-        if (phdr.p_type == pt_interp) return error.InvalidElf;
+        const phdr = headerAt(elf_bytes, &ehdr, i);
+        if (phdr.p_type == pt_interp) {
+            if (is_interpreter or interpreter != null) return error.InvalidElf;
+            interpreter = try interpreterPath(elf_bytes, phdr.p_offset, phdr.p_filesz);
+        }
+        if (phdr.p_type == pt_dynamic) {
+            if (dynamic != null) return error.InvalidElf;
+            try dynamicBytes(elf_bytes, &phdr);
+            dynamic = phdr;
+        }
         if (phdr.p_type != pt_load) continue;
         if (phdr.p_filesz > phdr.p_memsz) return error.InvalidElf;
         if (phdr.p_memsz == 0) continue;
@@ -183,11 +233,45 @@ pub fn loadIntoAddressSpace(
 
     // musl scans the complete in-memory program header table to locate PT_TLS.
     if (!executable_entry or phdr_vaddr == 0) return error.InvalidElf;
+    if (is_interpreter and (dynamic == null or phdr_vaddr != load_bias + ehdr.e_phoff)) return error.InvalidElf;
+    if (dynamic) |table| {
+        for (0..ehdr.e_phnum) |i| {
+            const load = headerAt(elf_bytes, &ehdr, i);
+            if (containsTable(&load, &table)) break;
+        } else return error.InvalidElf;
+    }
+    return .{
+        .entry = entry_pc,
+        .end = max_vaddr,
+        .phdr = phdr_vaddr,
+        .phent = ehdr.e_phentsize,
+        .phnum = ehdr.e_phnum,
+        .interpreter = interpreter,
+    };
+}
+
+/// Map the program and its optional PT_INTERP before committing the exec.
+/// AT_ENTRY, AT_PHDR and the initial break always describe the main program.
+pub fn loadIntoAddressSpace(
+    target_as: *mm_as.AddressSpace,
+    elf_bytes: []const u8,
+    path: []const u8,
+    argv: []const []const u8,
+    envp: []const []const u8,
+) ElfLoadError!LoadResult {
+    const program = try mapImage(target_as, elf_bytes, false);
+    var entry_pc = program.entry;
+    if (program.interpreter) |name| {
+        const bytes = try vfs.readFileAlloc(target_as.allocator, null, name);
+        defer target_as.allocator.free(bytes);
+        const loader = try mapImage(target_as, bytes, true);
+        entry_pc = loader.entry;
+    }
     try target_as.mapSegmentZeroed(signal_trampoline, page_size, true, false, true);
     try target_as.writeInitialImageBytes(signal_trampoline, hal.Trap.Signal.trampoline);
     hal.Cpu.syncInstructionCache();
 
-    const brk_base = align_util.alignUp(@intCast(max_vaddr), page_size);
+    const brk_base = program.end;
     target_as.initBrk(brk_base);
 
     // Map the 64 KiB user stack (leaving an unmapped guard region below `stack_base`).
@@ -201,10 +285,7 @@ pub fn loadIntoAddressSpace(
         path,
         argv,
         envp,
-        phdr_vaddr,
-        ehdr.e_phentsize,
-        ehdr.e_phnum,
-        entry_pc,
+        program,
     );
 
     return .{
@@ -221,10 +302,7 @@ fn populatePsAbiStack(
     path: []const u8,
     argv: []const []const u8,
     envp: []const []const u8,
-    phdr_vaddr: u64,
-    phent: u16,
-    phnum: u16,
-    entry_pc: u64,
+    program: Image,
 ) ElfLoadError!u64 {
     const max_args: usize = 32;
     if (argv.len > max_args or envp.len > max_args) return error.TooManyArguments;
@@ -253,13 +331,13 @@ fn populatePsAbiStack(
     }
 
     const entries = [_][2]u64{
-        .{ AuxTag.phdr, phdr_vaddr },
-        .{ AuxTag.phent, phent },
-        .{ AuxTag.phnum, phnum },
+        .{ AuxTag.phdr, program.phdr },
+        .{ AuxTag.phent, program.phent },
+        .{ AuxTag.phnum, program.phnum },
         .{ AuxTag.pagesz, page_size },
-        .{ AuxTag.base, 0 },
+        .{ AuxTag.base, if (program.interpreter != null) interpreter_base else 0 },
         .{ AuxTag.flags, 0 },
-        .{ AuxTag.entry, entry_pc },
+        .{ AuxTag.entry, program.entry },
         .{ AuxTag.uid, 0 },
         .{ AuxTag.euid, 0 },
         .{ AuxTag.gid, 0 },
@@ -309,4 +387,45 @@ fn writeU64(target_as: *mm_as.AddressSpace, cursor: *u64, val: u64) mm_as.Addres
     const bytes = mem.asBytes(&val);
     try target_as.writeInitialImageBytes(cursor.*, bytes);
     cursor.* += 8;
+}
+
+test "PT_INTERP is a bounded absolute path with exactly one terminal NUL" {
+    const t = std.testing;
+    try t.expectEqualStrings("/lib/ld", try interpreterPath("xx/lib/ld\x00more", 2, 8));
+    try t.expectError(error.InvalidElf, interpreterPath("/lib/ld", 0, 7));
+    try t.expectError(error.InvalidElf, interpreterPath("lib/ld\x00", 0, 7));
+    try t.expectError(error.InvalidElf, interpreterPath("/a\x00b\x00", 0, 5));
+    try t.expectError(error.InvalidElf, interpreterPath("/a\x00", 0, 4));
+    try t.expectError(error.InvalidElf, interpreterPath("/a\x00", std.math.maxInt(u64), 3));
+    try t.expectError(error.InvalidElf, interpreterPath("/a\x00", 0, 0));
+    try t.expectError(error.InvalidElf, interpreterPath("/" ++ @as([255]u8, @splat('x')) ++ "\x00", 0, 257));
+}
+
+test "ELF dynamic entries terminate inside a readable file-backed region" {
+    const t = std.testing;
+    var load = mem.zeroes(Elf64Phdr);
+    load.p_type = pt_load;
+    load.p_flags = pf_r;
+    load.p_filesz = 48;
+    load.p_vaddr = 4096;
+    var table = mem.zeroes(Elf64Phdr);
+    table.p_offset = 16;
+    table.p_vaddr = 4096 + 16;
+    table.p_filesz = 32;
+    table.p_memsz = 32;
+    try t.expect(containsTable(&load, &table));
+    var bytes: [48]u8 = @splat(1);
+    try t.expectError(error.InvalidElf, dynamicBytes(&bytes, &table));
+    @memset(bytes[32..40], 0);
+    try dynamicBytes(&bytes, &table);
+    table.p_vaddr += 1;
+    try t.expect(!containsTable(&load, &table));
+    table.p_vaddr -= 1;
+    load.p_filesz -= 1;
+    try t.expect(!containsTable(&load, &table));
+    table.p_filesz = 17;
+    try t.expectError(error.InvalidElf, dynamicBytes(&bytes, &table));
+    table.p_offset = std.math.maxInt(u64);
+    table.p_filesz = 16;
+    try t.expectError(error.InvalidElf, dynamicBytes(&bytes, &table));
 }
