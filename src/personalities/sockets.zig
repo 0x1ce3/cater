@@ -20,6 +20,7 @@ const mm_slab = @import("../mm/slab.zig");
 /// Manage a socket independently of the scalar and vector I/O path.
 pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
     return switch (nr) {
+        posix.Sys.socketpair => socketPair(proc, args),
         posix.Sys.socket => sysSocket(proc, args[0], args[1], args[2]),
         posix.Sys.getsockname, posix.Sys.getpeername, posix.Sys.getsockopt, posix.Sys.setsockopt => sysSocketInfo(proc, nr, args),
         posix.Sys.bind, posix.Sys.listen, posix.Sys.accept, posix.Sys.accept4 => sysServer(proc, nr, args),
@@ -27,6 +28,19 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
         posix.Sys.shutdown => sysShutdown(proc, args[0], args[1]),
         else => unreachable,
     };
+}
+
+fn socketPair(proc: *Process, args: [6]u64) i64 {
+    if (args[0] != posix.AF_UNIX) return negErrno(.EAFNOSUPPORT);
+    if (args[2] != 0) return negErrno(.EPROTONOSUPPORT);
+    const allowed: u64 = 0xf | posix.SOCK_NONBLOCK | posix.SOCK_CLOEXEC;
+    if (args[1] & ~allowed != 0) return negErrno(.EINVAL);
+    const kind: u32 = @intCast(args[1] & 0xf);
+    if (kind != posix.SOCK_STREAM and kind != posix.SOCK_DGRAM and kind != posix.SOCK_SEQPACKET) return negErrno(.ESOCKTNOSUPPORT);
+    const owner = posix.Ucred{ .pid = @intCast(proc.pid) };
+    const files = Socket.createPair(mm_slab.allocator(), kind, args[1] & posix.SOCK_NONBLOCK != 0, owner) catch |err| return mapError(err);
+    defer for (files) |file| file.release();
+    return common.publishPair(proc, args[3], files, args[1] & posix.SOCK_CLOEXEC != 0) catch |err| mapError(err);
 }
 
 fn sysSocket(proc: *Process, domain: u64, kind: u64, protocol: u64) i64 {
@@ -51,6 +65,7 @@ fn sysConnect(proc: *Process, fd_raw: u64, address: u64, len: u64) i64 {
     const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
     defer file.release();
     const socket = Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
+    if (socket.localEndpoint() != null) return negErrno(.EISCONN);
     const peer = (readPeer(proc, address, len, socket.asDatagram() != null) catch |err| return mapError(err)) orelse {
         socket.asDatagram().?.connect(null) catch |err| return mapError(err);
         return 0;
@@ -79,12 +94,16 @@ fn readPeer(proc: *Process, address: u64, len: u64, allow_disconnect: bool) !?Ad
 /// Publish a source address and the full size even on truncation.
 pub fn writeAddress(proc: *Process, addr_va: u64, len_va: u64, address: Address) !void {
     const space = proc.address_space;
+    const addr = posix.SockAddrIn.init(address.ip, address.port);
+    try writeName(space, addr_va, len_va, mem.asBytes(&addr));
+}
+
+fn writeName(space: *@import("../mm/address_space.zig").AddressSpace, addr_va: u64, len_va: u64, name: []const u8) !void {
     const capacity = try mm_usercopy.readUserValue(i32, space, len_va);
     if (capacity < 0) return error.InvalidArgument;
-    const addr = posix.SockAddrIn.init(address.ip, address.port);
-    const len: u32 = @sizeOf(posix.SockAddrIn);
+    const len: u32 = @intCast(name.len);
     const size = @min(@as(u32, @intCast(capacity)), len);
-    if (size != 0) try mm_usercopy.copyToUser(space, addr_va, mem.asBytes(&addr)[0..size]);
+    if (size != 0) try mm_usercopy.copyToUser(space, addr_va, name[0..size]);
     // The output length reports the full address even on truncation.
     try mm_usercopy.writeUserValue(u32, space, len_va, &len);
 }
@@ -94,7 +113,12 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
     const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
     defer file.release();
     const socket = Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
+    const local = socket.localEndpoint();
     if (nr == posix.Sys.getsockname or nr == posix.Sys.getpeername) {
+        if (local != null) {
+            writeName(proc.address_space, args[1], args[2], mem.asBytes(&posix.AF_UNIX)) catch |err| return mapError(err);
+            return 0;
+        }
         const address = socket.endpoint(nr == posix.Sys.getpeername) catch |err| return mapError(err);
         writeAddress(proc, args[1], args[2], address) catch |err| return mapError(err);
         return 0;
@@ -120,13 +144,23 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
     if (args[1] != posix.SOL_SOCKET) return negErrno(.ENOPROTOOPT);
     const space = proc.address_space;
     if (nr == posix.Sys.setsockopt) {
-        if (args[2] != posix.SO_RCVTIMEO) return negErrno(.ENOPROTOOPT);
+        if (args[2] == posix.SO_PASSCRED and local != null) {
+            if (args[4] < @sizeOf(i32) or args[4] > std.math.maxInt(i32)) return negErrno(.EINVAL);
+            const value = mm_usercopy.readUserValue(i32, space, args[3]) catch |err| return mapError(err);
+            socket.pass_credentials.store(value != 0, .monotonic);
+            return 0;
+        }
+        const setting = if (args[2] == posix.SO_RCVTIMEO) &socket.receive_timeout else if (args[2] == posix.SO_SNDTIMEO and local != null) &socket.send_timeout else return negErrno(.ENOPROTOOPT);
         if (args[4] < @sizeOf(posix.Timeval) or args[4] > std.math.maxInt(i32)) return negErrno(.EINVAL);
         const value = mm_usercopy.readUserValue(posix.Timeval, space, args[3]) catch |err| return mapError(err);
-        socket.receive_timeout.store(value.toMicros() catch return negErrno(.EINVAL), .monotonic);
+        setting.store(value.toMicros() catch return negErrno(.EINVAL), .monotonic);
         return 0;
     }
-    const kind: u32 = if (socket.asDatagram() != null) posix.SOCK_DGRAM else posix.SOCK_STREAM;
+    const kind = socket.socketType();
+    const domain: u32 = if (local != null) posix.AF_UNIX else posix.AF_INET;
+    const protocol: u32 = if (local != null) 0 else if (socket.asDatagram() != null) posix.IPPROTO_UDP else posix.IPPROTO_TCP;
+    const passcred: u32 = @intFromBool(socket.pass_credentials.load(.monotonic));
+    const send_timeout = posix.Timeval.fromMicros(socket.send_timeout.load(.monotonic));
     const timeout = posix.Timeval.fromMicros(socket.receive_timeout.load(.monotonic));
     const listening: u32 = @intFromBool(args[2] == posix.SO_ACCEPTCONN and socket.isListening());
     var pending: u32 = 0;
@@ -137,6 +171,11 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
         posix.SO_ERROR => mem.asBytes(&pending),
         posix.SO_ACCEPTCONN => mem.asBytes(&listening),
         posix.SO_TYPE => mem.asBytes(&kind),
+        posix.SO_DOMAIN => mem.asBytes(&domain),
+        posix.SO_PROTOCOL => mem.asBytes(&protocol),
+        posix.SO_PEERCRED => if (local) |ep| mem.asBytes(&ep.peer) else return negErrno(.ENOPROTOOPT),
+        posix.SO_PASSCRED => if (local != null) mem.asBytes(&passcred) else return negErrno(.ENOPROTOOPT),
+        posix.SO_SNDTIMEO => if (local != null) mem.asBytes(&send_timeout) else return negErrno(.ENOPROTOOPT),
         posix.SO_RCVTIMEO => mem.asBytes(&timeout),
         else => return negErrno(.ENOPROTOOPT),
     };
@@ -162,6 +201,7 @@ fn sysServer(proc: *Process, nr: u64, args: [6]u64) i64 {
     const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
     defer file.release();
     const socket = Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
+    if (socket.localEndpoint() != null) return negErrno(.EOPNOTSUPP);
     if (nr == posix.Sys.bind) {
         const local = readAddress(proc, args[1], args[2]) catch |err| return mapError(err);
         socket.bind(local) catch |err| return mapError(err);

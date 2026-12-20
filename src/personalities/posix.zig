@@ -46,6 +46,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.kill...posix.Sys.rt_sigreturn => signals.dispatch(proc, frame, nr, args),
         posix.Sys.ppoll => sysPpoll(proc, args),
         posix.Sys.socket,
+        posix.Sys.socketpair,
         posix.Sys.getsockname,
         posix.Sys.getpeername,
         posix.Sys.getsockopt,
@@ -159,7 +160,8 @@ fn sysFcntl(proc: *Process, raw: u64, cmd: u64, arg: u64) i64 {
         return if (enabled) fixed | posix.O_NONBLOCK else fixed;
     }
     if (cmd != posix.F_SETFL) return negErrno(.EINVAL);
-    if (arg & ~@as(u64, posix.O_ACCMODE | posix.O_NONBLOCK) != 0) return negErrno(.EINVAL);
+    // musl adds O_LARGEFILE even when only changing O_NONBLOCK on a socket.
+    if (arg & ~@as(u64, posix.O_ACCMODE | posix.O_NONBLOCK | posix.O_LARGEFILE) != 0) return negErrno(.EINVAL);
     const bit = mode orelse return negErrno(.EOPNOTSUPP);
     bit.store(arg & posix.O_NONBLOCK != 0, .monotonic);
     return 0;

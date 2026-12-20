@@ -464,6 +464,15 @@ noinline fn testDescriptorPublication() !void {
         if (failure.bytes != 0 or failure.live != 0)
             return error.UnbalancedAllocations;
     }
+    const Socket = @import("subsystems/net/socket.zig").Socket;
+    for (0..6) |index| {
+        var failure = FaultAllocator{ .remaining = index };
+        if (Socket.createPair(failure.allocator(), posix_abi.SOCK_STREAM, true, .{ .pid = 1 })) |files| {
+            for (files) |file| file.release();
+            if (index != 5) return error.UnexpectedAllocation;
+        } else |err| if (err != error.OutOfMemory or index == 5) return err;
+        if (failure.bytes != 0 or failure.live != 0) return error.UnbalancedAllocations;
+    }
     const pair = try vfs.createPipe(0);
     defer pair.read_file.release();
     defer pair.write_file.release();

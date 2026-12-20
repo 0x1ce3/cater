@@ -64,6 +64,8 @@ pub fn mapError(err: anyerror) i64 {
         error.WouldBlock => negErrno(.EAGAIN),
         error.NoDevice => negErrno(.ENODEV),
         error.PermissionDenied, error.AccessDenied => negErrno(.EACCES),
+        error.InvalidCredentials => negErrno(.EPERM),
+        error.DescriptorCycle => negErrno(.ELOOP),
         error.BadFd => negErrno(.EBADF),
         error.TooManyOpenFiles => negErrno(.EMFILE),
         error.OutOfMemory, error.OutOfVirtualSpace, error.ProcessTableFull => negErrno(.ENOMEM),

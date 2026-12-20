@@ -168,7 +168,15 @@ pub fn finish(p: *Process, nr: u64, args: [6]u64, result: i64) void {
                 // Restart unbounded waits without extending any timeout.
                 if (args[3] == 0) proc.currentTask().restart_arg = args[0];
             },
-            abi.Sys.write, abi.Sys.writev, abi.Sys.wait4, abi.Sys.sendto, abi.Sys.sendmsg => proc.currentTask().restart_arg = args[0],
+            abi.Sys.write, abi.Sys.writev, abi.Sys.sendto, abi.Sys.sendmsg => {
+                const file = p.fd_table.getRetained(@intCast(args[0])) catch return;
+                defer file.release();
+                if (@import("../subsystems/net/socket.zig").Socket.fromFile(file)) |socket| {
+                    if (socket.send_timeout.load(.monotonic) != 0) return;
+                }
+                proc.currentTask().restart_arg = args[0];
+            },
+            abi.Sys.wait4 => proc.currentTask().restart_arg = args[0],
             else => {},
         }
     }

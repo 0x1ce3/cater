@@ -102,6 +102,8 @@ pub const Sys = struct {
     pub const gettid: u64 = 178;
     /// Allocate a socket descriptor.
     pub const socket: u64 = 198;
+    /// Create two connected local sockets and publish both descriptors.
+    pub const socketpair: u64 = 199;
     /// Bind an IPv4 socket to a local address and port.
     pub const bind: u64 = 200;
     /// Enable passive TCP opens on a socket.
@@ -194,6 +196,8 @@ pub const Errno = enum(u16) {
     ENAMETOOLONG = 36,
     ENOSYS = 38,
     ENOTEMPTY = 39,
+    /// A queued descriptor would create a reference cycle.
+    ELOOP = 40,
     ENOTSOCK = 88,
     EDESTADDRREQ = 89,
     EMSGSIZE = 90,
@@ -241,9 +245,13 @@ pub const O_EXCL: u32 = 0o200;
 pub const O_TRUNC: u32 = 0o1000;
 pub const O_APPEND: u32 = 0o2000;
 pub const O_NONBLOCK: u32 = 0o4000;
+/// Linux large-offset marker. File offsets are already 64-bit in Cater.
+pub const O_LARGEFILE: u32 = 0o100000;
 pub const O_DIRECTORY: u32 = 0o200000;
 pub const O_CLOEXEC: u32 = 0o2000000;
 
+/// Local interprocess socket address family.
+pub const AF_UNIX: u16 = 1;
 /// IPv4 socket address family.
 pub const AF_INET: u16 = 2;
 /// Remove a UDP default peer without binding a new port.
@@ -252,6 +260,8 @@ pub const AF_UNSPEC: u16 = 0;
 pub const SOCK_STREAM: u32 = 1;
 /// Message-oriented datagram socket type.
 pub const SOCK_DGRAM: u32 = 2;
+/// Connection-oriented local sockets preserving record boundaries.
+pub const SOCK_SEQPACKET: u32 = 5;
 /// Set the per-descriptor close-on-exec flag at creation.
 pub const SOCK_CLOEXEC: u32 = O_CLOEXEC;
 /// Request nonblocking I/O on the new open description.
@@ -300,6 +310,8 @@ pub const MSG_DONTWAIT: u32 = 0x40;
 pub const MSG_NOSIGNAL: u32 = 0x4000;
 /// Block for the first message only, then drain available input.
 pub const MSG_WAITFORONE: u32 = 0x10000;
+/// Install received descriptors with their close-on-exec flag set.
+pub const MSG_CMSG_CLOEXEC: u32 = 0x40000000;
 /// Stop receiving bytes.
 pub const SHUT_RD: u32 = 0;
 /// Send FIN after all previously written bytes.
@@ -309,6 +321,27 @@ pub const SHUT_RDWR: u32 = 2;
 
 /// Generic socket option level.
 pub const SOL_SOCKET: u32 = 1;
+/// Pass references to open file descriptions to a local peer.
+pub const SCM_RIGHTS: u32 = 1;
+/// Kernel-checked sender credentials.
+pub const SCM_CREDENTIALS: u32 = 2;
+/// Ask the kernel to attach sender credentials on receipt.
+pub const SO_PASSCRED: u32 = 16;
+/// Query the peer identity captured at connection time.
+pub const SO_PEERCRED: u32 = 17;
+/// Per-socket send deadline as a timeval.
+pub const SO_SNDTIMEO: u32 = 21;
+/// Read the transport protocol number.
+pub const SO_PROTOCOL: u32 = 38;
+/// Read the address family.
+pub const SO_DOMAIN: u32 = 39;
+
+/// Linux ucred. Cater currently runs every process with UID and GID zero.
+pub const Ucred = extern struct {
+    pid: i32,
+    uid: u32 = 0,
+    gid: u32 = 0,
+};
 /// Read the underlying socket type.
 pub const SO_TYPE: u32 = 3;
 /// Read and clear a pending asynchronous socket error.
@@ -821,6 +854,7 @@ test "unaligned directory records consume one name and reject malformed lengths 
 comptime {
     std.debug.assert(@sizeOf(Timeval) == 16);
     std.debug.assert(@sizeOf(InPktInfo) == 12);
+    std.debug.assert(@sizeOf(Ucred) == 12);
     std.debug.assert(@sizeOf(SockAddrIn) == 16);
     std.debug.assert(@offsetOf(SockAddrIn, "sin_port") == 2);
     std.debug.assert(@offsetOf(SockAddrIn, "sin_addr") == 4);
