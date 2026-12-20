@@ -65,6 +65,7 @@ const Probe = struct {
     size: usize = 0,
     invalidated: bool = false,
     send_only: bool = false,
+    options: udp.Transmit = .{},
 };
 
 /// Per-connection IPv4 routing state. The caller owns this storage until
@@ -212,17 +213,18 @@ pub const Stack = struct {
     }
 
     fn ipHeader(self: *const Stack, dst: Mac, target: u32, len: usize, out: *Frame) void {
-        self.header(dst, self.address, target, 1, len, out);
+        self.header(dst, self.address, target, 1, len, .{}, out);
     }
 
-    fn header(self: *const Stack, dst: Mac, source: u32, target: u32, proto: u8, len: usize, out: *Frame) void {
+    fn header(self: *const Stack, dst: Mac, source: u32, target: u32, proto: u8, len: usize, options: udp.Transmit, out: *Frame) void {
         self.ethernet(dst, 0x0800, out);
         const ip = out[14..34];
         @memset(ip, 0);
         ip[0] = 0x45;
         put16(ip[2..], @intCast(20 + len));
         put16(ip[6..], 0x4000); // Don't fragment.
-        ip[8] = 64;
+        ip[1] = options.tos;
+        ip[8] = options.ttl;
         ip[9] = proto;
         put32(ip[12..], source);
         put32(ip[16..], target);
@@ -230,8 +232,8 @@ pub const Stack = struct {
     }
 
     // The payload already occupies the frame starting at byte 42.
-    fn udpFrame(self: *const Stack, dst: Mac, source: u32, target: u32, local: u16, port: u16, size: usize, out: *Frame) usize {
-        self.header(dst, source, target, 17, 8 + size, out);
+    fn udpFrame(self: *const Stack, dst: Mac, source: u32, target: u32, local: u16, port: u16, size: usize, options: udp.Transmit, out: *Frame) usize {
+        self.header(dst, source, target, 17, 8 + size, options, out);
         const packet = out[34..][0 .. 8 + size];
         put16(packet, local);
         put16(packet[2..], port);
@@ -274,9 +276,9 @@ pub const Stack = struct {
         const state = &self.client_state;
         state.request(self.mac, out[42..342]);
         if (state.phase == .renewing) {
-            return self.udpFrame(state.lease.?.server_mac, self.address, state.server, 68, 67, 300, out);
+            return self.udpFrame(state.lease.?.server_mac, self.address, state.server, 68, 67, 300, .{}, out);
         }
-        return self.udpFrame(broadcast, self.address, 0xffffffff, 68, 67, 300, out);
+        return self.udpFrame(broadcast, self.address, 0xffffffff, 68, 67, 300, .{}, out);
     }
 
     /// Advances DHCP retries and removes expired routes before discovery.
@@ -299,7 +301,7 @@ pub const Stack = struct {
         const probe = self.pending.?;
         if (probe.port != 0) {
             @memcpy(out[42..][0..probe.size], self.payload[0..probe.size]);
-            return self.udpFrame(dst, self.address, probe.target, probe.local, probe.port, probe.size, out);
+            return self.udpFrame(dst, self.address, probe.target, probe.local, probe.port, probe.size, probe.options, out);
         }
         self.ipHeader(dst, probe.target, 16, out);
         const icmp = out[34..50];
@@ -316,13 +318,13 @@ pub const Stack = struct {
 
     /// Starts one ping. The first frame requests ARP unless a fresh mapping exists.
     pub fn begin(self: *Stack, target: u32, now: u64, out: *Frame) error{ Busy, InvalidAddress }!usize {
-        return self.beginProbe(target, 0, 0, "", now, out);
+        return self.beginProbe(target, 0, 0, "", .{}, now, out);
     }
 
     /// Sends one unfragmented datagram after resolving its next hop.
     pub fn beginUdp(self: *Stack, target: u32, port: u16, data: []const u8, now: u64, out: *Frame) error{ Busy, InvalidAddress, InvalidSize }!usize {
         if (port == 0 or data.len > max_payload) return error.InvalidSize;
-        return self.beginProbe(target, port, 0, data, now, out);
+        return self.beginProbe(target, port, 0, data, .{}, now, out);
     }
 
     /// Reports the native exchange port reserved for a matching reply.
@@ -336,18 +338,19 @@ pub const Stack = struct {
 
     /// A cache miss on a blocking socket reserves the native probe slot.
     /// Nonblocking sends retain only the next hop and never queue the payload.
-    pub fn beginDatagram(self: *Stack, ep: *udp.Endpoint, peer: udp.Address, data: []const u8, dont_wait: bool, now: u64, out: *Frame) !DatagramTx {
+    pub fn beginDatagram(self: *Stack, ep: *udp.Endpoint, peer: udp.Address, data: []const u8, options: udp.Transmit, dont_wait: bool, now: u64, out: *Frame) !DatagramTx {
         const local = ep.local;
         if (local.ip != 0 and local.ip != self.address) return error.AddressNotAvailable;
+        if (options.source != 0 and options.source != self.address) return error.AddressNotAvailable;
         if (peer.port == 0 or local.port == 0) return error.InvalidAddress;
         if (data.len > max_payload) return error.MessageTooLarge;
         const hop = try self.route(peer.ip);
         if (self.cachedMac(hop, now)) |mac| {
             ep.resolving = null;
             @memcpy(out[42..][0..data.len], data);
-            return .{ .packet = self.udpFrame(mac, self.address, peer.ip, local.port, peer.port, data.len, out) };
+            return .{ .packet = self.udpFrame(mac, self.address, peer.ip, local.port, peer.port, data.len, options, out) };
         }
-        if (!dont_wait) return .{ .arp = try self.beginProbe(peer.ip, peer.port, local.port, data, now, out) };
+        if (!dont_wait) return .{ .arp = try self.beginProbe(peer.ip, peer.port, local.port, data, options, now, out) };
         if (ep.resolving == hop and !ep.writable(now)) return error.WouldBlock;
         ep.resolving = hop;
         ep.retry_us = now +| 1_000_000;
@@ -359,7 +362,7 @@ pub const Stack = struct {
         return if (peer.ip == hop and now -| peer.learned_us < cache_us) peer.mac else null;
     }
 
-    fn beginProbe(self: *Stack, target: u32, port: u16, local: u16, data: []const u8, now: u64, out: *Frame) error{ Busy, InvalidAddress }!usize {
+    fn beginProbe(self: *Stack, target: u32, port: u16, local: u16, data: []const u8, options: udp.Transmit, now: u64, out: *Frame) error{ Busy, InvalidAddress }!usize {
         if (self.pending != null) return error.Busy;
         const hop = try self.route(target);
         self.sequence +%= 1;
@@ -370,6 +373,7 @@ pub const Stack = struct {
             .local = if (port != 0 and local == 0) self.ports.ephemeral(0) else local,
             .size = data.len,
             .send_only = local != 0,
+            .options = options,
         };
         @memcpy(self.payload[0..data.len], data);
         if (self.cachedMac(hop, now)) |mac| return self.sendProbe(mac, now, out);
@@ -391,7 +395,7 @@ pub const Stack = struct {
 
     fn tcpFrame(self: *const Stack, mac: Mac, target: u32, size: usize, out: *Frame) usize {
         if (size == 0) return 0;
-        self.header(mac, self.address, target, 6, size, out);
+        self.header(mac, self.address, target, 6, size, .{}, out);
         const packet = out[34..][0..size];
         put16(packet[16..], transportChecksum(self.address, target, 6, packet));
         const end = 34 + size;
@@ -729,7 +733,12 @@ pub const Stack = struct {
             }
             if (!local or to == 0 or bytes.len > max_payload) return 0;
             if (to != self.nativePort()) {
-                self.ports.deliver(.{ .ip = dest, .port = to }, .{ .ip = sender, .port = port }, bytes);
+                self.ports.deliver(to, .{ .ip = sender, .port = port }, .{
+                    .destination = dest,
+                    .arrival_us = now,
+                    .ttl = ip[8],
+                    .tos = ip[1],
+                }, bytes);
                 return 0;
             }
             const probe = self.pending.?;
@@ -874,21 +883,21 @@ test "UDP checks length, checksum and endpoints before completing an exchange" {
     try testing.expect(get16(x[40..]) != 0);
     const local = get16(x[34..]);
     @memcpy(y[42..47], "reply");
-    _ = b.udpFrame(a.mac, b.address, a.address, 53, local, 5, &y);
+    _ = b.udpFrame(a.mac, b.address, a.address, 53, local, 5, .{}, &y);
     for (0..47) |n| _ = a.receive(y[0..n], 4, &x);
     for ([_]usize{ 38, 40, 42, 46 }) |idx| {
         y[idx] ^= 1;
         _ = a.receive(y[0..60], 4, &x);
         y[idx] ^= 1;
     }
-    _ = b.udpFrame(a.mac, b.address, a.address, 54, local, 5, &y);
+    _ = b.udpFrame(a.mac, b.address, a.address, 54, local, 5, .{}, &y);
     _ = a.receive(y[0..60], 4, &x);
-    _ = b.udpFrame(a.mac, b.address, a.address, 53, local + 1, 5, &y);
+    _ = b.udpFrame(a.mac, b.address, a.address, 53, local + 1, 5, .{}, &y);
     _ = a.receive(y[0..60], 4, &x);
-    _ = b.udpFrame(a.mac, b.address + 1, a.address, 53, local, 5, &y);
+    _ = b.udpFrame(a.mac, b.address + 1, a.address, 53, local, 5, .{}, &y);
     _ = a.receive(y[0..60], 4, &x);
     try testing.expect(a.result() == null);
-    _ = b.udpFrame(a.mac, b.address, a.address, 53, local, 5, &y);
+    _ = b.udpFrame(a.mac, b.address, a.address, 53, local, 5, .{}, &y);
     _ = a.receive(y[0..60], 5, &x);
     try testing.expectEqual(3, a.result().?);
     try testing.expectEqualStrings("reply", a.payload[0..a.pending.?.size]);
@@ -899,7 +908,7 @@ test "UDP checks length, checksum and endpoints before completing an exchange" {
     try testing.expectEqual(x.len, try a.beginUdp(b.address, 53, &full, 6, &x));
     _ = a.receive(y[0..60], 7, &x);
     try testing.expect(a.result() == null);
-    _ = b.udpFrame(a.mac, b.address, a.address, 53, get16(x[34..]), 0, &y);
+    _ = b.udpFrame(a.mac, b.address, a.address, 53, get16(x[34..]), 0, .{}, &y);
     put16(y[40..], 0); // IPv4 permits omission of the UDP checksum.
     _ = a.receive(y[0..60], 8, &x);
     try testing.expectEqual(0, a.pending.?.size);
@@ -1002,6 +1011,44 @@ test "TCP route changes and ARP timeout unblock the connecting caller" {
     a.detachTcp(&flow, 5_000_001);
 }
 
+test "UDP IP headers survive deferred ARP, cached sends and receive queue wrap" {
+    var a = client;
+    var b = router;
+    var x: Frame = undefined;
+    var y: Frame = undefined;
+    const peer = udp.Address{ .ip = b.address, .port = 8077 };
+    const tx = try a.ports.bind(testing.allocator, .{ .ip = 0, .port = 49153 }, a.address, 0);
+    defer {
+        tx.release();
+        a.ports.reap(testing.allocator);
+    }
+    const rx = try b.ports.bind(testing.allocator, peer, b.address, 0);
+    defer {
+        rx.release();
+        b.ports.reap(testing.allocator);
+    }
+    try testing.expectError(error.AddressNotAvailable, a.beginDatagram(tx, peer, "invalid", .{ .source = b.address }, false, 0, &x));
+    try testing.expect(a.pending == null);
+    for (0..9) |i| {
+        const options = udp.Transmit{ .ttl = @intCast(11 + i), .tos = @intCast(200 + i), .source = a.address };
+        const action = try a.beginDatagram(tx, peer, "udp", options, false, i * 10, &x);
+        if (i == 0) {
+            _ = b.receive(x[0..action.arp], 1, &y);
+            try testing.expectEqual(60, a.receive(y[0..60], 2, &x));
+            a.finish();
+        } else try testing.expectEqual(60, action.packet);
+        try testing.expectEqual(options.tos, x[15]);
+        try testing.expectEqual(options.ttl, x[22]);
+        try testing.expectEqual(0, checksum(x[14..34]));
+        const now = i * 10 + 3;
+        _ = b.receive(x[0..60], now, &y);
+        const packet = rx.peek().?;
+        try testing.expectEqual(udp.Metadata{ .destination = b.address, .port = peer.port, .ttl = options.ttl, .tos = options.tos, .arrival_us = now }, packet.metadata);
+        try testing.expectEqualStrings("udp", packet.data[0..packet.len]);
+        rx.pop();
+    }
+}
+
 test "UDP socket ARP, checksum and receive routing coexist with native exchanges" {
     var a = client;
     var b = router;
@@ -1013,7 +1060,7 @@ test "UDP socket ARP, checksum and receive routing coexist with native exchanges
         ep.release();
         a.ports.reap(testing.allocator);
     }
-    try testing.expectEqual(60, (try a.beginDatagram(ep, peer, "", false, 0, &x)).arp);
+    try testing.expectEqual(60, (try a.beginDatagram(ep, peer, "", .{}, false, 0, &x)).arp);
     try testing.expectEqual(0x0806, get16(x[12..]));
     _ = b.receive(x[0..60], 1, &y);
     try testing.expectEqual(60, a.receive(y[0..60], 2, &x));
@@ -1021,7 +1068,7 @@ test "UDP socket ARP, checksum and receive routing coexist with native exchanges
     try testing.expectEqual(8, get16(x[38..]));
     try testing.expectEqual(0, udpChecksum(a.address, b.address, x[34..42]));
     @memcpy(y[42..45], "one");
-    _ = b.udpFrame(a.mac, b.address, a.address, peer.port, ep.local.port, 3, &y);
+    _ = b.udpFrame(a.mac, b.address, a.address, peer.port, ep.local.port, 3, .{}, &y);
     y[43] ^= 1;
     _ = a.receive(y[0..60], 3, &x);
     try testing.expect(ep.peek() == null);
@@ -1032,14 +1079,14 @@ test "UDP socket ARP, checksum and receive routing coexist with native exchanges
     _ = try a.beginUdp(b.address, 53, "probe", 5, &x);
     try testing.expectEqual(0x0800, get16(x[12..]));
     try testing.expect(a.nativePort() != ep.local.port);
-    try testing.expectEqual(60, (try a.beginDatagram(ep, peer, "two", false, 6, &x)).packet);
+    try testing.expectEqual(60, (try a.beginDatagram(ep, peer, "two", .{}, false, 6, &x)).packet);
     try testing.expectEqual(ep.local.port, get16(x[34..]));
     try testing.expectEqualStrings("two", x[42..45]);
     try testing.expectEqualStrings("probe", a.payload[0..5]);
     _ = a.receive(y[0..60], 6, &x);
     try testing.expectEqual(2, ep.count);
     try testing.expect(a.result() == null);
-    _ = b.udpFrame(a.mac, b.address, a.address, peer.port, a.nativePort(), 3, &y);
+    _ = b.udpFrame(a.mac, b.address, a.address, peer.port, a.nativePort(), 3, .{}, &y);
     _ = a.receive(y[0..60], 7, &x);
     try testing.expectEqual(2, a.result().?);
     try testing.expectEqual(2, ep.count);
@@ -1279,14 +1326,14 @@ test "nonblocking UDP resolves ARP without queuing or duplicating payload" {
         ep.release();
         a.ports.reap(testing.allocator);
     }
-    try testing.expectEqual(60, (try a.beginDatagram(ep, peer, "discard", true, 0, &x)).arp);
+    try testing.expectEqual(60, (try a.beginDatagram(ep, peer, "discard", .{}, true, 0, &x)).arp);
     try testing.expect(!ep.writable(1) and ep.writable(1_000_000));
     try testing.expect(a.pending == null);
-    try testing.expectError(error.WouldBlock, a.beginDatagram(ep, peer, "again", true, 2, &x));
+    try testing.expectError(error.WouldBlock, a.beginDatagram(ep, peer, "again", .{}, true, 2, &x));
     try testing.expectEqual(60, b.receive(x[0..60], 3, &y));
     try testing.expectEqual(0, a.receive(y[0..60], 4, &x));
     try testing.expect(ep.writable(4));
-    try testing.expectEqual(60, (try a.beginDatagram(ep, peer, "send", true, 5, &x)).packet);
+    try testing.expectEqual(60, (try a.beginDatagram(ep, peer, "send", .{}, true, 5, &x)).packet);
     try testing.expectEqualStrings("send", x[42..46]);
     try testing.expect(a.pending == null);
 }
@@ -1306,7 +1353,7 @@ test "UDP errors require an intact ICMP quote and a matching connected datagram"
     try testing.expectError(error.InvalidAddress, a.validatePeer(.{ .ip = b.address, .port = 0 }));
     try ep.setPeer(peer);
     a.neighbor = .{ .ip = b.address, .mac = b.mac, .learned_us = 0 };
-    _ = try a.beginDatagram(ep, peer, "probe", false, 1, &tx);
+    _ = try a.beginDatagram(ep, peer, "probe", .{}, false, 1, &tx);
     b.ipHeader(a.mac, a.address, 36, &rx);
     const icmp = rx[34..70];
     @memset(icmp[0..8], 0);

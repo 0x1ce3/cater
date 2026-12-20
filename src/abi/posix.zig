@@ -256,6 +256,32 @@ pub const SOCK_DGRAM: u32 = 2;
 pub const SOCK_CLOEXEC: u32 = O_CLOEXEC;
 /// Request nonblocking I/O on the new open description.
 pub const SOCK_NONBLOCK: u32 = O_NONBLOCK;
+/// Linux cmsghdr reader and bounded encoder.
+pub const cmsg = @import("cmsg.zig");
+/// IPv4 socket option and control level.
+pub const IPPROTO_IP: u32 = 0;
+/// IPv4 type of service octet.
+pub const IP_TOS: u32 = 1;
+/// IPv4 time to live.
+pub const IP_TTL: u32 = 2;
+/// Source selection on send and local destination on receive.
+pub const IP_PKTINFO: u32 = 8;
+/// Report the received TTL as an integer.
+pub const IP_RECVTTL: u32 = 12;
+/// Report the received type of service as one byte.
+pub const IP_RECVTOS: u32 = 13;
+/// Original datagram destination as a complete sockaddr_in.
+pub const IP_ORIGDSTADDR: u32 = 20;
+/// Enable IP_ORIGDSTADDR control records.
+pub const IP_RECVORIGDSTADDR = IP_ORIGDSTADDR;
+
+/// Linux in_pktinfo. Both IPv4 fields are in network byte order.
+pub const InPktInfo = extern struct {
+    ipi_ifindex: i32 = 0,
+    ipi_spec_dst: u32 = 0,
+    ipi_addr: u32 = 0,
+};
+
 /// TCP protocol number.
 pub const IPPROTO_TCP: u32 = 6;
 /// UDP protocol number.
@@ -264,6 +290,8 @@ pub const IPPROTO_UDP: u32 = 17;
 pub const INADDR_ANY: u32 = 0;
 /// Receive without consuming the packet or byte prefix.
 pub const MSG_PEEK: u32 = 0x02;
+/// Control records were omitted or shortened to fit msg_control.
+pub const MSG_CTRUNC: u32 = 0x08;
 /// Return the complete packet size even if the buffer was shorter.
 pub const MSG_TRUNC: u32 = 0x20;
 /// Return immediately when the receive queue is empty.
@@ -287,6 +315,20 @@ pub const SO_TYPE: u32 = 3;
 pub const SO_ERROR: u32 = 4;
 /// Reports whether a socket is listening.
 pub const SO_ACCEPTCONN: u32 = 30;
+/// Request a timeval with the arrival time of each datagram.
+pub const SO_TIMESTAMP: u32 = 29;
+/// Request a timespec with the arrival time of each datagram.
+pub const SO_TIMESTAMPNS: u32 = 35;
+/// Report the cumulative receive queue overflow counter on arriving datagrams.
+pub const SO_RXQ_OVFL: u32 = 40;
+/// Explicit time64 variant of SO_TIMESTAMP.
+pub const SO_TIMESTAMP_NEW: u32 = 63;
+/// Explicit time64 variant of SO_TIMESTAMPNS.
+pub const SO_TIMESTAMPNS_NEW: u32 = 64;
+/// Arrival time as a timeval.
+pub const SCM_TIMESTAMP = SO_TIMESTAMP;
+/// Arrival time as a timespec.
+pub const SCM_TIMESTAMPNS = SO_TIMESTAMPNS;
 /// Linux 64-bit receive timeout expressed as a timeval.
 pub const SO_RCVTIMEO: u32 = 20;
 
@@ -778,6 +820,7 @@ test "unaligned directory records consume one name and reject malformed lengths 
 
 comptime {
     std.debug.assert(@sizeOf(Timeval) == 16);
+    std.debug.assert(@sizeOf(InPktInfo) == 12);
     std.debug.assert(@sizeOf(SockAddrIn) == 16);
     std.debug.assert(@offsetOf(SockAddrIn, "sin_port") == 2);
     std.debug.assert(@offsetOf(SockAddrIn, "sin_addr") == 4);

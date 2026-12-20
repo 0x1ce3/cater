@@ -35,7 +35,7 @@ zig build test
 # 3. 编译内核 ELF、27 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 46 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 47 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -186,6 +186,15 @@ python -c "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); 
 ```
 
 在 Cater 中运行 `udp 10.0.2.2 53536 Cater 2000`。客户端接受 IPv4 地址或域名、端口、消息和可选的接收超时（毫秒），将回复原样写入标准输出。两个命令均支持最长 1472 字节的报文。`netstat` 可查看已连接的 UDP 对端和丢包数。
+
+要查看[数据包信息](docs/userspace-and-syscalls.md#udp-control-messages)，重新启动上面的一次性回显服务，然后在 Cater 中运行下面两条命令。
+
+```sh
+udp --info --ttl 48 --tos 16 10.0.2.2 53536 Cater > /tmp/reply
+cat /tmp/reply
+```
+
+`--ttl` 和 `--tos` 只作用于这次发送，省略时沿用套接字默认值。收到回复后，`--info` 会把本地地址、端口、接口编号、TTL、服务类型、从开机算起的到达时间和接收队列溢出次数写到标准错误。文件中只保留回复正文。
 
 ### 同时提供 TCP 和 UDP 回显
 

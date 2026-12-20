@@ -57,6 +57,7 @@ pub fn main(args: []const [:0]const u8) u8 {
     suite34Resizing();
     suite35Paging();
     @import("linux_tests.zig").run();
+    suite47UdpControls();
 
     cater.io.writeAll(1, "[UTEST] === All " ++ std.fmt.comptimePrint("{d}", .{support.count}) ++ " U-Mode Integration Suites Passed ===\n");
     cater.io.writeAll(1, "[KTEST] ALL TESTS PASSED\n");
@@ -1602,7 +1603,7 @@ fn suite22Messages() void {
     const huge = [_]posix.IoVec{ src[0], .{ .iov_len = native.udp_max_payload } };
     assert(api.writev(fd, &huge) == neg(.EMSGSIZE), "suite22: aggregate size limit");
     msg.msg_controllen = 8;
-    assert(api.sendmsg(fd, &msg, 0) == neg(.EOPNOTSUPP), "suite22: unsupported ancillary data");
+    assert(api.sendmsg(fd, &msg, 0) == neg(.EFAULT), "suite22: invalid ancillary pointer");
     msg = .{ .msg_iovlen = 65 };
     assert(api.sendmsg(fd, &msg, 0) == neg(.EMSGSIZE), "suite22: vector limit");
     assert(api.syscall3(posix.Sys.readv, @intCast(fd), 0, 65) == neg(.EINVAL), "suite22: readv limit");
@@ -2304,4 +2305,47 @@ fn suite35Paging() void {
     assert(api.munmap(base, page) == 0 and api.munmap(base + 2 * page, length - 2 * page) == 0, "suite35: unmap");
     if (!first) assert(api.unlink(name, 0) == 0, "suite35: cleanup");
     cater.io.writeAll(1, if (first) passed(35) ++ "Paging saved (73 pages, 64 resident)\n" else passed(35) ++ "Paging restored and cleaned (73 pages, 64 resident)\n");
+}
+
+fn suite47UdpControls() void {
+    var storage: [16]u8 = undefined;
+    const ip = cater.ipv4.format(udpFixture().addressValue(), storage[0..15]);
+    storage[ip.len] = 0;
+    const gateway = storage[0..ip.len :0].ptr;
+    for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path| {
+        support.captureTool(&.{ path, "--udp", gateway }, null, 0, "musl UDP controls passed\n", true);
+    }
+    support.tool(&.{ "/bin/udp", "--info", "--ttl", "44", "--tos", "8", gateway, "53536", "hello" }, 0, " ifindex=1 ttl=");
+    support.tool(&.{ "/bin/udp", "--ttl", "0", gateway, "53536", "bad" }, 2, "usage: udp");
+    support.tool(&.{ "/bin/udp", "--tos", "256", gateway, "53536", "bad" }, 2, "usage: udp");
+    udpOverflow();
+    waitForCleanup();
+    cater.io.writeAll(1, passed(47) ++ "IPv4 UDP controls, timestamps, truncation, faults, batches and CLI\n");
+}
+
+fn udpOverflow() void {
+    const api = cater.posix;
+    const fd = openUdp(0);
+    assert(api.connect(fd, &udpFixture()) == 0, "suite47: connect");
+    const alias: i32 = @intCast(api.dup(fd));
+    assert(alias >= 0 and cater.udp.enableInfo(alias) == 0, "suite47: share options");
+    var local: posix.SockAddrIn = undefined;
+    assert(api.getsockname(fd, &local) == 0, "suite47: local");
+    const source = posix.InPktInfo{ .ipi_spec_dst = local.sin_addr, .ipi_ifindex = 1 };
+    for (0..5) |_| {
+        assert(cater.udp.send(fd, null, "a", .{ .source = source, .ttl = 49, .tos = 8 }, 0) == 1, "suite47: fill queue");
+        _ = api.nanosleep(&.{ .tv_nsec = 1_000_000 });
+    }
+    const row = waitUdp(local.portValue(), .udp_connected, 1);
+    assert(row.rx_packets == 4 and row.udp_drops == 1, "suite47: full queue");
+    var bytes: [4]u8 = undefined;
+    var info = cater.udp.Info{};
+    for (0..4) |_| {
+        assert(cater.udp.receive(fd, &bytes, &info, 0) == 1 and bytes[0] == 'a', "suite47: drain");
+        assert(info.overflows == 0 and info.timestamp != null and info.tos != null, "suite47: snapshot before overflow");
+        assert(info.destination.?.sin_port == local.sin_port and info.peer.?.portValue() == 53536, "suite47: address and port");
+    }
+    assert(api.write(alias, "") == 0 and cater.udp.receive(fd, &bytes, &info, 0) == 0, "suite47: empty reply");
+    assert(info.overflows == 1 and info.flags == 0 and info.ttl.? > 0 and info.packet.?.ipi_addr == local.sin_addr, "suite47: overflow metadata");
+    assert(api.close(alias) == 0 and api.close(fd) == 0, "suite47: close");
 }
