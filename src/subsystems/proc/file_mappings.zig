@@ -1,5 +1,5 @@
-//! Layer 3 process-owned file ranges. Only the owning user thread mutates
-//! this table. Fork copies it before publication. All writeback happens in
+//! Layer 3 process-owned file ranges. AddressSpace.mapping_mutex protects
+//! live range changes, page faults and fork snapshots. Writeback happens in
 //! thread context, outside page-table, handle and process-table spinlocks.
 
 const std = @import("std");
