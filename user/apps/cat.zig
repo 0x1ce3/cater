@@ -28,7 +28,11 @@ fn copyFd(fd: i32) void {
     var buf: [512]u8 = undefined;
     while (true) {
         const n = cater.posix.read(fd, &buf);
-        if (n <= 0) break;
+        if (n < 0) {
+            cater.io.eprint("cat: read failed ({d})\n", .{n});
+            break;
+        }
+        if (n == 0) break;
         cater.io.writeAll(1, buf[0..@intCast(n)]);
     }
 }

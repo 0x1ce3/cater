@@ -8,7 +8,11 @@ pub fn writeAll(fd: i32, str: []const u8) void {
     var written: usize = 0;
     while (written < str.len) {
         const rc = posix.write(fd, str[written..]);
-        if (rc <= 0) break;
+        if (rc <= 0) {
+            // Report short or failed redirected output without recursing on stderr.
+            if (fd == 1) eprint("write failed ({d})\n", .{rc});
+            break;
+        }
         written += @intCast(rc);
     }
 }
