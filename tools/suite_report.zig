@@ -210,6 +210,14 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Timestamp copies",
         "BusyBox timestamps",
         "Persistent timestamps",
+        "IPv4 loopback",
+        "Local datagrams",
+        "Loopback packet info",
+        "Local streams",
+        "Loopback backlog",
+        "Concurrent loopback",
+        "Local UDP echo",
+        "Local TCP echo",
     };
     return check(output, &titles);
 }
