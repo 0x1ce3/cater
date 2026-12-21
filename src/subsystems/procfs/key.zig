@@ -25,6 +25,13 @@ pub const Kind = enum(u8) {
     fdinfo,
     descriptor,
     descriptor_info,
+    system_stat,
+    meminfo,
+    uptime,
+    loadavg,
+    interrupts,
+    cpuinfo,
+    version,
 
     /// Supply directory types even when a target disappears later.
     pub fn typeOf(self: Kind) v.NodeKind {
@@ -41,7 +48,7 @@ pub const Kind = enum(u8) {
     /// Static names precede the dynamic directory snapshot.
     pub fn fixed(self: Kind) []const Kind {
         return switch (self) {
-            .root => &.{ .self_link, .thread_self },
+            .root => &.{ .self_link, .thread_self, .system_stat, .meminfo, .uptime, .loadavg, .interrupts, .cpuinfo, .version },
             .process => &process_files,
             .thread => &details,
             else => &.{},
@@ -50,6 +57,7 @@ pub const Kind = enum(u8) {
 
     fn label(self: Kind) []const u8 {
         return switch (self) {
+            .system_stat => "stat",
             .self_link => "self",
             .thread_self => "thread-self",
             else => @tagName(self),
@@ -83,7 +91,7 @@ pub const Key = struct {
         const owner: Kind = if (self.tid == 0) .process else .thread;
         return switch (self.kind) {
             .root => null,
-            .process, .self_link, .thread_self => .{},
+            .process, .self_link, .thread_self, .system_stat, .meminfo, .uptime, .loadavg, .interrupts, .cpuinfo, .version => .{},
             .thread => .{ .kind = .task, .pid = self.pid },
             .descriptor => self.child(.fd),
             .descriptor_info => self.child(.fdinfo),

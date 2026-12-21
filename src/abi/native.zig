@@ -7,6 +7,9 @@
 
 const std = @import("std");
 
+/// Per-CPU and aggregate counters with independent snapshot lifetimes.
+pub const monitor = @import("monitor.zig");
+
 /// Start of the collision-free Cater Native syscall namespace.
 pub const syscall_base: u64 = 0xCA7E_0000;
 
@@ -19,6 +22,8 @@ pub const Sys = struct {
     pub const vmo_write: u64 = syscall_base + 0x04;
     /// Read the calling thread's I/O wait counters.
     pub const io_stats: u64 = syscall_base + 0x05;
+    /// Whole-machine totals plus a bounded prefix of per-CPU counters.
+    pub const system_stats: u64 = syscall_base + 0x06;
     pub const channel_create: u64 = syscall_base + 0x10;
     pub const channel_send: u64 = syscall_base + 0x11;
     pub const channel_recv: u64 = syscall_base + 0x12;

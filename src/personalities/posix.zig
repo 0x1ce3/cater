@@ -542,27 +542,19 @@ fn sysFstatat(proc: *Process, dirfd_raw: u64, path_va: u64, stat_va: u64, flags:
 }
 
 fn sysInfo(proc: *Process, addr: u64) i64 {
-    const frames = mm_frame.globalStats();
-    // Linux rounds uptime up. A recently started process must not appear
-    // older than the machine to clients comparing USER_HZ timestamps.
-    const us = @import("../ke/time.zig").uptimeUs();
-    const info = posix.SysInfo{
-        .uptime = @intCast((us +| 999_999) / 1_000_000),
-        .totalram = frames.managed_usable_frames * mm_frame.page_size,
-        .freeram = frames.free_frames * mm_frame.page_size,
-        .procs = proc_mod.taskCount(),
-    };
+    const info = @import("../subsystems/monitor.zig").linuxInfo();
     mm_usercopy.writeUserValue(posix.SysInfo, proc.image.space, addr, &info) catch |e| return mapError(e);
     return 0;
 }
 
 fn sysUname(proc: *Process, uts_va: u64) i64 {
     var uts: posix.UtsName = .{};
-    copyZ(&uts.sysname, "Cater");
+    const identity = @import("../ke/identity.zig");
+    copyZ(&uts.sysname, identity.name);
     copyZ(&uts.nodename, "cater-qemu");
-    copyZ(&uts.release, "0.2.0");
-    copyZ(&uts.version, "Cater Kernel");
-    copyZ(&uts.machine, "riscv64");
+    copyZ(&uts.release, identity.release);
+    copyZ(&uts.version, identity.description);
+    copyZ(&uts.machine, @import("../hal/hal.zig").machine_name);
     copyZ(&uts.domainname, "(none)");
     mm_usercopy.writeUserValue(posix.UtsName, proc.image.space, uts_va, &uts) catch |e| return mapError(e);
     return 0;

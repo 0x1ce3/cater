@@ -15,6 +15,7 @@ comptime {
     _ = @import("drivers/bus/pci_layout.zig");
     _ = @import("drivers/entropy/virtio_rng.zig");
     _ = @import("ke/sched/runtime.zig");
+    _ = @import("ke/sched/meter.zig");
     _ = @import("ke/sched/cpu_set.zig");
     _ = @import("ke/sched/fair.zig");
     _ = @import("lib/align.zig");
@@ -40,6 +41,7 @@ comptime {
     _ = @import("subsystems/proc/futex.zig");
     _ = @import("subsystems/procfs/key.zig");
     _ = @import("subsystems/procfs/records.zig");
+    _ = @import("subsystems/procfs/system.zig");
     _ = @import("subsystems/vfs/mount.zig");
     _ = @import("subsystems/vfs/vnode.zig");
     _ = @import("subsystems/vfs/fat32_test.zig");

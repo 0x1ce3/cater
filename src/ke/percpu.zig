@@ -35,6 +35,8 @@ pub const PerCpu = struct {
     ticks: std.atomic.Value(u64) = .init(0),
     /// Per-CPU count of received Inter-Processor Interrupts.
     ipi_count: std.atomic.Value(u64) = .init(0),
+    /// Number of external interrupt entries, including shared IRQ lines.
+    external_count: std.atomic.Value(u64) = .init(0),
     /// Opaque pointer to the currently executing `*Thread` (typed in `ke/sched/scheduler.zig`).
     current_thread: ?*anyopaque = null,
     /// Opaque pointer to this CPU's dedicated `*Thread` idle task.

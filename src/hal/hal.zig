@@ -22,6 +22,9 @@ comptime {
 /// CPU control, interrupt masking, and memory barrier primitives.
 pub const Cpu = arch_impl.Cpu;
 
+/// Target name exported by uname and the processor inventory.
+pub const machine_name = @tagName(build_options.arch);
+
 /// Accepted ELF machine code for native 64-bit user images.
 pub const elf_machine: u16 = arch_impl.elf_machine;
 

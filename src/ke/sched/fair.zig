@@ -84,6 +84,7 @@ pub const Entity = struct {
 /// A migration carries only excess service over the source floor.
 pub const Queue = struct {
     tree: Tree = .{},
+    queued: u32 = 0,
     floor: u64 = 0,
     sequence: u64 = 0,
 
@@ -106,6 +107,7 @@ pub const Queue = struct {
         var entry = self.tree.getEntryFor(.{ .service = entity.service, .sequence = self.sequence });
         std.debug.assert(entry.node == null);
         entry.set(&entity.node);
+        self.queued += 1;
     }
 
     /// Detach a running entity's key from the local virtual clock.
@@ -140,6 +142,7 @@ pub const Queue = struct {
         const first = self.tree.getMin() orelse return null;
         var entry = self.tree.getEntryForExisting(first);
         entry.set(null);
+        self.queued -= 1;
         return @fieldParentPtr("node", first);
     }
 };
@@ -256,4 +259,25 @@ test "change of weight charges only future CPU time at the new rate" {
     queue.account(&t, 130);
     try std.testing.expectEqual(20 + 10 * 128, t.service);
     try std.testing.expectEqual(t.service, queue.floor);
+}
+
+test "ready depth excludes the running entity and survives yield and migration" {
+    const t = std.testing;
+    var a: Entity = .{};
+    var b: Entity = .{};
+    var src: Queue = .{};
+    var dst: Queue = .{};
+    src.admit(&a);
+    try t.expectEqual(1, src.queued);
+    try t.expect(src.select(null, false) == &a);
+    try t.expect(src.select(&a, true) == &a);
+    try t.expectEqual(0, src.queued);
+    src.put(&b);
+    try t.expect(src.select(&a, true) == &b);
+    try t.expectEqual(1, src.queued);
+    src.detach(&b);
+    dst.admit(&b);
+    try t.expectEqual(1, dst.queued);
+    try t.expect(src.take() == &a and dst.take() == &b);
+    try t.expectEqual(0, src.queued + dst.queued);
 }

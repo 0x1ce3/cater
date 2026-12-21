@@ -242,6 +242,27 @@ The [SDK](../user/lib/native.zig) call `processMemory(pid, result)` returns five
 
 Suites 99–104 check [native observations and launch](../user/apps/memory_tests.zig), [Linux mapping limits](../user/linux/memory.c) and both BusyBox shells. Run `--vm-limits`, `--vm-files`, `--vm-race` or `--vm-exec` with either musl probe. The file check needs a writable `/data` volume. The protection and stack checks intentionally fault a disposable child.
 
+### System monitoring
+
+[`cater.monitor`](../user/lib/monitor.zig) exposes machine totals and online CPU rows. The [native ABI](../src/abi/monitor.zig) uses byte and microsecond counters. The older `sys_info` call retains its original 48-byte layout. `system_stats` writes a 160-byte header, then up to 64 rows of 72 bytes each. A zero capacity does not access the row pointer. A short request still receives full totals. A bad destination returns `EFAULT` and an earlier copy may already have completed.
+
+The [read-only system records](../src/subsystems/procfs/system.zig) use the same [measurement sources](concurrency-and-smp.md#system-accounting). Each open holds one immutable record, so a reader can split a line across calls or seek back after the workload changes.
+
+| Path | Units and scope |
+| --- | --- |
+| [`/proc/stat`](https://man7.org/linux/man-pages/man5/proc_stat.5.html) | Aggregate and per-CPU rows in 100 Hz ticks. User, positive-nice user, kernel and idle time are disjoint. The aggregate converts summed microseconds to ticks once. `intr` counts timer, software and external entries. `ctxt` counts actual switches, `processes` counts new non-idle tasks including kernel workers, and `procs_running` includes ready and running tasks. |
+| [`/proc/uptime`](https://man7.org/linux/man-pages/man5/proc_uptime.5.html) | Elapsed seconds followed by idle seconds summed over CPUs. The second value can exceed the first. |
+| [`/proc/loadavg`](https://man7.org/linux/man-pages/man5/proc_loadavg.5.html) | One, five and fifteen minute averages, current runnable and live task counts, and the highest published user TID. The scheduler has no separate uninterruptible disk-wait state. Linux `sysinfo.loads` uses a scale of 65,536 per task. |
+| [`/proc/meminfo`](https://man7.org/linux/man-pages/man5/proc_meminfo.5.html) | KiB of managed RAM, free pages, FAT32 mapping cache and active slab pages. `MemAvailable` conservatively reports immediately free frames. The cache counts each resident slot once across shared aliases. Slab excludes direct large allocations. |
+| `/proc/interrupts` | Per-CPU counts for timer interrupts, IPIs and external interrupt entries. Several devices can share one entry. |
+| `/proc/cpuinfo` and `/proc/version` | Logical CPU numbers, hardware IDs, machine name, counter frequency and kernel release. The counter frequency is separate from the processor clock speed. |
+
+The system clock still starts at zero. `btime` is zero. IRQ duration, I/O wait, steal and guest times are not separately tracked. The counts for occupied file slots exclude anonymous memory and boot archive payloads. CPU rows are sampled in turn. Two opens can straddle an accounting update, and a task can migrate between CPU reads.
+
+[`top`](../user/apps/top.zig) uses process clock deltas relative to elapsed time. Its `live` state covers sleeping and runnable processes. A multithreaded process can exceed 100% while each CPU row sums to 100% over a nonempty interval. Reports match previous measurements by PID or CPU ID. [`vmstat`](../user/apps/vmstat.zig) uses the measured interval for interrupt and switch rates, including time spent printing. Its first row covers time since boot. Memory reported by [`free`](../user/apps/free.zig) includes cached and slab memory within used bytes.
+
+Suites 142–149 exercise [Linux readers](../user/linux/monitor.c), four pinned workers, load decay inputs, allocation pressure, file-cache reuse and eviction, task churn, [native copy boundaries](../user/apps/monitor_tests.zig) and both BusyBox builds. The [serial host test](../tools/terminal_script.zig) changes the live `top` display and exits before the session recorder starts.
+
 ### Process inspection
 
 The read-only [procfs mount](vfs-and-drivers.md#2-mount-topology--filesystems) lists one directory per published PID. `self` resolves to the caller's PID. `thread-self` resolves to its `PID/task/TID` directory. Each live thread appears under `task`, including the leader. A numeric nonleader TID also works directly under `/proc` but stays out of the root listing. See the [thread directory conventions](https://man7.org/linux/man-pages/man5/proc_pid_task.5.html).
@@ -258,7 +279,7 @@ A process record totals group CPU time. A task record uses the thread's own runt
 
 [`cater.procfs`](../user/lib/procfs.zig) detects incomplete files and links. [`pfiles`](../user/apps/pfiles.zig) checks the inode after a verbose lookup and retries changes. A close and reopen of the same inode can still race this display. An unlinked file without a reverse path can have valid descriptor metadata and no printable path. Reopening a regular file through `fd/N` starts a fresh cursor. Anonymous streams, sockets and event objects reject reopen with `ENXIO`. Reopening a terminal invokes its device open rules, including slave locking and exclusive mode.
 
-All processes share one user identity. Arguments and open files are visible to peers. There are no environment, full memory map, namespace or writable control files. Linux [`sysinfo`](https://man7.org/linux/man-pages/man2/sysinfo.2.html) reports uptime rounded up to seconds, live tasks and managed and free RAM in bytes. Swap, load averages and untracked memory classes currently read zero.
+All processes share one user identity. Arguments and open files are visible to peers. There are no environment, full memory map, namespace or writable control files. Linux [`sysinfo`](https://man7.org/linux/man-pages/man2/sysinfo.2.html) reports uptime rounded up to seconds, live tasks and managed and free RAM in bytes. The [system statistics](#system-monitoring) also supply load averages. Swap and untracked memory classes read zero.
 
 Suites 134–141 run [both musl builds](../user/linux/procfs.c), [SDK and command checks](../user/apps/proc_tests.zig), and both BusyBox builds. They cover retained snapshots, failed and successful exec, concurrent replacement, thread exit, `ps`, `lsof`, `pidof`, `pgrep`, `pstree` and `readlink`.
 
@@ -412,7 +433,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `getcpu` | `168` | Query the caller's CPU and NUMA node |
 | `getuid` / `geteuid` / `getgid` / `getegid` | `174`–`177` | Query the single user and group identity |
 | `getpid` / `getppid` / `gettid` | `172` / `173` / `178` | Process and thread identifiers |
-| `sysinfo` | `179` | Read [uptime, task count and RAM](#process-inspection) |
+| `sysinfo` | `179` | Read [uptime, load averages, task count and RAM](#system-monitoring) |
 | `socket` | `198` | Create an IPv4 or [local socket](#named-local-sockets) with optional nonblocking I/O |
 | `socketpair` | `199` | Create a connected [local socket pair](#local-socket-pairs) with optional nonblocking and close-on-exec flags |
 | `bind` | `200` | Reserve an IPv4 port or bind a local name |
@@ -684,6 +705,7 @@ A receive writes only the control bytes that fit and reports their length in `ms
 | `vmo_create` / `vmo_map` | `0xCA7E_0001` / `0xCA7E_0002` | Allocate anonymous `VmObject` handle / map into user space with rights check |
 | `vmo_read` / `vmo_write` | `0xCA7E_0003` / `0xCA7E_0004` | Read/write VMO contents via `usercopy` respecting capability rights |
 | `io_stats` | `0xCA7E_0005` | Copy the calling thread’s [I/O wait counters](#descriptor-flags-and-readiness) to `a0` |
+| `system_stats` | `0xCA7E_0006` | Copy [system totals](#system-monitoring) to `a0` and up to `a2` CPU rows to `a1`. Return the number of rows written. |
 | `channel_create` | `0xCA7E_0010` | Create paired bidirectional `Channel` capability handles |
 | `channel_send` / `channel_recv` | `0xCA7E_0011` / `0xCA7E_0012` | Send/receive inline bytes + transferred capability handles across processes |
 | `handle_close` / `handle_dup` | `0xCA7E_0020` / `0xCA7E_0021` | Close handle or duplicate with monotonically attenuated `Rights` |
