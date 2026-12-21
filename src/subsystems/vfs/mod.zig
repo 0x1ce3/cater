@@ -211,7 +211,12 @@ pub fn exists(path: []const u8) bool {
 pub fn readFileAlloc(allocator: mem.Allocator, base: ?*Vnode, raw_path: []const u8) VfsError![]u8 {
     const file = try open(base, raw_path, posix_abi.O_RDONLY, 0);
     defer file.release();
+    return readContentsAlloc(allocator, file);
+}
 
+/// Read a freshly opened file from its initial cursor. The caller retains
+/// the description so an executable and its bytes have identical identity.
+pub fn readContentsAlloc(allocator: mem.Allocator, file: *FileObject) VfsError![]u8 {
     const st = file.stat();
     if (st.kind != .file) return error.IsADirectory;
     const size: usize = @intCast(st.size);
