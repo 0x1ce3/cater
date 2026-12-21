@@ -71,6 +71,8 @@ pub const Sys = struct {
     pub const group_stats: u64 = syscall_base + 0x5E;
     /// Copies one read-only PCI inventory entry by enumeration index.
     pub const pci_info: u64 = syscall_base + 0x60;
+    /// Copy the memory resources for one PCI inventory entry.
+    pub const pci_resources: u64 = syscall_base + 0x61;
     /// Copy the IPv6 interface configuration and counters.
     pub const ipv6_info: u64 = syscall_base + 0x68;
     /// Copy the IPv6 neighbor cache under the interface mutex.
@@ -235,6 +237,32 @@ pub const PciInfo = extern struct {
     revision: u8,
     header_type: u8,
     irq: u32,
+};
+
+/// Per-function memory resource summary. No physical or bus addresses
+/// escape the kernel. A paired BAR has a length in its low slot only.
+pub const PciResources = extern struct {
+    bars: [6]u64 = @splat(0),
+    memory_window: u64 = 0,
+    prefetch_window: u64 = 0,
+    rom: u64 = 0,
+    assigned: u8 = 0,
+    wide: u8 = 0,
+    prefetch: u8 = 0,
+    pending: u8 = 0,
+    secondary: u8 = 0,
+    subordinate: u8 = 0,
+    flags: u8 = 0,
+    _reserved: u8 = 0,
+
+    /// A complete measurement and validation succeeded.
+    pub const valid: u8 = 1;
+    /// The conventional memory forwarding aperture changed.
+    pub const memory_changed: u8 = 2;
+    /// The prefetchable forwarding aperture changed.
+    pub const prefetch_changed: u8 = 4;
+    /// The prefetchable aperture supports upper address registers.
+    pub const prefetch_wide: u8 = 8;
 };
 
 /// Primary interface snapshot. IPv4 addresses are numeric with the first
@@ -467,6 +495,7 @@ pub const ChannelRecvMsg = extern struct {
 
 comptime {
     std.debug.assert(@sizeOf(PciInfo) == 16);
+    std.debug.assert(@sizeOf(PciResources) == 80);
     std.debug.assert(@sizeOf(EndpointInfo) == 24);
     std.debug.assert(@sizeOf(TcpStats) == 72);
     std.debug.assert(@sizeOf(LocalSocketInfo) == 144);

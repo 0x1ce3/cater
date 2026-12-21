@@ -46,6 +46,31 @@ pub const BusRange = struct {
     }
 };
 
+/// Validated upstream path for every reachable bus. Parent numbers strictly
+/// decrease so INTx routing and resource walks need no recursive stack.
+pub const Topology = struct {
+    buses: BusRange,
+    upstream: [256]?Bdf = @splat(null),
+    limits: [256]u8 = @splat(0),
+
+    /// Reject overlapping sibling ranges and descendants that leave
+    /// their parent bridge's subordinate range.
+    pub fn attach(self: *Topology, bridge: Bdf, primary: u8, secondary: u8, last: u8) !void {
+        if (secondary == 0 and last == 0) return;
+        if (primary != bridge.bus or secondary <= primary or last < secondary or last > self.buses.last)
+            return error.InvalidBridge;
+        if (primary != self.buses.first and (self.upstream[primary] == null or last > self.limits[primary]))
+            return error.InvalidBridge;
+        for (self.upstream, 0..) |other, first| {
+            const parent = other orelse continue;
+            if (parent.bus == primary and first <= last and self.limits[first] >= secondary)
+                return error.ConflictingBuses;
+        }
+        self.upstream[secondary] = bridge;
+        self.limits[secondary] = last;
+    }
+};
+
 /// One host MMIO translation. Child addresses belong to the PCI bus.
 /// The parent address is a CPU physical address used only by the mapper.
 pub const Window = struct {
@@ -285,4 +310,22 @@ test "VirtIO PCI capabilities check length, alignment, cycles, and doorbell boun
     try testing.expect(Capabilities.parse(&cfg, 6) == null);
     cfg[0x55] = 0;
     try testing.expect(Capabilities.parse(&cfg, 0) == null);
+}
+
+test "PCI bridge paths stay within ancestors and exclude overlapping siblings" {
+    var topology = Topology{ .buses = .{ .first = 4, .last = 24 } };
+    const parent = Bdf{ .bus = 4, .slot = 4, .function = 0 };
+    const sibling = Bdf{ .bus = 4, .slot = 7, .function = 0 };
+    const child = Bdf{ .bus = 6, .slot = 1, .function = 0 };
+    try testing.expectError(error.InvalidBridge, topology.attach(child, 6, 7, 7));
+    try topology.attach(parent, 4, 6, 12);
+    try topology.attach(child, 6, 9, 10);
+    try testing.expectError(error.InvalidBridge, topology.attach(child, 6, 11, 13));
+    try testing.expectError(error.InvalidBridge, topology.attach(child, 4, 9, 10));
+    try testing.expectError(error.ConflictingBuses, topology.attach(sibling, 4, 5, 6));
+    try testing.expectError(error.ConflictingBuses, topology.attach(sibling, 4, 10, 18));
+    try topology.attach(sibling, 4, 13, 14);
+    try testing.expectEqual(child, topology.upstream[9].?);
+    try testing.expectEqual(parent, topology.upstream[6].?);
+    try testing.expectEqual(sibling, topology.upstream[13].?);
 }

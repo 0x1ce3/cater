@@ -1,6 +1,6 @@
-//! Layer 3 PCIe enumeration on a generic FDT ECAM host. Only the BSP walks
-//! firmware-configured buses. BAR probes temporarily disable decoding and
-//! restore all configuration words before the driver takes ownership.
+//! Layer 3 PCIe discovery on a generic FDT ECAM host. The BSP completes
+//! enumeration and verifies every MMIO decoder before binding any driver.
+//! Other CPUs can only read an immutable, address-free inventory.
 
 const std = @import("std");
 const addr = @import("../../mm/addr.zig");
@@ -9,18 +9,34 @@ const Cpu = @import("../../hal/hal.zig").Cpu;
 const log = @import("../../ke/log.zig");
 const fdt = @import("fdt.zig");
 const layout = @import("pci_layout.zig");
-const PciInfo = @import("../../abi/native.zig").PciInfo;
+const planner = @import("pci_resources.zig");
+const config_io = @import("pci_config.zig");
+const native = @import("../../abi/native.zig");
 const Bdf = layout.Bdf;
 const bus_bytes = 1 << 20;
 
-const Inventory = std.ArrayList(PciInfo);
+const Entry = struct {
+    info: native.PciInfo,
+    resources: native.PciResources = .{},
+};
+
+const Inventory = std.ArrayList(Entry);
 var published = std.atomic.Value(?*const Inventory).init(null);
 
-/// Looks up an immutable boot snapshot without issuing live configuration I/O.
-pub fn info(index: u64) ?PciInfo {
+fn record(index: u64) ?*const Entry {
     const entries = published.load(.acquire) orelse return null;
     if (index >= entries.items.len) return null;
-    return entries.items[@intCast(index)];
+    return &entries.items[@intCast(index)];
+}
+
+/// Look up an immutable boot snapshot without issuing live configuration I/O.
+pub fn info(index: u64) ?native.PciInfo {
+    return (record(index) orelse return null).info;
+}
+
+/// Retrieve resource sizes and ownership without exposing MMIO addresses.
+pub fn resources(index: u64) ?native.PciResources {
+    return (record(index) orelse return null).resources;
 }
 
 /// Ordered PCI configuration and BAR access. The caller verifies alignment
@@ -53,6 +69,7 @@ pub const Endpoint = struct {
     device: u16,
     irq: ?u32,
     ranges: []const u8,
+    bars: [6]?layout.Bar,
 
     /// Reads conventional configuration space only, using aligned accesses.
     pub fn snapshot(self: Endpoint, buf: *[256]u8) void {
@@ -60,53 +77,55 @@ pub const Endpoint = struct {
             std.mem.writeInt(u32, buf[i * 4 ..][0..4], self.config.read(u32, i * 4), .little);
         }
     }
+};
 
-    /// Measures assigned memory BARs without relocating firmware resources.
-    /// High halves of 64-bit BARs and I/O BARs are never returned as regions.
-    pub fn memoryBars(self: Endpoint) [6]?layout.Bar {
-        const cfg = self.config;
-        const command = cfg.read(u16, 4);
-        cfg.write(u16, 4, command & ~@as(u16, 7));
-        defer cfg.write(u16, 4, command);
-        var bars: [6]?layout.Bar = @splat(null);
-        var i: usize = 0;
-        while (i < 6) : (i += 1) {
-            const off = 0x10 + i * 4;
-            const low = cfg.read(u32, off);
-            const wide = low & 7 == 4;
-            if (low & 7 != 0 and !wide) continue;
-            if (wide and i == 5) break;
-            const high: u64 = if (wide) cfg.read(u32, off + 4) else 0;
-            if (low & 0xfffffff0 != 0 or high != 0) {
-                cfg.write(u32, off, 0xffffffff);
-                if (wide) cfg.write(u32, off + 4, 0xffffffff);
-                const mask_low = cfg.read(u32, off);
-                const mask_high: u64 = if (wide) cfg.read(u32, off + 4) else 0;
-                if (wide) cfg.write(u32, off + 4, @intCast(high));
-                cfg.write(u32, off, low);
-                bars[i] = layout.Bar.decode(high << 32 | low, mask_high << 32 | mask_low);
-            }
-            if (wide) i += 1;
+const Function = struct {
+    config: Access,
+    location: Bdf,
+    entry: Entry,
+    bars: [6]?layout.Bar = @splat(null),
+
+    fn include(self: *Function, resource: planner.Resource) void {
+        const report = &self.entry.resources;
+        switch (resource.kind) {
+            .bar => {
+                const bit = @as(u8, 1) << @intCast(resource.slot);
+                report.bars[resource.slot] = resource.bytes;
+                if (resource.wide) report.wide |= bit;
+                if (resource.prefetch) report.prefetch |= bit;
+                if (resource.changed()) report.assigned |= bit;
+                if (resource.span == null) report.pending |= bit;
+                self.bars[resource.slot] = resource.bar();
+            },
+            .bridge => {
+                const size = if (resource.span) |span| span.length() else 0;
+                if (resource.prefetch) {
+                    report.prefetch_window = size;
+                    if (resource.wide) report.flags |= native.PciResources.prefetch_wide;
+                    if (resource.changed()) report.flags |= native.PciResources.prefetch_changed;
+                } else {
+                    report.memory_window = size;
+                    if (resource.changed()) report.flags |= native.PciResources.memory_changed;
+                }
+            },
+            .rom => report.rom = resource.span.?.length(),
         }
-        return bars;
     }
 };
 
-/// Boot-time iterator for a generic ECAM domain. A bridge records the
-/// upstream BDF for its secondary bus, avoiding recursion on the boot stack.
+/// One generic ECAM host. Boot-private configuration data is released
+/// after the last driver receives its validated snapshot.
 pub const Host = struct {
     ecam: addr.PhysAddr,
-    buses: layout.BusRange,
+    topology: layout.Topology,
     ranges: []const u8,
     interrupt_map: []const u8,
     interrupt_mask: []const u8,
     plic: u32,
-    upstream: [256]?Bdf = @splat(null),
-    bus: u16,
-    current: ?addr.VirtAddr = null,
-    devfn: u16 = 0,
     allocator: std.mem.Allocator,
-    inventory: ?Inventory = .empty,
+    devices: std.ArrayList(Function) = .empty,
+    cursor: usize = 0,
+    available: bool = false,
 
     /// Discovers the first enabled generic PCIe host on the QEMU platform.
     pub fn discover(dt: fdt.DeviceTree, allocator: std.mem.Allocator) ?Host {
@@ -126,8 +145,7 @@ pub const Host = struct {
         return .{
             .allocator = allocator,
             .ecam = reg.phys_base,
-            .buses = buses,
-            .bus = buses.first,
+            .topology = .{ .buses = buses },
             .ranges = dt.getProperty(node, "ranges") orelse return null,
             .interrupt_map = dt.getProperty(node, "interrupt-map") orelse &.{},
             .interrupt_mask = dt.getProperty(node, "interrupt-map-mask") orelse &.{},
@@ -135,16 +153,16 @@ pub const Host = struct {
         };
     }
 
-    /// The BSP publishes the complete inventory once, before starting APs.
-    /// A failed diagnostics allocation must not prevent device discovery.
+    /// Publish the same index order for both native inventory calls and
+    /// discard private MMIO addresses before the BSP starts other CPUs.
     pub fn publish(self: *Host) void {
-        var entries = self.inventory orelse return;
-        self.inventory = null;
-        const result = self.allocator.create(Inventory) catch {
-            entries.deinit(self.allocator);
+        defer self.devices.deinit(self.allocator);
+        const result = self.allocator.create(Inventory) catch return;
+        result.* = Inventory.initCapacity(self.allocator, self.devices.items.len) catch {
+            self.allocator.destroy(result);
             return;
         };
-        result.* = entries;
+        for (self.devices.items) |device| result.appendAssumeCapacity(device.entry);
         published.store(result, .release);
     }
 
@@ -152,70 +170,134 @@ pub const Host = struct {
         if (interrupt_pin < 1 or interrupt_pin > 4) return null;
         var bdf = location;
         var pin = interrupt_pin;
-        while (self.upstream[bdf.bus]) |bridge| {
+        while (self.topology.upstream[bdf.bus]) |bridge| {
             pin = (pin - 1 + bdf.slot) % 4 + 1;
             bdf = bridge;
         }
         return layout.route(self.interrupt_map, self.interrupt_mask, self.plic, bdf, pin);
     }
 
-    /// Scans populated functions and follows only configured PCI bridges.
-    pub fn next(self: *Host) ?Endpoint {
-        while (self.bus <= self.buses.last) : (self.bus += 1) {
-            if (self.bus != self.buses.first and self.upstream[self.bus] == null) continue;
-            if (self.current == null) {
-                const base = self.ecam.add(@as(u64, self.bus - self.buses.first) * bus_bytes);
-                self.current = kernel.mapMmio(base, bus_bytes) catch continue;
-                self.devfn = 0;
-            }
-            while (self.devfn < 256) {
-                const bdf = Bdf{ .bus = @intCast(self.bus), .slot = @intCast(self.devfn >> 3), .function = @truncate(self.devfn) };
-                const cfg = Access{ .base = self.current.?.add(bdf.offset(bdf.bus)) };
+    fn scan(self: *Host) !void {
+        const buses = self.topology.buses;
+        var bus: u16 = buses.first;
+        while (bus <= buses.last) : (bus += 1) {
+            if (bus != buses.first and self.topology.upstream[bus] == null) continue;
+            const base = self.ecam.add(@as(u64, bus - buses.first) * bus_bytes);
+            const current = try kernel.mapMmio(base, bus_bytes);
+            var devfn: u16 = 0;
+            while (devfn < 256) {
+                const bdf = Bdf{ .bus = @intCast(bus), .slot = @intCast(devfn >> 3), .function = @truncate(devfn) };
+                const cfg = Access{ .base = current.add(bdf.offset(bdf.bus)) };
                 const id = cfg.read(u32, 0);
                 const present = id & 0xffff != 0xffff and id & 0xffff != 0;
                 const header = if (present) cfg.read(u8, 0x0e) else 0;
-                self.devfn += if (bdf.function == 0 and header & 0x80 == 0) @as(u16, 8) else 1;
+                devfn += if (bdf.function == 0 and header & 0x80 == 0) @as(u16, 8) else 1;
                 if (!present) continue;
                 log.info(.pci, "{x:0>2}:{x:0>2}.{d} {x:0>4}:{x:0>4}", .{ bdf.bus, bdf.slot, bdf.function, id & 0xffff, id >> 16 });
-                const irq = self.route(bdf, cfg.read(u8, 0x3d));
-                if (self.inventory) |*entries| {
-                    const class = cfg.read(u32, 8);
-                    entries.append(self.allocator, .{
-                        .vendor = @truncate(id),
-                        .device = @truncate(id >> 16),
-                        .bus = bdf.bus,
-                        .slot = bdf.slot,
-                        .function = bdf.function,
-                        .class_code = @truncate(class >> 24),
-                        .subclass = @truncate(class >> 16),
-                        .prog_if = @truncate(class >> 8),
-                        .revision = @truncate(class),
-                        .header_type = header & 0x7f,
-                        .irq = irq orelse 0,
-                    }) catch {
-                        entries.deinit(self.allocator);
-                        self.inventory = null;
-                        log.warn(.pci, "PCI inventory unavailable", .{});
-                    };
-                }
-                if (header & 0x7f == 1) {
-                    const secondary = cfg.read(u8, 0x19);
-                    const last = cfg.read(u8, 0x1a);
-                    if (secondary > self.bus and secondary <= last and last <= self.buses.last and self.upstream[secondary] == null)
-                        self.upstream[secondary] = bdf;
-                    continue;
-                }
-                if (header & 0x7f != 0) continue;
-                return .{
-                    .config = cfg,
-                    .location = bdf,
+                const class = cfg.read(u32, 8);
+                var entry = Entry{ .info = .{
                     .vendor = @truncate(id),
                     .device = @truncate(id >> 16),
-                    .irq = irq,
-                    .ranges = self.ranges,
-                };
+                    .bus = bdf.bus,
+                    .slot = bdf.slot,
+                    .function = bdf.function,
+                    .class_code = @truncate(class >> 24),
+                    .subclass = @truncate(class >> 16),
+                    .prog_if = @truncate(class >> 8),
+                    .revision = @truncate(class),
+                    .header_type = header & 0x7f,
+                    .irq = self.route(bdf, cfg.read(u8, 0x3d)) orelse 0,
+                } };
+                if (entry.info.header_type == 1) {
+                    const secondary = cfg.read(u8, 0x19);
+                    const last = cfg.read(u8, 0x1a);
+                    try self.topology.attach(bdf, cfg.read(u8, 0x18), secondary, last);
+                    entry.resources.secondary = secondary;
+                    entry.resources.subordinate = last;
+                }
+                try self.devices.append(self.allocator, .{ .config = cfg, .location = bdf, .entry = entry });
             }
-            self.current = null;
+        }
+    }
+
+    fn collect(self: *Host, list: *std.ArrayList(planner.Resource)) !void {
+        for (self.devices.items, 0..) |device, i| {
+            const entry = device.entry;
+            if (entry.info.header_type > 1) return error.UnknownHeader;
+            var measured: [7]planner.Resource = undefined;
+            const rows = try config_io.measure(device.config, i, entry.info.bus, entry.info.header_type == 1, entry.resources.secondary, self.ranges, &measured);
+            try list.appendSlice(self.allocator, rows);
+        }
+    }
+
+    /// Enumerate and reserve all memory resources before any driver can
+    /// enable bus mastering. Firmware-owned assignments never move.
+    pub fn prepare(self: *Host) !void {
+        try self.scan();
+        var windows: std.ArrayList(layout.Window) = .empty;
+        defer windows.deinit(self.allocator);
+        if (self.ranges.len % 28 != 0) return error.InvalidWindow;
+        var pos: usize = 0;
+        while (pos < self.ranges.len) : (pos += 28) {
+            if (try layout.Window.parse(self.ranges[pos..][0..28])) |w| try windows.append(self.allocator, w);
+        }
+        var list: std.ArrayList(planner.Resource) = .empty;
+        defer list.deinit(self.allocator);
+        try self.collect(&list);
+        const plan = planner.Plan{
+            .root = self.topology.buses.first,
+            .windows = windows.items,
+            .resources = list.items,
+        };
+        plan.prepare() catch |err| switch (err) {
+            error.NoSpace => {
+                // Keep usable firmware resources if no complete assignment
+                // exists. A driver may only claim an already routed BAR.
+                if (!plan.firmwareRouted()) return err;
+                log.warn(.pci, "PCI memory exhausted, keeping firmware assignments", .{});
+            },
+            else => return err,
+        };
+        config_io.commit(self.allocator, self.devices.items, list.items) catch |err| {
+            plan.reset();
+            if (err != error.WriteRejected or !plan.firmwareRouted()) return err;
+            for (self.devices.items) |device| {
+                if (device.entry.info.header_type == 1 and device.config.read(u16, 4) & 2 == 0) return err;
+            }
+            log.warn(.pci, "PCI resource update rolled back", .{});
+        };
+        var assigned: usize = 0;
+        var bridges: usize = 0;
+        var pending: usize = 0;
+        for (list.items) |res| {
+            self.devices.items[res.owner].include(res);
+            if (res.kind == .bar and res.span == null) pending += 1;
+            if (res.changed()) {
+                if (res.kind == .bar) assigned += 1 else bridges += 1;
+            }
+        }
+        for (self.devices.items) |*device| device.entry.resources.flags |= native.PciResources.valid;
+        log.info(.pci, "PCI memory assigned={d} windows={d} pending={d}", .{ assigned, bridges, pending });
+        self.available = true;
+    }
+
+    /// Return a type-0 endpoint only after global resource validation.
+    pub fn next(self: *Host) ?Endpoint {
+        if (!self.available) return null;
+        while (self.cursor < self.devices.items.len) {
+            const f = &self.devices.items[self.cursor];
+            self.cursor += 1;
+            if (f.entry.info.header_type != 0 or f.entry.resources.pending != 0) continue;
+            const irq = f.entry.info.irq;
+            return .{
+                .config = f.config,
+                .location = f.location,
+                .vendor = f.entry.info.vendor,
+                .device = f.entry.info.device,
+                .irq = if (irq == 0) null else irq,
+                .ranges = self.ranges,
+                .bars = f.bars,
+            };
         }
         return null;
     }

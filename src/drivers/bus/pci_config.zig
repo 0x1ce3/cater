@@ -25,7 +25,7 @@ fn probePair(cfg: anytype, offset: u8, low: u32, high: u32, wide: bool) u64 {
 /// Measure a type-0 or type-1 function with decoding and DMA stopped.
 /// Unassigned memory BARs take part in planning. I/O ports remain untouched.
 /// A caller passes the validated secondary bus for a bridge, zero otherwise.
-pub fn measure(cfg: anytype, owner: usize, bus: u8, bridge: bool, secondary: u8, buf: *[7]Resource) ![]Resource {
+pub fn measure(cfg: anytype, owner: usize, bus: u8, bridge: bool, secondary: u8, ranges: []const u8, buf: *[7]Resource) ![]Resource {
     const command = cfg.read(u16, 4);
     cfg.write(u16, 4, command & ~decode_and_dma);
     defer cfg.write(u16, 4, command);
@@ -69,13 +69,18 @@ pub fn measure(cfg: anytype, owner: usize, bus: u8, bridge: bool, secondary: u8,
         if (mask == 0 or rom_base == 0) return error.InvalidRom;
         const size: u32 = ~mask + 1;
         if (!std.math.isPowerOfTwo(size) or rom_base & (size - 1) != 0) return error.InvalidRom;
-        buf[count] = .{
-            .owner = owner,
-            .bus = bus,
-            .kind = .rom,
-            .original = Span.init(rom_base, size),
-        };
-        count += 1;
+        // EDK2 can leave the size mask in a disabled ROM register. An
+        // actual placement at the top of 32-bit memory is still valid
+        // if the host can translate it. Never discard an enabled decode.
+        if (rom & 1 != 0 or rom_base != mask or layout.translate(ranges, rom_base, size) != null) {
+            buf[count] = .{
+                .owner = owner,
+                .bus = bus,
+                .kind = .rom,
+                .original = Span.init(rom_base, size),
+            };
+            count += 1;
+        }
     }
     if (bridge) {
         for ([_]bool{ false, true }) |prefetch| {
@@ -260,7 +265,7 @@ test "PCI probe restores a mixed function with ROM, I/O and paired memory BARs" 
     config.masks[12] = 0xfffc0001;
     const initial = config.words;
     var buf: [7]Resource = undefined;
-    const rows = try measure(&config, 0, 1, false, 0, &buf);
+    const rows = try measure(&config, 0, 1, false, 0, &.{}, &buf);
     try t.expectEqual(3, rows.len);
     try t.expectEqual(1, rows[0].slot);
     try t.expectEqual(0x40100000, rows[0].original.?.first);
@@ -271,10 +276,10 @@ test "PCI probe restores a mixed function with ROM, I/O and paired memory BARs" 
     try t.expectEqual(initial, config.words);
     try t.expect(!config.unsafe);
     config.masks[5] = 0xffffa000;
-    try t.expectError(error.InvalidBar, measure(&config, 0, 1, false, 0, &buf));
+    try t.expectError(error.InvalidBar, measure(&config, 0, 1, false, 0, &.{}, &buf));
     try t.expectEqual(initial, config.words);
     config.locked = true;
-    try t.expectError(error.DecodeActive, measure(&config, 0, 1, false, 0, &buf));
+    try t.expectError(error.DecodeActive, measure(&config, 0, 1, false, 0, &.{}, &buf));
     try t.expect(!config.unsafe);
 }
 
@@ -298,8 +303,8 @@ test "PCI failed low BAR write restores the high half, sibling BAR and parent br
     const devices = [_]TestFunction{ .{ .config = &port }, .{ .config = &endpoint } };
     var p: [7]Resource = undefined;
     var e: [7]Resource = undefined;
-    const pp = try measure(&port, 0, 0, true, 1, &p);
-    const ep = try measure(&endpoint, 1, 1, false, 0, &e);
+    const pp = try measure(&port, 0, 0, true, 1, &.{}, &p);
+    const ep = try measure(&endpoint, 1, 1, false, 0, &.{}, &e);
     try t.expect(pp.len == 2 and ep.len == 2);
     var rows = [_]Resource{ pp[0], pp[1], ep[0], ep[1] };
     rows[0].span = Span.init(0x40000000, 0x100000);
@@ -344,4 +349,24 @@ test "PCI write preparation fails without installing a partial mapping" {
     config.locked = true;
     try t.expectError(error.DecodeActive, commit(t.allocator, &devices, &rows));
     try t.expect(!config.unsafe);
+}
+
+test "PCI ignores only a disabled ROM probe mask outside the host windows" {
+    var config: Mock = .{};
+    config.words[12] = 0xffff8000;
+    config.masks[12] = 0xffff8001;
+    var buf: [7]Resource = undefined;
+    const high = [_]u8{
+        2, 0, 0, 0, 0,    0,    0, 0, 0xff, 0xff, 0, 0,
+        0, 0, 0, 0, 0xff, 0xff, 0, 0, 0,    0,    0, 0,
+        0, 1, 0, 0,
+    };
+    try t.expectEqual(0, (try measure(&config, 0, 0, false, 0, &.{}, &buf)).len);
+    try t.expectEqual(1, (try measure(&config, 0, 0, false, 0, &high, &buf)).len);
+    try t.expectEqual(0xffff8000, config.words[12]);
+    config.words[12] |= 1;
+    try t.expectEqual(1, (try measure(&config, 0, 0, false, 0, &.{}, &buf)).len);
+    try t.expectEqual(0xffff8001, config.words[12]);
+    config.words[12] = 0x41000000;
+    try t.expectEqual(1, (try measure(&config, 0, 0, false, 0, &.{}, &buf)).len);
 }

@@ -207,6 +207,16 @@ pub const Plan = struct {
         _ = self.path(item, chosen.span, chosen.prefetch, true).?;
     }
 
+    /// After a failed placement or verified rollback, ensure every
+    /// firmware-owned span still has a complete path to a host window.
+    pub fn firmwareRouted(self: Plan) bool {
+        for (self.resources) |*r| {
+            const span = r.original orelse continue;
+            if (self.path(r, span, r.prefetch, false) != 0) return false;
+        }
+        return true;
+    }
+
     /// Discard every staged change, including any grown bridge windows.
     pub fn reset(self: Plan) void {
         for (self.resources) |*r| r.span = r.original;

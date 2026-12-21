@@ -58,7 +58,7 @@ pub const Registers = struct {
             else => unreachable,
         };
         const caps = layout.Capabilities.parse(&buf, device_bytes) orelse return error.InvalidCapabilities;
-        const bars = ep.memoryBars();
+        const bars = ep.bars;
         const common = try regionBase(ep, &bars, caps.common);
         const device = if (caps.device) |region| try regionBase(ep, &bars, region) else null;
         const isr = try regionBase(ep, &bars, caps.isr);
