@@ -251,8 +251,8 @@ noinline fn systemStats(proc: *Process, info_va: u64, address: u64, capacity: u6
 fn sysInfo(proc: *Process, info_va: u64) i64 {
     const pmm = mm_frame.globalStats();
     const snapshot = native.SysInfo{
-        .version_major = 0,
-        .version_minor = 2,
+        .version_major = @import("../ke/identity.zig").major,
+        .version_minor = @import("../ke/identity.zig").minor,
         .cpu_count = percpu.totalCount(),
         .online_cpus = percpu.onlineCount(),
         .uptime_us = time.uptimeUs(),

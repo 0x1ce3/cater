@@ -549,11 +549,12 @@ fn sysInfo(proc: *Process, addr: u64) i64 {
 
 fn sysUname(proc: *Process, uts_va: u64) i64 {
     var uts: posix.UtsName = .{};
-    copyZ(&uts.sysname, "Cater");
+    const identity = @import("../ke/identity.zig");
+    copyZ(&uts.sysname, identity.name);
     copyZ(&uts.nodename, "cater-qemu");
-    copyZ(&uts.release, "0.2.0");
-    copyZ(&uts.version, "Cater Kernel");
-    copyZ(&uts.machine, "riscv64");
+    copyZ(&uts.release, identity.release);
+    copyZ(&uts.version, identity.description);
+    copyZ(&uts.machine, @import("../hal/hal.zig").machine_name);
     copyZ(&uts.domainname, "(none)");
     mm_usercopy.writeUserValue(posix.UtsName, proc.image.space, uts_va, &uts) catch |e| return mapError(e);
     return 0;

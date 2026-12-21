@@ -14,6 +14,10 @@ const mount = @import("../vfs/mount.zig");
 const v = @import("../vfs/vnode.zig");
 const Key = @import("key.zig").Key;
 const observe = @import("observe.zig");
+const percpu = @import("../../ke/percpu.zig");
+const telemetry = @import("../monitor.zig");
+const monitor = @import("../../abi/monitor.zig");
+const system = @import("system.zig");
 
 const Vnode = v.Vnode;
 const Error = v.VfsError;
@@ -126,7 +130,13 @@ fn open(node: *Vnode, flags: u32) Error!*Vnode {
         self.data = try allocator().dupe(u8, bytes);
         self.length = bytes.len;
     } else {
-        const storage = try allocator().alloc(u8, 2048);
+        // A processor list may exceed a page on a large machine. Include
+        // space for complete 64-bit counters rather than truncating rows.
+        const capacity = switch (self.key.kind) {
+            .system_stat, .cpuinfo, .interrupts => @max(2048, 512 + 144 * percpu.totalCount()),
+            else => 2048,
+        };
+        const storage = try allocator().alloc(u8, capacity);
         self.data = storage;
         var writer: Writer = .fixed(storage);
         render(path, &writer) catch |err| return switch (err) {
@@ -146,9 +156,37 @@ fn read(node: *Vnode, offset: u64, buf: []u8) Error!usize {
     return n;
 }
 
+noinline fn renderSystem(key: Key, w: *Writer) (Error || Writer.Error)!void {
+    const count = switch (key.kind) {
+        .system_stat, .interrupts, .cpuinfo => percpu.totalCount(),
+        else => 0,
+    };
+    // The complete row set is too large for the kernel stack.
+    const rows = try allocator().alloc(monitor.Cpu, count);
+    defer allocator().free(rows);
+    var info: monitor.System = undefined;
+    const n = telemetry.sample(&info, rows);
+    switch (key.kind) {
+        .system_stat => try system.stat(w, &info, rows[0..n]),
+        .interrupts => try system.interrupts(w, rows[0..n]),
+        .meminfo => try system.meminfo(w, &info),
+        .loadavg => try system.loadavg(w, &info),
+        .uptime => try system.uptime(w, &info),
+        .cpuinfo => for (rows[0..n]) |cpu| {
+            try system.processor(w, cpu.id, percpu.byId(cpu.id).arch_id, @import("../../hal/hal.zig").machine_name, @import("../../ke/time.zig").frequencyHz());
+        },
+        else => unreachable,
+    }
+}
+
 fn render(path: *const Node, w: *Writer) (Error || Writer.Error)!void {
     const key = path.key;
     switch (key.kind) {
+        .system_stat, .interrupts, .cpuinfo, .uptime, .meminfo, .loadavg => try renderSystem(key, w),
+        .version => {
+            const kernel = @import("../../ke/identity.zig");
+            try w.writeAll(kernel.description ++ " " ++ kernel.release ++ " (" ++ @import("../../hal/hal.zig").machine_name ++ ")\n");
+        },
         .comm, .stat, .statm, .status => {
             const value = try observe.sample(key);
             switch (key.kind) {
