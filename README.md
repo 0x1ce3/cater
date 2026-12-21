@@ -420,9 +420,9 @@ nslookup example.com
 ping example.com
 ```
 
-`netinfo` shows local packet counts, the DHCP lease, address, gateway, DNS server and frame counters. The default setup typically assigns `10.0.2.15/24`. With no argument, `ping` probes the virtual gateway. `nslookup`, `ping` and `httpget` resolve hostnames through [IPv4 UDP sockets](docs/userspace-and-syscalls.md#ipv4-datagram-sockets). External lookups and ICMP replies depend on the host network.
+`netinfo` shows local packet counts, the DHCP lease, address, gateway, DNS server and frame counters. The default setup typically assigns `10.0.2.15/24`. With no argument, `ping` probes the virtual gateway. Hostnames default to an A lookup. Use [`-6`](#ipv6-streams-and-dns) to request AAAA. External lookups and ICMP replies depend on the host network.
 
-`httpget` uses a [blocking IPv4 socket](docs/userspace-and-syscalls.md#ipv4-stream-sockets) to send a plain HTTP/1.0 request and prints the status line, headers and body. It accepts IPv4 addresses and hostnames. Inbound and outbound connections share 16 TCP slots. [`netstat`](docs/userspace-and-syscalls.md#network-diagnostics) lists listeners, TCP connections, queue sizes and bound UDP ports. To try it locally, run `python -m http.server 8080 --bind 127.0.0.1 --directory docs` from the repository root in a second host terminal. In the guest, fetch the roadmap through QEMU's default gateway.
+`httpget` uses a [blocking stream socket](docs/userspace-and-syscalls.md#ipv4-stream-sockets) to send a plain HTTP/1.0 request and prints the status line, headers and body. It accepts hostnames, IPv4 addresses and bracketed IPv6 addresses. Each family has 16 TCP slots shared between inbound and outbound connections. [`netstat`](docs/userspace-and-syscalls.md#network-diagnostics) lists listeners, TCP connections, queue sizes and bound UDP ports. To try it locally, run `python -m http.server 8080 --bind 127.0.0.1 --directory docs` from the repository root in a second host terminal. In the guest, fetch the roadmap through QEMU's default gateway.
 
 ```sh
 httpget http://10.0.2.2:8080/roadmap.md > /data/roadmap.txt
@@ -481,6 +481,28 @@ The receiver prints the destination, interface, hop limit, traffic class, arriva
 
 Run `zig build test-ipv6` on the host to verify [discovery and routing](docs/vfs-and-drivers.md#ipv6-discovery-and-routing) on a private Ethernet link. Pass `-Dvirtio-pci=true` to test PCI. [IPv6 sockets](docs/userspace-and-syscalls.md#ipv6-datagram-sockets) have a separate port table. A datagram fits in one frame, up to 1452 payload bytes at MTU 1500.
 
+### IPv6 streams and DNS
+
+Use `-6` with `nslookup`, `ping`, `udp`, `tcp` and `httpget` to request [AAAA records](https://www.rfc-editor.org/rfc/rfc3596.html). `localhost` resolves to `::1` without a network device. Try a benchmark and a datagram exchange in the Cater shell. Wait for each server to print its listening address before sending.
+
+```text
+nslookup -6 localhost
+echod -6 43127 3 &
+netstat -6t
+tcp -6 --bench localhost 43127 20577 3
+wait
+udpechod -6 43127 1 &
+udp -6 --info ::1 43127 echo
+wait
+netstat -6t
+```
+
+The benchmark verifies 61,731 bytes. Each local stream uses two slots. `echod -6 --fork` runs a process per client. `muxd -6` serves TCP and UDP. To serve IPv4 and IPv6 together, use `muxd --dual` with a separate [listener](docs/userspace-and-syscalls.md#ipv6-stream-sockets) for each family. Press `q` to drain active clients.
+
+`nslookup [-6] name [server [port]]` accepts a numeric server in either family. With no explicit server, AAAA lookups prefer the router's advertised resolver and A lookups prefer DHCP. The other source is used when the preferred configuration is unavailable. A matching truncated response triggers a TCP retry to the same server and port.
+
+Use `httpget -6 http://example.com/` for a name or `httpget http://[2001:db8::7]:8080/docs` for the [literal address syntax](https://www.rfc-editor.org/rfc/rfc3986.html#section-3.2.2). Replace the documentation address with a reachable server. The private `zig build test-ipv6` link supplies both DNS and HTTP without Internet access. It also tests inbound streams, bad checksums, retransmission and half-close.
+
 ### TCP transfers
 
 Run `zig build tcp-echo` in a host terminal to start a concurrent echo server on `127.0.0.1:53538`. Boot Cater with `zig build run` in another terminal. In the guest, use [`tcp`](user/apps/tcp.zig) to send a pipe or file, then measure four simultaneous streams.
@@ -524,7 +546,7 @@ To try the [UDP client](docs/userspace-and-syscalls.md#ipv4-datagram-sockets), s
 python -c "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(('127.0.0.1', 53536)); data, peer = s.recvfrom(1472); s.sendto(data, peer); s.close()"
 ```
 
-Run `udp 10.0.2.2 53536 Cater 2000` in the guest. The client accepts an IPv4 address or hostname, a port, a message and an optional receive timeout in milliseconds. It writes the reply bytes directly to stdout. Both tools preserve datagrams up to 1472 bytes. `netstat` shows each connected UDP peer and its drop count.
+Run `udp 10.0.2.2 53536 Cater 2000` in the guest. The client accepts an IP address or hostname, a port, a message and an optional receive timeout in milliseconds. It writes the reply bytes directly to stdout. Both tools preserve datagrams up to 1472 bytes on IPv4 and 1452 bytes on IPv6 at MTU 1500. `netstat` shows each connected UDP peer and its drop count.
 
 To inspect [packet metadata](docs/userspace-and-syscalls.md#udp-control-messages), restart the host responder and run the following in Cater.
 

@@ -680,6 +680,14 @@ The common [socket options](https://man7.org/linux/man-pages/man7/socket.7.html)
 
 `setReceiveTimeout(fd, us)` accepts microseconds. Each receive samples the shared socket setting at entry, including reads through duplicated or inherited descriptors. An idle read returns `EAGAIN` on expiry and can be retried. The transport has separate handshake and retransmission deadlines. A terminal TCP timeout returns `ETIMEDOUT`.
 
+### IPv6 stream sockets
+
+Use `socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP)` or protocol zero. Stream calls accept the same [address layout](#ipv6-datagram-sockets) as UDP. Bind to `::` for all local IPv6 addresses. A link-local peer needs the Ethernet zone, which can also come from an explicit link-local bind. IPv4-mapped addresses are unsupported. `IPV6_V6ONLY` returns one and accepts one before binding or connecting. `IPV6_MTU` on a connected stream reports the local or advertised link MTU. `SO_DOMAIN` stays `AF_INET6` across `accept4`.
+
+The [shared stream implementation](../src/subsystems/net/socket.zig) preserves [listener semantics](#tcp-listeners), vector I/O, `MSG_PEEK`, timeouts and half-close. A nonblocking connect returns `EINPROGRESS` while [neighbor discovery](vfs-and-drivers.md#ipv6-discovery-and-routing) or the handshake proceeds. Wait for writability or error and read `SO_ERROR`. A failed copy preserves that error for a later read. A missed neighbor yields `EHOSTUNREACH`, an unavailable route yields `ENETUNREACH` and a peer refusing a SYN yields `ECONNREFUSED`. The two families have independent port reservations and each has room for eight bindings and 16 streams. A connection within the guest uses two stream slots.
+
+The [SDK](../user/lib/posix.zig) provides `bind6`, `connect6`, `accept6`, `getsockname6` and `getpeername6`. The [Endpoint union](../user/lib/inet.zig) builds and parses numeric socket addresses. `native.resolveEndpoint` also accepts hostnames and `native.resolve6` returns the first matching AAAA answer. The `resolver.lookup` result type selects A or AAAA regardless of the server family. The [command examples](../README.md#ipv6-streams-and-dns) cover both.
+
 ### IPv6 datagram sockets
 
 Use `socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP)` or protocol zero. Each [Linux IPv6 socket](https://man7.org/linux/man-pages/man7/ipv6.7.html) uses a 28-byte `sockaddr_in6`. The port and 16 address octets are in network order. The final `sin6_scope_id` is a host-order interface index. `eth0` is 1 and `lo` is 2. Link-local addresses require the Ethernet zone. The [address library](../user/lib/ipv6.zig) accepts a numeric or named suffix and emits compressed [IPv6 text](https://www.rfc-editor.org/rfc/rfc5952.html). Use `::` for a wildcard bind and `::1` for loopback. `IPV6_V6ONLY` stays enabled. Use a separate IPv4 socket for mapped destinations.
@@ -790,6 +798,8 @@ A receive writes only the control bytes that fit and reports their length in `ms
 | `neighbors6` | `0xCA7E_0069` | Copy up to `a1` 32-byte neighbor records to `a0` and return the count, at most 16. |
 | `ping6` | `0xCA7E_006A` | Send an echo to the 16 address bytes at `a0` with zone `a1`. Return elapsed microseconds after resolution. |
 | `udp6_info` | `0xCA7E_006B` | Copy up to `a1` 48-byte UDPv6 records to `a0` and return the count, at most 16. |
+| `tcp6_info` | `0xCA7E_006C` | Copy up to `a1` 96-byte IPv6 stream and listener records to `a0` and return the count, at most 24. |
+| `tcp_connect6` | `0xCA7E_006D` | Open a native stream using the 16 address bytes at `a0`, host-order port `a1` and interface zone `a2`. |
 | `debug_poweroff` | `0xCA7E_00FF` | Controlled QEMU/platform shutdown via SiFive Test Finisher |
 
 `pci_info` returns 1 for an entry, 0 at the end of the boot inventory and `-EFAULT` for an invalid output buffer when an entry exists. The read-only record contains the bus, slot, function, vendor and device IDs, class, subclass, programming interface, revision, header type and routed INTx IRQ. A zero IRQ means no route was found. The ABI exposes no configuration writes, BAR addresses or DMA mappings.
@@ -804,7 +814,9 @@ Each thread lazily allocates its own 4 KiB scratch page for synchronous POSIX I/
 
 ### Network diagnostics
 
-`netinfo -6` displays [IPv6 configuration](vfs-and-drivers.md#ipv6-discovery-and-routing), router, resolver, echo, UDP and MLD counters and neighbor states. The [native records](../src/abi/native.zig) use absolute uptime microseconds for expiry. `netstat -6` reports addresses, scopes, ports, queue depths, drops and membership counts. A pre-bind listener has port zero.
+`netinfo -6` displays [IPv6 configuration](vfs-and-drivers.md#ipv6-discovery-and-routing), router, resolver, echo, UDP and MLD counters and neighbor states. The [native records](../src/abi/native.zig) use absolute uptime microseconds for expiry. `netstat -6` lists TCP and UDP separately. A UDP subscription before bind has port zero. Its row includes the scope, queue depth, drops and membership count.
+
+`netstat -6t` uses `tcp6Info` to show live IPv6 streams and listeners. Each `Tcp6Info` holds two address arrays in network order, host-order ports, queue sizes, state and the timing and loss counters below. `NDP` denotes an unresolved neighbor. A listener reports pending children, the number ready to accept and the backlog limit. Both families keep closing streams visible while a FIN is outstanding. An already failed or fully closed stream disappears after its last reference is released, even before the timer recycles its storage.
 
 `netstat -x` uses [`localSockets`](../user/lib/native.zig) to read local sockets across processes, including unnamed and pending endpoints. Each 144-byte record contains endpoint and peer IDs, the peer PID when known, type, state, queued segments or connections, capacity, unread bytes, queued file count, read and write shutdown flags, and the original bound name. Names escape control bytes, whitespace, backslashes and literal `@` using hexadecimal escapes. Start with ID zero and resume after the last returned ID. Each page is consistent under the transport lock. Across pages the set may change. A closed cursor does not interrupt enumeration.
 
@@ -822,7 +834,7 @@ Each thread lazily allocates its own 4 KiB scratch page for synchronous POSIX I/
 
 ### TCP stream handles
 
-The [TCP client](vfs-and-drivers.md#tcp-client) accepts a numeric IPv4 address and a nonzero port in host byte order. `tcpConnect` returns a generation-checked handle with read, write, duplicate and transfer rights. Use `handleClose` on every exit path. A duplicate with only read rights can drain bytes but cannot write or call `tcpShutdown`. One reader and one writer may operate concurrently.
+The [TCP client](vfs-and-drivers.md#tcp-client) takes a nonzero port in host byte order. Call `tcpConnect` with a host-order IPv4 address or `tcpConnect6` with a 16-byte IPv6 address and a scope. Pass zone 1 for a link-local peer and zero otherwise. Both calls return a generation-checked handle with read, write, duplicate and transfer rights. Use `handleClose` on every exit path. A duplicate with only read rights can drain bytes but cannot write or call `tcpShutdown`. One reader and one writer may operate concurrently.
 
 `tcpWrite` waits for acknowledgment of a prefix of up to 4096 bytes across at most eight segments. `tcpWriteAll` loops over the unsent suffix. `tcpRead` returns available contiguous bytes and advances the stream only after usercopy succeeds. A faulting copy returns `-EFAULT` and leaves those bytes available. `tcpShutdown` finishes the local write direction and a subsequent write returns `-EPIPE`. Closing the last reference schedules cleanup even when a process exits without an explicit shutdown.
 
