@@ -119,13 +119,28 @@ pub fn dispatch(p: *Process, tf: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i6
     }
 }
 
-/// Sleep on a monotonic deadline with no device sources. A relative sleep
-/// publishes remaining time only when a signal actually interrupts it.
+fn interruptedSleep(p: *Process, flags: u64, remaining: u64, us: u64) i64 {
+    if (flags == 0 and remaining != 0) {
+        const left = abi.Timespec{ .tv_sec = @intCast(us / 1_000_000), .tv_nsec = @intCast(us % 1_000_000 * 1000) };
+        copy.writeUserValue(abi.Timespec, p.image.space, remaining, &left) catch return neg(.EFAULT);
+    }
+    return neg(.EINTR);
+}
+
+/// Sleep on an elapsed or CPU clock. Publish a remainder only for an
+/// interrupted relative sleep, in the same clock domain as the request.
 pub fn sleep(p: *Process, clock: u64, flags: u64, request: u64, remaining: u64) i64 {
-    if (clock != abi.CLOCK_MONOTONIC and clock != abi.CLOCK_REALTIME and clock != abi.CLOCK_BOOTTIME) return neg(.EINVAL);
     if (flags > 1) return neg(.EINVAL);
     const ts = copy.readUserValue(abi.Timespec, p.image.space, request) catch return neg(.EFAULT);
     const duration = ts.waitMicros() catch return neg(.EINVAL);
+    if (clock != abi.CLOCK_MONOTONIC and clock != abi.CLOCK_REALTIME and clock != abi.CLOCK_BOOTTIME) {
+        var left: u64 = 0;
+        proc.timers.sleepCpu(p, @truncate(clock), flags == 1, duration, &left) catch |err| return switch (err) {
+            error.Interrupted => interruptedSleep(p, flags, remaining, left),
+            error.InvalidArgument => neg(.EINVAL),
+        };
+        return 0;
+    }
     const deadline = if (flags == 1) duration else time.uptimeUs() +| duration;
     while (time.uptimeUs() < deadline) {
         var key: [1]usize = undefined;
@@ -134,12 +149,7 @@ pub fn sleep(p: *Process, clock: u64, flags: u64, request: u64, remaining: u64) 
         waiter.waitInterruptible(deadline) catch {
             waiter.cancel();
             if (signal.resumeTimedWait(p)) continue;
-            if (flags == 0 and remaining != 0) {
-                const us = deadline -| time.uptimeUs();
-                const left = abi.Timespec{ .tv_sec = @intCast(us / 1_000_000), .tv_nsec = @intCast(us % 1_000_000 * 1000) };
-                copy.writeUserValue(abi.Timespec, p.image.space, remaining, &left) catch return neg(.EFAULT);
-            }
-            return neg(.EINTR);
+            return interruptedSleep(p, flags, remaining, deadline -| time.uptimeUs());
         };
     }
     return 0;

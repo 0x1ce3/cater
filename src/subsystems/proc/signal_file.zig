@@ -75,9 +75,10 @@ pub const SignalFile = struct {
         return if (pending & self.mask.load(.acquire) != 0) abi.POLLIN else 0;
     }
 
-    fn finish(p: *proc.Process, queue: *signals.Queue, sig: u32, success: bool) void {
+    fn finish(p: *proc.Process, queue: *signals.Queue, event: signals.Event, success: bool) void {
         const guard = lifecycle().lock();
-        queue.finish(sig, success);
+        if (success and queue.invalidated & abi.signalBit(event.sig) == 0) p.timers.delivered(event);
+        queue.finish(event.sig, success);
         proc.signal.refreshLocked(p);
         lifecycle().unlock(guard);
         // A competing reader can now claim a rolled-back or subsequent
@@ -102,7 +103,7 @@ pub const SignalFile = struct {
             lifecycle().unlock(guard);
             if (event) |record| {
                 var success = false;
-                defer finish(p, queue, record.sig, success);
+                defer finish(p, queue, record, success);
                 try deliver(context, record.descriptor());
                 success = true;
                 return;

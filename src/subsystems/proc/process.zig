@@ -52,6 +52,8 @@ pub const ProcessState = enum(u8) {
 pub const groups = @import("groups.zig");
 /// CPU clocks, memory peaks and collected child resource usage.
 pub const accounting = @import("usage.zig");
+/// Process interval timers and POSIX timer notifications.
+pub const timers = @import("timers.zig");
 /// Shared selection and status conversion for wait4 and waitid.
 pub const children = @import("child_wait.zig");
 
@@ -82,6 +84,7 @@ pub const Process = struct {
     wait_status: i32 = 0,
     // Shared with signal producers under the process table lock.
     signals: signals.State = .{},
+    timers: timers.Table = .{},
     child_event: ?i32 = null,
     // The lifecycle lock covers live membership and group transitions.
     clone_mutex: @import("../../ke/sync/mutex.zig").Mutex = .{},
@@ -638,6 +641,7 @@ pub fn execveFromVfs(
     {
         const guard = proc_table_lock.lock();
         proc.retired_usage.peak_kib = @max(proc.retired_usage.peak_kib, old_as.peakResidentKiB());
+        timers.execLocked(proc);
         proc.image = replacement;
         completeVforkLocked(proc);
         task.tid = proc.pid;
@@ -694,6 +698,7 @@ fn terminateCurrent(status: i32, group: bool) noreturn {
         const guard = proc_table_lock.lock();
         // Stop routing new signals before a joiner observes the TID clear.
         task.exiting = true;
+        timers.threadExitLocked(proc, task.tid);
         if (group and proc.group_status == null) proc.group_status = status;
         signal.refreshLocked(proc);
         proc_table_lock.unlock(guard);
@@ -717,6 +722,7 @@ fn terminateCurrent(status: i32, group: bool) noreturn {
             proc_table_lock.unlockKeepIrqDisabled(guard);
             scheduler.exitCurrentThread();
         }
+        timers.exitLocked(proc);
         proc.last_task = task;
         const final = proc.group_status orelse status;
         proc_table_lock.unlock(guard);

@@ -16,10 +16,31 @@ pub const Event = struct {
     child_user: i64 = 0,
     child_system: i64 = 0,
 
+    /// SI_TIMER reuses the sender union for two 32-bit integers.
+    pub fn timer(sig: u32, id: u32, value: u64, overrun: u64) Event {
+        var event = Event{ .sig = sig, .code = abi.SI_TIMER, .sender = id, .value = value };
+        event.addOverrun(overrun);
+        return event;
+    }
+
+    fn addOverrun(self: *Event, count: u64) void {
+        const total: u64 = @min(std.math.maxInt(i32), (self.sender >> 32) +| count);
+        self.sender = (self.sender & 0xffff_ffff) | (total << 32);
+    }
+
+    fn fromTimer(self: Event, id: u32) bool {
+        return self.code == abi.SI_TIMER and @as(u32, @truncate(self.sender)) == id;
+    }
+
     /// Convert queued values and child status without exposing unused bytes.
     pub fn descriptor(self: Event) abi.SignalFdInfo {
         var record = abi.SignalFdInfo{ .signo = self.sig, .code = self.code, .pid = @truncate(self.sender) };
-        if (self.code == -1) {
+        if (self.code == abi.SI_TIMER) {
+            record.pid = 0;
+            record.tid = @truncate(self.sender);
+            record.overrun = @truncate(self.sender >> 32);
+        }
+        if (self.code == -1 or self.code == abi.SI_TIMER) {
             record.int = @bitCast(@as(u32, @truncate(self.value)));
             record.ptr = self.value;
         } else if (self.sig == abi.SIGCHLD and self.code > 0) {
@@ -114,6 +135,59 @@ pub const Queue = struct {
         self.count = keep;
     }
 
+    fn timerEvent(self: *Queue, sig: u32, id: u32) ?*Event {
+        if (self.pending & bit(sig) == 0) return null;
+        if (sig < abi.SIGRTMIN) {
+            const event = &self.standard[sig - 1];
+            return if (event.fromTimer(id)) event else null;
+        }
+        for (self.queued[0..self.count]) |*event|
+            if (event.sig == sig and event.fromTimer(id)) return event;
+        return null;
+    }
+
+    /// Fold subsequent expirations into a single pending notification.
+    /// Leave the schedule untouched during signalfd copyout so rollback
+    /// and successful delivery both account for intervening expirations.
+    pub fn mergeTimer(self: *Queue, sig: u32, id: u32, count: u64) enum { absent, held, merged } {
+        const event = self.timerEvent(sig, id) orelse return .absent;
+        if (self.held & bit(sig) != 0) return .held;
+        event.addOverrun(count);
+        return .merged;
+    }
+
+    /// Drop one timer without disturbing other producers of the same signal.
+    pub fn discardTimer(self: *Queue, sig: u32, id: u32) void {
+        const event = self.timerEvent(sig, id) orelse return;
+        const flag = bit(sig);
+        if (sig < abi.SIGRTMIN) return self.cancelStandard(flag);
+        var earlier = false;
+        for (self.queued[0..self.count], 0..) |*current, i| {
+            if (current.sig != sig) continue;
+            if (current != event) {
+                earlier = true;
+                continue;
+            }
+            if (!earlier) self.invalidated |= self.held & flag;
+            self.removeQueued(i);
+            return;
+        }
+        unreachable;
+    }
+
+    fn removeQueued(self: *Queue, i: usize) void {
+        const flag = bit(self.queued[i].sig);
+        std.mem.copyForwards(Event, self.queued[i .. self.count - 1], self.queued[i + 1 .. self.count]);
+        self.count -= 1;
+        for (self.queued[0..self.count]) |remaining| {
+            if (bit(remaining.sig) == flag) {
+                self.pending |= flag;
+                return;
+            }
+        }
+        self.pending &= ~flag;
+    }
+
     /// Queue one validated event after the disposition check.
     pub fn post(self: *Queue, event: Event) error{WouldBlock}!void {
         const sig = event.sig;
@@ -138,14 +212,7 @@ pub const Queue = struct {
         if (sig < abi.SIGRTMIN) return self.standard[sig - 1];
         for (self.queued[0..self.count], 0..) |event, i| {
             if (event.sig != sig) continue;
-            std.mem.copyForwards(Event, self.queued[i .. self.count - 1], self.queued[i + 1 .. self.count]);
-            self.count -= 1;
-            for (self.queued[i..self.count]) |remaining| {
-                if (remaining.sig == sig) {
-                    self.pending |= bit(sig);
-                    break;
-                }
-            }
+            self.removeQueued(i);
             return event;
         }
         unreachable;
@@ -390,4 +457,47 @@ test "a process signal chooses one eligible thread and a directed signal stays l
     try t.expectEqual(abi.SIGUSR2, group.next(&peer).?.sig);
     try t.expectEqual(abi.SIGUSR1, group.next(&peer).?.sig);
     try t.expect(group.next(&peer) == null);
+}
+
+test "timer records carry the kernel ID, value and saturated overrun across both signal ABIs" {
+    const t = std.testing;
+    const sig = abi.SIGRTMIN + 1;
+    const value = 0x1234_5678_9abc_def0;
+    var queue = Queue{};
+    try queue.post(.timer(sig, 19, value, 2));
+    try t.expect(queue.mergeTimer(sig, 20, 4) == .absent);
+    try t.expect(queue.mergeTimer(sig, 19, 4) == .merged);
+    const record = queue.reserve(bit(sig)).?;
+    try t.expectEqual(19, record.info().timerId());
+    try t.expectEqual(6, record.info().timerOverrun());
+    try t.expectEqual(0, record.descriptor().pid);
+    try t.expectEqual(19, record.descriptor().tid);
+    try t.expectEqual(value, record.descriptor().ptr);
+    try t.expectEqual(6, record.descriptor().overrun);
+    try t.expect(queue.mergeTimer(sig, 19, 5) == .held);
+    queue.finish(sig, false);
+    try t.expect(queue.mergeTimer(sig, 19, std.math.maxInt(u64)) == .merged);
+    try t.expectEqual(std.math.maxInt(i32), queue.take(bit(sig)).?.info().timerOverrun());
+}
+
+test "deleting one timer preserves unrelated signals and reservations" {
+    const t = std.testing;
+    const sig = abi.SIGRTMIN + 2;
+    var q = Queue{};
+    try q.post(.timer(sig, 1, 0, 0));
+    try q.post(.timer(sig, 2, 0, 0));
+    try q.post(.{ .sig = sig, .sender = 1 });
+    _ = q.reserve(bit(sig)).?;
+    q.discardTimer(sig, 2);
+    q.finish(sig, true);
+    try t.expectEqual(0, q.take(bit(sig)).?.code);
+    try q.post(.timer(sig, 3, 0, 0));
+    try q.post(.timer(sig, 4, 0, 0));
+    _ = q.reserve(bit(sig)).?;
+    q.discardTimer(sig, 3);
+    q.finish(sig, true);
+    try t.expectEqual(4, q.take(bit(sig)).?.info().timerId());
+    try q.post(.timer(abi.SIGALRM, 5, 0, 0));
+    q.discardTimer(abi.SIGALRM, 5);
+    try t.expectEqual(0, q.pending);
 }

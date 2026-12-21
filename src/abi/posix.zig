@@ -78,6 +78,20 @@ pub const Sys = struct {
     /// Inspect a robust mutex list registration.
     pub const get_robust_list: u64 = 100;
     pub const nanosleep: u64 = 101;
+    /// Read the process's real, virtual or profiling interval.
+    pub const getitimer: u64 = 102;
+    /// Replace a process interval timer.
+    pub const setitimer: u64 = 103;
+    /// Allocate a per-process clock timer.
+    pub const timer_create: u64 = 107;
+    /// Read a POSIX timer's remaining time and interval.
+    pub const timer_gettime: u64 = 108;
+    /// Read the last delivered notification's overrun count.
+    pub const timer_getoverrun: u64 = 109;
+    /// Arm or disarm a relative or absolute POSIX timer.
+    pub const timer_settime: u64 = 110;
+    /// Release a timer and discard any queued notification.
+    pub const timer_delete: u64 = 111;
     pub const clock_gettime: u64 = 113;
     /// Query the effective resolution of a supported clock.
     pub const clock_getres: u64 = 114;
@@ -682,6 +696,8 @@ pub const SIGSEGV: i32 = 11;
 pub const SIGUSR2 = 12;
 /// Write to a closed stream.
 pub const SIGPIPE: i32 = 13;
+/// Elapsed interval timer expiration.
+pub const SIGALRM = 14;
 /// Termination request.
 pub const SIGTERM = 15;
 /// Child status change and the clone exit signal for a new process.
@@ -698,6 +714,10 @@ pub const SIGTTIN = 21;
 pub const SIGTTOU = 22;
 /// Urgent socket data.
 pub const SIGURG = 23;
+/// User CPU interval timer expiration.
+pub const SIGVTALRM = 26;
+/// Combined CPU interval timer expiration.
+pub const SIGPROF = 27;
 /// Terminal resize.
 pub const SIGWINCH = 28;
 /// First queued kernel signal. Libc may reserve a subset.
@@ -758,6 +778,16 @@ pub const SigInfo = extern struct {
     utime: i64 = 0,
     stime: i64 = 0,
     _reserved: [80]u8 = @splat(0),
+
+    /// Linux timer ID in the SI_TIMER union on little-endian targets.
+    pub fn timerId(self: SigInfo) u32 {
+        return @truncate(self.sender);
+    }
+
+    /// Additional expirations in this timer notification.
+    pub fn timerOverrun(self: SigInfo) u32 {
+        return @truncate(self.sender >> 32);
+    }
 };
 
 /// Linux signalfd_siginfo. Use explicit padding so every output byte is
@@ -906,11 +936,57 @@ pub const EpollEvent = extern struct {
     data: u64 = 0,
 };
 
-/// A relative interval and an initial expiration time for timerfd.
+/// An interval measured on the elapsed clock.
+pub const ITIMER_REAL: u32 = 0;
+/// An interval measured on process user time.
+pub const ITIMER_VIRTUAL: u32 = 1;
+/// An interval measured on process user and kernel time.
+pub const ITIMER_PROF: u32 = 2;
+/// Expire at the absolute clock value.
+pub const TIMER_ABSTIME: u32 = 1;
+/// Deliver a process signal.
+pub const SIGEV_SIGNAL: i32 = 0;
+/// Do not notify on expiry.
+pub const SIGEV_NONE: i32 = 1;
+/// Deliver a signal to a specified member of the thread group.
+pub const SIGEV_THREAD_ID: i32 = 4;
+/// A POSIX timer supplied the signal.
+pub const SI_TIMER: i32 = -2;
+
+/// Linux 64-bit sigevent. Only the kernel's signal and TID fields are used.
+pub const SigEvent = extern struct {
+    value: u64 = 0,
+    signo: i32 = SIGALRM,
+    notify: i32 = SIGEV_SIGNAL,
+    tid: i32 = 0,
+    _reserved: [44]u8 = @splat(0),
+};
+
+/// Linux itimerval with microsecond fractions.
+pub const ItimerVal = extern struct {
+    interval: Timeval = .{},
+    value: Timeval = .{},
+};
+
+/// A relative interval and an initial expiration time for timerfd or timer_settime.
 pub const ItimerSpec = extern struct {
     interval: Timespec = .{},
     value: Timespec = .{},
 };
+
+test "Linux signal and interval timer syscall layouts" {
+    const t = std.testing;
+    try t.expectEqual(64, @sizeOf(SigEvent));
+    try t.expectEqual(8, @offsetOf(SigEvent, "signo"));
+    try t.expectEqual(12, @offsetOf(SigEvent, "notify"));
+    try t.expectEqual(16, @offsetOf(SigEvent, "tid"));
+    try t.expectEqual(32, @sizeOf(ItimerVal));
+    try t.expectEqual(16, @offsetOf(ItimerVal, "value"));
+    try t.expectEqual(102, Sys.getitimer);
+    try t.expectEqual(103, Sys.setitimer);
+    try t.expectEqual(107, Sys.timer_create);
+    try t.expectEqual(111, Sys.timer_delete);
+}
 
 test "Linux event descriptors use the RISC-V 64 record and syscall layout" {
     const t = std.testing;
