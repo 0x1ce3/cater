@@ -134,7 +134,40 @@ var smp_shared_counter: u64 = 0;
 var smp_workers_done: std.atomic.Value(u32) = .init(0);
 var smp_cpus_seen_mask: std.atomic.Value(u64) = .init(0);
 
+// IRQ handlers run elsewhere, but the trap and reschedule frames still
+// share this worker's stack with any live syscall frames.
+noinline fn exerciseStack(worker: usize) void {
+    const thread = scheduler.currentThread();
+    const base = thread.stack_base;
+    const root = mm_kernel.rootPageTable();
+    const page = mm_frame.page_size;
+    if (base.isNull() or root.translate(.fromInt(base.value - page)) != null)
+        @panic("ktest[3]: missing thread stack guard");
+    const size = @import("ke/sched/thread.zig").default_stack_size;
+    if (thread.kernel_stack_top + 16 != base.value + size)
+        @panic("ktest[3]: misplaced trap save slot");
+    for (0..size / page) |i| {
+        if (root.translate(base.add(i * page)) == null) @panic("ktest[3]: thread stack hole");
+    }
+
+    var live: [16 * 1024]u8 = undefined;
+    const memory: *volatile [live.len]u8 = &live;
+    for (0..live.len / page) |i| memory[i * page] = @truncate(worker + i);
+    const cpu = percpu.current();
+    const tick = cpu.ticks.load(.acquire);
+    const deadline = time.uptimeUs() + 500_000;
+    while (cpu.ticks.load(.acquire) == tick) {
+        if (time.uptimeUs() > deadline) @panic("ktest[3]: no timer on deep thread stack");
+        hal.Cpu.pause();
+    }
+    scheduler.yield();
+    for (0..live.len / page) |i| {
+        if (memory[i * page] != @as(u8, @truncate(worker + i))) @panic("ktest[3]: thread stack clobbered");
+    }
+}
+
 fn smpWorkerEntry(worker_idx: usize) void {
+    exerciseStack(worker_idx);
     const my_cpu = percpu.currentCpuId();
     _ = smp_cpus_seen_mask.fetchOr(@as(u64, 1) << @intCast(my_cpu), .acq_rel);
 

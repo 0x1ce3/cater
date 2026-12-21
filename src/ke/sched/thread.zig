@@ -1,6 +1,6 @@
 //! Layer 1 kernel Thread Control Block (TCB) and guard-paged stack allocation.
 //!
-//! Each spawned kernel thread owns a 16 KiB anonymous `VmObject` stack mapped
+//! Each spawned kernel thread owns a 32 KiB anonymous `VmObject` stack mapped
 //! into `kernelVmar` behind a 4 KiB unmapped hardware guard page, guaranteeing
 //! deterministic Page Fault detection on kernel stack overflow.
 
@@ -12,8 +12,11 @@ const resources = @import("resources.zig");
 const hal = @import("../../hal/hal.zig");
 const ob = @import("../object_header.zig");
 
-/// Default usable stack size per kernel thread (16 KiB).
-pub const default_stack_size: usize = 16 * 1024;
+/// IRQ exit reschedules on the interrupted thread, above any live syscall
+/// and usercopy frames. Keep room for a second trap frame and a context switch.
+pub const default_stack_size: usize = 32 * 1024;
+/// Idle and interrupt handlers have no suspended syscall frames.
+pub const cpu_stack_size: usize = 16 * 1024;
 /// Unmapped hardware guard page placed immediately below every kernel thread stack.
 pub const stack_guard_size: usize = addr.page_size;
 /// Time slice for a thread with the initial scheduler settings.
@@ -112,7 +115,7 @@ pub const Thread = struct {
         return t;
     }
 
-    /// Allocates a new kernel thread backed by a 16 KiB VMO stack with a 4 KiB unmapped guard page.
+    /// Allocates a new kernel thread backed by a 32 KiB VMO stack with a 4 KiB unmapped guard page.
     pub fn createKernel(
         allocator: mem.Allocator,
         thread_name: []const u8,

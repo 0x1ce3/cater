@@ -51,7 +51,7 @@ var ap_boot_contexts: [percpu.max_cpus]hal.cpu_types.SecondaryBootContext = unde
 
 // The VMAR retains these mappings for the lifetime of each online CPU.
 fn mapCpuStack() !addr.VirtAddr {
-    return resources.get().map_stack(thread_mod.default_stack_size, thread_mod.stack_guard_size);
+    return resources.get().map_stack(thread_mod.cpu_stack_size, thread_mod.stack_guard_size);
 }
 
 /// Publish the boot bindings before starting any secondary CPU.
@@ -64,7 +64,7 @@ pub fn initBsp(binding: *const resources.Services) !void {
 pub fn irqStackTop() usize {
     const base = percpu.current().irq_stack_base;
     std.debug.assert(!base.isNull());
-    return @intCast(base.add(thread_mod.default_stack_size).value);
+    return @intCast(base.add(thread_mod.cpu_stack_size).value);
 }
 
 /// Initialize the guarded interrupt stack and idle thread before IRQs.
@@ -548,7 +548,7 @@ pub fn bringUpSecondaryCpus(info: *const boot_info.BootInfo) !u32 {
 
         // Allocate a dedicated 16 KiB guard-paged boot/idle stack for each secondary CPU.
         const stack_base = try mapCpuStack();
-        const stack_top: usize = @intCast(stack_base.add(thread_mod.default_stack_size).value);
+        const stack_top: usize = @intCast(stack_base.add(thread_mod.cpu_stack_size).value);
 
         ap_boot_contexts[desc.cpu_id] = .{
             .cpu_id = desc.cpu_id,

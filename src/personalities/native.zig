@@ -33,7 +33,7 @@ const negErrno = posix.negErrno;
 
 /// Dispatches a Cater Native (`0xCA7E_0000+`) syscall.
 /// Separate stack frames keep the 4 KiB scratch buffers of unrelated calls
-/// out of the common dispatch path. IRQs can nest on the 16 KiB thread stack.
+/// out of the common dispatch path. IRQs can nest on the interrupted thread stack.
 pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
     return switch (nr) {
         native.Sys.local_sockets => localSockets(proc, args[0], args[1], args[2]),
