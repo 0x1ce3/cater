@@ -5,6 +5,7 @@ const std = @import("std");
 const native = @import("../../abi/native.zig");
 const p = @import("../../abi/posix.zig");
 const Config = @import("autoconf.zig").Config;
+const links = @import("../../abi/net_link.zig");
 
 /// Network-order IPv6 octets.
 pub const Ip = @import("../../abi/ipv6.zig").Address;
@@ -48,8 +49,8 @@ pub const Address = struct {
         if (self.ip.scoped()) {
             result.scope = if (self.scope != 0) self.scope else fallback;
             if (result.scope == 0) return error.InvalidArgument;
-            if (result.scope > native.loopback_index) return error.NoDevice;
-            if (self.ip.isLinkLocal() and result.scope != native.ethernet_index) return error.NoDevice;
+            if (result.scope > links.capacity + 1) return error.NoDevice;
+            if (self.ip.isLinkLocal() and result.scope == native.loopback_index) return error.NoDevice;
             if (self.ip.isMulticast() and self.ip.bytes[1] & 15 == 1 and result.scope != native.loopback_index)
                 return error.NoDevice;
         } else result.scope = 0;
@@ -59,6 +60,7 @@ pub const Address = struct {
 
 /// Fields retained with a queued packet, including its actual destination.
 pub const Metadata = struct {
+    link: u32 = 0,
     destination: Ip,
     ifindex: i32,
     port: u16 = 0,
@@ -70,6 +72,7 @@ pub const Metadata = struct {
 
 /// Socket-wide group selection and outgoing loop policy.
 pub const Settings = struct {
+    device: u32 = 0,
     reuse: bool = false,
     all: bool = true,
     loop: bool = true,
@@ -153,7 +156,7 @@ pub fn localAddress(local: Address, remote: ?Address, settings: Settings, interf
     const peer = remote orelse return local;
     const index = if (peer.scope != 0) peer.scope else if (peer.ip.isMulticast()) settings.index else 0;
     const ip = interface.source(.any, peer.ip, index) catch return local;
-    return .{ .ip = ip, .port = local.port, .scope = if (ip.scoped()) native.ethernet_index else 0 };
+    return .{ .ip = ip, .port = local.port, .scope = if (ip.scoped()) interface.index else 0 };
 }
 
 const ports6 = @import("udp_table.zig").Ports(@This());
@@ -209,15 +212,20 @@ pub const Transmit = struct {
 };
 
 /// A scope selector must agree with any per-message packet information.
-pub fn selectIndex(peer: Address, options: Transmit, settings: Settings, has_link: bool) !u32 {
-    if (options.index > native.loopback_index or peer.scope > native.loopback_index) return error.NoDevice;
+pub fn selectIndex(peer: Address, options: Transmit, settings: Settings, default_link: u32) !u32 {
+    if (options.index > links.capacity + 1 or peer.scope > links.capacity + 1) return error.NoDevice;
     if (peer.scope != 0 and options.index != 0 and options.index != peer.scope) return error.InvalidArgument;
-    if (options.index != 0) return options.index;
-    if (peer.scope != 0) return peer.scope;
+    const fixed = if (options.index != 0) options.index else peer.scope;
+    if (settings.device != 0) {
+        if (fixed != 0 and fixed != settings.device) return error.InvalidArgument;
+        if (fixed == 0 and peer.ip.isMulticast() and settings.index != 0 and settings.index != settings.device) return error.InvalidArgument;
+        return settings.device;
+    }
+    if (fixed != 0) return fixed;
     if (peer.ip.isMulticast()) {
         if (settings.index != 0) return settings.index;
-        if (peer.ip.bytes[1] & 15 == 1 or !has_link) return native.loopback_index;
-        return native.ethernet_index;
+        if (peer.ip.bytes[1] & 15 == 1 or default_link == 0) return native.loopback_index;
+        return default_link;
     }
     return 0;
 }

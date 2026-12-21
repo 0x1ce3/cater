@@ -2,6 +2,7 @@
 //! The interface mutex serializes all operations except final release.
 //! Family policies describe addresses and routing, never descriptor state.
 const std = @import("std");
+const links = @import("../../abi/net_link.zig");
 
 /// Specialize once per address family while retaining typed addresses,
 /// control records, subscriptions and protocol-specific payload limits.
@@ -34,28 +35,42 @@ pub fn Ports(comptime Family: type) type {
             drops: u16 = 0,
             overflows: u32 = 0,
             // Match a port-unreachable quote against the last transmitted UDP header.
-            last_tx: ?struct { source: Family.Ip, header: [8]u8 } = null,
+            last_tx: ?struct { link: u32, source: Family.Ip, header: [8]u8 } = null,
             refused: bool = false,
             reporting: bool = false,
             // A nonblocking send on a cold route retains no caller payload.
             resolving: ?Family.Ip = null,
+            resolving_link: u32 = 0,
+            connected_link: u32 = 0,
             retry_us: u64 = 0,
 
             packets: [4]Packet = undefined,
             first: usize = 0,
             count: usize = 0,
 
+            fn accepts(self: *const Endpoint, link: u32) bool {
+                const fixed = self.settings.device;
+                return (fixed == 0 or fixed == link) and (self.connected_link == 0 or self.connected_link == link) and Family.groupScope(self.local, @intCast(link));
+            }
+
             /// Preserve the explicit binding and discard packets from a previous
             /// association. Never recycle a head pinned by an unlocked user copy.
             pub fn setPeer(self: *Endpoint, peer: ?Address) !void {
+                return self.connectOn(peer, 0);
+            }
+
+            /// A connected wildcard must not receive the same tuple from
+            /// another network, even when both networks use the same prefix.
+            pub fn connectOn(self: *Endpoint, peer: ?Address, link: u32) !void {
                 if (self.copying or self.reporting) return error.Busy;
                 if (self.peer) |old| {
-                    if (peer != null and old.eql(peer.?)) return;
+                    if (peer != null and old.eql(peer.?) and self.connected_link == link) return;
                 } else if (peer == null) return;
                 self.drops +|= @intCast(self.count);
                 self.count = 0;
                 self.first = 0;
                 self.peer = peer;
+                self.connected_link = if (peer != null) link else 0;
                 self.resolving = null;
                 self.last_tx = null;
                 self.refused = false;
@@ -140,6 +155,7 @@ pub fn Ports(comptime Family: type) type {
         pub const Table = struct {
             slots: [Family.capacity]?*Endpoint = @splat(null),
             cursor: u16 = 49152,
+            queries: [links.capacity]u16 = @splat(0),
             generation: u64 = 0,
             notify: ?*const fn (*const anyopaque) void = null,
 
@@ -151,13 +167,31 @@ pub fn Ports(comptime Family: type) type {
                 return null;
             }
 
+            fn inUse(self: *const Table, port: u16, reserved: u16) bool {
+                return port == reserved or std.mem.indexOfScalar(u16, &self.queries, port) != null;
+            }
+
+            /// Reserve a native query port until the owning adapter finishes.
+            pub fn reserveQuery(self: *Table, link: u32) u16 {
+                const slot = links.slotForIndex(link).?;
+                std.debug.assert(self.queries[slot] == 0);
+                const port = self.ephemeral(0);
+                self.queries[slot] = port;
+                return port;
+            }
+
+            /// Other adapters may still have outstanding native exchanges.
+            pub fn releaseQuery(self: *Table, link: u32) void {
+                self.queries[links.slotForIndex(link).?] = 0;
+            }
+
             /// Allocates an ephemeral source port for sockets and native queries.
             pub fn ephemeral(self: *Table, reserved: u16) u16 {
                 // The bounded port table is much smaller than the ephemeral range.
                 while (true) {
                     const port = self.cursor;
                     self.cursor = if (port == 65535) 49152 else port + 1;
-                    if (port != reserved and self.find(.{ .ip = Family.any, .port = port }) == null) return port;
+                    if (!self.inUse(port, reserved) and self.find(.{ .ip = Family.any, .port = port }) == null) return port;
                 }
             }
 
@@ -180,10 +214,11 @@ pub fn Ports(comptime Family: type) type {
                 if (ep.local.port != 0) return error.InvalidArgument;
                 try Family.validate(requested, context);
                 const port = if (requested.port == 0) self.ephemeral(reserved) else requested.port;
-                if (Family.reserved(port) or port == reserved) return error.AddressInUse;
+                if (Family.reserved(port) or self.inUse(port, reserved)) return error.AddressInUse;
                 for (self.slots) |entry| {
                     const other = entry orelse continue;
                     if (other.local.port != port or other.dropped.load(.acquire) or !Family.overlaps(other.local.ip, requested.ip)) continue;
+                    if (ep.settings.device != 0 and other.settings.device != 0 and ep.settings.device != other.settings.device) continue;
                     if (!ep.settings.reuse or !other.settings.reuse) return error.AddressInUse;
                 }
                 self.generation +%= 1;
@@ -227,28 +262,28 @@ pub fn Ports(comptime Family: type) type {
 
             /// Record the actual sender even when several reusable binds share
             /// a tuple. An identical ICMP quote can describe only the latest send.
-            pub fn noteSend(self: *const Table, generation: u64, dest: Address, local: Address, header: [8]u8) void {
+            pub fn noteSend(self: *const Table, link: u32, generation: u64, dest: Address, local: Address, header: [8]u8) void {
                 for (self.slots) |entry| {
                     const ep = entry orelse continue;
                     if (ep.local.port != local.port or ep.dropped.load(.acquire)) continue;
                     const peer = ep.peer orelse continue;
                     if (!peer.eql(dest)) continue;
                     if (ep.generation == generation) {
-                        ep.last_tx = .{ .source = local.ip, .header = header };
+                        ep.last_tx = .{ .link = link, .source = local.ip, .header = header };
                     } else if (ep.last_tx) |other| {
-                        if (Family.equal(other.source, local.ip) and std.mem.eql(u8, &other.header, &header)) ep.last_tx = null;
+                        if (other.link == link and Family.equal(other.source, local.ip) and std.mem.eql(u8, &other.header, &header)) ep.last_tx = null;
                     }
                 }
             }
 
             /// A stale quote after a peer change or a duplicate ICMP error is ignored.
-            pub fn refuse(self: *const Table, dest: Address, local: Address, header: [8]u8) void {
+            pub fn refuse(self: *const Table, link: u32, dest: Address, local: Address, header: [8]u8) void {
                 for (self.slots) |entry| {
                     const ep = entry orelse continue;
                     if (ep.local.port != local.port or ep.dropped.load(.acquire)) continue;
                     const peer = ep.peer orelse continue;
                     const sent = ep.last_tx orelse continue;
-                    if (!peer.eql(dest) or !Family.equal(sent.source, local.ip) or !std.mem.eql(u8, &sent.header, &header)) continue;
+                    if (sent.link != link or !peer.eql(dest) or !Family.equal(sent.source, local.ip) or !std.mem.eql(u8, &sent.header, &header)) continue;
                     ep.last_tx = null;
                     ep.refused = true;
                     if (self.notify) |wake| wake(ep);
@@ -258,16 +293,16 @@ pub fn Ports(comptime Family: type) type {
 
             // Unicast goes to one socket. Prefer the connected peer and the exact
             // local address, breaking ties by bind order rather than by slot reuse.
-            fn select(self: *const Table, interface: Family.Interface, dest: Address, source: Address) ?*Endpoint {
+            fn select(self: *const Table, link: u32, interface: Family.Interface, dest: Address, source: Address) ?*Endpoint {
                 var chosen: ?*Endpoint = null;
                 var best: u8 = 0;
                 for (self.slots) |entry| {
                     const ep = entry orelse continue;
-                    if (ep.local.port != dest.port or !Family.overlaps(ep.local.ip, dest.ip) or ep.dropped.load(.acquire)) continue;
+                    if (!ep.accepts(link) or ep.local.port != dest.port or !Family.overlaps(ep.local.ip, dest.ip) or ep.dropped.load(.acquire)) continue;
                     if (ep.peer) |peer| {
                         if (!peer.eql(source) or !Family.equal(ep.localAddress(interface).ip, dest.ip)) continue;
                     }
-                    const score: u8 = @as(u8, @intFromBool(ep.peer != null)) * 2 + @as(u8, @intFromBool(!Family.equal(ep.local.ip, Family.any)));
+                    const score: u8 = @as(u8, @intFromBool(ep.peer != null)) * 4 + @as(u8, @intFromBool(!Family.equal(ep.local.ip, Family.any))) * 2 + @as(u8, @intFromBool(ep.settings.device != 0));
                     if (chosen == null or score > best or (score == best and ep.generation > chosen.?.generation)) {
                         chosen = ep;
                         best = score;
@@ -292,10 +327,11 @@ pub fn Ports(comptime Family: type) type {
 
             /// Preserve queue pressure separately from a missing binding.
             pub fn deliverResult(self: *const Table, interface: Family.Interface, port: u16, source: Address, metadata: Metadata, bytes: []const u8) enum { closed, queued, dropped } {
-                const ep = self.select(interface, .{ .ip = metadata.destination, .port = port }, source) orelse {
+                const link: u32 = if (metadata.link != 0) metadata.link else @intCast(metadata.ifindex);
+                const ep = self.select(link, interface, .{ .ip = metadata.destination, .port = port }, source) orelse {
                     for (self.slots) |entry| {
                         const rejected = entry orelse continue;
-                        if (rejected.local.port == port and rejected.peer != null and !rejected.dropped.load(.acquire) and
+                        if (rejected.accepts(link) and rejected.local.port == port and rejected.peer != null and !rejected.dropped.load(.acquire) and
                             Family.equal(rejected.localAddress(interface).ip, metadata.destination)) rejected.drops +|= 1;
                     }
                     return .closed;
@@ -321,7 +357,7 @@ pub fn Ports(comptime Family: type) type {
                 for (self.slots) |entry| {
                     const ep = entry orelse continue;
                     if (ep.local.port != port or ep.dropped.load(.acquire) or !Family.overlaps(ep.local.ip, metadata.destination)) continue;
-                    if (group and !Family.groupScope(ep.local, metadata.ifindex)) continue;
+                    if (!ep.accepts(@intCast(metadata.ifindex))) continue;
                     if (group and !ep.settings.all and ep.memberships.find(metadata.destination, metadata.ifindex) == null) continue;
                     if (ep.peer) |peer| {
                         if (!peer.eql(source)) continue;

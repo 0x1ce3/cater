@@ -135,14 +135,19 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     log.info(.boot, "Wall clock source={s} epoch_us={d}", .{ @tagName(source), time.epochUs() });
 
     var data_disk: ?block.Device = null;
-    var nic: ?ethernet.Device = null;
+    var nics: [@import("abi/net_link.zig").capacity]ethernet.Device = undefined;
+    var nic_count: usize = 0;
     var entropy: ?rng.Device = null;
     if (device_tree) |dt| {
         const allocator = mm_slab.allocator();
         var slots = virtio_mmio.Iterator{ .tree = dt };
         while (slots.next()) |regs| {
-            if (regs.id == 1 and nic == null and plic.primary.initialized)
-                nic = virtio_net.probe(.{ .mmio = regs }, regs.irq, allocator);
+            if (regs.id == 1 and nic_count < nics.len and plic.primary.initialized) {
+                if (virtio_net.probe(.{ .mmio = regs }, regs.irq, allocator)) |dev| {
+                    nics[nic_count] = dev;
+                    nic_count += 1;
+                }
+            }
             if (regs.id == 2 and data_disk == null)
                 data_disk = virtio_blk.probe(.{ .mmio = regs }, allocator);
             if (regs.id == 4 and entropy == null and plic.primary.initialized)
@@ -152,14 +157,19 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
             var bus = host;
             while (bus.next()) |ep| {
                 const id = virtio_pci.deviceId(ep) orelse continue;
-                if (id == 1 and (nic != null or !plic.primary.initialized)) continue;
+                if (id == 1 and (nic_count == nics.len or !plic.primary.initialized)) continue;
                 if (id == 2 and data_disk != null) continue;
                 if (id == 4 and (entropy != null or !plic.primary.initialized)) continue;
                 const regs = virtio_pci.Registers.init(ep) catch |err| {
                     log.warn(.pci, "Skipping VirtIO device {x} ({s})", .{ ep.device, @errorName(err) });
                     continue;
                 };
-                if (id == 1) nic = virtio_net.probe(.{ .pci = regs }, ep.irq, allocator);
+                if (id == 1) {
+                    if (virtio_net.probe(.{ .pci = regs }, ep.irq, allocator)) |dev| {
+                        nics[nic_count] = dev;
+                        nic_count += 1;
+                    }
+                }
                 if (id == 2) data_disk = virtio_blk.probe(.{ .pci = regs }, allocator);
                 if (id == 4) entropy = virtio_rng.probe(.{ .pci = regs }, ep.irq, allocator);
             }
@@ -213,7 +223,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
             log.warn(.vfs, "Skipping /data ({s})", .{@errorName(err)});
         };
     }
-    subsystems.net.start(nic, mm_slab.allocator(), plic.primary.asController(), @intCast(percpu.current().arch_id)) catch |err| {
+    subsystems.net.start(nics[0..nic_count], mm_slab.allocator(), plic.primary.asController(), @intCast(percpu.current().arch_id)) catch |err| {
         log.warn(.net, "Network unavailable ({s})", .{@errorName(err)});
     };
     personalities.init();

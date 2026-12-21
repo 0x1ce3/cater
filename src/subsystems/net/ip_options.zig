@@ -6,6 +6,7 @@ const std = @import("std");
 const mem = std.mem;
 const abi = @import("../../abi/posix.zig");
 const native = @import("../../abi/native.zig");
+const links = @import("../../abi/net_link.zig");
 const udp = @import("udp.zig");
 const udp6 = @import("udp6.zig");
 const cmsg = abi.cmsg;
@@ -132,7 +133,7 @@ pub const Options = struct {
                 },
                 abi.IP_PKTINFO => {
                     const info = try record.value(abi.InPktInfo);
-                    if (info.ipi_ifindex != 0 and info.ipi_ifindex != native.ethernet_index and info.ipi_ifindex != native.loopback_index) return error.NoDevice;
+                    if (info.ipi_ifindex < 0 or info.ipi_ifindex > links.capacity + 1) return error.NoDevice;
                     result.ifindex = info.ipi_ifindex;
                     result.source = mem.bigToNative(u32, info.ipi_spec_dst);
                 },
@@ -198,7 +199,7 @@ pub const Options = struct {
                 },
                 abi.IPV6_PKTINFO => {
                     const info = try record.value(abi.In6PktInfo);
-                    if (info.ipi6_ifindex > native.loopback_index) return error.NoDevice;
+                    if (info.ipi6_ifindex > links.capacity + 1) return error.NoDevice;
                     result.index = info.ipi6_ifindex;
                     result.source = info.ipi6_addr;
                 },
@@ -224,7 +225,7 @@ pub const Options = struct {
             out.append(abi.IPPROTO_IPV6, abi.IPV6_TCLASS, mem.asBytes(&value));
         }
         if (self.original_address) {
-            const zone: u32 = if (!metadata.destination.scoped()) 0 else if (metadata.destination.isLinkLocal()) native.ethernet_index else @intCast(metadata.ifindex);
+            const zone: u32 = if (!metadata.destination.scoped()) 0 else if (metadata.destination.isLinkLocal() and metadata.link != 0) metadata.link else @intCast(metadata.ifindex);
             const addr = abi.SockAddrIn6.init(metadata.destination, metadata.port, zone);
             out.append(abi.IPPROTO_IPV6, abi.IPV6_ORIGDSTADDR, mem.asBytes(&addr));
         }

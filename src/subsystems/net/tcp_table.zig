@@ -37,11 +37,16 @@ pub const Ip = union(enum) {
 };
 
 /// Ports stay in host order until the TCP header is serialized.
-pub const Address = struct { ip: Ip, port: u16 };
+pub const Address = struct {
+    ip: Ip,
+    port: u16,
+    device: u32 = 0,
+};
 
 /// Address and routing state remain pinned while a stream is published.
 pub const Flow = struct {
     client: tcp.Client,
+    link: u32 = native.ethernet_index,
     source: Ip = .{ .v4 = 0 },
     target: Ip,
     hop: Ip = .{ .v4 = 0 },
@@ -55,6 +60,11 @@ pub const Flow = struct {
         if (self.listener) |server| return !server.dropped.load(.acquire);
         if (!self.dropped.load(.acquire)) return true;
         return self.client.connected and self.client.failed == null and !self.client.complete();
+    }
+
+    /// The loopback listener owns a distinct selector inside the primary stack.
+    pub fn selector(self: *const Flow) u32 {
+        return if (@import("route.zig").loopback(self.source)) native.loopback_index else self.link;
     }
 
     /// Reserve room for the appropriate IP header before TCP writes.
@@ -127,6 +137,7 @@ pub const Listener = struct {
 };
 
 const Closed = struct {
+    link: u32,
     source: Ip,
     target: Ip,
     last: tcp.TimeWait,
@@ -137,7 +148,7 @@ const Closed = struct {
 pub const Table = struct {
     flows: [tcp_capacity]?*Flow = @splat(null),
     bindings: [native.listener_capacity]?*Listener = @splat(null),
-    allocate: ?*const fn (*Table, Ip, tcp.Opening) ?*Flow = null,
+    allocate: ?*const fn (*Table, u32, Ip, tcp.Opening) ?*Flow = null,
     notify: ?*const fn (*const anyopaque) void = null,
     next_port: u16 = 49152,
     recent: [2 * tcp_capacity]?Closed = @splat(null),
@@ -171,7 +182,7 @@ pub const Table = struct {
     fn binding(self: *const Table, address: Address) ?*Listener {
         for (self.bindings) |slot| {
             const listener = slot orelse continue;
-            if (listener.local.port == address.port and listener.local.ip.overlaps(address.ip)) return listener;
+            if (listener.local.port == address.port and listener.local.ip.overlaps(address.ip) and (address.device == 0 or listener.local.device == 0 or listener.local.device == address.device)) return listener;
         }
         return null;
     }
@@ -183,7 +194,7 @@ pub const Table = struct {
             for (self.flows) |entry| {
                 const flow = entry orelse continue;
                 // Accepted children may survive a server restart.
-                if (!flow.client.passive and flow.client.local == local.port and local.ip.overlaps(flow.source)) return error.AddressInUse;
+                if (!flow.client.passive and flow.client.local == local.port and local.ip.overlaps(flow.source) and (local.device == 0 or local.device == flow.selector())) return error.AddressInUse;
             }
         }
         for (&self.bindings) |*slot| {
@@ -223,7 +234,7 @@ pub const Table = struct {
         const stream = &flow.client;
         if (stream.port == 0) return error.InvalidAddress;
         if (local and self.count() + 2 > tcp_capacity and
-            self.binding(.{ .ip = flow.target, .port = stream.port }) != null) return error.NoBufferSpace;
+            self.binding(.{ .ip = flow.target, .port = stream.port, .device = flow.selector() }) != null) return error.NoBufferSpace;
         const same = flow.source.eql(flow.target);
         if (stream.local == 0) {
             stream.local = self.freePort(now);
@@ -232,11 +243,11 @@ pub const Table = struct {
             if (same and stream.local == stream.port) return error.AddressInUse;
             for (self.flows) |entry| {
                 const other = entry orelse continue;
-                if (other.source.eql(flow.source) and other.client.local == stream.local) return error.AddressInUse;
+                if (flow.link == other.link and other.source.eql(flow.source) and other.client.local == stream.local) return error.AddressInUse;
             }
             for (self.recent) |entry| {
                 const old = entry orelse continue;
-                if (old.source.eql(flow.source) and old.last.local == stream.local and old.target.eql(flow.target) and
+                if (old.link == flow.link and old.source.eql(flow.source) and old.last.local == stream.local and old.target.eql(flow.target) and
                     old.last.port == stream.port and now < old.last.expires) return error.AddressInUse;
             }
         }
@@ -254,7 +265,7 @@ pub const Table = struct {
             if (slot.* != flow) continue;
             if (flow.listener) |listener| listener.unlink(flow);
             if (flow.client.complete()) {
-                self.recent[self.recent_index] = .{ .source = flow.source, .target = flow.target, .last = flow.client.timeWait(now) };
+                self.recent[self.recent_index] = .{ .link = flow.link, .source = flow.source, .target = flow.target, .last = flow.client.timeWait(now) };
                 self.recent_index = (self.recent_index + 1) % self.recent.len;
             }
             slot.* = null;
@@ -265,14 +276,14 @@ pub const Table = struct {
 
     /// A validated unicast segment can update only its exact tuple. The
     /// caller wraps the reply in the ingress family's network header.
-    pub noinline fn receive(self: *Table, src: device.Mac, sender: Ip, dest: Ip, body: []const u8, now: u64, out: []u8, mss: u16) usize {
+    pub noinline fn receive(self: *Table, link: u32, src: device.Mac, sender: Ip, dest: Ip, body: []const u8, now: u64, out: []u8, mss: u16) usize {
         if (body.len < 20) return 0;
         const remote = mem.readInt(u16, body[0..2], .big);
         const local = mem.readInt(u16, body[2..4], .big);
         for (self.flows) |entry| {
             const flow = entry orelse continue;
             const stream = &flow.client;
-            if (flow.mac == null or !flow.source.eql(dest) or !flow.target.eql(sender) or
+            if (flow.link != link or flow.mac == null or !flow.source.eql(dest) or !flow.target.eql(sender) or
                 stream.local != local or stream.port != remote) continue;
             const connected = stream.connected;
             const previous = stream.progress();
@@ -288,20 +299,21 @@ pub const Table = struct {
         }
         for (&self.recent) |*entry| {
             if (entry.*) |*old| {
-                if (!old.source.eql(dest) or !old.target.eql(sender)) continue;
+                if (old.link != link or !old.source.eql(dest) or !old.target.eql(sender)) continue;
                 const size = old.last.reply(body, now, out);
                 if (size != 0) return size;
             }
         }
         const request = tcp.Opening.parse(body) orelse return 0;
-        const server = self.binding(.{ .ip = dest, .port = local }) orelse return request.refuse(out);
+        const server = self.binding(.{ .ip = dest, .port = local, .device = if (@import("route.zig").loopback(dest)) native.loopback_index else link }) orelse return request.refuse(out);
         if (server.backlog == 0 or server.dropped.load(.acquire)) return request.refuse(out);
         // An exhausted backlog silently drops the SYN for a later retry.
         if (server.pending >= server.backlog) return 0;
         const allocate = self.allocate orelse return 0;
         for (&self.flows) |*slot| {
             if (slot.* != null) continue;
-            const flow = allocate(self, sender, request) orelse return 0;
+            const flow = allocate(self, link, sender, request) orelse return 0;
+            flow.link = link;
             flow.source = dest;
             flow.mac = src;
             flow.listener = server;

@@ -28,8 +28,8 @@ pub const Host = struct {
     }
 
     /// Reconcile final closes, joins and leaves. Emit one packet per pass.
-    pub fn tick(self: *Host, table: *const udp.Table, now: u64) ?Message {
-        self.timers.collect(table, now);
+    pub fn tick(self: *Host, table: *const udp.Table, index: u32, now: u64) ?Message {
+        self.timers.collect(table, index, now);
         const event = self.timers.next(now, now >= self.v1_until) orelse return null;
         return .{
             .address = event.address,
@@ -65,20 +65,20 @@ test "one Ethernet report per group, query suppression and last leave" {
     table.slots[1] = &b;
     try a.memberships.join(groups.all_hosts, 1);
     try a.memberships.join(group, 2);
-    try t.expect(host.tick(&table, 100) == null);
+    try t.expect(host.tick(&table, 1, 100) == null);
     try a.memberships.join(group, 1);
     try b.memberships.join(group, 1);
-    try t.expectEqual(Message{ .kind = 0x16, .address = group }, host.tick(&table, 200).?);
+    try t.expectEqual(Message{ .kind = 0x16, .address = group }, host.tick(&table, 1, 200).?);
     try t.expectEqual(1, host.timers.count);
     try t.expect(!host.receive(group, 0x16, 0, group, 300));
-    try t.expect(host.tick(&table, 20_000_000) == null);
+    try t.expect(host.tick(&table, 1, 20_000_000) == null);
     try t.expect(!host.receive(group, 0x11, 10, 0, 20_000_001));
     try t.expect(host.receive(group, 0x11, 10, group, 20_000_002));
-    try t.expectEqual(0x16, host.tick(&table, 21_000_002).?.kind);
+    try t.expectEqual(0x16, host.tick(&table, 1, 21_000_002).?.kind);
     a.release();
-    try t.expect(host.tick(&table, 22_000_000) == null);
+    try t.expect(host.tick(&table, 1, 22_000_000) == null);
     try b.memberships.leave(group, 1);
-    try t.expectEqual(Message{ .kind = 0x17, .address = group }, host.tick(&table, 23_000_000).?);
+    try t.expectEqual(Message{ .kind = 0x17, .address = group }, host.tick(&table, 1, 23_000_000).?);
     try t.expectEqual(0, host.timers.count);
 }
 
@@ -90,9 +90,9 @@ test "older queriers select v1 reports without leave messages" {
     table.slots[0] = &endpoint;
     try endpoint.memberships.join(0xef020304, 1);
     try t.expect(host.receive(groups.all_hosts, 0x11, 0, 0, 100));
-    try t.expectEqual(0x12, host.tick(&table, 200).?.kind);
-    try t.expectEqual(0x12, host.tick(&table, 10_000_201).?.kind);
+    try t.expectEqual(0x12, host.tick(&table, 1, 200).?.kind);
+    try t.expectEqual(0x12, host.tick(&table, 1, 10_000_201).?.kind);
     endpoint.release();
-    try t.expect(host.tick(&table, 11_000_000) == null);
+    try t.expect(host.tick(&table, 1, 11_000_000) == null);
     try t.expectEqual(0, host.timers.count);
 }

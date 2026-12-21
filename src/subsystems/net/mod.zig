@@ -24,22 +24,91 @@ pub const TcpListener = streams.Listener;
 const udp = @import("udp.zig");
 const ObjectHeader = @import("../../ob/object.zig").ObjectHeader;
 
-// Link protocols borrow these tables. A single lock serializes wildcard
-// admission and protects the selected route through packet submission.
+const links = @import("../../abi/net_link.zig");
+const routes = @import("route.zig");
+
+// The boot CPU publishes this immutable inventory only after every worker
+// has a stable home. Protocol state and both families' shared tables are
+// serialized by one sleepable mutex. IRQ dispatch never takes that lock.
 const Network = struct {
     lock: Mutex = .{},
+    interfaces: [links.capacity]*Interface = undefined,
+    count: usize = 0,
     udp4: udp.Table = .{ .notify = io_wait.notify },
     udp6: @import("udp6.zig").Table = .{ .notify = io_wait.notify },
     tcp4: streams.Table = .{ .allocate = Interface.incoming, .notify = io_wait.notify },
     tcp6: streams.Table = .{ .allocate = Interface.incoming, .notify = io_wait.notify },
+
+    fn all(self: *const Network) []const *Interface {
+        return self.interfaces[0..self.count];
+    }
+
+    fn hardware(self: *const Network, index: u32) ?*Interface {
+        const slot = links.slotForIndex(index) orelse return null;
+        if (slot >= self.count or self.interfaces[slot].device == null) return null;
+        return self.interfaces[slot];
+    }
+
+    fn select(self: *Network, fixed: u32, source: streams.Ip, target: streams.Ip) !*Interface {
+        var candidates: [links.capacity]routes.Link = undefined;
+        var count: usize = 0;
+        for (self.all()) |iface| {
+            if (iface.device == null) continue;
+            if (iface.failed) {
+                if (iface.index == fixed) return error.IoError;
+                continue;
+            }
+            candidates[count] = .{
+                .index = iface.index,
+                .address = iface.stack.address,
+                .mask = iface.stack.mask,
+                .gateway = iface.stack.gateway,
+                .config = &iface.stack6.config,
+            };
+            count += 1;
+        }
+        const id = try routes.select(candidates[0..count], fixed, source, target);
+        const iface = self.interfaces[links.slotForIndex(id).?];
+        if (iface.failed) return error.IoError;
+        return iface;
+    }
 };
 
-var primary = std.atomic.Value(?*Interface).init(null);
+var registry = std.atomic.Value(?*Network).init(null);
+
+fn first() ?*Interface {
+    const network = registry.load(.acquire) orelse return null;
+    return network.interfaces[0];
+}
+
+/// Look up a real hardware link without borrowing configuration data.
+pub fn present(index: u32) bool {
+    const network = registry.load(.acquire) orelse return false;
+    return index == links.loopback or network.hardware(index) != null;
+}
+
+/// Borrow the owner for a datagram operation already holding the
+/// shared network mutex. A worker may only change routes under this lock.
+pub fn selectLocked(fixed: u32, source: streams.Ip, target: streams.Ip) !*Interface {
+    const network = registry.load(.acquire) orelse return error.NoDevice;
+    return network.select(fixed, source, target);
+}
+
+/// Compare assigned addresses, most-specific routes and default gateways
+/// under the same mutex that protects the eventual port allocation.
+pub fn lockRoute(fixed: u32, source: streams.Ip, target: streams.Ip) !*Interface {
+    const network = registry.load(.acquire) orelse return error.NoDevice;
+    network.lock.lock();
+    errdefer network.lock.unlock();
+    return network.select(fixed, source, target);
+}
+
 /// Default datagram and probe timeout in microseconds.
 pub const timeout_us = 1_000_000;
 
 /// One physical link, its local route and both protocol stacks.
 pub const Interface = struct {
+    index: u32,
     device: ?net.Device,
     allocator: std.mem.Allocator,
     stack: Stack,
@@ -152,9 +221,10 @@ pub const Interface = struct {
         return stream;
     }
 
-    fn incoming(table: *streams.Table, target: streams.Ip, request: tcp.Opening) ?*TcpFlow {
+    fn incoming(table: *streams.Table, link: u32, target: streams.Ip, request: tcp.Opening) ?*TcpFlow {
         _ = table;
-        const iface = primary.load(.acquire) orelse return null;
+        const network = registry.load(.acquire) orelse return null;
+        const iface = network.interfaces[links.slotForIndex(link) orelse return null];
         const stream = iface.newStream(target, request.remote, request.local) catch return null;
         return &stream.flow;
     }
@@ -169,7 +239,7 @@ pub const Interface = struct {
     fn serviceTable(self: *Interface, table: *streams.Table, now: u64) net.Error!void {
         for (&table.flows) |*slot| {
             const flow = slot.* orelse continue;
-            try self.serviceFlow(flow, now);
+            if (flow.link == self.index) try self.serviceFlow(flow, now);
         }
         for (&table.bindings) |*slot| {
             const server = slot.* orelse continue;
@@ -290,54 +360,128 @@ pub const Interface = struct {
     }
 };
 
-/// Publish loopback even without a NIC. Only Ethernet needs an IRQ worker
-/// and DHCP. Both configurations use the timer for deferred socket release.
-pub fn start(device: ?net.Device, allocator: std.mem.Allocator, controller: @import("../../drivers/irq/controller.zig").IrqController, hart_id: u32) !void {
-    const network = try allocator.create(Network);
-    errdefer allocator.destroy(network);
-    network.* = .{};
+fn byMac(_: void, a: net.Device, b: net.Device) bool {
+    return std.mem.order(u8, &a.mac, &b.mac) == .lt;
+}
+
+fn prepare(network: *Network, device: ?net.Device, allocator: std.mem.Allocator) !void {
     const iface = try allocator.create(Interface);
     errdefer allocator.destroy(iface);
-    const mac: net.Mac = if (device) |nic| nic.mac else @splat(0);
+    const mac: net.Mac = if (device) |dev| dev.mac else @splat(0);
+    const id = links.indexForSlot(network.count);
     iface.* = .{
+        .index = id,
         .device = device,
         .allocator = allocator,
         .lock = &network.lock,
-        .stack = .{ .mac = mac, .ports = &network.udp4, .connections = &network.tcp4, .client_state = .{ .xid = std.mem.readInt(u32, mac[2..6], .big) } },
+        .stack = .{ .index = id, .mac = mac, .ports = &network.udp4, .connections = &network.tcp4, .client_state = .{ .xid = std.mem.readInt(u32, mac[2..6], .big) } },
         .stack6 = .{ .ports = &network.udp6, .connections = &network.tcp6 },
     };
+    iface.stack6.config.index = id;
     iface.stack6.config.start(mac, time.uptimeUs());
     const arg = @intFromPtr(iface);
-    if (device) |nic| {
+    if (device != null) {
         _ = try scheduler.spawn("net-rx", Interface.worker, arg, 0);
-        primary.store(iface, .release);
-        controller.enableIrq(hart_id, nic.irq, 1);
-        iface.signal();
-        log.info(.net, "eth0 up, requesting an IPv4 lease", .{});
     } else {
         _ = try scheduler.spawn("net-timer", Interface.protocolTimer, arg, 0);
-        primary.store(iface, .release);
+    }
+    network.interfaces[network.count] = iface;
+    network.count += 1;
+}
+
+/// Publish the complete boot inventory before enabling reception. The
+/// loopback owner also runs on machines without an Ethernet device.
+pub fn start(devices: []net.Device, allocator: std.mem.Allocator, controller: @import("../../drivers/irq/controller.zig").IrqController, hart_id: u32) !void {
+    const network = try allocator.create(Network);
+    errdefer allocator.destroy(network);
+    network.* = .{};
+    std.sort.insertion(net.Device, devices, {}, byMac);
+    for (devices) |device| {
+        if (network.count == links.capacity) break;
+        prepare(network, device, allocator) catch |err| {
+            log.warn(.net, "Skipping Ethernet adapter ({s})", .{@errorName(err)});
+        };
+    }
+    if (network.count == 0) try prepare(network, null, allocator);
+    registry.store(network, .release);
+    for (network.all()) |iface| {
+        const nic = iface.device orelse continue;
+        controller.enableIrq(hart_id, nic.irq, 1);
+        iface.signal();
+        log.info(.net, "{s} up, requesting an IPv4 lease", .{links.name(iface.index).?});
     }
     log.info(.net, "lo up, 127.0.0.1/8 and ::1/128", .{});
 }
 
-/// Signals the worker once for any number of completions before it runs.
+/// PCI INTx can be shared. Service all matching adapters before completion.
 pub fn handleIrq(irq: u32) bool {
-    const iface = primary.load(.acquire) orelse return false;
-    const device = iface.device orelse return false;
-    if (irq != device.irq) return false;
-    device.acknowledge();
-    _ = iface.interrupts.fetchAdd(1, .monotonic);
-    iface.signal();
-    return true;
+    const network = registry.load(.acquire) orelse return false;
+    var handled = false;
+    for (network.all()) |iface| {
+        const device = iface.device orelse continue;
+        if (device.irq != irq) continue;
+        device.acknowledge();
+        _ = iface.interrupts.fetchAdd(1, .monotonic);
+        iface.signal();
+        handled = true;
+    }
+    return handled;
 }
 
-/// Returns a consistent copy of the interface configuration and counters.
+/// Read the default IPv4 configuration for programs predating link selection.
 pub fn snapshot() error{ NoDevice, IoError }!native.NetConfig {
-    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    const iface = first() orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
     if (iface.failed) return error.IoError;
+    return configFor(iface);
+}
+
+/// Preserve the numeric selector across discovery order changes. Reports
+/// failed adapters as down, so their counters remain available for diagnosis.
+pub fn linkInfo(index: u32) error{NoDevice}!native.LinkInfo {
+    const network = registry.load(.acquire) orelse return error.NoDevice;
+    network.lock.lock();
+    defer network.lock.unlock();
+    if (index == links.loopback) {
+        var info: native.LinkInfo = .{ .index = index, .flags = 0x49, .mtu = 1500 };
+        info.config.info.address = native.loopback_address;
+        info.config.info.prefix_len = 8;
+        for (network.all()) |iface| {
+            info.config.info.rx_frames +%= iface.stack.loopback.packets;
+            info.config.info.tx_frames +%= iface.stack.loopback.packets;
+            info.ipv6.local +%= iface.stack6.config.info.local;
+        }
+        return info;
+    }
+    const iface = network.hardware(index) orelse return error.NoDevice;
+    return .{ .index = index, .irq = iface.device.?.irq, .flags = if (iface.failed) 0x1002 else 0x1043, .config = try configFor(iface), .ipv6 = iface.stack6.snapshot() };
+}
+
+/// Copy addresses in packet-info index order, leaving holes for absent
+/// links. All entries observe the same generation of the DHCP leases.
+pub fn ipv4Addresses() error{NoDevice}![links.capacity + 1]u32 {
+    const network = registry.load(.acquire) orelse return error.NoDevice;
+    network.lock.lock();
+    defer network.lock.unlock();
+    var result: [links.capacity + 1]u32 = @splat(0);
+    result[links.loopback - 1] = native.loopback_address;
+    for (network.all()) |iface| {
+        if (iface.device != null) result[iface.index - 1] = iface.stack.address;
+    }
+    return result;
+}
+
+/// Read only the cache belonging to the requested physical device.
+pub fn linkNeighbors(index: u32, records: []native.Neighbor6) error{NoDevice}!usize {
+    const network = registry.load(.acquire) orelse return error.NoDevice;
+    const iface = network.hardware(index) orelse return error.NoDevice;
+    iface.lock.lock();
+    defer iface.lock.unlock();
+    return iface.stack6.config.cache.snapshot(records);
+}
+
+fn configFor(iface: *const Interface) error{NoDevice}!native.NetConfig {
     const device = iface.device orelse return error.NoDevice;
     const lease = iface.stack.client_state.lease;
     return .{
@@ -357,23 +501,31 @@ pub fn snapshot() error{ NoDevice, IoError }!native.NetConfig {
 
 /// Copy loopback counters without requiring a device or a DHCP lease.
 pub fn loopbackInfo() error{NoDevice}!native.LoopbackInfo {
-    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    const iface = first() orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
-    return iface.stack.loopback;
+    var info: native.LoopbackInfo = .{};
+    for (registry.load(.acquire).?.all()) |link| {
+        inline for (@typeInfo(native.LoopbackInfo).@"struct".field_names) |name| @field(info, name) +%= @field(link.stack.loopback, name);
+    }
+    return info;
 }
 
 /// Return a coherent count of link traffic and local group deliveries.
 pub fn groupStats() error{NoDevice}!native.GroupStats {
-    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    const iface = first() orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
-    return iface.stack.group_stats;
+    var info: native.GroupStats = .{};
+    for (registry.load(.acquire).?.all()) |link| {
+        inline for (@typeInfo(native.GroupStats).@"struct".field_names) |name| @field(info, name) +%= @field(link.stack.group_stats, name);
+    }
+    return info;
 }
 
 /// Include pre-bind subscriptions but never expose endpoint storage.
 pub fn udpGroups(records: []native.GroupInfo) error{NoDevice}!usize {
-    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    const iface = first() orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
     var count: usize = 0;
@@ -401,7 +553,7 @@ pub fn udpGroups(records: []native.GroupInfo) error{NoDevice}!usize {
 
 /// Takes a coherent transport snapshot without exposing a live queue.
 pub fn endpoints(records: []native.EndpointInfo) error{NoDevice}!usize {
-    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    const iface = first() orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
     return iface.stack.endpoints(records);
@@ -409,30 +561,34 @@ pub fn endpoints(records: []native.EndpointInfo) error{NoDevice}!usize {
 
 /// Copy TCP counters under the same lock as sequence and window updates.
 pub fn tcpStats(records: []native.TcpStats) error{NoDevice}!usize {
-    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    const iface = first() orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
     return iface.stack.tcpStats(records);
 }
 
-const ExchangeError = error{ NoDevice, ConnectionRefused, IoError, Busy, InvalidAddress, InvalidSize, TimedOut, WouldBlock, Interrupted };
+const ExchangeError = error{ InvalidArgument, AddressNotAvailable, NetworkUnreachable, NoDevice, ConnectionRefused, IoError, Busy, InvalidAddress, InvalidSize, TimedOut, WouldBlock, Interrupted };
 
 /// Runs a bounded ARP/ICMP exchange and reports wire time after ARP.
 pub fn ping(target: u32) ExchangeError!u64 {
-    return exchange(target, 0, &.{}, 0);
+    return exchange(0, target, 0, &.{}, 0);
+}
+
+/// Send an echo constrained to the requested adapter.
+pub fn pingOn(index: u32, target: u32) ExchangeError!u64 {
+    return exchange(index, target, 0, &.{}, 0);
 }
 
 /// The caller owns the bounce buffer throughout the synchronous exchange.
 pub fn udpExchange(target: u32, port: u16, buffer: []u8, size: usize) ExchangeError!usize {
     if (port == 0 or size > buffer.len) return error.InvalidSize;
-    return @intCast(try exchange(target, port, buffer, size));
+    return @intCast(try exchange(0, target, port, buffer, size));
 }
 
 // The worker timestamps replies independently of the calling CPU's tick.
 // The pending slot stays reserved while the caller sleeps without locks.
-fn exchange(target: u32, port: u16, buffer: []u8, size: usize) ExchangeError!u64 {
-    const iface = primary.load(.acquire) orelse return error.NoDevice;
-    iface.lock.lock();
+fn exchange(index: u32, target: u32, port: u16, buffer: []u8, size: usize) ExchangeError!u64 {
+    const iface = try lockRoute(index, .{ .v4 = 0 }, .{ .v4 = target });
     defer iface.lock.unlock();
     if (iface.failed) return error.IoError;
     if (iface.stack.address == 0 and !iface.stack.isLocal(target)) return error.WouldBlock;
@@ -461,7 +617,7 @@ fn exchange(target: u32, port: u16, buffer: []u8, size: usize) ExchangeError!u64
 
 /// Copy IPv6 addresses, router and protocol counters atomically.
 pub fn ipv6Info() error{NoDevice}!native.Ipv6Info {
-    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    const iface = first() orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
     return iface.stack6.snapshot();
@@ -469,7 +625,7 @@ pub fn ipv6Info() error{NoDevice}!native.Ipv6Info {
 
 /// Copy only live IPv6 neighbors, clipped to the caller's capacity.
 pub fn neighbors6(records: []native.Neighbor6) error{NoDevice}!usize {
-    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    const iface = first() orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
     return iface.stack6.config.cache.snapshot(records);
@@ -477,7 +633,7 @@ pub fn neighbors6(records: []native.Neighbor6) error{NoDevice}!usize {
 
 /// Copy IPv6 datagram endpoints without exposing the table or its lock.
 pub fn udp6Info(records: []native.Udp6Info) error{NoDevice}!usize {
-    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    const iface = first() orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
     return iface.stack6.endpoints(records);
@@ -486,7 +642,12 @@ pub fn udp6Info(records: []native.Udp6Info) error{NoDevice}!usize {
 /// Bound resolution separately from the echo reply timeout. A request
 /// reserves the ICMPv6 slot only after a neighbor is available.
 pub fn ping6(dest: Address6, scope: u32) !u64 {
-    const iface = try lockInterface();
+    return ping6On(scope, dest, scope);
+}
+
+/// Select an egress link independently of an IPv6 address's scope ID.
+pub fn ping6On(index: u32, dest: Address6, scope: u32) !u64 {
+    const iface = try lockRoute(try routes.combine(index, scope), .{ .v6 = .any }, .{ .v6 = dest });
     defer iface.lock.unlock();
     const stack = &iface.stack6;
     const until = time.uptimeUs() +| 4 * timeout_us;
@@ -514,20 +675,16 @@ pub fn ping6(dest: Address6, scope: u32) !u64 {
 
 /// Snapshot IPv6 TCP handshakes, listeners and connected streams.
 pub fn tcp6Info(records: []native.Tcp6Info) error{NoDevice}!usize {
-    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    const iface = first() orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
     return iface.stack6.tcpInfo(records);
 }
 
-/// Acquire the primary interface mutex, rejecting offline devices.
+/// Lock the common transport tables even if the default adapter is down.
 pub fn lockInterface() !*Interface {
-    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    const iface = first() orelse return error.NoDevice;
     iface.lock.lock();
-    if (iface.failed) {
-        iface.lock.unlock();
-        return error.IoError;
-    }
     return iface;
 }
 
@@ -742,8 +899,7 @@ pub const TcpStream = struct {
 
 /// Reserves a port and optionally enables passive opens in the same lock scope.
 pub fn tcpBind(local: streams.Address, backlog: ?usize) !*TcpListener {
-    const iface = primary.load(.acquire) orelse return error.NoDevice;
-    iface.lock.lock();
+    const iface = try lockRoute(local.device, local.ip, local.ip);
     defer iface.lock.unlock();
     if (iface.failed) return error.IoError;
     const now = time.uptimeUs();
@@ -751,7 +907,10 @@ pub fn tcpBind(local: streams.Address, backlog: ?usize) !*TcpListener {
     const binding = try iface.allocator.create(TcpListener);
     errdefer iface.allocator.destroy(binding);
     switch (local.ip) {
-        .v4 => |ip| try iface.stack.bindTcp(binding, .{ .ip = ip, .port = local.port }, now),
+        .v4 => |ip| {
+            if (ip != 0 and !iface.stack.isLocal(ip)) return error.AddressNotAvailable;
+            try iface.stack.connections.bind(binding, local, now);
+        },
         .v6 => try iface.stack6.bindTcp(binding, local, now),
     }
     if (backlog) |limit| binding.listen(limit);
@@ -760,7 +919,7 @@ pub fn tcpBind(local: streams.Address, backlog: ?usize) !*TcpListener {
 
 /// Enables or resizes a listener without dropping previously queued peers.
 pub fn tcpListen(binding: *TcpListener, backlog: usize) !void {
-    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    const iface = first() orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
     if (iface.failed) return error.IoError;
@@ -769,7 +928,7 @@ pub fn tcpListen(binding: *TcpListener, backlog: usize) !void {
 
 /// Reads the listener state under the same mutex as backlog changes.
 pub fn isListening(binding: *TcpListener) bool {
-    const iface = primary.load(.acquire) orelse return false;
+    const iface = first() orelse return false;
     iface.lock.lock();
     defer iface.lock.unlock();
     return binding.backlog != 0;
@@ -778,7 +937,7 @@ pub fn isListening(binding: *TcpListener) bool {
 /// A listener becomes readable only when accept can take a live connection.
 pub fn pollBinding(binding: *TcpListener, waiter: ?*io_wait.Waiter) u16 {
     if (waiter) |w| w.watch(binding);
-    const iface = primary.load(.acquire) orelse return posix.POLLERR;
+    const iface = first() orelse return posix.POLLERR;
     iface.lock.lock();
     defer iface.lock.unlock();
     if (iface.failed) return posix.POLLERR;
@@ -792,7 +951,7 @@ pub fn pollBinding(binding: *TcpListener, waiter: ?*io_wait.Waiter) u16 {
 /// Accepts in handshake completion order. The caller pins the listening file
 /// across waits. Timeout and copy failures must not publish a partial file.
 pub fn tcpAccept(binding: *TcpListener, wait_us: u64, dont_wait: bool) !*TcpStream {
-    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    const iface = first() orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
     if (binding.backlog == 0) return error.InvalidArgument;
@@ -802,7 +961,8 @@ pub fn tcpAccept(binding: *TcpListener, wait_us: u64, dont_wait: bool) !*TcpStre
         if (binding.count != 0) {
             const flow = binding.ready[0];
             if (flow.client.failed != null) {
-                try iface.serviceFlow(flow, time.uptimeUs());
+                const owner: *TcpStream = @fieldParentPtr("flow", flow);
+                try owner.iface.serviceFlow(flow, time.uptimeUs());
                 continue;
             }
             const stream: *TcpStream = @fieldParentPtr("flow", flow);
@@ -822,10 +982,14 @@ pub fn tcpConnect(target: u32, port: u16) StreamError!*TcpStream {
 
 /// Uses an optional explicit local port while preserving the reservation on failure.
 pub fn tcpConnectBound(target: streams.Ip, port: u16, binding: ?*TcpListener, dont_wait: bool) StreamError!*TcpStream {
-    const iface = primary.load(.acquire) orelse return error.NoDevice;
-    iface.lock.lock();
+    return tcpConnectOn(target, port, binding, dont_wait, 0);
+}
+
+/// Pin an active flow to the adapter chosen from the live routing data.
+pub fn tcpConnectOn(target: streams.Ip, port: u16, binding: ?*TcpListener, dont_wait: bool, index: u32) StreamError!*TcpStream {
+    const device = try routes.combine(index, if (binding) |b| b.local.device else 0);
+    const iface = try lockRoute(device, if (binding) |b| b.local.ip else target.any(), target);
     defer iface.lock.unlock();
-    if (iface.failed) return error.IoError;
     if (target == .v4 and iface.stack.address == 0 and !iface.stack.isLocal(target.v4)) return error.WouldBlock;
     try iface.serviceTcp(time.uptimeUs());
     const table = iface.connections(target);

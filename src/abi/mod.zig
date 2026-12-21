@@ -10,6 +10,9 @@
 
 const std = @import("std");
 
+/// Network interface indexes and Linux request layouts.
+pub const net_link = @import("net_link.zig");
+
 /// Network-order IPv6 addresses.
 pub const ipv6 = @import("ipv6.zig");
 
@@ -25,6 +28,7 @@ pub const native = @import("native.zig");
 test "ABI namespaces are disjoint and wire layouts match expected sizes" {
     _ = calendar;
     _ = ipv6;
+    _ = net_link;
     const testing = std.testing;
 
     try testing.expectEqual(0xCA7E_0005, native.Sys.io_stats);

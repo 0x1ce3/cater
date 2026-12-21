@@ -33,20 +33,21 @@ pub const Interface = struct {
     index: i32 = 0,
 
     /// Resolve an unspecified address or index, rejecting inconsistent pairs.
-    pub fn select(self: Interface, primary: u32, bound: u32) !Interface {
-        if (self.index != 0 and self.index != native.ethernet_index and self.index != native.loopback_index) return error.NoDevice;
+    pub fn select(self: Interface, index: u32, primary: u32, bound: u32) !Interface {
+        if (self.index != 0 and self.index != index and self.index != native.loopback_index) return error.NoDevice;
         if (self.address != 0 and !ip.local(self.address, primary)) return error.AddressNotAvailable;
         const hint = if (self.address != 0) self.address else if (ip.local(bound, primary)) bound else 0;
         const local = if (self.index != 0) self.index == native.loopback_index else ip.loopback(hint) or primary == 0;
         const address = if (hint != 0) hint else if (local) native.loopback_address else primary;
         if (address == 0 or ip.loopback(address) != local) return error.NoDevice;
         if (ip.local(bound, primary) and bound != address) return error.AddressNotAvailable;
-        return .{ .address = address, .index = if (local) native.loopback_index else native.ethernet_index };
+        return .{ .address = address, .index = if (local) native.loopback_index else @intCast(index) };
     }
 };
 
 /// Settings follow the open file across descriptor aliases and fork.
 pub const Settings = struct {
+    device: u32 = 0,
     broadcast_allowed: bool = false,
     reuse: bool = false,
     all: bool = true,
@@ -160,12 +161,12 @@ pub const Route = struct {
 
     /// TTL zero and the loopback device never emit a physical frame.
     pub fn external(self: Route) bool {
-        return self.source.index == native.ethernet_index and self.ttl != 0;
+        return self.source.index != native.loopback_index and self.ttl != 0;
     }
 };
 
 /// Resolve a UDP group route, returning null for ordinary unicast.
-pub fn route(primary: u32, mask: u32, settings: Settings, bound: u32, target: u32, request: Interface, ttl: u8) !?Route {
+pub fn route(index: u32, primary: u32, mask: u32, settings: Settings, bound: u32, target: u32, request: Interface, ttl: u8) !?Route {
     const group = multicast(target);
     if (!group and !broadcast(target, primary, mask)) return null;
     if (!group and !settings.broadcast_allowed) return error.PermissionDenied;
@@ -173,8 +174,13 @@ pub fn route(primary: u32, mask: u32, settings: Settings, bound: u32, target: u3
     const origin = if (multicast(bound) or broadcast(bound, primary, mask)) 0 else bound;
     if (origin != 0 and !ip.local(origin, primary)) return error.AddressNotAvailable;
     const chosen = if (group and request.address == 0 and request.index == 0) settings.output else request;
-    const source = try chosen.select(primary, origin);
-    if (!group and source.index != native.ethernet_index) return error.AddressNotAvailable;
+    var output = chosen;
+    if (settings.device != 0) {
+        if (output.index != 0 and output.index != settings.device) return error.InvalidArgument;
+        output.index = @intCast(settings.device);
+    }
+    const source = try output.select(index, primary, origin);
+    if (!group and source.index != index) return error.AddressNotAvailable;
     return .{ .source = source, .group = group, .loop = !group or settings.loop, .ttl = if (group) settings.ttl else ttl };
 }
 
@@ -182,16 +188,16 @@ test "group routing honors permission, loopback selection and TTL zero" {
     const t = std.testing;
     const address: u32 = 0x0a00020f;
     const mask: u32 = 0xffffff00;
-    try t.expectError(error.PermissionDenied, route(address, mask, .{}, 0, 0x0a0002ff, .{}, 20));
-    const directed = (try route(address, mask, .{ .broadcast_allowed = true }, 0, 0x0a0002ff, .{}, 20)).?;
+    try t.expectError(error.PermissionDenied, route(1, address, mask, .{}, 0, 0x0a0002ff, .{}, 20));
+    const directed = (try route(1, address, mask, .{ .broadcast_allowed = true }, 0, 0x0a0002ff, .{}, 20)).?;
     try t.expect(directed.external() and directed.loop and !directed.group);
     try t.expectEqual(20, directed.ttl);
-    try t.expect((try route(address, mask, .{}, 0, address, .{}, 0)) == null);
-    const zero = (try route(address, mask, .{ .ttl = 0 }, 0, all_hosts, .{}, 20)).?;
+    try t.expect((try route(1, address, mask, .{}, 0, address, .{}, 0)) == null);
+    const zero = (try route(1, address, mask, .{ .ttl = 0 }, 0, all_hosts, .{}, 20)).?;
     try t.expect(!zero.external() and zero.loop);
     try t.expectEqual(address, zero.source.address);
-    const local = (try route(address, mask, .{}, 0, all_hosts, .{ .index = native.loopback_index }, 1)).?;
+    const local = (try route(1, address, mask, .{}, 0, all_hosts, .{ .index = native.loopback_index }, 1)).?;
     try t.expectEqual(native.loopback_address, local.source.address);
     try t.expect(!local.external());
-    try t.expectError(error.NoDevice, route(address, mask, .{}, 0, all_hosts, .{ .index = 2, .address = address }, 1));
+    try t.expectError(error.NoDevice, route(1, address, mask, .{}, 0, all_hosts, .{ .index = 2, .address = address }, 1));
 }

@@ -2,7 +2,6 @@
 //! hold the interface mutex. No state references an individual socket,
 //! so final close and address expiry can be reconciled on the next tick.
 const std = @import("std");
-const native = @import("../../abi/native.zig");
 
 /// Bounded host listener state. Each family specifies its implicit group
 /// and reserves enough slots for all subscriptions plus discovery groups.
@@ -45,13 +44,13 @@ pub fn Timers(comptime Address: type, comptime capacity: usize, comptime implici
         }
 
         /// Refresh membership from live sockets on this Ethernet interface.
-        pub fn collect(self: *Self, table: anytype, now: u64) void {
+        pub fn collect(self: *Self, table: anytype, index: u32, now: u64) void {
             for (self.records[0..self.count]) |*record| record.subscribed = false;
             for (table.slots) |entry| {
                 const endpoint = entry orelse continue;
                 if (endpoint.dropped.load(.acquire)) continue;
                 for (endpoint.memberships.items()) |member| {
-                    if (member.ifindex == native.ethernet_index) self.subscribe(member.address, now);
+                    if (member.ifindex == index) self.subscribe(member.address, now);
                 }
             }
         }
