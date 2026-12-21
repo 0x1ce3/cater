@@ -13,6 +13,7 @@ pub const VfsError = error{
     Interrupted,
     IoError,
     CrossDevice,
+    LinkLoop,
     NoSpace,
     FileSizeLimit,
     Busy,
@@ -47,6 +48,8 @@ pub const NodeKind = enum(u8) {
     socket = 5,
     /// Anonymous event counter, timer or readiness set.
     anonymous = 6,
+    /// A link to a retained target exposed by its owning filesystem.
+    symlink = 7,
 };
 
 /// Single directory entry returned by `VnodeOps.readdir`.
@@ -120,7 +123,11 @@ pub const VnodeOps = struct {
     poll_scope: ?*const fn () u64 = null,
     /// Anonymous nodes have one open description shared by all descriptor aliases.
     nonblocking: ?*const fn (*Vnode) *std.atomic.Value(bool) = null,
-    /// Resolve a device path to a retained instance after allocating the
+    /// Render a link into caller-owned storage.
+    readlink: ?*const fn (*Vnode, []u8) VfsError![]const u8 = null,
+    /// Pin a target without parsing mutable path text a second time.
+    follow: ?*const fn (*Vnode) VfsError!*Vnode = null,
+    /// Resolve a path to a retained instance after allocating the
     /// description. A failed open must leave no visible side effects.
     open_instance: ?*const fn (*Vnode, u32) VfsError!*Vnode = null,
     /// Shared devices get the nonblocking state of this open description.

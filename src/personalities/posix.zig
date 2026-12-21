@@ -444,6 +444,7 @@ noinline fn sysGetdents64(proc: *Process, fd_raw: u64, dirp_va: u64, count: u64)
                 .char_dev => posix.DT_CHR,
                 .fifo => posix.DT_FIFO,
                 .socket => posix.DT_SOCK,
+                .symlink => posix.DT_LNK,
                 .anonymous => unreachable,
             },
         };
@@ -545,7 +546,12 @@ fn sysFstatat(proc: *Process, dirfd_raw: u64, path_va: u64, stat_va: u64, flags:
     const node_st = if (path.len == 0 and flags & posix.AT_EMPTY_PATH != 0) blk: {
         if (cwd) |node| break :blk node.ops.stat(node);
         break :blk vfs.statPath(null, "/") catch |e| return mapError(e);
-    } else vfs.statPath(cwd, path) catch |e| return mapError(e);
+    } else blk: {
+        const follow = flags & posix.AT_SYMLINK_NOFOLLOW == 0;
+        const target = vfs.mount_mod.resolveFinal(cwd, path, follow) catch |e| return mapError(e);
+        defer target.release();
+        break :blk target.ops.stat(target);
+    };
     const st = buildPosixStat(node_st);
     mm_usercopy.writeUserValue(posix.Stat, proc.image.space, stat_va, &st) catch |e| return mapError(e);
     return 0;
@@ -745,6 +751,7 @@ fn buildPosixStat(st: vfs.NodeStat) posix.Stat {
         .char_dev => posix.S_IFCHR,
         .fifo => posix.S_IFIFO,
         .socket => posix.S_IFSOCK,
+        .symlink => posix.S_IFLNK,
         .anonymous => 0,
     };
     return .{

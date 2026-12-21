@@ -60,6 +60,7 @@ pub fn mapError(err: anyerror) i64 {
         error.BadUserPointer => negErrno(.EFAULT),
         error.NameTooLong => negErrno(.ENAMETOOLONG),
         error.NotFound => negErrno(.ENOENT),
+        error.LinkLoop => negErrno(.ELOOP),
         error.NotTerminal => negErrno(.ENOTTY),
         error.CrossDevice => negErrno(.EXDEV),
         error.AlreadyExists => negErrno(.EEXIST),

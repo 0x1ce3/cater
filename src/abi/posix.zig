@@ -354,6 +354,8 @@ pub const O_NONBLOCK: u32 = 0o4000;
 /// Linux large-offset marker. File offsets are already 64-bit in Cater.
 pub const O_LARGEFILE: u32 = 0o100000;
 pub const O_DIRECTORY: u32 = 0o200000;
+/// Reject a final symbolic link when opening a path.
+pub const O_NOFOLLOW: u32 = 0o400000;
 pub const O_CLOEXEC: u32 = 0o2000000;
 
 /// Local interprocess socket address family.
@@ -712,6 +714,8 @@ pub const DT_SOCK: u8 = 12;
 pub const DT_CHR: u8 = 2;
 pub const DT_DIR: u8 = 4;
 pub const DT_REG: u8 = 8;
+/// Directory entry for a symbolic link.
+pub const DT_LNK: u8 = 10;
 
 /// File type mode bits (`Stat.st_mode`).
 pub const S_IFMT: u32 = 0o170000;
@@ -721,6 +725,8 @@ pub const S_IFIFO: u32 = 0o010000;
 pub const S_IFCHR: u32 = 0o020000;
 pub const S_IFDIR: u32 = 0o040000;
 pub const S_IFREG: u32 = 0o100000;
+/// Mode bits for a symbolic link.
+pub const S_IFLNK: u32 = 0o120000;
 
 /// Hangup on controlling terminal.
 pub const SIGHUP = 1;

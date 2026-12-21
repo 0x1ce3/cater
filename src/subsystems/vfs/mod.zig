@@ -84,7 +84,8 @@ pub fn open(base: ?*Vnode, raw_path: []const u8, flags: u32, mode: u32) VfsError
     const exclusive = create and flags & posix_abi.O_EXCL != 0;
     if (flags & posix_abi.O_ACCMODE == posix_abi.O_ACCMODE or
         (create and flags & posix_abi.O_DIRECTORY != 0)) return error.InvalidPath;
-    const target = if (mount_mod.resolve(base, raw_path)) |existing| blk: {
+    const follow = !exclusive and flags & posix_abi.O_NOFOLLOW == 0;
+    const target = if (mount_mod.resolveFinal(base, raw_path, follow)) |existing| blk: {
         if (exclusive) {
             existing.release();
             return error.AlreadyExists;
@@ -110,6 +111,7 @@ pub fn openNode(target: *Vnode, flags: u32) VfsError!*FileObject {
     if ((flags & posix_abi.O_DIRECTORY) != 0 and target.kind != .directory) {
         return error.NotADirectory;
     }
+    if (target.kind == .symlink) return error.LinkLoop;
     if (target.kind == .socket) return error.SocketPath;
     const acc = flags & posix_abi.O_ACCMODE;
     if (target.kind == .char_dev and acc != posix_abi.O_RDONLY and target.ops.write == null and target.ops.write_stream == null and target.ops.open_instance == null)
