@@ -93,6 +93,12 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Command timing",
         "Shared process images",
         "Program launch",
+        "Interval timers",
+        "POSIX timers",
+        "CPU timers",
+        "Timer lifetime",
+        "CPU sleeps",
+        "CPU budgets",
     };
     return check(output, &titles);
 }

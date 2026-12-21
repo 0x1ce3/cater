@@ -391,7 +391,7 @@ int timeout_receiver(const char *ready_fd) {
     sigset_t mask = signals(SIGHUP, SIGINT), old;
     CHECK(!sigaddset(&mask, SIGTERM));
     CHECK(!sigprocmask(SIG_BLOCK, &mask, &old));
-    CHECK(sigismember(&old, SIGUSR1) == 1 && !sigismember(&old, SIGCHLD));
+    CHECK(sigismember(&old, SIGUSR1) == 1 && !sigismember(&old, SIGCHLD) && !sigismember(&old, SIGRTMAX));
     struct sigaction act;
     CHECK(!sigaction(SIGCHLD, NULL, &act) && act.sa_handler == SIG_IGN);
     int fd = signalfd(-1, &mask, SFD_NONBLOCK);
@@ -406,7 +406,7 @@ int timeout_receiver(const char *ready_fd) {
     return 23;
 }
 
-int test_timeout(const char *image) {
+static void forwarding(const char *image, int cpu) {
     int fds[2];
     CHECK(!pipe(fds));
     pid_t monitor = fork();
@@ -420,7 +420,8 @@ int test_timeout(const char *image) {
         CHECK(signal(SIGCHLD, SIG_IGN) != SIG_ERR);
         char ready[16];
         snprintf(ready, sizeof ready, "%d", fds[1]);
-        execl("/bin/timeout", "timeout", "5s", image, "--timeout-receiver", ready, (char *)NULL);
+        if (cpu) execl("/bin/timeout", "timeout", "--cpu", "5s", image, "--timeout-receiver", ready, (char *)NULL);
+        else execl("/bin/timeout", "timeout", "5s", image, "--timeout-receiver", ready, (char *)NULL);
         _exit(123);
     }
     CHECK(!close(fds[1]));
@@ -433,6 +434,11 @@ int test_timeout(const char *image) {
     int status;
     CHECK(waitpid(monitor, &status, 0) == monitor && WIFEXITED(status) && WEXITSTATUS(status) == 23);
     CHECK(!close(fds[0]));
+}
+
+int test_timeout(const char *image) {
+    forwarding(image, 0);
+    forwarding(image, 1);
     puts("musl timeout passed");
     return 0;
 }
