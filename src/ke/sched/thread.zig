@@ -55,6 +55,8 @@ pub const Thread = struct {
     kernel_stack_top: usize = 0,
     /// Remaining preemption ticks before yielding the CPU.
     slice_remaining: u32 = default_time_slice,
+    /// Charged while scheduled, serialized by this thread's home run queue.
+    runtime: @import("runtime.zig").Runtime = .{},
     /// Caller-owned event counters. Only this thread samples or updates them.
     io_stats: @import("../../abi/native.zig").IoStats = .{},
     /// The process executive publishes interruption before notifying I/O waiters.

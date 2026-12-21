@@ -79,6 +79,7 @@ fn eventClass(status: i32) u32 {
 pub const Result = struct {
     pid: u32 = 0,
     wstatus: i32 = 0,
+    usage: @import("usage.zig").Usage = .{},
 
     /// Fill the defined fields of siginfo_t and clear the rest, including
     /// when no child changed state.

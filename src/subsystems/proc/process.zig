@@ -49,6 +49,8 @@ pub const ProcessState = enum(u8) {
 
 /// Linux process group and session membership.
 pub const groups = @import("groups.zig");
+/// CPU clocks, memory peaks and collected child resource usage.
+pub const accounting = @import("usage.zig");
 /// Shared selection and status conversion for wait4 and waitid.
 pub const children = @import("child_wait.zig");
 
@@ -84,6 +86,10 @@ pub const Process = struct {
     tasks: std.DoublyLinkedList = .{},
     task_count: usize = 0,
     retired: usize = 0,
+    // Fold a departing thread into the process exactly when it leaves
+    // the list. Only a consuming final wait may update child_usage.
+    retired_usage: accounting.Usage = .{},
+    child_usage: accounting.Usage = .{},
     last_task: ?*Task = null,
     group_status: ?i32 = null,
     exec_owner: ?*Task = null,
@@ -585,12 +591,13 @@ pub fn execveFromVfs(
     const old_as = proc.address_space;
     futex.releaseRobust(old_as, task.tid, task.robust_head);
     proc.file_mappings.finish(old_as);
-    proc.address_space = new_as;
     task.clear_child_tid = 0;
     task.signals.stack = .{};
     task.signals.restore_mask = null;
     {
         const guard = proc_table_lock.lock();
+        proc.retired_usage.peak_kib = @max(proc.retired_usage.peak_kib, old_as.peakResidentKiB());
+        proc.address_space = new_as;
         task.tid = proc.pid;
         task.robust_head = 0;
         proc.exec_owner = null;
@@ -657,6 +664,7 @@ fn terminateCurrent(status: i32, group: bool) noreturn {
         proc.tasks.remove(&task.node);
         proc.task_count -= 1;
         if (proc.task_count != 0) {
+            proc.retired_usage.cpu.add(scheduler.usage(task.thread));
             proc.retired += 1;
             task.node = .{};
             retired_tasks.append(&task.node);
@@ -684,6 +692,7 @@ fn terminateCurrent(status: i32, group: bool) noreturn {
         const guard = proc_table_lock.lock();
         const stopped = groups.StoppedGroups.captureLocked();
         proc.wait_status = wstatus;
+        proc.retired_usage = accounting.ownLocked(proc);
         proc.state = .zombie;
         terminal.exitedLocked(proc);
 
@@ -743,12 +752,19 @@ pub fn waitChild(parent: *Process, request: children.Request) ProcError!children
             const status = if (exited) child.wait_status else child.child_event orelse continue;
             if (!request.accepts(status)) continue;
 
-            const result = children.Result{ .pid = child.pid, .wstatus = status };
+            const result = children.Result{
+                .pid = child.pid,
+                .wstatus = status,
+                .usage = accounting.treeLocked(child),
+            };
             const consume = request.options & posix_abi.WNOWAIT == 0;
             if (consume) {
-                if (exited) slot.* = null else child.child_event = null;
-                // Other threads waiting for this child may now have none.
-                if (exited) _ = parent.child_exit_wq.wakeAll();
+                if (exited) {
+                    parent.child_usage.add(result.usage);
+                    slot.* = null;
+                    // Other threads waiting for this child may now have none.
+                    _ = parent.child_exit_wq.wakeAll();
+                } else child.child_event = null;
             }
             proc_table_lock.unlock(guard);
             if (consume and exited) child.release();
@@ -805,7 +821,8 @@ pub fn handleTrapException(info: hal.trap_types.TrapInfo, _: *anyopaque) bool {
         // like a syscall. Trap return requires interrupts masked again.
         hal.Cpu.enableIrq();
         defer hal.Cpu.disableIrq();
-        if (proc.address_space.fault(info.fault_addr, info.kind == .page_fault_write, info.kind == .page_fault_exec)) {
+        if (proc.address_space.resolveUserFault(info.fault_addr, info.kind == .page_fault_write, info.kind == .page_fault_exec)) |from_storage| {
+            scheduler.recordFault(from_storage);
             return true;
         } else |err| bus = err == error.BusError;
     }

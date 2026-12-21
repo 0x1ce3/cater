@@ -32,6 +32,8 @@ pub const TrapHooks = struct {
     on_timer_irq: ?*const fn () void = null,
     on_software_ipi: ?*const fn () void = null,
     on_external_irq: ?*const fn () void = null,
+    /// Enter the kernel from user execution with local interrupts masked.
+    on_user_trap: ?*const fn () void = null,
     on_syscall: ?*const fn (frame_opaque: *anyopaque) void = null,
     on_exception: ?*const fn (info: TrapInfo, frame_opaque: *anyopaque) bool = null,
     /// Invoked right before returning from an interrupt or syscall trap to allow safe preemption.

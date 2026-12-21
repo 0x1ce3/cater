@@ -13,7 +13,7 @@ const mem = std.mem;
 const mm_as = @import("../../mm/address_space.zig");
 const mm_addr = @import("../../mm/addr.zig");
 const hal = @import("../../hal/hal.zig");
-const time = @import("../../ke/time.zig");
+const usage = @import("../../abi/usage.zig");
 const align_util = @import("../../lib/align.zig");
 const entropy = @import("../entropy.zig");
 const vfs = @import("../vfs/mod.zig");
@@ -342,7 +342,7 @@ fn populatePsAbiStack(
         .{ AuxTag.euid, 0 },
         .{ AuxTag.gid, 0 },
         .{ AuxTag.egid, 0 },
-        .{ AuxTag.clktck, time.tick_hz },
+        .{ AuxTag.clktck, usage.user_hz },
         .{ AuxTag.secure, 0 },
         .{ AuxTag.execfn, execfn },
         .{ if (random_address != 0) AuxTag.random else AuxTag.null_tag, random_address },

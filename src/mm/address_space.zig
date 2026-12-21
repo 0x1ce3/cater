@@ -37,6 +37,13 @@ pub const user_stack_top: u64 = 0x0000_003F_FFF0_0000;
 /// Default initial U-mode stack size (64 KiB).
 pub const user_stack_size: usize = 64 * 1024;
 
+/// A retained page and the origin of this particular resolution. A hit in
+/// a file cache and a copy-on-write fault both avoid storage I/O.
+pub const LoadedPage = struct {
+    phys: PhysAddr,
+    from_storage: bool = false,
+};
+
 /// File-backed fault source. The provider owns the pages and mutex. The
 /// mutex serializes page loads, reverse mappings, eviction and size changes.
 /// A process retains its provider until every VMA has been detached.
@@ -45,7 +52,7 @@ pub const Pager = struct {
 
     mutex: *Mutex,
     allocator: mem.Allocator,
-    load: *const fn (*Pager, u64) ?PhysAddr,
+    load: *const fn (*Pager, u64) ?LoadedPage,
     aliases: std.ArrayList(Alias) = .empty,
 
     /// Release the registry after the last mapping has been detached.
@@ -82,7 +89,7 @@ pub const Pager = struct {
         const va = VirtAddr.fromInt(alias.va);
         const space = alias.space;
         const guard = space.lock.lock();
-        const pa = space.pt_root.unmap4k(va) catch unreachable;
+        const pa = space.removePageLocked(va) catch unreachable;
         const shootdown = remote or space.shared_root;
         space.lock.unlock(guard);
         if (shootdown) hal.Mmu.flushShared(va, page_size);
@@ -168,6 +175,28 @@ pub const AddressSpace = struct {
     brk_base: u64 = 0,
     brk_curr: u64 = 0,
     mmap_cursor: u64 = user_mmap_base,
+    resident_pages: u64 = 0,
+    peak_pages: std.atomic.Value(u64) = .init(0),
+
+    /// The lifecycle owner can sample the high-water mark without taking
+    /// the lower-ranked VM lock. Only VM-locked mapping updates write it.
+    pub fn peakResidentKiB(self: *const AddressSpace) u64 {
+        return self.peak_pages.load(.monotonic) * (page_size / 1024);
+    }
+
+    fn installPageLocked(self: *AddressSpace, va: VirtAddr, pa: PhysAddr, flags: PageFlags) AddressSpaceError!void {
+        try self.pt_root.map(va, pa, .size_4k, flags, frame.allocZeroedPage);
+        self.resident_pages += 1;
+        if (self.resident_pages > self.peak_pages.load(.monotonic))
+            self.peak_pages.store(self.resident_pages, .monotonic);
+    }
+
+    fn removePageLocked(self: *AddressSpace, va: VirtAddr) AddressSpaceError!PhysAddr {
+        const pa = try self.pt_root.unmap4k(va);
+        std.debug.assert(self.resident_pages != 0);
+        self.resident_pages -= 1;
+        return pa;
+    }
 
     /// Before publishing a sibling, require remote fences for this root
     /// until the last TCB has left it. No CPU residency snapshot is needed.
@@ -210,6 +239,7 @@ pub const AddressSpace = struct {
                 // File ranges detach only their resident translations before teardown.
                 if (vma.pager == null) self.unmapPagesRangeLocked(vma.start, vma.residentLimit());
             }
+            std.debug.assert(self.resident_pages == 0);
             self.vmas.deinit(alloc);
             hal.Mmu.destroyUserRoot(self.pt_root, frame.freeSinglePage);
         }
@@ -252,7 +282,7 @@ pub const AddressSpace = struct {
         while (va < end_va) : (va += page_size) {
             const pa = frame.allocZeroedPage() orelse return error.OutOfMemory;
             errdefer _ = frame.decRef(pa);
-            try self.pt_root.map(VirtAddr.fromInt(va), pa, .size_4k, flags, frame.allocZeroedPage);
+            try self.installPageLocked(VirtAddr.fromInt(va), pa, flags);
         }
 
         try self.vmas.append(self.allocator, .{
@@ -323,13 +353,7 @@ pub const AddressSpace = struct {
                     self.unmapPagesRangeLocked(old_page_end, va);
                     return self.brk_curr;
                 };
-                self.pt_root.map(
-                    VirtAddr.fromInt(va),
-                    pa,
-                    .size_4k,
-                    PageFlags.user_rw,
-                    frame.allocZeroedPage,
-                ) catch {
+                self.installPageLocked(VirtAddr.fromInt(va), pa, PageFlags.user_rw) catch {
                     _ = frame.decRef(pa);
                     self.unmapPagesRangeLocked(old_page_end, va);
                     return self.brk_curr;
@@ -433,7 +457,7 @@ pub const AddressSpace = struct {
                 },
             };
             errdefer _ = frame.decRef(pa);
-            try self.pt_root.map(VirtAddr.fromInt(va), pa, .size_4k, flags, frame.allocZeroedPage);
+            try self.installPageLocked(VirtAddr.fromInt(va), pa, flags);
         }
         self.vmas.appendAssumeCapacity(region);
         if (access.execute) self.publishCode();
@@ -583,13 +607,7 @@ pub const AddressSpace = struct {
 
                     frame.incRef(leaf.phys);
                     errdefer _ = frame.decRef(leaf.phys);
-                    try child.pt_root.map(
-                        VirtAddr.fromInt(va),
-                        leaf.phys,
-                        .size_4k,
-                        child_flags,
-                        frame.allocZeroedPage,
-                    );
+                    try child.installPageLocked(VirtAddr.fromInt(va), leaf.phys, child_flags);
                 }
             }
         }
@@ -609,13 +627,19 @@ pub const AddressSpace = struct {
 
     /// A missing file page gives SIGBUS. Permission and address faults give SIGSEGV.
     pub fn fault(self: *AddressSpace, va: u64, write: bool, execute: bool) FaultError!void {
-        const pa = try self.pin(va, write, execute);
-        _ = frame.decRef(pa);
+        _ = try self.resolveUserFault(va, write, execute);
+    }
+
+    /// Resolve the translation and return whether storage supplied the page.
+    pub fn resolveUserFault(self: *AddressSpace, va: u64, write: bool, execute: bool) FaultError!bool {
+        const page = try self.pin(va, write, execute);
+        _ = frame.decRef(page.phys);
+        return page.from_storage;
     }
 
     /// Resolve a usercopy access with SUM clear. The caller releases the pin.
     pub fn pinUserPageForCopy(self: *AddressSpace, va: u64, write: bool) ?PhysAddr {
-        return self.pin(va, write, false) catch null;
+        return (self.pin(va, write, false) catch return null).phys;
     }
 
     /// A stable HHDM view for an atomic user word or one page of copyout.
@@ -651,7 +675,7 @@ pub const AddressSpace = struct {
         }
     }
 
-    fn pin(self: *AddressSpace, va: u64, write: bool, execute: bool) FaultError!PhysAddr {
+    fn pin(self: *AddressSpace, va: u64, write: bool, execute: bool) FaultError!LoadedPage {
         if (va < user_va_min or va >= user_va_max) return error.InvalidAccess;
         const page = mem.alignBackward(u64, va, page_size);
         const virt = VirtAddr.fromInt(page);
@@ -671,7 +695,7 @@ pub const AddressSpace = struct {
             if (leaf) |pte| {
                 if (!pte.flags.user or (if (execute) !pte.flags.executable else if (write) !pte.flags.writable else !pte.flags.readable)) return error.InvalidAccess;
                 frame.incRef(pte.phys);
-                return pte.phys;
+                return .{ .phys = pte.phys };
             }
             pager = vma.pager orelse return error.InvalidAccess;
             offset = vma.file_offset + (page - vma.start);
@@ -690,24 +714,25 @@ pub const AddressSpace = struct {
             if (if (execute) !vma.executable else if (write) !vma.writable else !vma.readable) return error.InvalidAccess;
             if (self.pt_root.queryLeaf4k(virt)) |pte| {
                 frame.incRef(pte.phys);
-                return pte.phys;
+                return .{ .phys = pte.phys };
             }
         }
         pager.mutex.lock();
         defer pager.mutex.unlock();
-        const pa = pager.load(pager, offset) orelse return error.BusError;
+        const loaded = pager.load(pager, offset) orelse return error.BusError;
+        const pa = loaded.phys;
         {
             pager.aliases.ensureUnusedCapacity(pager.allocator, 1) catch return error.BusError;
             const guard = self.lock.lock();
             defer self.lock.unlock(guard);
             const vma = self.findVmaLocked(page) orelse return error.InvalidAccess;
             if (vma.pager != pager or vma.file_offset + (page - vma.start) != offset) return error.InvalidAccess;
-            self.pt_root.map(virt, pa, .size_4k, vma.toPageFlags(false), frame.allocZeroedPage) catch return error.BusError;
+            self.installPageLocked(virt, pa, vma.toPageFlags(false)) catch return error.BusError;
             frame.incRef(pa);
             pager.aliases.appendAssumeCapacity(.{ .space = self, .va = page, .offset = offset });
             hal.Mmu.flushLocal(virt);
             frame.incRef(pa);
-            return pa;
+            return loaded;
         }
     }
 
@@ -745,7 +770,7 @@ pub const AddressSpace = struct {
         std.debug.assert(vma.pager == null);
         // Unmapped page inside a valid VMA: demand-allocate a zeroed frame.
         const pa = frame.allocZeroedPage() orelse return false;
-        self.pt_root.map(virt, pa, .size_4k, vma.toPageFlags(false), frame.allocZeroedPage) catch {
+        self.installPageLocked(virt, pa, vma.toPageFlags(false)) catch {
             _ = frame.decRef(pa);
             return false;
         };
@@ -819,7 +844,7 @@ pub const AddressSpace = struct {
             var count: usize = 0;
             const start = va;
             while (va < end_va and count < retired.len) : (va += page_size) {
-                const phys = self.pt_root.unmap4k(VirtAddr.fromInt(va)) catch continue;
+                const phys = self.removePageLocked(VirtAddr.fromInt(va)) catch continue;
                 retired[count] = phys;
                 count += 1;
             }

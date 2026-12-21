@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -178,7 +179,7 @@ static void selected_waits(void) {
     check_event(P_ALL, 0, WEXITED | WNOWAIT, leader, CLD_EXITED, 52);
     check_event(P_PID, leader, WEXITED | WNOWAIT, leader, CLD_EXITED, 52);
     FAILS(waitid(P_PID, leader, (siginfo_t *)1, WEXITED | WNOWAIT), EFAULT);
-    FAILS(syscall(SYS_waitid, P_PID, leader, &info, WEXITED, &status), EOPNOTSUPP);
+    FAILS(syscall(SYS_waitid, P_PID, leader, &info, WEXITED | WNOWAIT, (void *)1), EFAULT);
     check_event(P_PGID, leader, WEXITED, leader, CLD_EXITED, 52);
     FAILS(waitpid(leader, NULL, WNOHANG), ECHILD);
     FAILS(kill(-leader, 0), ESRCH);
@@ -189,6 +190,7 @@ struct wait_state {
     pthread_barrier_t *start;
     pid_t child;
     int result;
+    struct rusage usage;
 };
 
 static void *compete(void *arg) {
@@ -197,7 +199,7 @@ static void *compete(void *arg) {
     CHECK(getsid(syscall(SYS_gettid)) == getsid(0));
     pthread_barrier_wait(state->start);
     int status;
-    pid_t n = waitpid(-state->child, &status, 0);
+    pid_t n = wait4(-state->child, &status, 0, &state->usage);
     if (n == state->child) {
         CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 33);
         state->result = 1;
@@ -206,6 +208,8 @@ static void *compete(void *arg) {
 }
 
 static void concurrent_waits(void) {
+    struct rusage before, after;
+    CHECK(!getrusage(RUSAGE_CHILDREN, &before));
     int release = gate();
     pid_t pid = fork();
     CHECK(pid >= 0);
@@ -219,7 +223,7 @@ static void concurrent_waits(void) {
     pthread_barrier_t start;
     CHECK(!pthread_barrier_init(&start, NULL, 5));
     for (int i = 0; i < 4; ++i) {
-        state[i] = (struct wait_state){ &start, pid, 0 };
+        state[i] = (struct wait_state){ .start = &start, .child = pid };
         CHECK(!pthread_create(&thread[i], NULL, compete, state + i));
     }
     pthread_barrier_wait(&start);
@@ -230,6 +234,13 @@ static void concurrent_waits(void) {
         total += state[i].result;
     }
     CHECK(total == 1);
+    CHECK(!getrusage(RUSAGE_CHILDREN, &after));
+    for (int i = 0; i < 4; ++i) if (state[i].result) {
+        const struct rusage *r = &state[i].usage;
+        CHECK(r->ru_maxrss > 0 && r->ru_minflt > 0);
+        CHECK(after.ru_minflt == before.ru_minflt + r->ru_minflt);
+        CHECK(after.ru_nvcsw == before.ru_nvcsw + r->ru_nvcsw);
+    }
     CHECK(!pthread_barrier_destroy(&start) && !close(release));
 }
 

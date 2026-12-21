@@ -167,7 +167,8 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
         .on_external_irq = handleExternalIrq,
         .on_syscall = personalities.handleUserSyscall,
         .on_exception = subsystems.proc.process.handleTrapException,
-        .on_user_return = subsystems.proc.process.signal.onUserReturn,
+        .on_user_trap = scheduler.enterKernel,
+        .on_user_return = returnToUser,
         .on_irq_exit = scheduler.onIrqExit,
     });
     hal.Cpu.enableCoreInterruptSources();
@@ -303,6 +304,11 @@ fn activatePlatformMmioDevices() !void {
         sifive_test.primary.activateMmio(va);
         log.info(.fdt, "Activated MMIO SiFive Test Finisher at virt=0x{x:0>16}", .{va.value});
     }
+}
+
+fn returnToUser(frame: *anyopaque) void {
+    subsystems.proc.process.signal.onUserReturn(frame);
+    scheduler.resumeUser();
 }
 
 fn handleExternalIrq() void {

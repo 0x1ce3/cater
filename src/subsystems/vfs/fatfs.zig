@@ -70,12 +70,12 @@ const Cache = struct {
     }
 
     /// The MM calls this with the provider mutex held and no VM spinlock.
-    fn load(pager: *vm.Pager, offset: u64) ?vm.PhysAddr {
+    fn load(pager: *vm.Pager, offset: u64) ?vm.LoadedPage {
         const pages: *vnode.FilePages = @fieldParentPtr("pager", pager);
         const self: *Cache = @fieldParentPtr("pages", pages);
         const fs = Node.from(pages.owner).fs;
         if (fs.volume.failed or offset >= self.record.size()) return null;
-        if (self.find(offset)) |page| return page.phys;
+        if (self.find(offset)) |page| return .{ .phys = page.phys };
         var phys: ?vm.PhysAddr = null;
         for (self.slots) |slot| {
             if (slot == null) {
@@ -92,7 +92,7 @@ const Cache = struct {
         for (&self.slots) |*slot| {
             if (slot.* == null) {
                 slot.* = page;
-                return pa;
+                return .{ .phys = pa, .from_storage = true };
             }
         }
         unreachable;

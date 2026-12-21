@@ -67,8 +67,11 @@ pub fn childChangedLocked(parent: *Process, child: *Process, code: i32, status: 
     _ = parent.child_exit_wq.wakeAll();
     const action = parent.signals.actions[abi.SIGCHLD - 1];
     if (code >= 5 and action.flags & abi.SA_NOCLDSTOP != 0) return;
+    const child_cpu = proc.accounting.ownLocked(child).cpu;
     postLocked(parent, null, .{
         .sig = abi.SIGCHLD,
+        .child_user = abi.usage.ticks(child_cpu.user_us),
+        .child_system = abi.usage.ticks(child_cpu.system_us),
         .sender = child.pid,
         .code = code,
         .value = @intCast(status),

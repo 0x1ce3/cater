@@ -12,7 +12,6 @@ const mm_slab = @import("../mm/slab.zig");
 const mm_frame = @import("../mm/frame.zig");
 const mm_as = @import("../mm/address_space.zig");
 const mm_usercopy = @import("../mm/usercopy.zig");
-const time = @import("../ke/time.zig");
 const scheduler = @import("../ke/sched/scheduler.zig");
 const vfs = @import("../subsystems/vfs/mod.zig");
 const entropy = @import("../subsystems/entropy.zig");
@@ -103,7 +102,6 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.set_robust_list, posix.Sys.get_robust_list, posix.Sys.getcpu, posix.Sys.sched_getaffinity => threads.query(proc, nr, args) catch |err| return mapError(err),
         posix.Sys.nanosleep => signals.sleep(proc, posix.CLOCK_MONOTONIC, 0, args[0], args[1]),
         posix.Sys.clock_nanosleep => signals.sleep(proc, args[0], args[1], args[2], args[3]),
-        posix.Sys.clock_gettime => sysClockGettime(proc, args[0], args[1]),
         posix.Sys.sched_yield => blk: {
             scheduler.yield();
             break :blk 0;
@@ -126,7 +124,17 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
             proc_mod.cloneThread(proc, frame, args) catch |err| return mapError(err),
         posix.Sys.execve => sysExecve(proc, frame, args[0], args[1], args[2]),
         posix.Sys.mmap => sysMmap(proc, args[0], args[1], args[2], args[3], args[4], args[5]),
-        posix.Sys.getpgid, posix.Sys.getsid, posix.Sys.setpgid, posix.Sys.setsid, posix.Sys.wait4, posix.Sys.waitid => @import("processes.zig").dispatch(proc, nr, args) catch |err| return mapError(err),
+        posix.Sys.getpgid,
+        posix.Sys.getsid,
+        posix.Sys.setpgid,
+        posix.Sys.setsid,
+        posix.Sys.wait4,
+        posix.Sys.waitid,
+        posix.Sys.clock_gettime,
+        posix.Sys.clock_getres,
+        posix.Sys.times,
+        posix.Sys.getrusage,
+        => @import("processes.zig").dispatch(proc, nr, args) catch |err| return mapError(err),
         else => negErrno(.ENOSYS),
     };
 }
@@ -528,17 +536,6 @@ fn sysFstatat(proc: *Process, dirfd_raw: u64, path_va: u64, stat_va: u64, flags:
     } else vfs.statPath(cwd, path) catch |e| return mapError(e);
     const st = buildPosixStat(node_st);
     mm_usercopy.writeUserValue(posix.Stat, proc.address_space, stat_va, &st) catch |e| return mapError(e);
-    return 0;
-}
-
-fn sysClockGettime(proc: *Process, clk_id: u64, tp_va: u64) i64 {
-    if (clk_id != posix.CLOCK_REALTIME and clk_id != posix.CLOCK_MONOTONIC and clk_id != posix.CLOCK_BOOTTIME) return negErrno(.EINVAL);
-    const us = time.uptimeUs();
-    const ts = posix.Timespec{
-        .tv_sec = @intCast(us / 1_000_000),
-        .tv_nsec = @intCast((us % 1_000_000) * 1000),
-    };
-    mm_usercopy.writeUserValue(posix.Timespec, proc.address_space, tp_va, &ts) catch |e| return mapError(e);
     return 0;
 }
 
