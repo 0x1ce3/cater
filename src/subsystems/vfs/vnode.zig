@@ -74,12 +74,19 @@ pub const DirEntry = struct {
     }
 };
 
+/// Sample the fixed Unix clock under the owning filesystem lock.
+pub fn now() @import("timestamps.zig").Stamp {
+    return @import("timestamps.zig").Stamp.fromMicros(@import("../../ke/time.zig").realtimeUs());
+}
+
 /// Filesystem-neutral node metadata returned by `VnodeOps.stat`.
 pub const NodeStat = struct {
     ino: u64,
     kind: NodeKind,
     mode: u32,
     size: u64,
+    links: u32 = 1,
+    times: @import("timestamps.zig").Times = .{},
 };
 
 /// An atomic append may commit a prefix. The returned end belongs to
@@ -152,6 +159,8 @@ pub const VnodeOps = struct {
     rename: ?*const fn (*Vnode, []const u8, *Vnode, []const u8, bool) VfsError!void = null,
     sync: ?*const fn (*Vnode, u64, u64) VfsError!void = null,
     truncate: ?*const fn (node: *Vnode, new_size: u64, ceiling: u64) VfsError!void = null,
+    /// Update requested timestamps as one filesystem operation.
+    set_times: ?*const fn (*Vnode, @import("timestamps.zig").Update) VfsError!void = null,
     stat: *const fn (node: *Vnode) NodeStat,
     share: ?*const fn (*Vnode) VfsError!*FilePages = null,
     asVmo: ?*const fn (node: *Vnode, allocator: mem.Allocator) VfsError!*mm_vmo.VmObject = null,

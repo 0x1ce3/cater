@@ -10,6 +10,7 @@ const mm_vmo = @import("../../mm/vmo.zig");
 const spinlock = @import("../../ke/sync/spinlock.zig");
 const vnode_mod = @import("vnode.zig");
 
+const fields = @import("timestamps.zig");
 const Vnode = vnode_mod.Vnode;
 const VnodeOps = vnode_mod.VnodeOps;
 const VfsError = vnode_mod.VfsError;
@@ -27,6 +28,10 @@ const RamNode = struct {
     vnode: Vnode,
     allocator: mem.Allocator,
     lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.object_handle),
+    // The tree lock owns directory times and link changes. The per-node
+    // lock owns data and all other times for files and socket inodes.
+    times: fields.Times,
+    link_change: fields.Stamp = .{},
     data: std.ArrayList(u8) = .empty,
     parent: ?*RamNode = null,
     name: []const u8 = "",
@@ -51,6 +56,7 @@ const ram_vnode_ops = VnodeOps{
     .unlink = ramUnlink,
     .unlink_socket = ramUnlinkSocket,
     .truncate = ramTruncate,
+    .set_times = ramSetTimes,
     .stat = ramStat,
     .asVmo = ramAsVmo,
     .destroy = ramDestroy,
@@ -66,6 +72,7 @@ fn createRamNode(allocator: mem.Allocator, kind: vnode_mod.NodeKind, mode: u32) 
     const node = try allocator.create(RamNode);
     node.* = .{
         .vnode = Vnode.init(kind, mode, &ram_vnode_ops),
+        .times = fields.Times.create(vnode_mod.now()),
         .allocator = allocator,
     };
     return node;
@@ -82,6 +89,7 @@ fn ramRead(v: *Vnode, offset: u64, buf: []u8) VfsError!usize {
     const off: usize = @intCast(offset);
     const n = @min(node.data.items.len - off, buf.len);
     @memcpy(buf[0..n], node.data.items[off .. off + n]);
+    if (n != 0) node.times.read(vnode_mod.now());
     return n;
 }
 
@@ -117,6 +125,7 @@ fn writeLocked(node: *RamNode, off: usize, src: []const u8) VfsError!usize {
         }
     }
     @memcpy(node.data.items[off..end], src);
+    if (src.len != 0) node.times.write(vnode_mod.now());
     return src.len;
 }
 
@@ -131,6 +140,7 @@ fn ramTruncate(v: *Vnode, new_size: u64, ceiling: u64) VfsError!void {
     const target: usize = @intCast(new_size);
     const old_len = node.data.items.len;
     try node.data.resize(node.allocator, target);
+    if (old_len != target) node.times.write(vnode_mod.now());
     if (target > old_len) {
         @memset(node.data.items[old_len..target], 0);
     }
@@ -197,6 +207,11 @@ fn ramRename(from_v: *Vnode, old: []const u8, to_v: *Vnode, name: []const u8, ex
     }
     source.node.parent = to;
     source.node.name = owned;
+    const now = vnode_mod.now();
+    from.times.write(now);
+    if (from != to) to.times.write(now);
+    source.node.link_change = now;
+    if (victim) |old_target| old_target.node.link_change = now;
     from.allocator.free(source.name);
     _ = vnode_mod.move_generation.fetchAdd(1, .release);
 }
@@ -225,6 +240,7 @@ fn ramReaddir(dir_v: *Vnode, index: usize) VfsError!?DirEntry {
     defer tree_lock.unlock(guard);
 
     if (index >= dir.children.items.len) return null;
+    if (index == 0) dir.times.read(vnode_mod.now());
     const entry = dir.children.items[index];
     return DirEntry.init(entry.node.vnode.ino, entry.node.vnode.kind, entry.name);
 }
@@ -261,6 +277,7 @@ fn ramCreateChild(dir_v: *Vnode, name: []const u8, kind: vnode_mod.NodeKind, mod
     try dir.children.append(dir.allocator, .{ .name = owned_name, .node = child });
     child.parent = dir;
     child.name = owned_name;
+    dir.times.write(vnode_mod.now());
     // Directory owns 1 ref, caller receives a second retained ref.
     child.vnode.retain();
     return &child.vnode;
@@ -301,6 +318,9 @@ fn unlinkChild(dir_v: *Vnode, name: []const u8, is_dir: bool, socket_inode: ?u64
             entry.node.name = "";
             removed_name = entry.name;
             removed_node = entry.node;
+            const now = vnode_mod.now();
+            entry.node.link_change = now;
+            dir.times.write(now);
             _ = dir.children.swapRemove(idx);
             break;
         }
@@ -311,16 +331,37 @@ fn unlinkChild(dir_v: *Vnode, name: []const u8, is_dir: bool, socket_inode: ?u64
     target.vnode.release();
 }
 
+fn ramSetTimes(v: *Vnode, change: fields.Update) VfsError!void {
+    const node = RamNode.fromVnode(v);
+    const lock = if (v.kind == .directory) &tree_lock else &node.lock;
+    const guard = lock.lock();
+    defer lock.unlock(guard);
+    node.times.apply(change, vnode_mod.now());
+}
+
 fn ramStat(v: *Vnode) NodeStat {
     const node = RamNode.fromVnode(v);
-    const guard = node.lock.lock();
-    defer node.lock.unlock(guard);
-    return .{
-        .ino = v.ino,
-        .kind = v.kind,
-        .mode = v.mode,
-        .size = node.data.items.len,
+    var result = NodeStat{ .ino = v.ino, .kind = v.kind, .mode = v.mode, .size = 0 };
+    // Like Linux stat, a concurrent rename can fall between the link and
+    // data observations. Never take both rank-3 locks at the same time.
+    const link_change = blk: {
+        const guard = tree_lock.lock();
+        defer tree_lock.unlock(guard);
+        if (v.kind == .directory) {
+            result.times = node.times;
+        } else if (node.parent == null) {
+            result.links = 0;
+        }
+        break :blk node.link_change;
     };
+    if (v.kind != .directory) {
+        const guard = node.lock.lock();
+        defer node.lock.unlock(guard);
+        result.size = node.data.items.len;
+        result.times = node.times;
+    }
+    if (link_change.after(result.times.change)) result.times.change = link_change;
+    return result;
 }
 
 fn ramAsVmo(v: *Vnode, allocator: mem.Allocator) VfsError!*mm_vmo.VmObject {
@@ -335,6 +376,7 @@ fn ramAsVmo(v: *Vnode, allocator: mem.Allocator) VfsError!*mm_vmo.VmObject {
     errdefer vmo.release();
     if (node.data.items.len > 0) {
         vmo.writeBytes(0, node.data.items) catch return error.OutOfMemory;
+        node.times.read(vnode_mod.now());
     }
     return vmo;
 }
