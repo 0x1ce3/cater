@@ -69,3 +69,6 @@ jobs:
 
       - name: Verify broadcast and multicast on a private Ethernet link
         run: zig build test-groups
+
+      - name: Verify IPv6 discovery, routing, UDP and MLD on a private Ethernet link
+        run: zig build test-ipv6

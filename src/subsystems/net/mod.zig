@@ -14,23 +14,25 @@ const Mutex = @import("../../ke/sync/mutex.zig").Mutex;
 const IrqSpinLock = @import("../../ke/sync/spinlock.zig").IrqSpinLock;
 const WaitQueue = @import("../../ke/sync/wait_queue.zig").WaitQueue;
 const Stack = @import("ipv4.zig").Stack;
+const Stack6 = @import("ipv6.zig").Stack;
+const Address6 = @import("../../abi/ipv6.zig").Address;
 const tcp = @import("tcp.zig");
 const TcpFlow = @import("ipv4.zig").TcpFlow;
 /// A bound TCP socket. Only the interface mutex may mutate its queues.
 pub const TcpListener = @import("ipv4.zig").TcpListener;
 const udp = @import("udp.zig");
-const groups = @import("ip_group.zig");
-const ip_address = @import("ip_address.zig");
 const ObjectHeader = @import("../../ob/object.zig").ObjectHeader;
 
 var primary = std.atomic.Value(?*Interface).init(null);
 /// Default datagram and probe timeout in microseconds.
 pub const timeout_us = 1_000_000;
 
-const Interface = struct {
+/// One physical link, its local route and both protocol stacks.
+pub const Interface = struct {
     device: ?net.Device,
     allocator: std.mem.Allocator,
     stack: Stack,
+    stack6: Stack6 = .{},
     lock: Mutex = .{},
     rx: net.Frame = undefined,
     tx: net.Frame = undefined,
@@ -62,9 +64,9 @@ const Interface = struct {
         }
     }
 
-    // Subscribe under the predicate lock. No spinlock crosses the mutex
-    // release or reacquisition, and a notification in between stays latched.
-    fn waitUntil(self: *Interface, key: *const anyopaque, deadline: u64) error{Interrupted}!void {
+    /// Subscribe under the predicate lock. No spinlock crosses the mutex
+    /// release or reacquisition, and a notification in between stays latched.
+    pub fn waitUntil(self: *Interface, key: *const anyopaque, deadline: u64) error{Interrupted}!void {
         var keys: [2]usize = undefined;
         var waiter = io_wait.Waiter{ .keys = &keys };
         waiter.watch(key);
@@ -79,14 +81,21 @@ const Interface = struct {
         if (!self.failed) {
             self.failed = true;
             self.stack.wakeAll();
+            self.stack6.wakeAll();
         }
     }
 
-    fn transmit(self: *Interface, len: usize) net.Error!void {
-        if (self.stack.dispatchLocal(&self.tx, len, &self.rx, time.uptimeUs())) return;
+    /// Dispatch host-local replies before handing a frame to Ethernet.
+    pub fn transmit(self: *Interface, len: usize) net.Error!void {
+        if (len == 0) return;
+        const ipv6 = len >= 14 and std.mem.readInt(u16, self.tx[12..14], .big) == 0x86dd;
+        if (ipv6) {
+            if (self.stack6.dispatchLocal(&self.tx, len, &self.rx, time.uptimeUs())) return;
+        } else if (self.stack.dispatchLocal(&self.tx, len, &self.rx, time.uptimeUs())) return;
         const device = self.device orelse return error.IoError;
         errdefer self.fail();
         try device.send(self.tx[0..len]);
+        if (ipv6) self.stack6.config.info.tx +%= 1;
         self.sent +%= 1;
     }
 
@@ -99,7 +108,10 @@ const Interface = struct {
         for (0..16) |_| {
             const n = try self.device.?.receive(&self.rx) orelse return false;
             self.received +%= 1;
-            const len = self.stack.receive(self.rx[0..n], time.uptimeUs(), &self.tx);
+            const len = if (n >= 14 and std.mem.readInt(u16, self.rx[12..14], .big) == 0x86dd)
+                self.stack6.receive(self.rx[0..n], time.uptimeUs(), &self.tx)
+            else
+                self.stack.receive(self.rx[0..n], time.uptimeUs(), &self.tx);
             if (len > 0) try self.transmit(len);
         }
         return true;
@@ -201,6 +213,11 @@ const Interface = struct {
             // several sockets have joined the same link at once.
             if (!self.failed and self.device != null) {
                 for (0..8) |_| {
+                    const size = self.stack6.tick(now, &self.tx);
+                    if (size == 0) break;
+                    self.transmit(size) catch break;
+                }
+                for (0..8) |_| {
                     const size = self.stack.membershipFrame(now, &self.tx);
                     if (size == 0) break;
                     self.transmit(size) catch break;
@@ -211,7 +228,8 @@ const Interface = struct {
             };
             // Keep servicing deferred frees after a device failure.
             self.stack.ports.reap(self.allocator);
-            const stop = self.failed and self.stack.tcpCount() == 0 and self.stack.ports.empty() and !self.hasBindings();
+            self.stack6.ports.reap(self.allocator);
+            const stop = self.failed and self.stack.tcpCount() == 0 and self.stack.ports.empty() and self.stack6.ports.empty() and !self.hasBindings();
             // A missed initial RX notification can leave a level-triggered
             // device asserted through multiple DHCP retries. Re-arm it and
             // request one ring drain without inflating the IRQ statistics.
@@ -260,6 +278,8 @@ pub fn start(device: ?net.Device, allocator: std.mem.Allocator, controller: @imp
         .allocator = allocator,
         .stack = .{ .mac = mac, .ports = .{ .notify = io_wait.notify }, .allocate_flow = Interface.incoming, .client_state = .{ .xid = std.mem.readInt(u32, mac[2..6], .big) } },
     };
+    iface.stack6.ports.notify = io_wait.notify;
+    iface.stack6.config.start(mac, time.uptimeUs());
     const arg = @intFromPtr(iface);
     if (device) |nic| {
         _ = try scheduler.spawn("net-rx", Interface.worker, arg, 0);
@@ -271,7 +291,7 @@ pub fn start(device: ?net.Device, allocator: std.mem.Allocator, controller: @imp
         _ = try scheduler.spawn("net-timer", Interface.protocolTimer, arg, 0);
         primary.store(iface, .release);
     }
-    log.info(.net, "lo up, 127.0.0.1/8", .{});
+    log.info(.net, "lo up, 127.0.0.1/8 and ::1/128", .{});
 }
 
 /// Signals the worker once for any number of completions before it runs.
@@ -412,256 +432,74 @@ fn exchange(target: u32, port: u16, buffer: []u8, size: usize) ExchangeError!u64
     }
 }
 
-/// One UDP file description. The interface mutex guards the lazy binding.
-/// Callers retain the file across waits and across the unlocked copy to user.
-pub const Datagram = struct {
-    endpoint: ?*udp.Endpoint = null,
-    unbound: groups.Settings = .{},
+/// Copy IPv6 addresses, router and protocol counters atomically.
+pub fn ipv6Info() error{NoDevice}!native.Ipv6Info {
+    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    iface.lock.lock();
+    defer iface.lock.unlock();
+    return iface.stack6.snapshot();
+}
 
-    fn lockInterface() !*Interface {
-        const iface = primary.load(.acquire) orelse return error.NoDevice;
-        iface.lock.lock();
-        if (iface.failed) {
-            iface.lock.unlock();
-            return error.IoError;
-        }
-        return iface;
-    }
+/// Copy only live IPv6 neighbors, clipped to the caller's capacity.
+pub fn neighbors6(records: []native.Neighbor6) error{NoDevice}!usize {
+    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    iface.lock.lock();
+    defer iface.lock.unlock();
+    return iface.stack6.config.cache.snapshot(records);
+}
 
-    fn settings(self: *Datagram) *groups.Settings {
-        return if (self.endpoint) |ep| &ep.settings else &self.unbound;
-    }
+/// Copy IPv6 datagram endpoints without exposing the table or its lock.
+pub fn udp6Info(records: []native.Udp6Info) error{NoDevice}!usize {
+    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    iface.lock.lock();
+    defer iface.lock.unlock();
+    return iface.stack6.endpoints(records);
+}
 
-    /// Snapshot scalar options and the outgoing multicast interface.
-    pub fn groupSettings(self: *Datagram) !groups.Settings {
-        const iface = try lockInterface();
-        defer iface.lock.unlock();
-        return self.settings().*;
-    }
-
-    /// Serialize port reuse changes with the complete bind conflict check.
-    pub fn setGroupOption(self: *Datagram, level: u64, name: u64, value: i32) !void {
-        const iface = try lockInterface();
-        defer iface.lock.unlock();
-        try self.settings().set(level, name, value);
-    }
-
-    /// An empty request restores automatic route selection.
-    pub fn setGroupInterface(self: *Datagram, request: groups.Interface) !void {
-        const iface = try lockInterface();
-        defer iface.lock.unlock();
-        const bound_ip = if (self.endpoint) |ep| ep.local.ip else 0;
-        self.settings().output = if (request.index == 0 and request.address == 0) .{} else try request.select(iface.stack.address, bound_ip);
-    }
-
-    /// Join and leave before or after binding. A subscription reserves
-    /// storage but never assigns a source port or changes an existing bind.
-    pub fn membership(self: *Datagram, address: u32, request: groups.Interface, join: bool) !void {
-        const iface = try lockInterface();
-        defer iface.lock.unlock();
-        if (!groups.multicast(address)) return error.InvalidArgument;
-        const ports = &iface.stack.ports;
-        const selected = try request.select(iface.stack.address, 0);
-        if (join) {
-            if (self.endpoint == null) self.endpoint = try ports.reserve(iface.allocator, self.unbound);
-            try self.endpoint.?.memberships.join(address, selected.index);
-        } else {
-            const ep = self.endpoint orelse return error.AddressNotAvailable;
-            try ep.memberships.leave(address, selected.index);
-            if (ep.local.port == 0 and ep.memberships.count == 0) {
-                self.unbound = ep.settings;
-                self.endpoint = null;
-                io_wait.notify(ep);
-                ep.release();
-                ports.reap(iface.allocator);
-            }
-        }
-        io_wait.notify(self);
-    }
-
-    fn attach(self: *Datagram, iface: *Interface, address: udp.Address) !*udp.Endpoint {
-        const stack = &iface.stack;
-        const ep = try stack.ports.bindSocket(iface.allocator, self.endpoint, self.unbound, address, stack.address, stack.mask, stack.nativePort());
-        self.endpoint = ep;
-        io_wait.notify(self);
-        return ep;
-    }
-
-    fn bound(self: *Datagram, iface: *Interface) !*udp.Endpoint {
-        if (self.endpoint) |ep| {
-            if (ep.local.port != 0) return ep;
-        }
-        return self.attach(iface, .{ .ip = 0, .port = 0 });
-    }
-
-    /// Binds once. Port zero selects an ephemeral port on this interface.
-    pub fn bind(self: *Datagram, address: udp.Address) !void {
-        const iface = try lockInterface();
-        defer iface.lock.unlock();
-        _ = try self.attach(iface, address);
-    }
-
-    /// Set the default peer atomically. Disconnect keeps the local port.
-    pub fn connect(self: *Datagram, target: ?udp.Address) !void {
-        const iface = try lockInterface();
-        defer iface.lock.unlock();
-        defer if (self.endpoint) |ep| io_wait.notify(ep);
-        if (target) |peer| {
-            if (peer.port == 0) return error.InvalidAddress;
-            const bound_ip = if (self.endpoint) |ep| ep.local.ip else 0;
-            const stack = &iface.stack;
-            if (try groups.route(stack.address, stack.mask, self.settings().*, bound_ip, peer.ip, .{}, 64) == null) {
-                if (stack.address == 0 and !stack.isLocal(peer.ip)) return error.WouldBlock;
-                try stack.validatePeer(peer);
-                _ = try ip_address.source(bound_ip, peer.ip, stack.address);
-            }
-            const ep = try self.bound(iface);
-            try ep.setPeer(peer);
-        } else if (self.endpoint) |ep| try ep.setPeer(null);
-    }
-
-    /// Read the shared default peer under the interface mutex.
-    pub fn peerAddress(self: *Datagram) !udp.Address {
-        const iface = try lockInterface();
-        defer iface.lock.unlock();
-        const ep = self.endpoint orelse return error.NotConnected;
-        return ep.peer orelse error.NotConnected;
-    }
-
-    /// Drain buffered data after SHUT_RD and reject future writes after SHUT_WR.
-    pub fn shutdown(self: *Datagram, how: u64) !void {
-        const iface = try lockInterface();
-        defer iface.lock.unlock();
-        const ep = self.endpoint orelse return error.NotConnected;
-        if (ep.peer == null) return error.NotConnected;
-        if (how != posix.SHUT_WR) ep.read_closed = true;
-        if (how != posix.SHUT_RD) ep.write_closed = true;
-        io_wait.notify(ep);
-    }
-
-    /// Reserve an error until SO_ERROR finishes copying it to the caller.
-    pub fn takeError(self: *Datagram) ?anyerror {
-        const iface = lockInterface() catch |err| return err;
-        defer iface.lock.unlock();
-        const ep = self.endpoint orelse return null;
-        if (ep.reporting or !ep.takeRefusal()) return null;
-        ep.reporting = true;
-        return error.ConnectionRefused;
-    }
-
-    /// Restore a failed error copy without losing a newer refusal.
-    pub fn finishError(self: *Datagram, success: bool) void {
-        const iface = lockInterface() catch return;
-        defer iface.lock.unlock();
-        const ep = self.endpoint orelse return;
-        if (!success and ep.reporting) {
-            ep.refused = true;
-            io_wait.notify(ep);
-        }
-        ep.reporting = false;
-    }
-
-    /// An unbound socket reports the wildcard address and port zero.
-    pub fn localAddress(self: *Datagram) !udp.Address {
-        const iface = try lockInterface();
-        defer iface.lock.unlock();
-        return if (self.endpoint) |ep| ep.localAddress(iface.stack.address) else .{ .ip = 0, .port = 0 };
-    }
-
-    /// A zero-length packet is readable. A cold route needs an ARP reply
-    /// or an expired retry interval before a nonblocking send can retry.
-    pub fn poll(self: *Datagram, waiter: ?*io_wait.Waiter) u16 {
-        const iface = lockInterface() catch return posix.POLLERR;
-        defer iface.lock.unlock();
-        if (waiter) |w| {
-            w.watch(self);
-            if (self.endpoint) |ep| w.watch(ep) else w.watch(&iface.stack);
-        }
-        const ep = self.endpoint orelse return posix.POLLOUT;
-        var ready: u16 = if (ep.peek() != null and !ep.reading) posix.POLLIN else 0;
-        if (ep.refused) ready |= posix.POLLERR;
-        if (ep.read_closed) ready |= posix.POLLIN | posix.POLLRDHUP;
-        if (ep.read_closed and ep.write_closed) ready |= posix.POLLHUP;
-        const routed = iface.stack.address != 0 or (if (ep.peer) |peer| iface.stack.isLocal(peer.ip) or groups.multicast(peer.ip) else true);
-        if (routed and ep.writable(time.uptimeUs())) ready |= posix.POLLOUT;
-        return ready;
-    }
-
-    /// A nonblocking ARP miss only sends a probe and leaves the payload with the caller.
-    pub fn send(self: *Datagram, override: ?udp.Address, bytes: []const u8, options: udp.Transmit, dont_wait: bool) !void {
-        const iface = try lockInterface();
-        defer iface.lock.unlock();
-        if (self.endpoint == null and override == null) return error.DestinationRequired;
-        const ep = try self.bound(iface);
-        if (ep.takeRefusal()) return error.ConnectionRefused;
-        const peer = try ep.destination(override);
-        if (iface.stack.address == 0 and !iface.stack.isLocal(peer.ip) and !groups.multicast(peer.ip) and peer.ip != 0xffffffff) return error.WouldBlock;
-        const start_us = time.uptimeUs();
-        const resolving = ep.resolving;
-        const tx = try iface.stack.beginDatagram(ep, peer, bytes, options, dont_wait, start_us, &iface.tx);
-        if (resolving != null and ep.resolving == null) io_wait.notify(ep);
-        const arp_len = switch (tx) {
-            .local => return,
-            .packet => |len| return iface.transmit(len),
-            .arp => |len| len,
-        };
-        if (dont_wait) {
-            try iface.transmit(arp_len);
-            return error.WouldBlock;
-        }
-        defer iface.stack.finish();
-        try iface.transmit(arp_len);
-        while (iface.stack.pending.?.sent_us == null) {
-            if (iface.stack.pending.?.invalidated) return error.WouldBlock;
-            if (time.uptimeUs() -| start_us >= timeout_us) return error.TimedOut;
-            iface.waitUntil(&iface.stack.pending, start_us +| timeout_us) catch |err| {
-                // The network worker may already have transmitted this datagram.
-                if (iface.stack.pending.?.sent_us == null) return err;
-            };
-            if (iface.failed) return error.IoError;
+/// Bound resolution separately from the echo reply timeout. A request
+/// reserves the ICMPv6 slot only after a neighbor is available.
+pub fn ping6(dest: Address6, scope: u32) !u64 {
+    const iface = try lockInterface();
+    defer iface.lock.unlock();
+    const stack = &iface.stack6;
+    const until = time.uptimeUs() +| 4 * timeout_us;
+    while (true) {
+        const now = time.uptimeUs();
+        if (iface.failed) return error.IoError;
+        if (now >= until) return error.TimedOut;
+        const send = try stack.beginEcho(dest, scope, now, &iface.tx);
+        switch (send) {
+            .packet => |size| {
+                defer stack.ping = null;
+                try iface.transmit(size);
+                const deadline = now +| timeout_us;
+                while (stack.ping.?.elapsed == null) {
+                    if (iface.failed) return error.IoError;
+                    if (time.uptimeUs() >= deadline) return error.TimedOut;
+                    try iface.waitUntil(&stack.ping, deadline);
+                }
+                return stack.ping.?.elapsed.?;
+            },
+            .pending => try iface.waitUntil(&stack.config.cache, @min(until, now +| 200_000)),
         }
     }
+}
 
-    /// Reserves exactly one packet. Failed payload or source address copies
-    /// leave it in place. An in-flight reader pins the head against overflow.
-    pub fn receive(self: *Datagram, peek: bool, dont_wait: bool, wait_us: u64, context: anytype, comptime deliver: anytype) !usize {
-        const iface = try lockInterface();
-        defer iface.lock.unlock();
-        const ep = try self.bound(iface);
-        if (ep.reading) return error.WouldBlock;
-        ep.reading = true;
-        defer {
-            ep.reading = false;
-            // Releasing a reservation can unblock a competing reader.
-            // Only packet arrival represents new input for an edge watch.
-            if (ep.peek() != null) io_wait.notifyEvents(ep, 0);
-        }
-        const start_us = time.uptimeUs();
-        while (ep.peek() == null) {
-            if (ep.takeRefusal()) return error.ConnectionRefused;
-            if (ep.read_closed) return 0;
-            if (dont_wait or (wait_us != 0 and time.uptimeUs() -| start_us >= wait_us)) return error.WouldBlock;
-            try iface.waitUntil(ep, if (wait_us == 0) std.math.maxInt(u64) else start_us +| wait_us);
-            if (iface.failed) return error.IoError;
-        }
-        const packet = ep.peek().?;
-        const len = packet.len;
-        ep.copying = true;
-        defer ep.copying = false;
-        {
-            iface.lock.unlock();
-            defer iface.lock.lock();
-            try deliver(context, packet);
-        }
-        if (!peek) ep.pop();
-        return len;
+/// Acquire the primary interface mutex, rejecting offline devices.
+pub fn lockInterface() !*Interface {
+    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    iface.lock.lock();
+    if (iface.failed) {
+        iface.lock.unlock();
+        return error.IoError;
     }
+    return iface;
+}
 
-    /// Publication is safe from a last close under a descriptor spinlock.
-    pub fn release(self: *Datagram) void {
-        if (self.endpoint) |ep| ep.release();
-    }
-};
+/// UDP over IPv4, with the same queue reservations as IPv6.
+pub const Datagram = @import("datagram.zig").File(false);
+/// UDP over IPv6, including scoped multicast memberships.
+pub const Datagram6 = @import("datagram.zig").File(true);
 
 /// Default TCP read timeout, also used for bounded transport waits.
 pub const stream_timeout_us = 8_000_000;

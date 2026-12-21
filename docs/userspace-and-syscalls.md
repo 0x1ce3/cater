@@ -680,6 +680,16 @@ The common [socket options](https://man7.org/linux/man-pages/man7/socket.7.html)
 
 `setReceiveTimeout(fd, us)` accepts microseconds. Each receive samples the shared socket setting at entry, including reads through duplicated or inherited descriptors. An idle read returns `EAGAIN` on expiry and can be retried. The transport has separate handshake and retransmission deadlines. A terminal TCP timeout returns `ETIMEDOUT`.
 
+### IPv6 datagram sockets
+
+Use `socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP)` or protocol zero. Each [Linux IPv6 socket](https://man7.org/linux/man-pages/man7/ipv6.7.html) uses a 28-byte `sockaddr_in6`. The port and 16 address octets are in network order. The final `sin6_scope_id` is a host-order interface index. `eth0` is 1 and `lo` is 2. Link-local addresses require the Ethernet zone. The [address library](../user/lib/ipv6.zig) accepts a numeric or named suffix and emits compressed [IPv6 text](https://www.rfc-editor.org/rfc/rfc5952.html). Use `::` for a wildcard bind and `::1` for loopback. `IPV6_V6ONLY` stays enabled. Use a separate IPv4 socket for mapped destinations.
+
+The [shared datagram implementation](../src/subsystems/net/datagram.zig) preserves the IPv4 receive reservation, peer filtering, readiness, timeouts, shutdown and failed-copy rollback rules. IPv6 has its own 16 slots, four receive packets per file and eight memberships per socket. A membership acquired before bind reserves a slot without assigning a port. `SO_REUSEADDR` permits shared bindings when every overlapping socket opts in. `IPV6_JOIN_GROUP` and `IPV6_LEAVE_GROUP` take a 20-byte `ipv6_mreq`. `IPV6_MULTICAST_IF`, `IPV6_MULTICAST_LOOP`, `IPV6_MULTICAST_HOPS` and `IPV6_MULTICAST_ALL` control output and delivery. A zero group hop limit allows local copies only.
+
+Set `IPV6_RECVPKTINFO`, `IPV6_RECVHOPLIMIT`, `IPV6_RECVTCLASS` and `IPV6_RECVORIGDSTADDR` to receive the ingress interface, destination, hop limit, traffic class and original socket address. `SO_TIMESTAMPNS` and `SO_RXQ_OVFL` add arrival time and cumulative drops. The [SDK](../user/lib/udp6.zig) enables these with `enableInfo` and decodes them with `receive`. Use `send` with [per-message controls](https://www.rfc-editor.org/rfc/rfc3542.html) to override `IPV6_PKTINFO`, `IPV6_HOPLIMIT` and `IPV6_TCLASS`. The same records work with `sendmmsg` and `recvmmsg`.
+
+A cold nonblocking send returns `EAGAIN` and starts [neighbor discovery](vfs-and-drivers.md#ipv6-discovery-and-routing) without retaining the payload. Wait for `POLLOUT` and retry. A missing route returns `ENETUNREACH` and a failed lookup returns `EHOSTUNREACH`. With a connected socket `IPV6_MTU` reports the link MTU. Payloads above MTU minus 48 bytes fail with `EMSGSIZE`. A port-unreachable quote matching the last connected transmission raises `ECONNREFUSED` once. Other ICMPv6 errors and path MTU discovery are not implemented.
+
 ### IPv4 datagram sockets
 
 Use `socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP)` to open a UDP socket. Protocol `0` selects UDP as well. See the [SDK wrappers](../user/lib/posix.zig) and [DNS lookup](../user/lib/native.zig) for a working caller. Cater implements a subset of the [Linux UDP interface](https://man7.org/linux/man-pages/man7/udp.7.html).
@@ -776,6 +786,10 @@ A receive writes only the control bytes that fit and reports their length in `ms
 | `udp_groups` | `0xCA7E_005D` | Copy up to `a1` [UDP group records](#broadcast-and-multicast) of 84 bytes to `a0` and return the count, at most 16 |
 | `group_stats` | `0xCA7E_005E` | Copy 80 bytes of broadcast, multicast, local delivery and IGMP counters to `a0` |
 | `pci_info` | `0xCA7E_0060` | Copy one 16-byte `PciInfo` entry at index `a0` to user address `a1` |
+| `ipv6_info` | `0xCA7E_0068` | Copy the 248-byte address, lifetime and counter snapshot to `a0`. |
+| `neighbors6` | `0xCA7E_0069` | Copy up to `a1` 32-byte neighbor records to `a0` and return the count, at most 16. |
+| `ping6` | `0xCA7E_006A` | Send an echo to the 16 address bytes at `a0` with zone `a1`. Return elapsed microseconds after resolution. |
+| `udp6_info` | `0xCA7E_006B` | Copy up to `a1` 48-byte UDPv6 records to `a0` and return the count, at most 16. |
 | `debug_poweroff` | `0xCA7E_00FF` | Controlled QEMU/platform shutdown via SiFive Test Finisher |
 
 `pci_info` returns 1 for an entry, 0 at the end of the boot inventory and `-EFAULT` for an invalid output buffer when an entry exists. The read-only record contains the bus, slot, function, vendor and device IDs, class, subclass, programming interface, revision, header type and routed INTx IRQ. A zero IRQ means no route was found. The ABI exposes no configuration writes, BAR addresses or DMA mappings.
@@ -789,6 +803,8 @@ A zero lease duration means DHCP is still negotiating. A zero DNS address means 
 Each thread lazily allocates its own 4 KiB scratch page for synchronous POSIX I/O. A blocked syscall retains exclusive access until it returns. Keeping this page off the 16 KiB guarded kernel stack leaves space for FAT32 journal writes and nested timer traps. CI runs the QEMU suites in debug and safe builds to exercise both code layouts.
 
 ### Network diagnostics
+
+`netinfo -6` displays [IPv6 configuration](vfs-and-drivers.md#ipv6-discovery-and-routing), router, resolver, echo, UDP and MLD counters and neighbor states. The [native records](../src/abi/native.zig) use absolute uptime microseconds for expiry. `netstat -6` reports addresses, scopes, ports, queue depths, drops and membership counts. A pre-bind listener has port zero.
 
 `netstat -x` uses [`localSockets`](../user/lib/native.zig) to read local sockets across processes, including unnamed and pending endpoints. Each 144-byte record contains endpoint and peer IDs, the peer PID when known, type, state, queued segments or connections, capacity, unread bytes, queued file count, read and write shutdown flags, and the original bound name. Names escape control bytes, whitespace, backslashes and literal `@` using hexadecimal escapes. Start with ID zero and resume after the last returned ID. Each page is consistent under the transport lock. Across pages the set may change. A closed cursor does not interrupt enumeration.
 

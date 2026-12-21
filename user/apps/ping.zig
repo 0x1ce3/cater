@@ -4,8 +4,31 @@
 const cater = @import("cater");
 const posix = cater.abi.posix;
 
-/// Pings a hostname, an IPv4 address or the default gateway.
+fn ping6(args: []const [:0]const u8) u8 {
+    if (args.len > 1) return usage();
+    const target: cater.ipv6.Scoped = if (args.len == 0) blk: {
+        var info: cater.abi.native.Ipv6Info = .{};
+        const rc = cater.native.ipv6Info(&info);
+        if (rc < 0) return failure(rc);
+        if (info.router.isAny()) return failure(posix.negErrno(.ENETUNREACH));
+        break :blk .{ .address = info.router, .scope = cater.abi.native.ethernet_index };
+    } else if (@import("std").ascii.eqlIgnoreCase(args[0], "localhost"))
+        .{ .address = .loopback }
+    else
+        cater.ipv6.parseScoped(args[0]) orelse return usage();
+    const rtt = cater.native.ping6(target.address, target.scope);
+    if (rtt < 0) return failure(rtt);
+    var buf: [39]u8 = undefined;
+    cater.io.print("Reply from {s}", .{cater.ipv6.format(target.address, &buf)});
+    if (target.scope != 0) cater.io.print("%{d}", .{target.scope});
+    cater.io.print("  time={d} us\n", .{rtt});
+    return 0;
+}
+
+/// Ping an address, hostname or default router.
 pub fn main(args: []const [:0]const u8) u8 {
+    if (args.len >= 2 and @import("std").mem.eql(u8, args[1], "-6")) return ping6(args[2..]);
+    if (args.len == 2 and @import("std").mem.indexOfScalar(u8, args[1], ':') != null) return ping6(args[1..]);
     if (args.len > 2) return usage();
     const ip = if (args.len == 2)
         cater.ipv4.parse(args[1]) orelse cater.native.resolve(args[1]) catch |err| {
@@ -26,14 +49,16 @@ pub fn main(args: []const [:0]const u8) u8 {
 }
 
 fn usage() u8 {
-    cater.io.eprint("usage: ping [address or hostname]\n", .{});
+    cater.io.eprint("usage: ping [address or hostname]\n       ping -6 [IPv6-address[%zone]|localhost]\n", .{});
     return 2;
 }
 
 fn failure(rc: i64) u8 {
     const msg: []const u8 = switch (rc) {
         posix.negErrno(.ENODEV) => "no network device",
-        posix.negErrno(.EINVAL) => "expected a remote unicast IPv4 address",
+        posix.negErrno(.EINVAL) => "expected a unicast address",
+        posix.negErrno(.ENETUNREACH) => "network unreachable",
+        posix.negErrno(.EHOSTUNREACH) => "host unreachable",
         posix.negErrno(.ETIMEDOUT) => "request timed out",
         posix.negErrno(.EBUSY) => "another network request is in progress",
         posix.negErrno(.EAGAIN) => "waiting for DHCP",

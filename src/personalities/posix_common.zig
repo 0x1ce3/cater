@@ -108,6 +108,8 @@ pub fn mapError(err: anyerror) i64 {
         error.TimedOut => negErrno(.ETIMEDOUT),
         error.WouldBlock => negErrno(.EAGAIN),
         error.NoDevice => negErrno(.ENODEV),
+        error.NetworkUnreachable => negErrno(.ENETUNREACH),
+        error.HostUnreachable => negErrno(.EHOSTUNREACH),
         error.PermissionDenied, error.AccessDenied => negErrno(.EACCES),
         error.InvalidCredentials, error.NotPollable => negErrno(.EPERM),
         error.DescriptorCycle => negErrno(.ELOOP),

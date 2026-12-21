@@ -206,7 +206,7 @@ pub fn socketpair(domain: u32, kind: u32, protocol: u32, fds: *[2]i32) i64 {
     return syscall4(posix.Sys.socketpair, domain, kind, protocol, @intFromPtr(fds));
 }
 
-/// Creates an IPv4 stream or datagram socket. The returned fd uses ordinary close and dup.
+/// Creates a stream or datagram socket. The returned fd uses ordinary close and dup.
 pub fn socket(domain: u32, kind: u32, protocol: u32) i64 {
     return syscall3(posix.Sys.socket, domain, kind, protocol);
 }
@@ -214,6 +214,39 @@ pub fn socket(domain: u32, kind: u32, protocol: u32) i64 {
 /// Binds an IPv4 socket. A zero port selects an ephemeral port.
 pub fn bind(fd: i32, local: *const posix.SockAddrIn) i64 {
     return syscall3(posix.Sys.bind, @bitCast(@as(i64, fd)), @intFromPtr(local), @sizeOf(posix.SockAddrIn));
+}
+
+/// Bind an IPv6 address and scope. Port zero requests an ephemeral port.
+pub fn bind6(fd: i32, local: *const posix.SockAddrIn6) i64 {
+    return syscall3(posix.Sys.bind, @bitCast(@as(i64, fd)), @intFromPtr(local), @sizeOf(posix.SockAddrIn6));
+}
+
+/// Return the IPv6 local address and scope.
+pub fn getsockname6(fd: i32, local: *posix.SockAddrIn6) i64 {
+    var len: u32 = @sizeOf(posix.SockAddrIn6);
+    return syscall3(posix.Sys.getsockname, @bitCast(@as(i64, fd)), @intFromPtr(local), @intFromPtr(&len));
+}
+
+/// Read the connected IPv6 destination.
+pub fn getpeername6(fd: i32, peer: *posix.SockAddrIn6) i64 {
+    var len: u32 = @sizeOf(posix.SockAddrIn6);
+    return syscall3(posix.Sys.getpeername, @bitCast(@as(i64, fd)), @intFromPtr(peer), @intFromPtr(&len));
+}
+
+/// Send a packet to an IPv6 peer or the default destination.
+pub fn sendto6(fd: i32, bytes: []const u8, flags: u32, peer: ?*const posix.SockAddrIn6) i64 {
+    return syscall6(posix.Sys.sendto, @bitCast(@as(i64, fd)), @intFromPtr(bytes.ptr), bytes.len, flags, @intFromPtr(peer), if (peer == null) 0 else @sizeOf(posix.SockAddrIn6));
+}
+
+/// Receive a packet and optionally its IPv6 source and scope.
+pub fn recvfrom6(fd: i32, bytes: []u8, flags: u32, source: ?*posix.SockAddrIn6) i64 {
+    var len: u32 = @sizeOf(posix.SockAddrIn6);
+    return syscall6(posix.Sys.recvfrom, @bitCast(@as(i64, fd)), @intFromPtr(bytes.ptr), bytes.len, flags, @intFromPtr(source), if (source == null) 0 else @intFromPtr(&len));
+}
+
+/// Set an IPv6 peer, preserving any explicit interface scope.
+pub fn connect6(fd: i32, peer: *const posix.SockAddrIn6) i64 {
+    return syscall3(posix.Sys.connect, @bitCast(@as(i64, fd)), @intFromPtr(peer), @sizeOf(posix.SockAddrIn6));
 }
 
 /// Enable passive TCP or local connections with a bounded queue.

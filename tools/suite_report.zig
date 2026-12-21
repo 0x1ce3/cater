@@ -226,6 +226,15 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Multicast concurrency",
         "Group interfaces",
         "UDP group commands",
+        "IPv6 interface state",
+        "IPv6 SDK",
+        "IPv6 socket names",
+        "IPv6 UDP loopback",
+        "IPv6 control messages",
+        "IPv6 multicast filters",
+        "IPv6 message batches",
+        "IPv6 concurrent clients",
+        "IPv6 commands",
     };
     return check(output, &titles);
 }

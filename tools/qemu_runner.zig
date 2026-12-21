@@ -52,7 +52,7 @@ pub fn main(init: std.process.Init) !void {
     var smp_str: []const u8 = "4";
     var memory_str: []const u8 = "256M";
     var test_mode: bool = false;
-    var group_mode = false;
+    var private: ?Link = null;
     var clock: @import("suite_report.zig").Clock = .auto;
     var pci = false;
     var rng = true;
@@ -113,8 +113,9 @@ pub fn main(init: std.process.Init) !void {
             ethernet = false;
         } else if (mem.eql(u8, arg, "--no-rng")) {
             rng = false;
-        } else if (mem.eql(u8, arg, "--groups")) {
-            group_mode = true;
+        } else if (mem.eql(u8, arg, "--groups") or mem.eql(u8, arg, "--ipv6")) {
+            if (private != null) return error.InvalidArguments;
+            private = std.meta.stringToEnum(Link, arg[2..]) orelse return error.InvalidArguments;
             headless = true;
         } else if (mem.eql(u8, arg, "--test")) {
             test_mode = true;
@@ -128,7 +129,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (!ethernet and (test_mode or udp_port != null or echo_port != null)) return error.InvalidArguments;
-    if (group_mode and (test_mode or !ethernet or udp_port != null or echo_port != null)) return error.InvalidArguments;
+    if (private != null and (test_mode or !ethernet or udp_port != null or echo_port != null)) return error.InvalidArguments;
     const img = image_path orelse {
         std.debug.print("qemu_runner: missing required --image <path>\n", .{});
         return error.MissingImage;
@@ -144,7 +145,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Test boots share only their own scratch disk. Interactive data lives
     // outside the build cache so installing a new kernel preserves user files.
-    const data_path = if (test_mode or group_mode) blk: {
+    const data_path = if (test_mode or private != null) blk: {
         var nonce: u64 = undefined;
         io.random(mem.asBytes(&nonce));
         const path = try std.fmt.allocPrint(arena, "zig-out/img/ktest-{x}.img", .{nonce});
@@ -155,7 +156,7 @@ pub fn main(init: std.process.Init) !void {
         if (!fileExists(io, path)) try mkimage.createDataDisk(io, arena, path);
         break :blk path;
     };
-    defer if (test_mode or group_mode) Io.Dir.cwd().deleteFile(io, data_path) catch {};
+    defer if (test_mode or private != null) Io.Dir.cwd().deleteFile(io, data_path) catch {};
 
     const pflash0 = try std.fmt.allocPrint(arena, "if=pflash,format=raw,unit=0,readonly=on,file={s}", .{fw_code});
     const pflash1 = try std.fmt.allocPrint(arena, "if=pflash,format=raw,unit=1,file={s}", .{vars_out_path});
@@ -202,38 +203,23 @@ pub fn main(init: std.process.Init) !void {
     if (rng) try argv.appendSlice(arena, &.{ "-device", if (pci) "virtio-rng-pci,disable-legacy=on" else "virtio-rng-device" });
     const mmio_net = "virtio-net-device,netdev=net0,mac=52:54:00:ca:7e:15";
     const pci_net = "virtio-net-pci,disable-legacy=on,netdev=net0,mac=52:54:00:ca:7e:15";
-    if (group_mode) {
-        const link = @import("group_link.zig");
+    if (private) |fixture| {
         const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
         const socket = try address.bind(io, .{ .mode = .dgram, .protocol = .udp });
         defer socket.close(io);
         const backend = try std.fmt.allocPrint(arena, "socket,id=net0,udp=127.0.0.1:{d},localaddr=127.0.0.1:0", .{socket.address.getPort()});
         try argv.appendSlice(arena, &.{ "-netdev", backend, "-device", if (pci) pci_net else mmio_net });
-        var script = @import("terminal_script.zig").Script.groupTest();
-        var peer: link.Peer = .{};
-        var active = try io.concurrent(link.Peer.serve, .{ &peer, io, socket });
-        const result = captureBoot(io, arena, argv.items, timeout_sec, "groups", &script) catch |err| {
-            active.cancel(io);
-            return err;
+        return switch (fixture) {
+            inline else => |mode| runLink(mode, io, arena, argv.items, socket, timeout_sec),
         };
-        active.cancel(io);
-        try peer.verify();
-        if (!result.term.success() or script.missing() != null or
-            mem.count(u8, result.captured.items, "group link passed") != 2 or
-            mem.indexOf(u8, result.captured.items, "Broadcast TX 4 RX 6  Multicast TX 2 RX 4") == null or
-            mem.indexOf(u8, result.captured.items, "Local copies 6  Delivered 16  Drops 0  IGMP queries 2 reports ") == null or
-            mem.indexOf(u8, result.captured.items, " leaves 2") == null)
-            return error.GroupTestFailed;
-        std.debug.print("[qemu_runner] PASS: isolated DHCP, broadcast, multicast and IGMP with both musl runtimes\n", .{});
-        return;
     }
     const netdev_index = argv.items.len + 1;
     // Test and opt-in interactive listeners are visible on host loopback only.
     const forward = if (test_mode) @as(?u16, 53536) else echo_port;
     var network: []const u8 = if (forward) |port|
-        try std.fmt.allocPrint(arena, "user,id=net0,ipv6=off,hostfwd=tcp:127.0.0.1:{d}-10.0.2.15:2222", .{port})
+        try std.fmt.allocPrint(arena, "user,id=net0,ipv4=on,ipv6=on,hostfwd=tcp:127.0.0.1:{d}-10.0.2.15:2222", .{port})
     else
-        "user,id=net0,ipv6=off";
+        "user,id=net0,ipv4=on,ipv6=on";
     const udp_forward = if (test_mode) @as(?u16, 53537) else udp_port;
     if (udp_forward) |port| network = try std.fmt.allocPrint(arena, "{s},hostfwd=udp:127.0.0.1:{d}-10.0.2.15:2223", .{ network, port });
     if (ethernet) try argv.appendSlice(arena, &.{ "-netdev", network }) else try argv.appendSlice(arena, &.{ "-nic", "none" });
@@ -290,7 +276,7 @@ pub fn main(init: std.process.Init) !void {
         original.long_names != projected.long_names or original.bytes != projected.bytes or
         original.free_clusters != projected.free_clusters) return error.BadProjectedVolume;
     // A different lease and prefix expose a guest that still hardcodes SLIRP defaults.
-    argv.items[netdev_index] = "user,id=net0,ipv6=off,net=10.42.0.0/16,host=10.42.0.2,dns=10.42.0.3,dhcpstart=10.42.1.42,hostfwd=tcp:127.0.0.1:53536-10.42.1.42:2222,hostfwd=udp:127.0.0.1:53537-10.42.1.42:2223";
+    argv.items[netdev_index] = "user,id=net0,ipv4=on,ipv6=on,net=10.42.0.0/16,host=10.42.0.2,dns=10.42.0.3,dhcpstart=10.42.1.42,hostfwd=tcp:127.0.0.1:53536-10.42.1.42:2222,hostfwd=udp:127.0.0.1:53537-10.42.1.42:2223";
     if (pci) {
         // The second boot must find the NIC behind a firmware-configured
         // bridge and route its INTx pin through a different root slot.
@@ -673,6 +659,53 @@ fn completeSuites(output: []const u8, first: bool, rng: bool) bool {
         return false;
     }
     return true;
+}
+
+const Link = enum { groups, ipv6 };
+
+fn runLink(comptime mode: Link, io: Io, arena: mem.Allocator, argv: []const []const u8, socket: Io.net.Socket, timeout_sec: u64) !void {
+    const Script = @import("terminal_script.zig").Script;
+    const Peer = switch (mode) {
+        .groups => @import("group_link.zig").Peer,
+        .ipv6 => @import("ipv6_link.zig").Peer,
+    };
+    var script = switch (mode) {
+        .groups => Script.groupTest(),
+        .ipv6 => Script.ipv6Test(),
+    };
+    var peer: Peer = .{};
+    const result = blk: {
+        var active = try io.concurrent(Peer.serve, .{ &peer, io, socket });
+        defer active.cancel(io);
+        break :blk try captureBoot(io, arena, argv, timeout_sec, @tagName(mode), &script);
+    };
+    try peer.verify();
+    if (!result.term.success() or script.missing() != null) return error.LinkTestFailed;
+    const log = result.captured.items;
+    switch (mode) {
+        .groups => {
+            if (mem.count(u8, log, "group link passed") != 2 or
+                mem.indexOf(u8, log, "Broadcast TX 4 RX 6  Multicast TX 2 RX 4") == null or
+                mem.indexOf(u8, log, "Local copies 6  Delivered 16  Drops 0  IGMP queries 2 reports ") == null or
+                mem.indexOf(u8, log, " leaves 2") == null) return error.GroupTestFailed;
+            std.debug.print("[qemu_runner] PASS: isolated DHCP, broadcast, multicast and IGMP with both musl runtimes\n", .{});
+        },
+        .ipv6 => {
+            if (mem.count(u8, log, "ipv6 link passed") != 2) return error.Ipv6TestFailed;
+            for ([_][]const u8{
+                "ipv6 neighbor resolved",     "Reply from fe80::1%1",                                    "Reply from 2001:db8:ca7e:1::123",
+                "ifindex=1 mtu=1400 hops=63", "address 2001:db8:ca7e:1:5054:ff:feca:7e15/64  preferred", "on-link 2001:db8:ca7e:1::/64",
+                "router fe80::1%eth0",        "DNS 2001:db8:ca7e:1::123",                                "Echo sent 2 replies 2",
+                "MLD queries 2 reports ",     " done 2",
+            }) |marker| {
+                if (mem.indexOf(u8, log, marker) == null) {
+                    std.debug.print("[link] missing IPv6 marker {s}\n", .{marker});
+                    return error.Ipv6TestFailed;
+                }
+            }
+            std.debug.print("[qemu_runner] PASS: isolated IPv6 discovery, routing, UDP and MLD with both musl runtimes\n", .{});
+        },
+    }
 }
 
 fn captureBoot(

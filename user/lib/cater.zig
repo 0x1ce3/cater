@@ -18,10 +18,14 @@ pub const pty = @import("pty.zig");
 pub const native = @import("native.zig");
 /// Dotted-decimal IPv4 parsing and formatting.
 pub const ipv4 = @import("ipv4.zig");
+/// Numeric IPv6 addresses and link zones.
+pub const ipv6 = @import("ipv6.zig");
 /// Connected local sockets, credentials and descriptor passing.
 pub const local = @import("local.zig");
 /// UDP per-packet send settings and decoded receive metadata.
 pub const udp = @import("udp.zig");
+/// Scoped IPv6 UDP, packet metadata and group membership.
+pub const udp6 = @import("udp6.zig");
 /// Parse and format UTC timestamps without allocating.
 pub const datetime = @import("datetime.zig");
 /// Whole-machine counters and per-CPU samples.

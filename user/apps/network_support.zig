@@ -1,4 +1,4 @@
-//! Userspace IPv4 test helpers. Only the parent owns child exit records.
+//! Userspace network test helpers. Only the parent owns child exit records.
 //! Observe kernel endpoint snapshots across deferred socket reclamation.
 
 const cater = @import("cater");
@@ -29,7 +29,8 @@ pub fn runNetstat(details: bool) void {
 pub fn waitForCleanup() void {
     var records: [native.endpoint_capacity]native.EndpointInfo = undefined;
     for (0..300) |_| {
-        if (cater.native.netEndpoints(&records) == 0) return;
+        var udp6: [1]native.Udp6Info = undefined;
+        if (cater.native.netEndpoints(&records) == 0 and cater.native.udp6Info(&udp6) == 0) return;
         _ = cater.posix.nanosleep(&.{ .tv_nsec = 10_000_000 });
     }
     showNetstat();
@@ -59,3 +60,46 @@ pub fn probe(flag: [*:0]const u8, expected: []const u8) void {
         waitForCleanup();
     }
 }
+
+/// Capture a listener while other commands inspect and send to its port.
+/// The test parent retains the pipe and the only waitable child reference.
+pub const Listener = struct {
+    pid: i32,
+    output: i32,
+
+    /// Redirect both streams so that diagnostics survive a failed command.
+    pub fn start(argv: [:null]const ?[*:0]const u8) Listener {
+        const api = cater.posix;
+        var pipe: [2]i32 = undefined;
+        assert(api.pipe2(&pipe, cater.abi.posix.O_CLOEXEC) == 0, "network: listener pipe");
+        const pid = api.fork();
+        assert(pid >= 0, "network: fork listener");
+        if (pid == 0) {
+            if (api.dup3(pipe[1], 1, 0) != 1 or api.dup3(pipe[1], 2, 0) != 2) api.exitGroup(126);
+            const envp = [_:null]?[*:0]const u8{"PATH=/bin"};
+            _ = api.execve(argv[0].?, argv.ptr, &envp);
+            api.exitGroup(127);
+        }
+        _ = api.close(pipe[1]);
+        return .{ .pid = @intCast(pid), .output = pipe[0] };
+    }
+
+    /// Wait for a bounded result and check both the metadata and the body.
+    pub fn finish(self: Listener, metadata: []const u8, payload: []const u8) void {
+        const api = cater.posix;
+        var buf: [512]u8 = undefined;
+        var len: usize = 0;
+        while (len < buf.len) {
+            const n = api.read(self.output, buf[len..]);
+            assert(n >= 0, "network: capture listener");
+            if (n == 0) break;
+            len += @intCast(n);
+        }
+        _ = api.close(self.output);
+        var status: i32 = -1;
+        assert(api.wait4(self.pid, &status, 0) == self.pid and status == 0, "network: listener exit");
+        const mem = @import("std").mem;
+        assert(mem.indexOf(u8, buf[0..len], metadata) != null and mem.endsWith(u8, buf[0..len], payload), "network: listener output");
+        waitForCleanup();
+    }
+};

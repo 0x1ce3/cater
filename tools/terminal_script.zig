@@ -80,6 +80,15 @@ const steps = [_]Step{
     .{ .expect = prompt, .send = "\x04" },
 };
 
+const ipv6_steps = [_]Step{
+    .{ .expect = prompt, .send = "musl-test --ipv6-link\n" },
+    .{ .expect = prompt, .send = "dynamic-test --ipv6-link\n" },
+    .{ .expect = prompt, .send = "ping -6\n" },
+    .{ .expect = prompt, .send = "ping -6 2001:db8:ca7e:1::123\n" },
+    .{ .expect = prompt, .send = "netinfo -6\n" },
+    .{ .expect = prompt, .send = "poweroff\n" },
+};
+
 const group_steps = [_]Step{
     .{ .expect = prompt, .send = "musl-test --group-link\n" },
     .{ .expect = prompt, .send = "dynamic-test --group-link\n" },
@@ -100,6 +109,11 @@ pub const Script = struct {
     /// Drive both musl clients on an interactive image with a private link.
     pub fn groupTest() Script {
         return .{ .plan = &group_steps };
+    }
+
+    /// Check an advertised prefix, two next hops and the discovery counters.
+    pub fn ipv6Test() Script {
+        return .{ .plan = &ipv6_steps };
     }
 
     fn sendOne(self: *Script, len: usize) []const u8 {

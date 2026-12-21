@@ -19,6 +19,7 @@ pub const host_tests = [_][]const u8{
     "tools/suite_report.zig",
     "tools/terminal_script.zig",
     "tools/group_link.zig",
+    "tools/ipv6_link.zig",
     "src/host_tests.zig",
     "user/apps/shell_parser.zig",
     "user/apps/shell_pipeline.zig",
@@ -30,6 +31,7 @@ pub const host_tests = [_][]const u8{
     "user/apps/monitor_args.zig",
     "user/apps/httpget.zig",
     "user/lib/ipv4.zig",
+    "user/lib/ipv6.zig",
     "user/lib/dns.zig",
     "user/lib/datetime.zig",
 };

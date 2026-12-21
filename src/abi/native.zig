@@ -71,6 +71,14 @@ pub const Sys = struct {
     pub const group_stats: u64 = syscall_base + 0x5E;
     /// Copies one read-only PCI inventory entry by enumeration index.
     pub const pci_info: u64 = syscall_base + 0x60;
+    /// Copy the IPv6 interface configuration and counters.
+    pub const ipv6_info: u64 = syscall_base + 0x68;
+    /// Copy the IPv6 neighbor cache under the interface mutex.
+    pub const neighbors6: u64 = syscall_base + 0x69;
+    /// Exchange one ICMPv6 Echo Request.
+    pub const ping6: u64 = syscall_base + 0x6A;
+    /// Copy IPv6 datagram endpoints with their ports and queue lengths.
+    pub const udp6_info: u64 = syscall_base + 0x6B;
     pub const debug_poweroff: u64 = syscall_base + 0xFF;
 };
 
@@ -489,4 +497,82 @@ test "terminal snapshot uses a fixed layout and fits in one page" {
     try std.testing.expectEqual(36, @sizeOf(TerminalInfo));
     try std.testing.expectEqual(28, @offsetOf(TerminalInfo, "canonical"));
     try std.testing.expect(terminal_capacity * @sizeOf(TerminalInfo) <= 4096);
+}
+
+/// IPv6 address configuration states visible to diagnostic programs.
+pub const AddressState6 = enum(u8) { absent, tentative, preferred, deprecated, duplicate };
+/// Neighbor cache states, including a short hold after resolution fails.
+pub const NeighborState6 = enum(u8) { empty, incomplete, reachable, stale, delay, probe, failed };
+/// Maximum neighbors on one link.
+pub const neighbor_capacity = 16;
+/// IPv6 UDP sockets occupy their own bounded port table.
+pub const udp6_capacity = 16;
+/// Maximum IPv6 UDP payload on an Ethernet MTU of 1500.
+pub const udp6_max_payload = 1452;
+
+const Address6 = @import("ipv6.zig").Address;
+
+/// IPv6 interface state. Deadlines are absolute uptime microseconds.
+pub const Ipv6Info = extern struct {
+    link: Address6 = .{},
+    global: Address6 = .{},
+    router: Address6 = .{},
+    prefix: Address6 = .{},
+    dns: Address6 = .{},
+    valid_until: u64 = 0,
+    preferred_until: u64 = 0,
+    router_until: u64 = 0,
+    dns_until: u64 = 0,
+    prefix_until: u64 = 0,
+    tx: u64 = 0,
+    rx: u64 = 0,
+    local: u64 = 0,
+    dropped: u64 = 0,
+    echo_requests: u64 = 0,
+    echo_replies: u64 = 0,
+    advertisements: u64 = 0,
+    solicitations: u64 = 0,
+    duplicates: u64 = 0,
+    mld_queries: u64 = 0,
+    mld_reports: u64 = 0,
+    mld_done: u64 = 0,
+    udp_tx: u64 = 0,
+    udp_rx: u64 = 0,
+    udp_drops: u64 = 0,
+    mtu: u16 = 1500,
+    link_state: AddressState6 = .absent,
+    global_state: AddressState6 = .absent,
+    prefix_len: u8 = 0,
+    hops: u8 = 64,
+    neighbor_count: u8 = 0,
+    reserved: u8 = 0,
+};
+
+/// A copied IPv6 cache entry, with no kernel pointers.
+pub const Neighbor6 = extern struct {
+    address: Address6 = .{},
+    deadline: u64 = 0,
+    mac: [6]u8 = @splat(0),
+    state: NeighborState6 = .empty,
+    attempts: u8 = 0,
+};
+
+/// IPv6 datagram state in host order except the address octets.
+pub const Udp6Info = extern struct {
+    local: Address6 = .{},
+    peer: Address6 = .{},
+    scope: u32 = 0,
+    peer_scope: u32 = 0,
+    port: u16 = 0,
+    peer_port: u16 = 0,
+    queued: u8 = 0,
+    memberships: u8 = 0,
+    drops: u16 = 0,
+};
+
+test "IPv6 diagnostic records contain no implicit padding" {
+    const t = @import("std").testing;
+    try t.expectEqual(248, @sizeOf(Ipv6Info));
+    try t.expectEqual(32, @sizeOf(Neighbor6));
+    try t.expectEqual(48, @sizeOf(Udp6Info));
 }

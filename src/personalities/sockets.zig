@@ -10,6 +10,7 @@ const Process = @import("../subsystems/proc/process.zig").Process;
 const Socket = @import("../subsystems/net/socket.zig").Socket;
 const datagram = @import("../subsystems/net/udp.zig");
 const Address = datagram.Address;
+const Address6 = @import("../subsystems/net/udp6.zig").Address;
 const groups = @import("../subsystems/net/ip_group.zig");
 const ip_options = @import("../subsystems/net/ip_options.zig");
 const common = @import("posix_common.zig");
@@ -45,7 +46,7 @@ fn socketPair(proc: *Process, args: [6]u64) i64 {
 }
 
 fn sysSocket(proc: *Process, domain: u64, kind: u64, protocol: u64) i64 {
-    if (domain != posix.AF_INET and domain != posix.AF_UNIX) return negErrno(.EAFNOSUPPORT);
+    if (domain != posix.AF_INET and domain != posix.AF_INET6 and domain != posix.AF_UNIX) return negErrno(.EAFNOSUPPORT);
     const type_mask: u64 = 0xf;
     if (kind & ~(type_mask | posix.SOCK_CLOEXEC | posix.SOCK_NONBLOCK) != 0) return negErrno(.EINVAL);
     if (domain == posix.AF_UNIX) {
@@ -63,7 +64,11 @@ fn sysSocket(proc: *Process, domain: u64, kind: u64, protocol: u64) i64 {
         else => return negErrno(.ESOCKTNOSUPPORT),
     };
     if (protocol != 0 and protocol != expected) return negErrno(.EPROTONOSUPPORT);
-    const file = Socket.create(mm_slab.allocator(), expected == posix.IPPROTO_UDP) catch |err| return mapError(err);
+    if (domain == posix.AF_INET6 and expected != posix.IPPROTO_UDP) return negErrno(.EPROTONOSUPPORT);
+    const file = (if (domain == posix.AF_INET6)
+        Socket.create6(mm_slab.allocator())
+    else
+        Socket.create(mm_slab.allocator(), expected == posix.IPPROTO_UDP)) catch |err| return mapError(err);
     defer file.release();
     Socket.fromFile(file).?.nonblocking.store(kind & posix.SOCK_NONBLOCK != 0, .monotonic);
     const fd = proc.fd_table.allocFd(file, 0, kind & posix.SOCK_CLOEXEC != 0) catch |err| return mapError(err);
@@ -80,6 +85,11 @@ fn sysConnect(proc: *Process, fd_raw: u64, address: u64, len: u64) i64 {
         const cwd = proc.retainCwd();
         defer if (cwd) |dir| dir.release();
         ep.connect(name, cwd, .{ .pid = @intCast(proc.pid) }) catch |err| return mapError(err);
+        return 0;
+    }
+    if (socket.asDatagram6()) |d| {
+        const peer = readAddress6(proc, address, len, true) catch |err| return mapError(err);
+        d.connect(peer) catch |err| return mapError(err);
         return 0;
     }
     const peer = (readPeer(proc, address, len, socket.asDatagram() != null) catch |err| return mapError(err)) orelse {
@@ -116,6 +126,24 @@ fn readPeer(proc: *Process, address: u64, len: u64, allow_disconnect: bool) !?Ad
     return .{ .ip = peer.addressValue(), .port = peer.portValue() };
 }
 
+/// Snapshot sockaddr_in6 once. The original 24-byte form omits the
+/// scope field. AF_UNSPEC alone is sufficient for a UDP disconnect.
+pub fn readAddress6(proc: *Process, address: u64, len: u64, allow_disconnect: bool) !?Address6 {
+    if (len < 2 or len > 128) return error.InvalidArgument;
+    var storage: [128]u8 = @splat(0);
+    try mm_usercopy.copyFromUser(proc.image.space, storage[0..len], address);
+    const family = mem.bytesToValue(u16, storage[0..2]);
+    if (allow_disconnect and family == posix.AF_UNSPEC) return null;
+    if (family != posix.AF_INET6) return error.AddressFamilyUnsupported;
+    if (len < @offsetOf(posix.SockAddrIn6, "sin6_scope_id")) return error.InvalidArgument;
+    const peer = mem.bytesToValue(posix.SockAddrIn6, storage[0..@sizeOf(posix.SockAddrIn6)]);
+    return .{
+        .ip = peer.sin6_addr,
+        .port = peer.portValue(),
+        .scope = if (len >= @sizeOf(posix.SockAddrIn6) and peer.sin6_addr.scoped()) peer.sin6_scope_id else 0,
+    };
+}
+
 /// Publish a source address and the full size even on truncation.
 pub fn writeAddress(proc: *Process, addr_va: u64, len_va: u64, address: Address) !void {
     const space = proc.image.space;
@@ -146,13 +174,22 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
             writeName(proc.image.space, args[1], args[2], name.bytes()) catch |err| return mapError(err);
             return 0;
         }
+        if (socket.asDatagram6()) |d| {
+            const endpoint = (if (nr == posix.Sys.getpeername) d.peerAddress() else d.localAddress()) catch |err| return mapError(err);
+            const name = endpoint.name();
+            writeName(proc.image.space, args[1], args[2], mem.asBytes(&name)) catch |err| return mapError(err);
+            return 0;
+        }
         const address = socket.endpoint(nr == posix.Sys.getpeername) catch |err| return mapError(err);
         writeAddress(proc, args[1], args[2], address) catch |err| return mapError(err);
         return 0;
     }
-    if (socket.asDatagram() != null) {
-        if (groupOption(proc, nr, args, socket) catch |err| return mapError(err)) return 0;
-        if (ip_options.Option.lookup(args[1], args[2])) |option| {
+    if (socket.isDatagram()) {
+        const v6 = socket.asDatagram6() != null;
+        const handled = if (v6) groupOption6(proc, nr, args, socket) else groupOption(proc, nr, args, socket);
+        if (handled catch |err| return mapError(err)) return 0;
+        const lookup = if (v6) ip_options.Option.lookup6(args[1], args[2]) else ip_options.Option.lookup(args[1], args[2]);
+        if (lookup) |option| {
             if (nr == posix.Sys.setsockopt) {
                 if (args[4] == 0 or args[4] > std.math.maxInt(i32)) return negErrno(.EINVAL);
                 const value: i32 = if (args[4] >= @sizeOf(i32))
@@ -185,8 +222,8 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
         return 0;
     }
     const kind = socket.socketType();
-    const domain: u32 = if (local != null) posix.AF_UNIX else posix.AF_INET;
-    const protocol: u32 = if (local != null) 0 else if (socket.asDatagram() != null) posix.IPPROTO_UDP else posix.IPPROTO_TCP;
+    const domain: u32 = if (local != null) posix.AF_UNIX else if (socket.asDatagram6() != null) posix.AF_INET6 else posix.AF_INET;
+    const protocol: u32 = if (local != null) 0 else if (socket.isDatagram()) posix.IPPROTO_UDP else posix.IPPROTO_TCP;
     const passcred: u32 = @intFromBool(socket.pass_credentials.load(.monotonic));
     const send_timeout = posix.Timeval.fromMicros(socket.send_timeout.load(.monotonic));
     const timeout = posix.Timeval.fromMicros(socket.receive_timeout.load(.monotonic));
@@ -273,6 +310,31 @@ fn groupOption(proc: *Process, nr: u64, args: [6]u64, socket: *Socket) !bool {
     return true;
 }
 
+fn groupOption6(proc: *Process, nr: u64, args: [6]u64, socket: *Socket) !bool {
+    const d = socket.asDatagram6().?;
+    const level = args[1];
+    const name = args[2];
+    const setting = nr == posix.Sys.setsockopt;
+    if (level == posix.IPPROTO_IPV6 and (name == posix.IPV6_JOIN_GROUP or name == posix.IPV6_LEAVE_GROUP)) {
+        if (!setting) return false;
+        if (args[4] < @sizeOf(posix.Ipv6Mreq) or args[4] > std.math.maxInt(i32)) return error.InvalidArgument;
+        const request = try mm_usercopy.readUserValue(posix.Ipv6Mreq, proc.image.space, args[3]);
+        try d.membership6(request, name == posix.IPV6_JOIN_GROUP);
+        return true;
+    }
+    if (level == posix.IPPROTO_IPV6) {
+        switch (name) {
+            posix.IPV6_MULTICAST_IF, posix.IPV6_MULTICAST_HOPS, posix.IPV6_MULTICAST_LOOP, posix.IPV6_MULTICAST_ALL, posix.IPV6_V6ONLY, posix.IPV6_MTU => {},
+            else => return false,
+        }
+    } else if (level != posix.SOL_SOCKET or name != posix.SO_REUSEADDR) return false;
+    if (setting and (args[4] < @sizeOf(i32) or args[4] > std.math.maxInt(i32))) return error.InvalidArgument;
+    const value = if (setting) try mm_usercopy.readUserValue(i32, proc.image.space, args[3]) else null;
+    const result = (try d.option6(level, name, value)) orelse return false;
+    if (!setting) try writeOption(proc, args[3], args[4], mem.asBytes(&result));
+    return true;
+}
+
 fn writeOption(proc: *Process, addr: u64, len: u64, value: []const u8) !void {
     const space = proc.image.space;
     const capacity = try mm_usercopy.readUserValue(i32, space, len);
@@ -293,6 +355,11 @@ fn sysServer(proc: *Process, nr: u64, args: [6]u64) i64 {
             const cwd = proc.retainCwd();
             defer if (cwd) |dir| dir.release();
             ep.bind(name, cwd, 0o777 & ~proc.creation_mask.load(.monotonic)) catch |err| return mapError(err);
+            return 0;
+        }
+        if (socket.asDatagram6()) |d| {
+            const name = (readAddress6(proc, args[1], args[2], false) catch |err| return mapError(err)).?;
+            d.bind(name) catch |err| return mapError(err);
             return 0;
         }
         const local = readAddress(proc, args[1], args[2]) catch |err| return mapError(err);

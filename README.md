@@ -35,7 +35,7 @@ zig build test
 # 3. Build kernel ELF, 49 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 179 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 188 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -462,6 +462,24 @@ Wait for `239.1.2.3 on lo` in `netstat -g` before sending. The listener prints `
 Select `eth0` or a local IPv4 address to change the multicast interface. A multicast TTL of zero keeps the packet local. `--no-loop` disables local delivery of outgoing multicast. To receive broadcasts, listen on `0.0.0.0`. Sending to `255.255.255.255` or the current subnet broadcast requires `udp --send --broadcast` and a DHCP lease. Each socket can join eight groups and queue four datagrams. See the [socket options](docs/userspace-and-syscalls.md#broadcast-and-multicast) and [packet delivery rules](docs/vfs-and-drivers.md#ipv4-group-delivery).
 
 Run `zig build test-groups` on the host to check Ethernet delivery. This boots a temporary guest, assigns `192.0.2.42/24` and exchanges broadcasts, multicast packets and IGMP queries with an [isolated peer](tools/group_link.zig). The test sends no traffic to the physical LAN.
+
+### IPv6 addresses and datagrams
+
+`netinfo -6` shows address state, the advertised route, DNS server if present, MTU, neighbor cache and traffic counters. `lo` has `::1` even without a NIC. With Ethernet, wait for `preferred` before using the link-local or advertised address. `ping -6` with no target probes the router.
+
+```sh
+netinfo -6
+ping -6 ::1
+ping -6
+udp -6 --listen --info ff02::ca7e%lo 43126 1 10000 &
+netstat -6
+udp -6 --send --interface lo --ttl 7 --tos 9 ff02::ca7e 43126 hello
+wait
+```
+
+The receiver prints the destination, interface, hop limit, traffic class, arrival time and `hello`. Use `%eth0` or `%1` for the Ethernet zone and `%lo` or `%2` for local traffic. With `zig build run -Dvirtio-net=false`, omit the router probe. Both `musl-test --ipv6-race` and `dynamic-test --ipv6-multicast` work offline.
+
+Run `zig build test-ipv6` on the host to verify [discovery and routing](docs/vfs-and-drivers.md#ipv6-discovery-and-routing) on a private Ethernet link. Pass `-Dvirtio-pci=true` to test PCI. [IPv6 sockets](docs/userspace-and-syscalls.md#ipv6-datagram-sockets) have a separate port table. A datagram fits in one frame, up to 1452 payload bytes at MTU 1500.
 
 ### TCP transfers
 
