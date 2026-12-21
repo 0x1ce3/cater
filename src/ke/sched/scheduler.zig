@@ -1,4 +1,4 @@
-//! Layer 1 per-CPU preemptive round-robin kernel thread scheduler and SMP coordinator.
+//! Layer 1 per-CPU preemptive weighted kernel thread scheduler and SMP coordinator.
 //!
 //! Each online CPU owns an independent `RunQueue` protected by a rank-6
 //! `IrqSpinLock` plus a dedicated `idle` thread executing `hal.Cpu.halt()`.
@@ -12,6 +12,7 @@ const percpu = @import("../percpu.zig");
 const time = @import("../time.zig");
 const log = @import("../log.zig");
 const spinlock = @import("../sync/spinlock.zig");
+const fair = @import("fair.zig");
 const masks = @import("cpu_set.zig");
 const thread_mod = @import("thread.zig");
 const resources = @import("resources.zig");
@@ -25,7 +26,7 @@ pub const EntryFn = thread_mod.EntryFn;
 
 const RunQueue = struct {
     lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.scheduler_rq),
-    ready_list: std.DoublyLinkedList = .{},
+    ready: fair.Queue = .{},
     sleep_list: std.DoublyLinkedList = .{},
     /// Ticket held across `switchContext` and released by the incoming thread.
     active_ticket: u32 = 0,
@@ -109,6 +110,7 @@ pub const Placement = struct {
     allowed: u64,
     state: thread_mod.ThreadState,
     migrations: u64,
+    settings: fair.Settings,
     counters: @import("runtime.zig").Counters,
 };
 
@@ -121,8 +123,31 @@ pub fn placement(t: *Thread) Placement {
         .allowed = t.allowed.load(.acquire),
         .state = t.state,
         .migrations = t.migrations,
+        .settings = t.fair.settings,
         .counters = t.runtime.snapshot(time.uptimeUs()),
     };
+}
+
+/// Get policy and weight while retaining a stable queue owner.
+pub fn settings(t: *Thread) fair.Settings {
+    const owner = lockOwner(t);
+    defer owner.unlock();
+    return t.fair.settings;
+}
+
+/// The process layer serializes permission checks with updates. Charge a
+/// running interval at the old weight before changing future service.
+pub fn setSettings(t: *Thread, value: fair.Settings) void {
+    const owner = lockOwner(t);
+    if (t.state == .running) {
+        owner.rq.ready.account(&t.fair, time.uptimeUs());
+        t.slice_remaining = @min(t.slice_remaining, value.ticks());
+    }
+    t.fair.settings = value;
+    const reschedule_now = (t.state == .running or t.state == .ready) and owner.rq.ready.ready();
+    if (reschedule_now) percpu.byId(owner.id).need_resched.store(true, .release);
+    owner.unlock();
+    if (reschedule_now and owner.id != percpu.currentCpuId()) hal.Smp.sendIpi(percpu.byId(owner.id).arch_id);
 }
 
 /// Discovered CPUs that failed startup cannot receive runnable work.
@@ -188,7 +213,7 @@ noinline fn migrateCurrent(cpu: *percpu.PerCpu, t: *Thread, target: u32) void {
     std.debug.assert(t.state == .running and rq.transfer_cpu == null and t.user_context != null);
     t.state = .ready;
     rq.transfer_cpu = target;
-    switchToNextLocked(cpu, rq, t, ticket);
+    switchToNextLocked(cpu, rq, t, ticket, false);
 }
 
 /// Count a resolved user fault once, distinguishing actual storage reads.
@@ -227,7 +252,8 @@ pub fn createUserThread(
     initial_frame: hal.Trap.TrapFrame,
 ) !*Thread {
     const creator = currentThread();
-    const allowed = if (creator.user_context != null) creator.allowed.load(.acquire) else onlineMask();
+    const inherited = placement(creator);
+    const allowed = if (creator.user_context != null) inherited.allowed else onlineMask();
     const cpu_id = masks.select(allowed, rr_cpu_cursor.fetchAdd(1, .monotonic));
     const t = try Thread.createUser(
         resources.get().allocator,
@@ -239,6 +265,7 @@ pub fn createUserThread(
         cpu_id,
     );
     t.allowed.store(allowed, .release);
+    t.fair.settings = inherited.settings.child();
     return t;
 }
 
@@ -251,20 +278,21 @@ fn userThreadBootstrap(_: usize) void {
 
 /// Voluntarily yields the CPU to the next ready thread on the calling CPU.
 pub fn yield() void {
-    const my_saved_irq = hal.Cpu.saveAndDisableIrq();
+    reschedule(true);
+}
+
+fn reschedule(voluntary: bool) void {
+    const saved = hal.Cpu.saveAndDisableIrq();
     const cpu = percpu.current();
     const rq = &run_queues[cpu.cpu_id];
     const ticket = lockRunQueueIrqDisabled(rq);
-
     const prev = currentThread();
-    if (!prev.is_idle and prev.state == .running) {
+    if (!prev.is_idle) {
+        std.debug.assert(prev.state == .running);
         prev.state = .ready;
-        prev.slice_remaining = thread_mod.default_time_slice;
-        rq.ready_list.append(&prev.rq_node);
     }
-
-    switchToNextLocked(cpu, rq, prev, ticket);
-    hal.Cpu.restoreIrq(my_saved_irq);
+    switchToNextLocked(cpu, rq, prev, ticket, voluntary);
+    hal.Cpu.restoreIrq(saved);
 }
 
 /// Suspends the calling thread for at least `ms` milliseconds.
@@ -281,7 +309,7 @@ pub fn sleepMs(ms: u64) void {
     prev.wake_deadline_us = deadline;
     rq.sleep_list.append(&prev.rq_node);
 
-    switchToNextLocked(cpu, rq, prev, ticket);
+    switchToNextLocked(cpu, rq, prev, ticket, false);
     hal.Cpu.restoreIrq(my_saved_irq);
 }
 
@@ -307,7 +335,7 @@ pub fn blockCurrentOnWaitList(
     ext_lock.unlockKeepIrqDisabled(ext_guard);
 
     // 4. Switch to next runnable thread; returns when awakened and rescheduled.
-    switchToNextLocked(cpu, rq, prev, rq_ticket);
+    switchToNextLocked(cpu, rq, prev, rq_ticket, false);
 
     // 5. Restore the calling thread's original pre-lock IRQ state.
     hal.Cpu.restoreIrq(ext_guard.saved_irq);
@@ -327,7 +355,7 @@ pub fn waitIoLocked(lock: *spinlock.IrqSpinLock, guard: spinlock.IrqGuard, deadl
     prev.wake_deadline_us = deadline;
     if (deadline != std.math.maxInt(u64)) rq.sleep_list.append(&prev.rq_node);
     lock.unlockKeepIrqDisabled(guard);
-    switchToNextLocked(cpu, rq, prev, ticket);
+    switchToNextLocked(cpu, rq, prev, ticket, false);
     hal.Cpu.restoreIrq(guard.saved_irq);
     return prev.io_expired;
 }
@@ -352,10 +380,8 @@ fn wake(t: *Thread, expected: thread_mod.ThreadState) void {
         if (expected == .waiting_io and t.wake_deadline_us != std.math.maxInt(u64))
             rq.sleep_list.remove(&t.rq_node);
         t.state = .ready;
-        t.slice_remaining = thread_mod.default_time_slice;
-        rq.ready_list.append(&t.rq_node);
-        percpu.byId(cpu_id).need_resched.store(true, .release);
-        should_ipi = (cpu_id != percpu.currentCpuId());
+        rq.ready.put(&t.fair);
+        should_ipi = requestDispatch(cpu_id, t) and cpu_id != percpu.currentCpuId();
     }
     owner.unlock();
 
@@ -375,7 +401,7 @@ pub fn exitCurrentThread() noreturn {
     std.debug.assert(!prev.is_idle);
     prev.state = .exited;
 
-    switchToNextLocked(cpu, rq, prev, ticket);
+    switchToNextLocked(cpu, rq, prev, ticket, false);
     unreachable;
 }
 
@@ -392,6 +418,9 @@ pub fn onTimerTick() void {
     const rq = &run_queues[cpu.cpu_id];
     const guard = rq.lock.lock();
 
+    const cur = currentThread();
+    if (!cur.is_idle) rq.ready.account(&cur.fair, now_us);
+
     // Wake any threads on this CPU whose sleep deadline has expired.
     var cursor = rq.sleep_list.first;
     while (cursor) |node| {
@@ -401,24 +430,22 @@ pub fn onTimerTick() void {
             rq.sleep_list.remove(node);
             if (t.state == .waiting_io) t.io_expired = true;
             t.state = .ready;
-            t.slice_remaining = thread_mod.default_time_slice;
-            rq.ready_list.append(&t.rq_node);
-            cpu.need_resched.store(true, .release);
+            rq.ready.put(&t.fair);
+            _ = requestDispatch(cpu.cpu_id, t);
         }
         cursor = next_node;
     }
 
-    const cur = currentThread();
     if (!cur.is_idle) {
         if (cur.slice_remaining > 1) {
             cur.slice_remaining -= 1;
         } else {
             cur.slice_remaining = 0;
-            if (rq.ready_list.first != null) {
+            if (rq.ready.ready()) {
                 cpu.need_resched.store(true, .release);
             }
         }
-    } else if (rq.ready_list.first != null) {
+    } else if (rq.ready.ready()) {
         cpu.need_resched.store(true, .release);
     }
 
@@ -443,7 +470,7 @@ pub fn onIrqExit() void {
     const cpu = percpu.current();
     if (cpu.spinlock_depth != 0 or cpu.preempt_disable_depth != 0) return;
     if (cpu.need_resched.swap(false, .acq_rel)) {
-        yield();
+        reschedule(false);
     }
 }
 
@@ -531,17 +558,27 @@ export fn kernelThreadBootstrap(entry_ptr: usize, arg: usize) callconv(.c) noret
     exitCurrentThread();
 }
 
+// Called with the target queue locked. Batch and idle work can await
+// the next slice on a busy CPU, but a halted CPU always needs an IPI.
+fn requestDispatch(id: u32, waking: *Thread) bool {
+    const cpu = percpu.byId(id);
+    const current: *Thread = @ptrCast(@alignCast(cpu.current_thread.?));
+    if (!waking.fair.settings.requestsDispatch(if (current.is_idle) null else current.fair.settings.class)) return false;
+    cpu.need_resched.store(true, .release);
+    return true;
+}
+
 /// Publish a new or transferred thread after its previous stack is inactive.
 pub fn enqueueReady(t: *Thread) void {
     const cpu_id = t.home_cpu.load(.acquire);
     const rq = &run_queues[cpu_id];
     const guard = rq.lock.lock();
     t.state = .ready;
-    rq.ready_list.append(&t.rq_node);
-    percpu.byId(cpu_id).need_resched.store(true, .release);
+    rq.ready.admit(&t.fair);
+    const notify = requestDispatch(cpu_id, t);
     rq.lock.unlock(guard);
 
-    if (cpu_id != percpu.currentCpuId() and percpu.byId(cpu_id).online.load(.acquire)) {
+    if (notify and cpu_id != percpu.currentCpuId()) {
         hal.Smp.sendIpi(percpu.byId(cpu_id).arch_id);
     }
 }
@@ -585,25 +622,27 @@ fn finishSwitchLockOnly() void {
     unlockRunQueueIrqDisabled(rq, rq.active_ticket);
 }
 
-fn switchToNextLocked(cpu: *percpu.PerCpu, rq: *RunQueue, prev: *Thread, ticket: u32) void {
-    const next: *Thread = if (rq.ready_list.popFirst()) |node|
-        @fieldParentPtr("rq_node", node)
+fn switchToNextLocked(cpu: *percpu.PerCpu, rq: *RunQueue, prev: *Thread, ticket: u32, voluntary: bool) void {
+    const now = time.uptimeUs();
+    const requeue = !prev.is_idle and prev.state == .ready and rq.transfer_cpu == null;
+    if (!prev.is_idle) rq.ready.account(&prev.fair, now);
+    if (rq.transfer_cpu != null) rq.ready.detach(&prev.fair);
+
+    const chosen = rq.ready.select(if (requeue) &prev.fair else null, voluntary);
+    const next: *Thread = if (chosen) |entity|
+        @fieldParentPtr("fair", entity)
     else
         @ptrCast(@alignCast(cpu.idle_thread.?));
+    next.state = .running;
+    next.slice_remaining = next.fair.settings.ticks();
+    next.fair.since = now;
 
     if (next == prev) {
-        if (prev.state == .ready) prev.state = .running;
         unlockRunQueueIrqDisabled(rq, ticket);
         return;
     }
-
-    if (prev.user_context != null or next.user_context != null) {
-        const now = time.uptimeUs();
-        if (prev.user_context != null) prev.runtime.pause(prev.state == .ready, now);
-        if (next.user_context != null) next.runtime.enter(false, now);
-    }
-    next.state = .running;
-    next.slice_remaining = thread_mod.default_time_slice;
+    if (prev.user_context != null) prev.runtime.pause(prev.state == .ready, now);
+    if (next.user_context != null) next.runtime.enter(false, now);
     next.on_cpu.store(true, .release);
     cpu.current_thread = @ptrCast(next);
     rq.active_ticket = ticket;

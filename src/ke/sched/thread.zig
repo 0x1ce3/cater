@@ -7,6 +7,7 @@
 const std = @import("std");
 const mem = std.mem;
 const addr = @import("../../lib/addr.zig");
+const scheduling = @import("fair.zig");
 const resources = @import("resources.zig");
 const hal = @import("../../hal/hal.zig");
 const ob = @import("../object_header.zig");
@@ -15,8 +16,8 @@ const ob = @import("../object_header.zig");
 pub const default_stack_size: usize = 16 * 1024;
 /// Unmapped hardware guard page placed immediately below every kernel thread stack.
 pub const stack_guard_size: usize = addr.page_size;
-/// Default preemptive time slice in timer ticks (5 ticks = 50 ms at 100 Hz).
-pub const default_time_slice: u32 = 5;
+/// Time slice for a thread with the initial scheduler settings.
+pub const default_time_slice = (scheduling.Settings{}).ticks();
 
 /// Kernel thread entry function signature.
 pub const EntryFn = *const fn (arg: usize) void;
@@ -50,12 +51,14 @@ pub const Thread = struct {
     allowed: std.atomic.Value(u64) = .init(0),
     /// Completed handoffs, protected by the current home queue.
     migrations: u64 = 0,
-    /// True for per-CPU idle threads (never enqueued in ready_list).
+    /// True for per-CPU idle threads (never inserted in the ready tree).
     is_idle: bool = false,
     /// Saved kernel stack pointer during context switches (`hal.Context.switchContext`).
     saved_sp: usize = 0,
     /// Top of usable kernel stack below the 16-byte saved-kernel-`tp` header (`raw_top - 16`).
     kernel_stack_top: usize = 0,
+    /// Weight, virtual service and ready tree link under the owning queue.
+    fair: scheduling.Entity = .{},
     /// Remaining preemption ticks before yielding the CPU.
     slice_remaining: u32 = default_time_slice,
     /// Charged while scheduled, serialized by this thread's home run queue.
@@ -78,7 +81,7 @@ pub const Thread = struct {
     initial_user_frame: hal.Trap.TrapFrame = std.mem.zeroes(hal.Trap.TrapFrame),
     /// True while this thread's kernel stack is actively executing on a CPU (guards safe SMP reaping).
     on_cpu: std.atomic.Value(bool) = .init(false),
-    /// Intrusive node linking this thread into its CPU's `RunQueue.ready_list` or `sleep_list`.
+    /// Intrusive node linking this thread into its CPU's sleep list for a finite deadline.
     rq_node: std.DoublyLinkedList.Node = .{},
     /// Intrusive node linking this thread into a `WaitQueue` while blocked.
     wait_node: std.DoublyLinkedList.Node = .{},
