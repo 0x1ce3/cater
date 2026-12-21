@@ -5,6 +5,7 @@ const std = @import("std");
 const cater = @import("cater");
 const abi = cater.abi.native;
 const api = cater.posix;
+const scheduling = @import("sched_command.zig");
 const io = cater.io;
 
 const usage = "usage: ps [-t] [-m|-L] [-p pid | -g pgid | -s sid]\n";
@@ -31,8 +32,8 @@ noinline fn showThreads(row: *const abi.ProcessInfo, timing: bool) !bool {
     for (records[0..@intCast(n)]) |task| {
         var buf: [40]u8 = undefined;
         const cpu = if (timing) try std.fmt.bufPrint(&buf, "{d:>10} ", .{(task.user_us +| task.system_us) / 1000}) else "";
-        io.print("{d:>5} {d:>5} {d:>3} {x:>16} {d:>6} {s:<10} {s}{s}\n", .{
-            task.pid, task.tid, task.cpu, task.allowed, task.migrations, @tagName(task.state), cpu, row.displayName(&name),
+        io.print("{d:>5} {d:>5} {d:>3} {x:>16} {d:>6} {s:<5}{s} {d:>3} {s:<10} {s}{s}\n", .{
+            task.pid, task.tid, task.cpu, task.allowed, task.migrations, scheduling.name(task.policy), if (task.reset_on_fork != 0) "*" else " ", task.nice, @tagName(task.state), cpu, row.displayName(&name),
         });
     }
     return n != 0;
@@ -77,7 +78,7 @@ fn list(argv: []const [:0]const u8) !u8 {
     }
     const rows = records[0..@intCast(count)];
     std.mem.sort(abi.ProcessInfo, rows, {}, byPid);
-    const header = if (tasks) "  PID   TID CPU             MASK  MOVES STATE      " else if (memory) "  PID   VSZ(KiB)   RSS(KiB)  DATA(KiB) STACK(KiB)  PEAK(KiB) " else "  PID  PPID  PGID   SID  THR STATE    ";
+    const header = if (tasks) "  PID   TID CPU             MASK  MOVES POLICY  NI STATE      " else if (memory) "  PID   VSZ(KiB)   RSS(KiB)  DATA(KiB) STACK(KiB)  PEAK(KiB) " else "  PID  PPID  PGID   SID  THR STATE    ";
     io.print("{s}{s}COMMAND\n", .{ header, if (timing) "   CPU(ms) " else "" });
     var found = false;
     for (rows) |*row| {
@@ -118,7 +119,7 @@ fn list(argv: []const [:0]const u8) !u8 {
 /// Filter by process, group or session. Zero selects this program's ID.
 pub fn main(args: []const [:0]const u8) u8 {
     if (args.len == 2 and std.mem.eql(u8, args[1], "--help")) {
-        io.writeAll(1, usage ++ "Use zero for the current process, group or session. Use -t for total CPU milliseconds.\nUse -L for thread IDs, CPU placement, affinity masks and completed migrations.\nUse -m for virtual, resident, private data, initial stack and peak resident KiB.\n");
+        io.writeAll(1, usage ++ "Use zero for the current process, group or session. Use -t for total CPU milliseconds.\nUse -L for thread IDs, CPU placement, affinity, moves, policy (* for reset), and nice values.\nUse -m for virtual, resident, private data, initial stack and peak resident KiB.\n");
         return 0;
     }
     return list(args) catch {
