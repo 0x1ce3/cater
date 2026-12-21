@@ -96,7 +96,7 @@ The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `A
 - musl and `ls` use `ioctl(TIOCGWINSZ)` for terminal detection. The [serial console](#terminal-control) starts at 80 columns and 24 rows. Pipes, other devices and unknown requests return `ENOTTY`. A bad descriptor returns `EBADF`.
 - `cat` and `cp` probed `sendfile` and fell back to `read` and `write` before the syscall was available. Each call can move up to 4096 bytes from a regular file. A supplied signed offset advances independently of the descriptor. With a null offset, duplicates and fork share the input position. Only bytes accepted by the destination advance it. Callers loop on short results. A nonregular source, a self-copy, an append destination or a negative offset returns `EINVAL`. An invalid offset pointer gives `EFAULT` before output.
 
-Suites 36–91 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
+Suites 36–98 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
 
 ### Dynamic Linux programs
 
@@ -177,6 +177,26 @@ Each process can [create](https://man7.org/linux/man-pages/man2/timer_create.2.h
 [CPU sleeps](https://man7.org/linux/man-pages/man2/clock_nanosleep.2.html) can wait for another thread or a process. A thread cannot sleep on its own thread clock (`EINVAL`). A process sleep needs other running threads to advance its clock. An interrupted relative wait reports remaining CPU time. See [timed commands](../README.md#timed-commands) for CPU budgets.
 
 Suites 86–91 exercise [the SDK and commands](../user/apps/timer_tests.zig) and [both Linux probes](../user/linux/timers.c). Use `--itimer`, `--timers`, `--cpu-timers`, `--timer-life` and `--cpu-sleep` to repeat the libc checks.
+
+### Resource limits
+
+The [limit table](../src/subsystems/proc/limits.zig) belongs to the process. Threads share it. Fork and vfork copy the soft and hard limits, and exec preserves them. `getrlimit`, `setrlimit` and `prlimit64` use two 64-bit values. All bits set means unlimited. A PID of zero selects the caller. A thread ID selects its process. In Cater's single-user model a process may read any visible pair and change its own limits or a live direct child's. See the [Linux interface](https://man7.org/linux/man-pages/man2/getrlimit.2.html) and [command examples](../README.md#resource-limits).
+
+A soft limit above the hard limit gives `EINVAL`. Raising the hard limit gives `EPERM`. `prlimit64` reads the replacement first, exchanges both values together and returns the previous pair. An invalid result pointer gives `EFAULT` after the exchange. Lowering a ceiling leaves existing resources intact.
+
+| Resource | Enforcement |
+| --- | --- |
+| `NOFILE` | The next descriptor number must be below the soft limit, initially 64. Duplicates, pipe ends, sockets and received descriptors share this rule. A new [local socket](https://man7.org/linux/man-pages/man7/unix.7.html) descriptor transfer fails with `ETOOMANYREFS` if the shared user's outstanding count already exceeds the sender's limit. Peeking leaves the references in flight. |
+| `FSIZE` | Regular file writes, append, positional I/O, `sendfile` and growth by truncation use a byte ceiling. A crossing write can return a short count. Starting at the ceiling or growing beyond it by truncation gives `EFBIG` and `SIGXFSZ`. Shortening a file is allowed. |
+| `CPU` | The 100 Hz timer checks CPU seconds across all threads. The soft limit delivers `SIGXCPU`, repeated once per additional consumed second. The hard limit delivers `SIGKILL` and takes precedence. Child clocks start from zero. |
+| `NPROC` | The shared real UID accounts for live tasks, creations in progress and unreaped leaders. A new process or thread can fail with `EAGAIN`. |
+| `SIGPENDING` | The shared real UID accounts for queued real-time signals and POSIX timer reservations. A pending timer signal consumes its existing reservation. Standard signals coalesce. Exhaustion gives `EAGAIN`. |
+
+The last four limits start unlimited. Fixed entries currently report 64 KiB for `STACK`, unlimited for `AS`, `DATA`, `RSS` and `RTTIME`, and zero for `CORE`, `MEMLOCK`, `LOCKS`, `MSGQUEUE`, `NICE` and `RTPRIO`. Changing a fixed pair within its ceiling gives `EOPNOTSUPP`. Independent kernel capacities still apply.
+
+The [vector operations](https://man7.org/linux/man-pages/man2/pwritev2.2.html) take up to 64 entries. Positional I/O leaves the cursor alone. The v2 calls accept an offset of -1 to use the cursor. `pwritev2` accepts `RWF_APPEND` or `RWF_NOAPPEND` to override the open description for one call. A regular file write gathers up to one page before locking the file. Larger requests can interleave between pages. The filesystem selects EOF and checks the ceiling under the same lock for each append.
+
+Suites 92–98 cover [the SDK, prlimit and BusyBox](../user/apps/limit_tests.zig) and [both Linux runtimes](../user/linux/limits.c). Run `--limits`, `--fd-limits`, `--file-limits`, `--task-limits`, `--cpu-limits` and `--vector-files` to repeat the Linux checks. `--rights` also checks the in-flight count.
 
 ### Process groups and child waits
 
@@ -259,7 +279,8 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `pipe2` | `59` | Create connected POSIX anonymous pipe pair |
 | `getdents64` | `61` | Read Linux `linux_dirent64` directory entries |
 | `lseek` / `read` / `write` / `readv` / `writev` | `62` / `63` / `64` / `65` / `66` | File, pipe, socket and console I/O. Seek by byte on regular files or by entry on directories. |
-| `pread64` | `67` | Read up to one page at a supplied offset without changing the file position |
+| `pread64` / `pwrite64` | `67` / `68` | Use a supplied regular file offset without changing the file position |
+| `preadv` / `pwritev` | `69` / `70` | Scatter or gather at a supplied offset |
 | `sendfile` | `71` | Copy a regular file to an output descriptor with an optional input offset |
 | `pselect6` / `ppoll` | `72` / `73` | Wait on descriptor sets or a poll array with a temporary signal mask |
 | `signalfd4` | `74` | Open or update a [signal descriptor](#signal-descriptors) |
@@ -285,6 +306,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `times` | `153` | Elapsed, process and child ticks |
 | `setpgid` / `getpgid` / `getsid` / `setsid` | `154`–`157` | Manage process groups and sessions |
 | `uname` | `160` | Report `Cater 0.2.0 riscv64` system identification |
+| `getrlimit` / `setrlimit` | `163` / `164` | Query or change a [resource limit](#resource-limits) |
 | `getrusage` | `165` | Measure thread, process or collected child resources |
 | `umask` | `166` | Exchange the process creation mask |
 | `getcpu` | `168` | Query the caller's CPU and NUMA node |
@@ -304,6 +326,8 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `mprotect` | `226` | Change a [private mapping](#file-mappings-and-writeback) under W^X |
 | `clone` / `execve` / `wait4` | `220` / `221` / `260` | CoW `fork`, `vfork`, threads, ELF replacement and reaping with resource records |
 | `rt_tgsigqueueinfo` | `240` | Queue a signal value for a specified thread of a process |
+| `prlimit64` | `261` | Exchange a process's soft and hard limits |
+| `preadv2` / `pwritev2` | `286` / `287` | Use [positional vectors](#resource-limits) with a cursor option and write append flags |
 | `epoll_pwait2` | `441` | Wait with a relative timespec and an optional signal mask |
 
 ### Directory descriptors

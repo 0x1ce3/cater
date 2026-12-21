@@ -106,6 +106,14 @@ CPU 0 checks the active count after dropping its run queue lock. When work exist
 
 A CPU sleep links a stack-owned request under the lifecycle lock. The waiter subscribes before checking its deadline. A tick latches completion or clock loss and wakes that request. The waiter unlinks before returning, including on interruption. No polling thread runs against the sleeping process's CPU budget.
 
+### Resource reservations
+
+The [resource table](../src/subsystems/proc/limits.zig) uses the lifecycle lock for pair exchanges, inheritance and task, signal and timer reservations. A thread creator reserves its slot before copying TIDs. A signal read keeps its charge through usercopy. A POSIX timer reserves one slot at creation and its notification cannot charge the same slot twice. The CPU budget shares the timer scan after the scheduler drops the run queue lock.
+
+Descriptor allocation samples its atomic ceiling under the table lock. The local transport counts queued references while holding the queue lock, including messages reserved for receive. A peek or failed delivery keeps the charge. Consumption and teardown release it before dropping the file references outside the lock.
+
+Regular writes sample the byte ceiling once per system call. They gather one page from userspace before taking the file cursor and filesystem locks. The filesystem chooses the append position and clips the prefix with the same lock held. Size changes check the old length under that lock as well. A rejected operation sends `SIGXFSZ` only after the file locks have been released.
+
 ### Futex synchronization
 
 A waiter registers a stack token before testing the user word. The kernel resolves any fault before holding the rank-2 VM lock and compares the aligned word under the rank-3 queue lock. A wake marks the entry and notifies its rank-4 I/O registration. The waiter releases both locks before blocking and removes its entry under the queue lock before returning. A wake that beats cancellation takes priority. Expired entries cannot consume a wake.
