@@ -167,30 +167,47 @@ pub const Input = struct {
         return width;
     }
 
+    fn translate(self: *const Input, modes: *const tty.Termios, input: u8) ?u8 {
+        const c = if (modes.iflag & tty.ISTRIP != 0) input & 127 else input;
+        if (self.literal) return c;
+        if (c == '\r') {
+            if (modes.iflag & tty.IGNCR != 0) return null;
+            if (modes.iflag & tty.ICRNL != 0) return '\n';
+        } else if (c == '\n' and modes.iflag & tty.INLCR != 0) return '\r';
+        return c;
+    }
+
+    fn signalFor(modes: *const tty.Termios, c: u8) u32 {
+        if (modes.lflag & tty.ISIG == 0) return 0;
+        for ([_]usize{ tty.VINTR, tty.VQUIT, tty.VSUSP }, [_]u32{ abi.SIGINT, abi.SIGQUIT, abi.SIGTSTP }) |i, sig| {
+            if (modes.matches(i, c)) return sig;
+        }
+        return 0;
+    }
+
+    /// An unquoted signal can discard both queues even at full capacity.
+    /// Predict this before committing the byte, using the same input mapping.
+    pub fn flushes(self: *const Input, modes: *const tty.Termios, input: u8) bool {
+        if (self.literal or modes.lflag & tty.NOFLSH != 0) return false;
+        return signalFor(modes, self.translate(modes, input) orelse return false) != 0;
+    }
+
     /// Process one received byte. Reserve a slot for the end of a full
     /// line so a reader can always make progress after input overrun.
     pub fn feed(self: *Input, modes: *const tty.Termios, input: u8) Effect {
         var effect = Effect{};
-        var c = if (modes.iflag & tty.ISTRIP != 0) input & 127 else input;
+        const c = self.translate(modes, input) orelse return effect;
         const literal = self.literal;
         self.literal = false;
         const canonical = modes.canonical();
         const extended = modes.lflag & tty.IEXTEN != 0;
         if (!literal) {
-            if (c == '\r') {
-                if (modes.iflag & tty.IGNCR != 0) return effect;
-                if (modes.iflag & tty.ICRNL != 0) c = '\n';
-            } else if (c == '\n' and modes.iflag & tty.INLCR != 0) c = '\r';
-
-            if (modes.lflag & tty.ISIG != 0) {
-                for ([_]usize{ tty.VINTR, tty.VQUIT, tty.VSUSP }, [_]u32{ abi.SIGINT, abi.SIGQUIT, abi.SIGTSTP }) |i, sig| {
-                    if (!modes.matches(i, c)) continue;
-                    if (modes.lflag & tty.NOFLSH == 0) self.flush();
-                    effect.signal = sig;
-                    effect.show(modes, c);
-                    if (effect.length != 0) effect.put('\n');
-                    return effect;
-                }
+            effect.signal = signalFor(modes, c);
+            if (effect.signal != 0) {
+                if (modes.lflag & tty.NOFLSH == 0) self.flush();
+                effect.show(modes, c);
+                if (effect.length != 0) effect.put('\n');
+                return effect;
             }
             if (canonical) {
                 if (extended and modes.matches(tty.VLNEXT, c)) {
@@ -370,4 +387,21 @@ test "raw reads distinguish polling, blocking, absolute and interbyte deadlines"
     try t.expect(clock.until(&modes, 2, 4, 300_100) == null);
     try t.expect(clock.until(&modes, 2, 2, 200_100) == null);
     try t.expect(clock.until(&modes, 3, 4, 200_100) == null);
+}
+
+test "a mapped control character bypasses saturation only when it flushes" {
+    var modes = tty.Termios{};
+    var input = Input{};
+    modes.iflag |= tty.ISTRIP;
+    try std.testing.expect(input.flushes(&modes, 0x83));
+    modes.lflag |= tty.NOFLSH;
+    try std.testing.expect(!input.flushes(&modes, 3));
+    modes.lflag &= ~tty.NOFLSH;
+    _ = input.feed(&modes, modes.cc[tty.VLNEXT]);
+    try std.testing.expect(!input.flushes(&modes, 3));
+    try std.testing.expectEqual(0, input.feed(&modes, 3).signal);
+    modes.cc[tty.VINTR] = '\n';
+    try std.testing.expect(input.flushes(&modes, '\r'));
+    modes.iflag |= tty.IGNCR;
+    try std.testing.expect(!input.flushes(&modes, '\r'));
 }

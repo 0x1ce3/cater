@@ -32,6 +32,8 @@ pub const Sys = struct {
     pub const process_memory: u64 = syscall_base + 0x42;
     /// Read per-thread scheduler and affinity records for one process.
     pub const threads: u64 = syscall_base + 0x43;
+    /// Inspect serial and pseudoterminal ownership and queue depths.
+    pub const terminals: u64 = syscall_base + 0x44;
     /// Writes a NetInfo snapshot to user memory.
     pub const net_info: u64 = syscall_base + 0x50;
     /// Sends one ICMP echo and returns the round-trip time in microseconds.
@@ -387,4 +389,34 @@ comptime {
     std.debug.assert(@sizeOf(SysInfo) == 48);
     std.debug.assert(@sizeOf(ChannelSendMsg) == 32);
     std.debug.assert(@sizeOf(ChannelRecvMsg) == 48);
+}
+
+/// One serial console and up to sixteen simultaneous pseudoterminals.
+pub const terminal_capacity = 17;
+
+/// Stable terminal snapshot. Index -1 denotes the serial console. Counts
+/// cover committed data and independent opens, excluding descriptor aliases.
+pub const TerminalInfo = extern struct {
+    index: i32,
+    session: u32,
+    foreground: u32,
+    input_bytes: u32,
+    output_bytes: u32,
+    slave_opens: u32,
+    rows: u16,
+    cols: u16,
+    canonical: u8,
+    echo: u8,
+    locked: u8,
+    exclusive: u8,
+    packet: u8,
+    stopped: u8,
+    hung_up: u8,
+    reserved: u8 = 0,
+};
+
+test "terminal snapshot uses a fixed layout and fits in one page" {
+    try std.testing.expectEqual(36, @sizeOf(TerminalInfo));
+    try std.testing.expectEqual(28, @offsetOf(TerminalInfo, "canonical"));
+    try std.testing.expect(terminal_capacity * @sizeOf(TerminalInfo) <= 4096);
 }

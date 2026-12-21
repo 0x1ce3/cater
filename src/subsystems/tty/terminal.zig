@@ -27,13 +27,6 @@ pub const Terminal = struct {
     transport: ?*Output = null,
     exclusive: bool = false,
 
-    /// Check the caller's terminal link under the lifecycle lock.
-    pub fn associated(self: *Terminal, caller: *Process) bool {
-        const guard = lock().lock();
-        defer lock().unlock(guard);
-        return self.associatedLocked(caller);
-    }
-
     /// Test a retained controlling-terminal association.
     pub fn associatedLocked(self: *Terminal, caller: *Process) bool {
         return caller.controlling_tty == self and self.session == caller.membership.sid;
@@ -77,6 +70,7 @@ pub const Terminal = struct {
         self.session = 0;
         self.foreground_group = 0;
         self.input.flush();
+        if (self.transport) |out| io_wait.notifyEvents(out, p.POLLOUT);
         self.generation +%= 1;
         if (fg != 0) {
             proc.signal.groupLocked(fg, p.SIGHUP);
@@ -118,6 +112,11 @@ pub const Terminal = struct {
         if (proc.groups.orphanedLocked(caller.membership.pgid)) return error.IoError;
         proc.signal.groupLocked(caller.membership.pgid, sig);
         return error.Interrupted;
+    }
+
+    /// Mode and flow changes use job control even without TOSTOP.
+    pub fn checkOutputLocked(self: *Terminal, caller: *Process) AccessError!void {
+        return self.checkLocked(caller, p.SIGTTOU);
     }
 
     /// Give an existing job in the same session access to terminal input.
@@ -217,7 +216,8 @@ pub const Terminal = struct {
         var events: u16 = if (self.input.readable(&self.mode)) p.POLLIN else 0;
         if (self.transport) |out| {
             if (out.closed) return p.POLLIN | p.POLLOUT | p.POLLERR | p.POLLHUP;
-            if (!out.stopped and out.free() >= 2) events |= p.POLLOUT;
+            const needed: usize = if (self.mode.expandNewline()) 2 else 1;
+            if (!out.stopped and out.free() >= needed) events |= p.POLLOUT;
         } else events |= p.POLLOUT;
         return events;
     }

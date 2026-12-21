@@ -171,8 +171,8 @@ fn sysIoctl(proc: *Process, raw: u64, request: u64, arg: u64) i64 {
     const fd = castFd(raw) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
     defer file.release();
-    if (!vfs.devfs.isConsole(file.vnode)) return negErrno(.ENOTTY);
-    return @import("terminal.zig").ioctl(proc, request, arg) catch |err| return mapError(err);
+    const handle = vfs.devfs.terminalHandle(file.vnode) orelse return negErrno(.ENOTTY);
+    return @import("terminal.zig").ioctl(proc, handle, request, arg) catch |err| return mapError(err);
 }
 
 fn sysFcntl(proc: *Process, raw: u64, cmd: u64, arg: u64) i64 {
@@ -383,10 +383,6 @@ fn sysOpenat(proc: *Process, dirfd_raw: u64, path_va: u64, flags_raw: u64, mode_
         return mapError(e);
     };
     defer file.release();
-    if (vfs.devfs.isControllingAlias(file.vnode) and !@import("../subsystems/tty/console.zig").device().associated(proc)) {
-        proc.fd_table.finishReservation(fd, null, false);
-        return negErrno(.ENXIO);
-    }
     proc.fd_table.finishReservation(fd, file, (flags & posix.O_CLOEXEC) != 0);
     return @intCast(fd);
 }
