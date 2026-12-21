@@ -22,6 +22,8 @@ pub const ipv4 = @import("ipv4.zig");
 pub const local = @import("local.zig");
 /// UDP per-packet send settings and decoded receive metadata.
 pub const udp = @import("udp.zig");
+/// Parse and format UTC timestamps without allocating.
+pub const datetime = @import("datetime.zig");
 /// Whole-machine counters and per-CPU samples.
 pub const monitor = @import("monitor.zig");
 /// Bounded reads of process records, links and descriptor metadata.

@@ -163,6 +163,7 @@ pub fn build(b: *std.Build) void {
                 .optimize = .debug,
             }),
         });
+        if (std.mem.startsWith(u8, path, "user/")) t.root_module.addImport("cater_abi", abi_mod);
         const tests = b.addRunArtifact(t);
         if (std.mem.eql(u8, path, "tools/layers.zig")) {
             // The import check reads source trees outside its build graph.

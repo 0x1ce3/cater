@@ -614,18 +614,28 @@ pub fn uname(uts: *posix.UtsName) i64 {
     return syscall1(posix.Sys.uname, @intFromPtr(uts));
 }
 
-/// Read elapsed or CPU time in seconds and nanoseconds.
+/// Read Unix time in seconds and microseconds.
+pub fn gettimeofday(tv: *posix.Timeval) i64 {
+    return syscall2(posix.Sys.gettimeofday, @intFromPtr(tv), 0);
+}
+
+/// Read UTC directly from an open hardware clock.
+pub fn rtcReadTime(fd: i32, value: *posix.RtcTime) i64 {
+    return ioctl(fd, posix.RTC_RD_TIME, @intFromPtr(value));
+}
+
+/// Read real, elapsed or CPU time in seconds and nanoseconds.
 pub fn clockGettime(clk_id: u32, ts: *posix.Timespec) i64 {
     return syscall2(posix.Sys.clock_gettime, clk_id, @intFromPtr(ts));
 }
 
-/// Wait for an elapsed or CPU clock deadline. Relative waits can report
+/// Wait for a real, elapsed or CPU clock deadline. Relative waits can report
 /// the unslept time if interrupted by a signal.
 pub fn clockNanosleep(clock: u32, flags: u32, req: *const posix.Timespec, remaining: ?*posix.Timespec) i64 {
     return syscall4(posix.Sys.clock_nanosleep, clock, flags, @intFromPtr(req), @intFromPtr(remaining));
 }
 
-/// Query the resolution of an elapsed or CPU clock.
+/// Query the resolution of a real, elapsed or CPU clock.
 pub fn clockGetres(clk_id: u32, ts: ?*posix.Timespec) i64 {
     return syscall2(posix.Sys.clock_getres, clk_id, @intFromPtr(ts));
 }
