@@ -58,8 +58,8 @@ fn option(out: *[8]u8, kind: u8, mac: Mac) void {
 pub const Stack = struct {
     config: autoconf.Config = .{},
     memberships: @import("mld.zig").Host = .{},
-    ports: udp.Table = .{},
-    connections: streams.Table = .{},
+    ports: *udp.Table,
+    connections: *streams.Table,
     stats: udp.Statistics = .{},
     ping: ?Echo = null,
     sequence: u16 = 0,
@@ -297,7 +297,7 @@ pub const Stack = struct {
         const info = &self.config.info;
         if (info.link_state == .tentative and !self.memberships.seeded) {
             // Subscribe before the first DAD probe on a snooping switch.
-            const report = self.memberships.tick(&self.config, &self.ports, now, out);
+            const report = self.memberships.tick(&self.config, self.ports, now, out);
             if (report != 0) return report;
         }
         const link_state = info.link_state;
@@ -309,7 +309,7 @@ pub const Stack = struct {
             self.wakeAll();
         }
         self.completeLookups();
-        switch (action orelse return self.memberships.tick(&self.config, &self.ports, now, out)) {
+        switch (action orelse return self.memberships.tick(&self.config, self.ports, now, out)) {
             .detect => |target| return self.solicit(target, null, true, out),
             .resolve => |request| return self.solicit(request.target, request.mac, false, out),
             .solicit_router => {
@@ -613,7 +613,8 @@ fn startTest(stack: *Stack, mac: Mac, frame: *Frame) void {
 }
 
 test "local ICMPv6 and UDP errors work without a NIC and reject spoofed wire sources" {
-    var a = Stack{};
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack();
     var tx: Frame = undefined;
     var rx: Frame = undefined;
     const action = try a.beginEcho(.loopback, 0, 1, &tx);
@@ -639,8 +640,10 @@ test "local ICMPv6 and UDP errors work without a NIC and reject spoofed wire sou
 }
 
 test "IPv6 neighbors resolve with NS and NA before echo and full-sized UDP" {
-    var a = Stack{};
-    var b = Stack{};
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack();
+    var b_tables: TestTables = .{};
+    var b = b_tables.stack();
     var x: Frame = undefined;
     var y: Frame = undefined;
     startTest(&a, first_mac, &x);
@@ -687,8 +690,10 @@ test "IPv6 neighbors resolve with NS and NA before echo and full-sized UDP" {
 }
 
 test "IPv6 duplicate detection ignores malformed probes and rejects real conflicts" {
-    var a = Stack{};
-    var b = Stack{};
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack();
+    var b_tables: TestTables = .{};
+    var b = b_tables.stack();
     var x: Frame = undefined;
     var y: Frame = undefined;
     a.config.start(first_mac, 0);
@@ -708,8 +713,10 @@ test "IPv6 duplicate detection ignores malformed probes and rejects real conflic
 }
 
 test "ICMPv6 wire errors are bounded by time and quote no more than the minimum MTU" {
-    var a = Stack{};
-    var b = Stack{};
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack();
+    var b_tables: TestTables = .{};
+    var b = b_tables.stack();
     var x: Frame = undefined;
     var y: Frame = undefined;
     startTest(&a, first_mac, &x);
@@ -733,22 +740,34 @@ test "ICMPv6 wire errors are bounded by time and quote no more than the minimum 
 }
 
 const tcp = @import("tcp.zig");
+const TestTables = struct {
+    ports: udp.Table = .{},
+    connections: streams.Table = .{},
+
+    fn stack(self: *TestTables) Stack {
+        return .{ .ports = &self.ports, .connections = &self.connections };
+    }
+};
+
 const PassivePeer = struct {
-    stack: Stack = .{},
+    tables: TestTables = .{},
+    stack: Stack = undefined,
     child: streams.Flow = undefined,
     buffers: tcp.Buffers = undefined,
 
     fn allocate(table: *streams.Table, target: streams.Ip, request: tcp.Opening) ?*streams.Flow {
-        const stack: *Stack = @fieldParentPtr("connections", table);
-        const self: *PassivePeer = @fieldParentPtr("stack", stack);
+        const tables: *TestTables = @fieldParentPtr("connections", table);
+        const self: *PassivePeer = @fieldParentPtr("tables", tables);
         self.child = .{ .target = target, .client = .{ .port = request.remote, .local = request.local, .buffers = &self.buffers } };
         return &self.child;
     }
 };
 
 test "IPv6 TCP waits for NDP, checks SYN headers and respects both MTUs" {
-    var a = Stack{};
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack();
     var b = PassivePeer{};
+    b.stack = b.tables.stack();
     var x: Frame = undefined;
     var y: Frame = undefined;
     startTest(&a, first_mac, &x);

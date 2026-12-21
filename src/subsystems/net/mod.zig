@@ -24,6 +24,16 @@ pub const TcpListener = streams.Listener;
 const udp = @import("udp.zig");
 const ObjectHeader = @import("../../ob/object.zig").ObjectHeader;
 
+// Link protocols borrow these tables. A single lock serializes wildcard
+// admission and protects the selected route through packet submission.
+const Network = struct {
+    lock: Mutex = .{},
+    udp4: udp.Table = .{ .notify = io_wait.notify },
+    udp6: @import("udp6.zig").Table = .{ .notify = io_wait.notify },
+    tcp4: streams.Table = .{ .allocate = Interface.incoming, .notify = io_wait.notify },
+    tcp6: streams.Table = .{ .allocate = Interface.incoming, .notify = io_wait.notify },
+};
+
 var primary = std.atomic.Value(?*Interface).init(null);
 /// Default datagram and probe timeout in microseconds.
 pub const timeout_us = 1_000_000;
@@ -33,8 +43,8 @@ pub const Interface = struct {
     device: ?net.Device,
     allocator: std.mem.Allocator,
     stack: Stack,
-    stack6: Stack6 = .{},
-    lock: Mutex = .{},
+    stack6: Stack6,
+    lock: *Mutex,
     rx: net.Frame = undefined,
     tx: net.Frame = undefined,
     received: u64 = 0,
@@ -128,7 +138,7 @@ pub const Interface = struct {
     }
 
     fn connections(self: *Interface, target: streams.Ip) *streams.Table {
-        return if (target == .v6) &self.stack6.connections else &self.stack.connections;
+        return if (target == .v6) self.stack6.connections else self.stack.connections;
     }
 
     fn newStream(self: *Interface, target: streams.Ip, port: u16, local: u16) !*TcpStream {
@@ -143,10 +153,8 @@ pub const Interface = struct {
     }
 
     fn incoming(table: *streams.Table, target: streams.Ip, request: tcp.Opening) ?*TcpFlow {
-        const iface: *Interface = switch (target) {
-            .v4 => @fieldParentPtr("stack", @as(*Stack, @fieldParentPtr("connections", table))),
-            .v6 => @fieldParentPtr("stack6", @as(*Stack6, @fieldParentPtr("connections", table))),
-        };
+        _ = table;
+        const iface = primary.load(.acquire) orelse return null;
         const stream = iface.newStream(target, request.remote, request.local) catch return null;
         return &stream.flow;
     }
@@ -154,8 +162,8 @@ pub const Interface = struct {
     // Final handle release can happen under a spinlock. Only this thread or
     // a new connect, under the interface mutex, may retire the backing store.
     fn serviceTcp(self: *Interface, now: u64) net.Error!void {
-        try self.serviceTable(&self.stack.connections, now);
-        try self.serviceTable(&self.stack6.connections, now);
+        try self.serviceTable(self.stack.connections, now);
+        try self.serviceTable(self.stack6.connections, now);
     }
 
     fn serviceTable(self: *Interface, table: *streams.Table, now: u64) net.Error!void {
@@ -285,16 +293,19 @@ pub const Interface = struct {
 /// Publish loopback even without a NIC. Only Ethernet needs an IRQ worker
 /// and DHCP. Both configurations use the timer for deferred socket release.
 pub fn start(device: ?net.Device, allocator: std.mem.Allocator, controller: @import("../../drivers/irq/controller.zig").IrqController, hart_id: u32) !void {
+    const network = try allocator.create(Network);
+    errdefer allocator.destroy(network);
+    network.* = .{};
     const iface = try allocator.create(Interface);
     errdefer allocator.destroy(iface);
     const mac: net.Mac = if (device) |nic| nic.mac else @splat(0);
     iface.* = .{
         .device = device,
         .allocator = allocator,
-        .stack = .{ .mac = mac, .ports = .{ .notify = io_wait.notify }, .connections = .{ .allocate = Interface.incoming, .notify = io_wait.notify }, .client_state = .{ .xid = std.mem.readInt(u32, mac[2..6], .big) } },
+        .lock = &network.lock,
+        .stack = .{ .mac = mac, .ports = &network.udp4, .connections = &network.tcp4, .client_state = .{ .xid = std.mem.readInt(u32, mac[2..6], .big) } },
+        .stack6 = .{ .ports = &network.udp6, .connections = &network.tcp6 },
     };
-    iface.stack6.ports.notify = io_wait.notify;
-    iface.stack6.connections = .{ .allocate = Interface.incoming, .notify = io_wait.notify };
     iface.stack6.config.start(mac, time.uptimeUs());
     const arg = @intFromPtr(iface);
     if (device) |nic| {

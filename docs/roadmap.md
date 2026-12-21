@@ -6,7 +6,7 @@ Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M
 | --- | --- | --- |
 | Complete | The milestone passed the required local checks. | M1–M58 |
 | Implemented, awaiting verification | Code exists and a named acceptance check remains open. | None |
-| In progress | Part of a larger feature works. The remaining scope is listed below. | PCI |
+| In progress | Part of a larger feature works. The remaining scope is listed below. | M59 Multiple Ethernet links, PCI |
 | Planned | Work has yet to start. Unnumbered items have no committed order. | [Backlog](#open-work) |
 
 ## Milestone map
@@ -59,7 +59,7 @@ flowchart LR
     loopback --> groups_ip["✓ M56<br/>UDP broadcast and multicast"]
     groups_ip --> ipv6["✓ M57<br/>IPv6 addressing and UDP"]
     ipv6 --> tcp6["✓ M58<br/>IPv6 streams and clients"]
-    tcp6 -.-> links["Planned M59<br/>Multiple Ethernet links"]
+    tcp6 -.-> links["In progress M59<br/>Multiple Ethernet links"]
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
     classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
     class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals,entropy,linking,threads,control,local,named,eventfds,signal_io,groups,terminal,usage,timers,limits,memory_limits,affinity,policy,ptys,recording,processes,monitoring,clocks,timestamps,loopback,groups_ip,ipv6,tcp6 complete
@@ -395,3 +395,9 @@ Update this file with every completed task as required by [AGENTS.md](../AGENTS.
 **M58 CI follow-up.** The [initial hosted PCI reboot](https://github.com/0x1ce3/cater/actions/runs/50825398163/job/156858526773) and a local debug reboot both hit the thread stack guard when IRQ exit preempted a local socket user copy. [Thread stacks](concurrency-and-smp.md) now provide 32 KiB and retain the unmapped guard. CPU interrupt and idle stacks remain 16 KiB. Suite 3 keeps 16 KiB of data live on eight worker stacks across timer delivery and a yield. Formatting, host tests and Linux tool compilation passed on the repair branch. Debug MMIO, debug PCI and safe MMIO passed both private network tests and six four-hart boots with 8 kernel and 196 user suites each. Cleanup removed 53 cached files (644,399,816 bytes) and preserved the interactive disk checksum. A fresh hosted run is pending.
 
 **M58 local acceptance.** Formatting, 277 tests across 22 host test roots, 49-program images in debug and safe mode, Linux compilation of all three host tools and the documented command examples passed. Six configurations covered both VirtIO transports, both build modes and two runs without the entropy device. Each passed `test-ipv6`, `test-groups` and two four-hart `test-qemu` boots with 8 kernel and 196 user suites per boot. All 18 offline storage checks passed. Cleanup removed 719 cached files (2,229,082,469 bytes) and preserved the interactive disk checksum. Hosted checks follow the combined IPv6 merge. IPv4-mapped addresses, fragmentation and path MTU discovery remain unsupported.
+
+
+**M59 development.** Moved UDP and TCP tables into a shared network service. Adapter discovery, link selection, device inspection, socket bindings and two-link validation are pending.
+
+
+**M59 regression.** A debug PCI reboot exposed a kernel stack guard fault during local socket receipt. A timer preempted a user copy and the run queue switch exhausted the interrupted thread's stack. The worker stack now has 32 KiB with a separate guard, while per-CPU interrupt and idle stacks retain 16 KiB. Suite 3 checks worker mappings and keeps 16 KiB live across a timer and context switch. The format check, host tests, image and two PCI regression boots passed with 8 kernel and 196 user suites each.

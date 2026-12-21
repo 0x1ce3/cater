@@ -57,7 +57,7 @@ pub fn File(comptime v6: bool) type {
             defer iface.lock.unlock();
             if (!groups.multicast(address)) return error.InvalidArgument;
             const selected = try request.select(iface.stack.address, 0);
-            try self.updateMembership(iface, &iface.stack.ports, address, selected.index, join);
+            try self.updateMembership(iface, iface.stack.ports, address, selected.index, join);
         }
 
         fn updateMembership(self: *Datagram, iface: *Interface, ports: *udp.Table, address: if (v6) udp6.Ip else u32, index: i32, join: bool) !void {
@@ -134,7 +134,7 @@ pub fn File(comptime v6: bool) type {
             else
                 native.ethernet_index;
             if (index > native.loopback_index or (index == native.ethernet_index and (iface.device == null or scope == 1))) return error.NoDevice;
-            try self.updateMembership(iface, &iface.stack6.ports, address, @intCast(index), join);
+            try self.updateMembership(iface, iface.stack6.ports, address, @intCast(index), join);
         }
 
         fn attach(self: *Datagram, iface: *Interface, address: udp.Address) !*udp.Endpoint {
