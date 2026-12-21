@@ -342,6 +342,8 @@ pub const O_RDWR: u32 = 2;
 pub const O_CREAT: u32 = 0o100;
 /// Combine with O_CREAT to create only if the name is unused.
 pub const O_EXCL: u32 = 0o200;
+/// Do not acquire a controlling terminal when opening a slave.
+pub const O_NOCTTY: u32 = 0o400;
 pub const O_TRUNC: u32 = 0o1000;
 pub const O_APPEND: u32 = 0o2000;
 /// Force append on this pwritev2 operation.

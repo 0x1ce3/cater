@@ -1,4 +1,4 @@
-//! Layer 3 terminal input discipline. The console owner serializes all
+//! Layer 3 terminal input discipline. The terminal owner serializes all
 //! mutation. This module only transforms bounded byte queues and returns
 //! echo and signal requests, without performing I/O or acquiring locks.
 
@@ -17,6 +17,15 @@ pub const Effect = struct {
     erase: usize = 0,
     echo: [6]u8 = undefined,
     length: usize = 0,
+
+    /// Render a bounded echo. Large word deletions use a cursor movement
+    /// so a single interrupt never emits thousands of backspace sequences.
+    pub fn render(self: *const Effect, scratch: *[96]u8) []const u8 {
+        if (self.erase == 0) return self.echo[0..self.length];
+        if (self.erase > 32) return std.fmt.bufPrint(scratch, "\x1b[{d}D\x1b[K", .{self.erase}) catch unreachable;
+        for (0..self.erase) |i| @memcpy(scratch[i * 3 ..][0..3], "\x08 \x08");
+        return scratch[0 .. self.erase * 3];
+    }
 
     fn put(self: *Effect, c: u8) void {
         self.echo[self.length] = c;
@@ -45,6 +54,13 @@ pub const Input = struct {
     committed: usize = 0,
     eof_count: usize = 0,
     literal: bool = false,
+
+    /// A canonical overrun may discard editing bytes until a terminator.
+    /// Fully committed input must be consumed before the master can write.
+    pub fn writable(self: *const Input, modes: *const tty.Termios) bool {
+        if (self.count == capacity) return false;
+        return !modes.canonical() or self.count < capacity - 1 or self.committed == 0;
+    }
 
     fn index(self: *const Input, offset: usize) usize {
         return (self.head + offset) % capacity;

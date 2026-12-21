@@ -22,7 +22,7 @@ const wait_queue = @import("../../ke/sync/wait_queue.zig");
 const scheduler = @import("../../ke/sched/scheduler.zig");
 const posix_abi = @import("../../abi/posix.zig");
 const native = @import("../../abi/native.zig");
-const terminal = @import("../tty/console.zig");
+const Terminal = @import("../tty/terminal.zig").Terminal;
 const vfs = @import("../vfs/mod.zig");
 const fd_table_mod = @import("fd_table.zig");
 const elf_loader = @import("elf_loader.zig");
@@ -80,7 +80,7 @@ pub const Process = struct {
     executed: bool = false,
     vfork_active: bool = false,
     adopted: bool = false,
-    has_terminal: bool = false,
+    controlling_tty: ?*Terminal = null,
     name_buf: [32]u8 = @splat(0),
     name_len: u8 = 0,
     state: ProcessState = .running,
@@ -450,12 +450,12 @@ fn start(proc: *Process, frame: hal.Trap.TrapFrame, kind: enum { fresh, initial,
             if (slot.* != null) continue;
             if (kind == .fresh or kind == .initial) {
                 proc.membership = .initial(proc.pid);
-                if (kind == .initial) terminal.initializeLocked(proc);
+                if (kind == .initial) @import("../tty/console.zig").device().initializeLocked(proc);
             } else {
                 const source = currentTask();
                 std.debug.assert(source.process.pid == proc.ppid);
                 proc.membership = source.process.membership;
-                proc.has_terminal = source.process.has_terminal;
+                proc.controlling_tty = source.process.controlling_tty;
                 try resources.checkTaskLocked(source.process);
                 resources.inheritLocked(proc, source.process);
                 proc.signals.inherit(&source.process.signals);
@@ -798,7 +798,10 @@ fn terminateCurrent(status: i32, group: bool) noreturn {
         proc.retired_usage = accounting.ownLocked(proc);
         proc.state = .zombie;
         completeVforkLocked(proc);
-        terminal.exitedLocked(proc);
+        if (proc.controlling_tty) |term| {
+            if (term.session == proc.pid) term.releaseLocked();
+            proc.controlling_tty = null;
+        }
 
         // Reparent any living/zombie children to PID 1 (init) and wake init if any are zombies.
         var init_proc: ?*Process = null;

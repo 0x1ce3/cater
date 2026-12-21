@@ -108,7 +108,7 @@ pub fn isControllingAlias(v: *const Vnode) bool {
 
 fn devPoll(v: *Vnode, waiter: ?*@import("../../ke/sync/io_wait.zig").Waiter) u16 {
     if (DevNode.fromVnode(v).dev_kind == .random) return entropy.poll(waiter);
-    if (isConsole(v)) return terminal.poll(waiter);
+    if (isConsole(v)) return terminal.device().poll(waiter);
     const posix = @import("../../abi/posix.zig");
     return posix.POLLIN | posix.POLLOUT;
 }
@@ -128,7 +128,7 @@ fn devRead(v: *Vnode, buf: []u8, nonblocking: bool) VfsError!usize {
             @memset(buf, 0);
             return buf.len;
         },
-        .console => terminal.read(buf, nonblocking),
+        .console => terminal.device().read(buf, nonblocking),
     };
 }
 

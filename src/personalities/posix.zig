@@ -383,7 +383,7 @@ fn sysOpenat(proc: *Process, dirfd_raw: u64, path_va: u64, flags_raw: u64, mode_
         return mapError(e);
     };
     defer file.release();
-    if (vfs.devfs.isControllingAlias(file.vnode) and !@import("../subsystems/tty/console.zig").associated(proc)) {
+    if (vfs.devfs.isControllingAlias(file.vnode) and !@import("../subsystems/tty/console.zig").device().associated(proc)) {
         proc.fd_table.finishReservation(fd, null, false);
         return negErrno(.ENXIO);
     }

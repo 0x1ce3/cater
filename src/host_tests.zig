@@ -36,6 +36,7 @@ comptime {
     _ = @import("subsystems/proc/limits.zig");
     _ = @import("subsystems/proc/scheduling.zig");
     _ = @import("subsystems/tty/line.zig");
+    _ = @import("subsystems/tty/output.zig");
     _ = @import("subsystems/proc/futex.zig");
     _ = @import("subsystems/vfs/mount.zig");
     _ = @import("subsystems/vfs/vnode.zig");

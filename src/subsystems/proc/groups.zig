@@ -48,9 +48,9 @@ pub fn sessionLocked(pgid: u32) ?u32 {
 fn updateLocked(target: *Process, membership: Membership) void {
     if (target.membership.pgid == membership.pgid and target.membership.sid == membership.sid) return;
     const stopped = StoppedGroups.captureLocked();
-    if (target.membership.sid != membership.sid) target.has_terminal = false;
+    if (target.controlling_tty) |term| term.membershipChangedLocked();
+    if (target.membership.sid != membership.sid) target.controlling_tty = null;
     target.membership = membership;
-    @import("../tty/console.zig").membershipChangedLocked();
     // A blocked group wait may have lost its last eligible child.
     if (proc.findLocked(target.ppid)) |parent| _ = parent.child_exit_wq.wakeAll();
     stopped.resumeOrphansLocked();

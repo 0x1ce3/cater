@@ -6,8 +6,8 @@ Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M
 | --- | --- | --- |
 | Complete | The milestone passed the required local checks. | M1–M48 |
 | Implemented, awaiting verification | Code exists and a named acceptance check remains open. | None |
-| In progress | Part of a larger feature works. The remaining scope is listed below. | Networking and PCI |
-| Planned | Work has yet to start. Unnumbered items have no committed order. | M49 pseudoterminals and [backlog](#open-work) |
+| In progress | Part of a larger feature works. The remaining scope is listed below. | M49 pseudoterminals, networking and PCI |
+| Planned | Work has yet to start. Unnumbered items have no committed order. | M50 terminal sessions and [backlog](#open-work) |
 
 ## Milestone map
 
@@ -49,7 +49,7 @@ flowchart LR
     limits --> memory_limits["✓ M46<br/>Memory limits and reporting"]
     memory_limits --> affinity["✓ M47<br/>CPU affinity and migration"]
     affinity --> policy["✓ M48<br/>Scheduling policies and priorities"]
-    policy -.-> ptys["Planned M49<br/>Pseudoterminals"]
+    policy -.-> ptys["In progress M49<br/>Pseudoterminals"]
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
     classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
     class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals,entropy,linking,threads,control,local,named,eventfds,signal_io,groups,terminal,usage,timers,limits,memory_limits,affinity,policy complete
@@ -179,7 +179,7 @@ flowchart LR
 
 ## Open work
 
-The next module extends terminal support beyond the serial console.
+M49 is in progress. The terminal module extends session support beyond the serial console.
 
 - [ ] **M49 — Pseudoterminals.** Add `/dev/ptmx` and `/dev/pts`, independent line disciplines, controlling sessions, terminal ioctls, duplex I/O and readiness. Test descriptor lifetime, lock and unlock, foreground signals, hangup, backpressure, SDK commands, `openpty` and `forkpty` on both musl builds.
 - [ ] **M50 — Terminal sessions and recording.** Run interactive programs on isolated terminals, relay input, forward resize events, capture output, replay recordings and verify shutdown. Run joint terminal acceptance.
@@ -313,3 +313,5 @@ Update this file with every completed task as required by [AGENTS.md](../AGENTS.
 **M48 staged verification.** Both initial scheduler boots passed the existing 110 suites. Both subsequent MMIO boots passed all 116 suites, including the SDK, command diagnostics and both [musl fixtures](../user/linux/scheduling.c). In a separate PCI guest, six short trials reversed the nice values of two competing threads on CPU 2. All twelve samples favored nice 0 over nice 5. Four longer samples of three CPU seconds each gave ratios of 2.88–3.07, near the expected 3.05. A separate host test covers idle progress. The last scheduler changes moved yield selection and wakeup decisions into the tested queue and settings types. Formatting, 190 tests in 16 host roots, the 38-program image and Linux cross-compilation of the runner, checker and cleaner passed. The six joint M47–M48 configurations passed all twelve four-hart boots and 18 offline disk checks. Each boot reported 8 kernel and 116 user suites with complete serial job control transcripts. Debug and release-safe builds covered MMIO and PCI, plus Debug MMIO and release-safe PCI without entropy. Cleanup removed 287 cached files (1,228,504,608 bytes). The interactive disk checksum stayed unchanged. Hosted acceptance follows the main merge.
 
 **M48 hosted runner repair.** [The scheduler run](https://github.com/0x1ce3/cater/actions/runs/50747275422) passed both host jobs. A third-party Microsoft feed returned HTTP 403 during the QEMU runner's APT update, before any guest build. [CI](../.github/workflows/ci.yml) now uses the runner's [Ubuntu archive configuration](https://documentation.ubuntu.com/release-notes/24.04/) for both update and installation. It keeps package signature checks, the same QEMU, EDK2 and Bochs ROM packages and all jobs. A local workflow comparison found no other step changes. Bash syntax, simulated deb822 and legacy paths, rejection of missing sources, formatting, host tests and the image build passed. The kernel and guest inputs are unchanged. The rerun must still verify the hosted package installation and all three guest configurations.
+
+**M49 terminal refactor.** The shared line discipline now owns the controlling session, foreground group, window, modes, read deadlines and bounded input for each terminal. Serial interrupts still emit echo outside the lifecycle lock. The output ring tests cover atomic CRLF expansion and packet notifications. Formatting, host tests, Linux tool compilation and the image build passed. Two MMIO boots passed 8 kernel and 116 user suites each, including serial editing, foreground handoff and job control. All three offline checks passed. Pseudoterminal allocation, duplex I/O, user tools and Linux probes are pending.
