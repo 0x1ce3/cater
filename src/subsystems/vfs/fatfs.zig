@@ -211,6 +211,7 @@ const Node = struct {
         .unlink = unlink,
         .rename = rename,
         .sync = sync,
+        .set_times = setTimes,
         .stat = stat,
         .destroy = destroy,
     };
@@ -224,6 +225,7 @@ const Node = struct {
         .share = share,
         .truncate = truncate,
         .sync = sync,
+        .set_times = setTimes,
         .stat = stat,
         .destroy = destroy,
     };
@@ -298,6 +300,7 @@ const Node = struct {
         if (self.fs.volume.failed) return error.IoError;
         const records = self.directory().records.items;
         if (index >= records.len) return null;
+        if (index == 0) try self.fs.volume.accessed(self.record);
         const record = records[index];
         return vnode.DirEntry.init(record.ino, if (record.subdir != null) .directory else .file, record.name);
     }
@@ -359,7 +362,9 @@ const Node = struct {
         const self = from(node);
         self.fs.lock.lock();
         defer self.fs.lock.unlock();
-        return self.readLocked(offset, dst);
+        const n = try self.readLocked(offset, dst);
+        if (n != 0) try self.fs.volume.accessed(self.record);
+        return n;
     }
 
     fn copyLocked(self: *Node, allocator: std.mem.Allocator) Error!*mm.VmObject {
@@ -381,7 +386,10 @@ const Node = struct {
         const self = from(node);
         self.fs.lock.lock();
         defer self.fs.lock.unlock();
-        return self.copyLocked(allocator);
+        const copy = try self.copyLocked(allocator);
+        errdefer copy.release();
+        try self.fs.volume.accessed(self.record);
+        return copy;
     }
 
     fn share(node: *Vnode) Error!*vnode.FilePages {
@@ -390,6 +398,7 @@ const Node = struct {
         fs.lock.lock();
         defer fs.lock.unlock();
         if (fs.volume.failed) return error.IoError;
+        try fs.volume.accessed(self.record);
         if (fs.find(self.record.?)) |cache| {
             cache.pages.retain();
             return &cache.pages;
@@ -458,6 +467,23 @@ const Node = struct {
         }
     }
 
+    fn setTimes(node: *Vnode, update: @import("timestamps.zig").Update) Error!void {
+        const self = from(node);
+        const fs = self.fs;
+        fs.lock.lock();
+        defer fs.lock.unlock();
+        if (update.omitted()) return;
+        // Write older mapped changes before applying an explicit timestamp.
+        // A later sync of these same bytes must not replace the caller's date.
+        if (self.record) |record| {
+            if (fs.find(record)) |cache| {
+                for (cache.slots) |slot| if (slot) |page|
+                    try cache.flushPage(page, 0, std.math.maxInt(u64));
+            }
+        }
+        try fs.volume.setTimes(self.record, update);
+    }
+
     fn stat(node: *Vnode) vnode.NodeStat {
         const self = from(node);
         self.fs.lock.lock();
@@ -467,6 +493,7 @@ const Node = struct {
             .kind = node.kind,
             .mode = node.mode,
             .size = if (self.record) |record| record.size() else 0,
+            .times = if (self.record) |record| record.times else self.fs.volume.root_times,
         };
     }
 
@@ -494,6 +521,7 @@ pub fn mount(allocator: std.mem.Allocator, disk: block.Device) Error!*Vnode {
         .root = .{ .vnode = Vnode.init(.directory, 0o755, &Node.dir_ops), .fs = fs, .record = null },
         .volume = try fat.Volume.mount(allocator, disk),
     };
+    fs.volume.useClock(vnode.now);
     if (fs.volume.recovery != .clean) {
         @import("../../ke/log.zig").info(.vfs, "FAT32 recovery completed ({s})", .{@tagName(fs.volume.recovery)});
     }

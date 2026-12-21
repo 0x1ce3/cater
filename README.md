@@ -10,7 +10,7 @@ Cater is a 64-bit operating system kernel written in Zig 0.17.1. It runs on RISC
 
 - The **preemptive scheduler** runs across four harts by default. User programs can use a subset of the Linux RISC-V syscall ABI or the native Cater API for capability handles, shared memory and channel IPC.
 - The **virtual filesystem** provides a read-only boot archive at `/`, temporary storage at `/tmp`, devices at `/dev`, process and system statistics at `/proc` and a separate FAT32 disk at `/data`.
-- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `truncate`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci`, `threads`, `fdcat`, `events`, `timeout`, `time`, `date`, `prlimit`, `taskset`, `nice`, `renice`, `chrt`, `tty`, `script`, `scriptreplay`, `ps`, `pfiles`, `top`, `free`, `uptime`, `vmstat`, `setsid` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
+- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `truncate`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci`, `threads`, `fdcat`, `events`, `timeout`, `time`, `date`, `touch`, `stat`, `prlimit`, `taskset`, `nice`, `renice`, `chrt`, `tty`, `script`, `scriptreplay`, `ps`, `pfiles`, `top`, `free`, `uptime`, `vmstat`, `setsid` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
 - A **buddy allocator** manages physical frames and a slab allocator backs the kernel heap. Each process has its own page tables with copy-on-write support, W^X mappings and user copies that keep `SUM=0`.
 - **Limine** supplies boot information. The kernel discovers the UART, PLIC, PCIe host and VirtIO-MMIO devices through the device tree and uses Flanterm for framebuffer output. The HAL isolates CPU-specific code.
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 47 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 49 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 155 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 163 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -563,6 +563,21 @@ The final command prints `Cater`. After `poweroff` and another `zig build run`, 
 
 `mmap file` prints a snapshot. `mmap file byte-offset text` writes within the existing size and waits for `msync`. Offsets count bytes from zero. `sync path` flushes that file or directory. The [recovery log](docs/vfs-and-drivers.md#write-ordering-and-failures) protects individual metadata operations and writes of up to 4096 bytes per transaction. A larger update can leave a completed prefix. Use a temporary file, sync it and rename it to publish a complete replacement.
 
+### File timestamps
+
+```sh
+touch -d 2000-02-29T00:00:01.123456789Z /tmp/example
+stat /tmp/example
+cp -p /tmp/example /data/example
+stat -c '%n %X %Y %W' /tmp/example /data/example
+date -r /data/example -I
+ls -l /data
+```
+
+[`touch`](user/apps/touch.zig) sets the access and modification times. Use `-a` or `-m` to change only one field, `-r FILE` to copy a reference pair and `-c` to skip missing targets. [`stat`](user/apps/stat.zig) shows UTC times. `%X`, `%Y`, `%Z` and `%W` print Unix seconds for access, modification, metadata change and birth. A missing birth time appears as `-` or zero seconds. `stat -L` follows the final link. `ls -lu` and `ls -lc` select access and change times. `date -r FILE` formats the last modification.
+
+`/tmp` keeps nanosecond fields. [FAT32](docs/vfs-and-drivers.md#file-times) stores access dates, two-second modification times and hundredths for creation, all in UTC. The example's modification time becomes `00:00:00` on `/data`. Change time is separate while mounted and uses the last modification time on remount.
+
 ### Resizing and probing files
 
 Use a fresh path on the data disk. This example creates a 12345-byte file, edits its third page and checks what happens after shrinking and growing it again.
@@ -596,7 +611,7 @@ cmp /tmp/notes/sub/note.txt /data/backup/sub/note.txt
 find /data/backup -name note.txt
 ```
 
-- `cp [-rn] source destination` copies binary files between mounts. Use `-r` for a directory and `-n` to reject an existing file. An existing destination directory receives the source basename. Copying a tree into itself fails.
+- `cp [-rnp] source destination` copies binary files between mounts. Use `-r` for a directory and `-n` to reject an existing file. `-p` or `--preserve=timestamps` preserves access and modification times for files and directories within the target filesystem's precision. An existing destination directory receives the source basename. Copying a tree into itself fails.
 - `cmp first second` is silent on equality. It reports the first differing byte starting at 1 or the shorter file's length. Exit codes are 0 for equality, 1 for a difference and 2 for an error.
 - `find [path] [-name basename]` defaults to `.` and uses an exact, case-sensitive name. The [walker](user/lib/directory.zig) handles up to 24 directory levels including the starting directory, subject to available descriptors.
 

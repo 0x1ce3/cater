@@ -11,6 +11,7 @@ comptime {
     _ = @import("personalities/select_sets.zig");
     _ = @import("subsystems/net/local_index.zig");
     _ = @import("subsystems/vfs/event_state.zig");
+    _ = @import("subsystems/vfs/timestamps.zig");
     _ = @import("subsystems/timer.zig");
     _ = @import("drivers/bus/pci_layout.zig");
     _ = @import("drivers/entropy/virtio_rng.zig");

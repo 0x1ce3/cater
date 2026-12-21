@@ -72,6 +72,8 @@ pub const Sys = struct {
     pub const timerfd_settime: u64 = 86;
     /// Read the interval and time remaining on a timer.
     pub const timerfd_gettime: u64 = 87;
+    /// Update access and modification times by path or descriptor.
+    pub const utimensat: u64 = 88;
     pub const exit: u64 = 93;
     pub const exit_group: u64 = 94;
     /// Wait for selected child transitions and optionally retain their status.
@@ -249,6 +251,8 @@ pub const Sys = struct {
     pub const preadv2: u64 = 286;
     /// Positional vector write with per-call flags.
     pub const pwritev2: u64 = 287;
+    /// Read extended file metadata and optional creation time.
+    pub const statx: u64 = 291;
     /// Wait for ready subscriptions with a timespec timeout.
     pub const epoll_pwait2: u64 = 441;
 };
@@ -337,6 +341,22 @@ pub const AT_REMOVEDIR: u32 = 0x200;
 pub const AT_EMPTY_PATH: u32 = 0x1000;
 /// Do not follow a final symbolic link.
 pub const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
+/// Suppress automount traversal, which local mounts never require.
+pub const AT_NO_AUTOMOUNT: u32 = 0x800;
+/// Request synchronized local metadata.
+pub const AT_STATX_FORCE_SYNC: u32 = 0x2000;
+/// Accept locally cached metadata.
+pub const AT_STATX_DONT_SYNC: u32 = 0x4000;
+/// Standard Linux file type, permissions, ownership, times, size and inode.
+pub const STATX_BASIC_STATS: u32 = 0x7ff;
+/// Request or report a file creation time.
+pub const STATX_BTIME: u32 = 0x800;
+/// Reserved mask bit rejected by statx.
+pub const STATX_RESERVED: u32 = 0x80000000;
+/// Resolve this field against the wall clock.
+pub const UTIME_NOW: i64 = (1 << 30) - 1;
+/// Leave the corresponding timestamp unmodified.
+pub const UTIME_OMIT: i64 = (1 << 30) - 2;
 
 /// File open mode and creation flags (`openat`).
 pub const O_ACCMODE: u32 = 0o3;
@@ -1416,6 +1436,52 @@ pub const Stat = extern struct {
     st_ctime_nsec: i64 = 0,
     __unused: [2]u32 = .{ 0, 0 },
 };
+
+/// Explicit Unix timestamp in the 64-bit Linux statx ABI.
+pub const StatxTimestamp = extern struct {
+    tv_sec: i64 = 0,
+    tv_nsec: u32 = 0,
+    reserved: i32 = 0,
+};
+
+/// Linux 256-byte extended metadata result. Unsupported extensions are zero.
+pub const Statx = extern struct {
+    stx_mask: u32 = 0,
+    stx_blksize: u32 = 0,
+    stx_attributes: u64 = 0,
+    stx_nlink: u32 = 0,
+    stx_uid: u32 = 0,
+    stx_gid: u32 = 0,
+    stx_mode: u16 = 0,
+    spare0: u16 = 0,
+    stx_ino: u64 = 0,
+    stx_size: u64 = 0,
+    stx_blocks: u64 = 0,
+    stx_attributes_mask: u64 = 0,
+    stx_atime: StatxTimestamp = .{},
+    stx_btime: StatxTimestamp = .{},
+    stx_ctime: StatxTimestamp = .{},
+    stx_mtime: StatxTimestamp = .{},
+    stx_rdev_major: u32 = 0,
+    stx_rdev_minor: u32 = 0,
+    stx_dev_major: u32 = 0,
+    stx_dev_minor: u32 = 0,
+    stx_mnt_id: u64 = 0,
+    reserved: [104]u8 = @splat(0),
+};
+
+test "Linux statx fields and timestamp offsets agree with the 64-bit UAPI" {
+    const t = std.testing;
+    try t.expectEqual(16, @sizeOf(StatxTimestamp));
+    try t.expectEqual(256, @sizeOf(Statx));
+    try t.expectEqual(28, @offsetOf(Statx, "stx_mode"));
+    try t.expectEqual(32, @offsetOf(Statx, "stx_ino"));
+    try t.expectEqual(64, @offsetOf(Statx, "stx_atime"));
+    try t.expectEqual(80, @offsetOf(Statx, "stx_btime"));
+    try t.expectEqual(96, @offsetOf(Statx, "stx_ctime"));
+    try t.expectEqual(112, @offsetOf(Statx, "stx_mtime"));
+    try t.expectEqual(144, @offsetOf(Statx, "stx_mnt_id"));
+}
 
 /// Fixed 19-byte header of Linux `linux_dirent64` followed by a NUL-terminated name.
 pub const Dirent64Header = extern struct {

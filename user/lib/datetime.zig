@@ -66,6 +66,19 @@ pub fn fromRtc(record: abi.posix.RtcTime) !Timespec {
     return .{ .tv_sec = d.toUnix() orelse return error.InvalidTime };
 }
 
+/// Convert an extended metadata field for UTC display.
+pub fn fromStatx(stamp: abi.posix.StatxTimestamp) Timespec {
+    return .{ .tv_sec = stamp.tv_sec, .tv_nsec = stamp.tv_nsec };
+}
+
+/// Preserve access and modification as one pair, including subsecond fields.
+pub fn fileTimes(st: abi.posix.Stat) [2]Timespec {
+    return .{
+        .{ .tv_sec = st.st_atime, .tv_nsec = st.st_atime_nsec },
+        .{ .tv_sec = st.st_mtime, .tv_nsec = st.st_mtime_nsec },
+    };
+}
+
 /// Write UTC date fields to a caller-owned stream. Unsupported directives fail.
 pub fn render(w: *std.Io.Writer, ts: Timespec, format: []const u8) !void {
     const d = Date.fromUnix(ts.tv_sec) orelse return error.InvalidTime;

@@ -58,18 +58,25 @@ const Frame = struct {
 /// Visit children in preorder. Root descriptors are borrowed. A directory
 /// visitor may return an owned output descriptor for paired tree operations.
 /// Paths are for display only. Lookups always use a single component.
+/// Visitors with DirectoryState can snapshot each input before enumeration
+/// and apply it on exit after all its children have been published.
 pub fn walk(root: i32, label: []const u8, output: ?i32, visitor: anytype) !void {
     // With 64 descriptors this leaves room for I/O and standard streams.
     var frames: [24]Frame = undefined;
+    const Visitor = @TypeOf(visitor);
+    const State = if (@hasDecl(Visitor, "DirectoryState")) Visitor.DirectoryState else void;
+    var states: [frames.len]State = undefined;
     var path: [4096]u8 = undefined;
     if (label.len > path.len) return error.PathTooLong;
     @memcpy(path[0..label.len], label);
     frames[0] = .{ .dir = root, .output = output, .len = label.len };
+    if (State != void) states[0] = try visitor.enter(root);
     var depth: usize = 0;
     defer while (depth > 0) : (depth -= 1) frames[depth].close();
     while (true) {
         const frame = &frames[depth];
         const entry = (try frame.iter.next(frame.dir)) orelse {
+            if (State != void) try visitor.leave(frame.output, states[depth]);
             if (depth == 0) break;
             frame.close();
             depth -= 1;
@@ -88,6 +95,7 @@ pub fn walk(root: i32, label: []const u8, output: ?i32, visitor: anytype) !void 
         if (depth + 1 == frames.len) return error.TreeTooDeep;
         const child = try open(frame.dir, entry.name.ptr);
         errdefer _ = api.close(child);
+        if (State != void) states[depth + 1] = try visitor.enter(child);
         const dest = try visitor.directory(child, frame.output, entry, path[0..len]);
         depth += 1;
         frames[depth] = .{ .dir = child, .output = dest, .len = len };

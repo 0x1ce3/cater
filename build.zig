@@ -308,7 +308,7 @@ fn buildInitrd(
         "user/linux/timers.c",       "user/linux/limits.c",       "user/linux/memory.c",
         "user/linux/affinity.c",     "user/linux/scheduling.c",   "user/linux/pty.c",
         "user/linux/recording.c",    "user/linux/procfs.c",       "user/linux/monitor.c",
-        "user/linux/clock.c",
+        "user/linux/clock.c",        "user/linux/file_times.c",
     };
     probe.root_module.addCSourceFiles(.{ .files = &([_][]const u8{ "user/linux/musl_test.c", "user/linux/signals.c" } ++ shared_probes), .flags = warnings });
     run_mktar.addArg("--file");

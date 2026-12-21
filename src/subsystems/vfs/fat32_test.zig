@@ -381,12 +381,26 @@ test "FAT32 moves live files and subtrees without cycles or stale directory link
     try testing.expect((try mounted.lookup(dir, "empty")).subdir.?.parent == dir);
 }
 
-const Mutation = enum { replace, grow, extend, shrink, truncate, unlink, mkdir, move };
+const Stamp = @import("timestamps.zig").Stamp;
+const dates = @import("fat_time.zig");
+
+fn leapDay2000() Stamp {
+    return .{ .sec = 951_782_401, .nsec = 349_000_000 };
+}
+
+fn leapDay2024() Stamp {
+    return .{ .sec = 1_709_208_007, .nsec = 125_456_789 };
+}
+
+const Mutation = enum { replace, grow, extend, shrink, truncate, unlink, mkdir, move, retime, overwrite };
 const long_target = "final destination name.bin";
 
 fn mutate(vol: *Volume, op: Mutation) !void {
+    vol.useClock(leapDay2024);
     const dir = (try vol.lookup(vol.root, "folder")).subdir.?;
     switch (op) {
+        .retime => try vol.setTimes(try vol.lookup(vol.root, "source"), .{}),
+        .overwrite => _ = try vol.write(try vol.lookup(vol.root, "source"), 1, "Z"),
         .replace => try vol.rename(vol.root, "source", dir, long_target, false),
         .grow => _ = try vol.write(try vol.lookup(vol.root, "source"), 1, &@as([1100]u8, @splat(42))),
         .extend => try vol.resize(try vol.lookup(vol.root, "source"), 1025),
@@ -406,6 +420,7 @@ fn validateState(vol: *Volume, op: Mutation, free: u32) !bool {
     const moved = vol.lookup(dir, "child folder") catch |e| if (e == error.NotFound) null else return e;
     const added = vol.lookup(dir, "another subdirectory") catch |e| if (e == error.NotFound) null else return e;
     const after = switch (op) {
+        .retime, .overwrite => source.?.times.modify.sec == dates.modify(leapDay2024()).sec,
         .replace => source == null,
         .grow, .extend => source.?.size() > 3,
         .shrink => (try vol.lookup(vol.root, "pad")).size() == 513,
@@ -414,6 +429,17 @@ fn validateState(vol: *Volume, op: Mutation, free: u32) !bool {
         .move => moved != null,
         .mkdir => added != null,
     };
+    const initial = dates.create(leapDay2000());
+    const changed = dates.create(leapDay2024());
+    const parent_changed = after and (op == .replace or op == .move or op == .mkdir or op == .unlink);
+    try testing.expectEqual(if (parent_changed) changed.modify else initial.modify, dir.owner.?.times.modify);
+    if (source) |file| {
+        const modified = after and (op == .grow or op == .extend or op == .truncate or op == .retime or op == .overwrite);
+        try testing.expectEqual(initial.birth, file.times.birth);
+        try testing.expectEqual(if (modified) changed.modify else initial.modify, file.times.modify);
+        try testing.expectEqual(if (after and op == .retime) changed.access else initial.access, file.times.access);
+    }
+    if (added) |directory| try testing.expectEqual(changed.birth, directory.times.birth);
     try testing.expectEqual(after and op == .move, nested == null);
     try testing.expectEqual(after and op == .move, moved != null);
     try testing.expectEqual(after and op == .mkdir, added != null);
@@ -430,26 +456,29 @@ fn validateState(vol: *Volume, op: Mutation, free: u32) !bool {
             try testing.expect(n == 1025 and mem.eql(u8, data[0..3], "abc") and mem.allEqual(u8, data[3..n], 0));
         } else if (after and op == .grow) {
             try testing.expect(n == 1101 and data[0] == 'a' and mem.allEqual(u8, data[1..n], 42));
+        } else if (after and op == .overwrite) {
+            try testing.expectEqualStrings("aZc", data[0..n]);
         } else try testing.expectEqualStrings(if (after and op == .truncate) "" else "abc", data[0..n]);
     }
     const final_free = switch (op) {
         .grow, .extend => free - 2,
         .shrink => free + 111,
         .mkdir => free - 1,
-        .move => free,
+        .move, .retime, .overwrite => free,
         else => free + 1,
     };
     try testing.expectEqual(if (after) final_free else free, vol.free);
     return after;
 }
 
-test "FAT32 recovers every sector and flush cut during eight mutations and repeated replay" {
+test "FAT32 recovers every sector and flush cut during ten mutations and repeated replay" {
     var disk = try Disk.init();
     defer testing.allocator.free(disk.bytes);
     var free: u32 = undefined;
     {
         const vol = try Volume.mount(testing.allocator, disk.device());
         defer vol.deinit();
+        vol.useClock(leapDay2000);
         const dir = (try vol.create(vol.root, "folder", true)).subdir.?;
         _ = try vol.create(vol.root, "nested", true);
         // Keep the growing file close to a FAT-sector boundary. The next
@@ -510,6 +539,46 @@ test "FAT32 rejects corrupt recovery records before writing to the device" {
     try expectProblem(&disk, "InvalidHeader", 8);
     try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
     try testing.expectEqual(0, disk.writes);
+}
+
+test "FAT32 access dates and explicit times follow the record through a move and remount" {
+    var disk = try Disk.init();
+    defer testing.allocator.free(disk.bytes);
+    const old = dates.create(leapDay2000());
+    const recent = dates.create(leapDay2024());
+    {
+        const vol = try Volume.mount(testing.allocator, disk.device());
+        defer vol.deinit();
+        vol.useClock(leapDay2000);
+        const folder = try vol.create(vol.root, "reports", true);
+        const entry = try vol.create(vol.root, "February.txt", false);
+        _ = try vol.write(entry, 0, "calendar");
+        vol.useClock(leapDay2024);
+        try vol.rename(vol.root, "February.txt", folder.subdir.?, long_target, false);
+        try testing.expectEqual(old.birth, entry.times.birth);
+        try testing.expectEqual(old.modify, entry.times.modify);
+        try testing.expectEqual(leapDay2024(), entry.times.change);
+        try testing.expectEqual(recent.modify, folder.times.modify);
+        try vol.accessed(entry);
+        try testing.expectEqual(recent.access, entry.times.access);
+        try vol.setTimes(entry, .{ .access = .keep, .modify = .{ .exact = .{ .sec = 2_147_483_649 } } });
+        // A second read on this UTC day and two omitted fields require no I/O.
+        disk.remaining = 0;
+        try vol.accessed(entry);
+        try vol.setTimes(entry, .{ .access = .keep, .modify = .keep });
+        disk.remaining = null;
+    }
+    _ = try inspectUnchanged(&disk);
+    const vol = try Volume.mount(testing.allocator, disk.device());
+    defer vol.deinit();
+    const folder = try vol.lookup(vol.root, "reports");
+    const file = try vol.lookup(folder.subdir.?, long_target);
+    try testing.expectEqual(recent.modify, folder.times.modify);
+    try testing.expectEqual(old.birth, file.times.birth);
+    try testing.expectEqual(recent.access, file.times.access);
+    try testing.expectEqual(2_147_483_648, file.times.modify.sec);
+    try testing.expectEqual(file.times.modify, file.times.change);
+    try testing.expectEqual(8, file.size());
 }
 
 test "FAT32 validates the entire redo set before repairing the first mirror" {

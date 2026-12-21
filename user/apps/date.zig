@@ -9,7 +9,7 @@ const utc = cater.datetime;
 const eql = std.mem.eql;
 
 const usage =
-    "usage: date [-u] [-I] [--rtc | -d TIME] [+FORMAT]\n" ++
+    "usage: date [-u] [-I] [--rtc | -d TIME | -r FILE] [+FORMAT]\n" ++
     "  TIME    @seconds[.fraction] or YYYY-MM-DD[Thh:mm:ss[.fraction][Z]]\n" ++
     "  FORMAT  %F %T %R %Y %m %d %H %M %S %s %N %Z %z %a %A %b %B %j %w %u %%\n";
 
@@ -34,6 +34,12 @@ fn run(argv: []const [:0]const u8) !void {
         if (eql(u8, arg, "--rtc")) {
             if (rtc or input != null) return error.Usage;
             rtc = true;
+        } else if (eql(u8, arg, "-r")) {
+            i += 1;
+            if (i >= argv.len or input != null or rtc) return error.Usage;
+            var st: abi.Stat = undefined;
+            if (api.stat(argv[i].ptr, &st) < 0) return error.StatFailed;
+            input = utc.fileTimes(st)[1];
         } else if (eql(u8, arg, "-d")) {
             i += 1;
             if (i >= argv.len or input != null or rtc) return error.Usage;

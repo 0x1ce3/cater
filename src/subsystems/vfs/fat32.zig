@@ -9,6 +9,8 @@ const Sector = block.Sector;
 const vnode = @import("vnode.zig");
 const journal = @import("fat_journal.zig");
 const names = @import("vfat.zig");
+const fields = @import("timestamps.zig");
+const dates = @import("fat_time.zig");
 const Error = vnode.VfsError;
 const Entry = names.Entry;
 const sector_size = @sizeOf(Sector);
@@ -36,6 +38,7 @@ pub const Record = struct {
     name: []const u8,
     subdir: ?*Directory = null,
     ino: u64,
+    times: fields.Times = .{},
     handles: std.atomic.Value(u32) = .init(0),
 
     fn entry(self: *const Record) *Entry {
@@ -196,6 +199,8 @@ pub const Volume = struct {
     hint: u32 = 2,
     free: u32 = 0,
     failed: bool = false,
+    clock: ?*const fn () fields.Stamp = null,
+    root_times: fields.Times = .{},
 
     /// Loads the supported FAT32 geometry and rejects unrelated or corrupt disks.
     pub fn mount(allocator: mem.Allocator, disk: block.Device) Error!*Volume {
@@ -320,6 +325,7 @@ pub const Volume = struct {
             if (dir.find(name) != null or dir.find(names.shortDisplay(entry[0..11].*, &alias_buf)) != null)
                 return error.IoError;
             const record = try dir.prepareRecord(self.allocator, name, i, decoder.count);
+            record.times = dates.load(entry);
             dir.records.appendAssumeCapacity(record);
             decoder = .{};
 
@@ -379,6 +385,84 @@ pub const Volume = struct {
         for (record.parent.pages.items[first .. last + 1]) |page| try self.writePage(page);
     }
 
+    /// The mounted filesystem supplies its clock. Raw disk inspection and
+    /// deterministic recovery fixtures never depend on the host's date.
+    pub fn useClock(self: *Volume, clock: *const fn () fields.Stamp) void {
+        self.clock = clock;
+        self.root_times.change = clock();
+    }
+
+    fn stageShort(self: *Volume, record: *Record) Error!void {
+        try self.writePage(record.parent.pages.items[record.index / per_sector]);
+    }
+
+    // Stage the date and data together. An overwrite within a two-second
+    // interval needs no extra directory sector in the journal.
+    fn modified(self: *Volume, record: *Record, sample: ?fields.Stamp, resized: bool) Error!void {
+        var dirty = resized;
+        if (sample) |now| {
+            record.times.change = now;
+            const stamp = dates.modify(now);
+            if (record.times.modify.sec != stamp.sec) {
+                record.times.modify = stamp;
+                dates.store(record.entry(), record.times, .{ .modify = true });
+                dirty = true;
+            }
+        }
+        if (dirty) try self.stageShort(record);
+    }
+
+    fn membership(self: *Volume, dir: *Directory, now: fields.Stamp) Error!void {
+        if (dir.owner) |owner| {
+            try self.modified(owner, now, false);
+        } else {
+            // The FAT32 root has no parent short entry.
+            self.root_times.change = now;
+            self.root_times.modify = dates.modify(now);
+        }
+    }
+
+    /// Charge only successful client reads. Internal comparisons and dirty
+    /// writeback never advance access time or commit an unrelated transaction.
+    pub fn accessed(self: *Volume, record: ?*Record) Error!void {
+        if (self.failed) return error.IoError;
+        const clock = self.clock orelse return;
+        const times = if (record) |r| &r.times else &self.root_times;
+        var updated = times.*;
+        updated.read(clock());
+        const day = dates.access(updated.access);
+        if (day.sec == times.access.sec) return;
+        times.access = day;
+        if (record) |r| {
+            errdefer self.failed = true;
+            dates.store(r.entry(), times.*, .{ .access = true });
+            try self.stageShort(r);
+            try self.commit();
+        }
+    }
+
+    /// Resolve both fields inside the caller's volume lock and journal
+    /// the short entry once. Change time is live only on a FAT filesystem.
+    pub fn setTimes(self: *Volume, record: ?*Record, update: fields.Update) Error!void {
+        if (self.failed) return error.IoError;
+        if (update.omitted()) return;
+        const clock = self.clock orelse return error.NotSupported;
+        const times = if (record) |r| &r.times else &self.root_times;
+        const old = times.*;
+        times.apply(update, clock());
+        if (update.access != .keep) times.access = dates.access(times.access);
+        if (update.modify != .keep) times.modify = dates.modify(times.modify);
+        const a = old.access.sec != times.access.sec;
+        const m = old.modify.sec != times.modify.sec;
+        if (!a and !m) return;
+        if (record) |r| {
+            errdefer self.failed = true;
+            dates.store(r.entry(), times.*, .{ .access = a, .modify = m });
+            try self.stageShort(r);
+            try self.commit();
+        }
+    }
+
     fn takeCluster(self: *Volume) u32 {
         // Allocation callers have already reserved enough space for the operation.
         while (self.next(self.hint) != 0) self.hint += 1;
@@ -421,6 +505,8 @@ pub const Volume = struct {
         const extra = if (grow) try dir.addPage(self.allocator, 0) else null;
 
         errdefer self.failed = true;
+        const created = if (self.clock) |clock| clock() else null;
+        if (created) |when| record.times = dates.create(when);
         if (extra) |page| {
             const tail = dir.pages.items[dir.pages.items.len - 2];
             page.cluster = self.takeCluster();
@@ -435,10 +521,17 @@ pub const Volume = struct {
             @memset(page.bytes(), 0);
             fillEntry(child.slot(0), ".          ".*, attr_dir, child.first);
             fillEntry(child.slot(1), "..         ".*, attr_dir, child.parent_cluster);
+            if (created != null) {
+                for (0..2) |i| dates.store(child.slot(i), record.times, .{ .birth = true, .access = true, .modify = true });
+            }
             try self.writePage(page);
         }
         for (start..index) |i| encoded.write(dir.slot(i), index - i, key);
         fillEntry(dir.slot(index), key, if (is_dir) attr_dir else attr_file, if (record.subdir) |child| child.first else 0);
+        if (created) |when| {
+            dates.store(record.entry(), record.times, .{ .birth = true, .access = true, .modify = true });
+            try self.membership(dir, when);
+        }
         try self.stageRecord(record);
         try self.commit();
         dir.records.appendAssumeCapacity(record);
@@ -483,7 +576,7 @@ pub const Volume = struct {
         // Bytes past EOF in the retained sector are never exposed. Growth
         // zeros them before publishing a larger size in the directory.
         mem.writeInt(u32, entry[28..32], @intCast(size), .little);
-        try self.stageRecord(record);
+        try self.modified(record, if (self.clock) |clock| clock() else null, true);
         try self.commit();
     }
 
@@ -506,6 +599,7 @@ pub const Volume = struct {
         const first = firstCluster(record.entry());
         try self.retireSlots(record);
         self.releaseChain(first);
+        if (self.clock) |clock| try self.membership(dir, clock());
         try self.commit();
         if (record.subdir) |child| self.dropDirectory(child);
         detach(record);
@@ -596,6 +690,12 @@ pub const Volume = struct {
         src.index = index;
         src.long_slots = encoded.count;
         to.records.appendAssumeCapacity(src);
+        if (self.clock) |clock| {
+            const now = clock();
+            src.times.change = now;
+            try self.membership(from, now);
+            if (from != to) try self.membership(to, now);
+        }
         try self.stageRecord(src);
         try self.commit();
     }
@@ -680,8 +780,8 @@ pub const Volume = struct {
         }
         if (end > old_size) {
             mem.writeInt(u32, record.entry()[28..32], @intCast(end), .little);
-            try self.stageRecord(record);
         }
+        try self.modified(record, if (self.clock) |clock| clock() else null, end > old_size);
         try self.commit();
         return src.len;
     }

@@ -202,6 +202,14 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Real-time timers",
         "UTC calendar tools",
         "Clock SDK and BusyBox",
+        "File times",
+        "File time errors",
+        "Concurrent timestamp pairs",
+        "FAT32 time fields",
+        "File time commands",
+        "Timestamp copies",
+        "BusyBox timestamps",
+        "Persistent timestamps",
     };
     return check(output, &titles);
 }
