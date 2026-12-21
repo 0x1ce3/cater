@@ -28,6 +28,8 @@ pub const Sys = struct {
     pub const process_spawn: u64 = syscall_base + 0x40;
     /// Copy the process table's public identities and states.
     pub const processes: u64 = syscall_base + 0x41;
+    /// Query one process's memory footprint without changing ProcessInfo.
+    pub const process_memory: u64 = syscall_base + 0x42;
     /// Writes a NetInfo snapshot to user memory.
     pub const net_info: u64 = syscall_base + 0x50;
     /// Sends one ICMP echo and returns the round-trip time in microseconds.
@@ -79,6 +81,22 @@ pub const process_capacity = 64;
 
 /// Lifecycle states observable by the userspace process monitor.
 pub const ProcessState = enum(u8) { running, stopped, zombie };
+
+/// Process memory in bytes. Mapping totals describe one image, while the
+/// peak is the largest resident count across successful exec operations.
+pub const ProcessMemory = extern struct {
+    mapped: u64 = 0,
+    resident: u64 = 0,
+    data: u64 = 0,
+    stack: u64 = 0,
+    peak_resident: u64 = 0,
+};
+
+test "process memory is five 64-bit byte counts independent of process list layout" {
+    try std.testing.expectEqual(40, @sizeOf(ProcessMemory));
+    try std.testing.expectEqual(32, @offsetOf(ProcessMemory, "peak_resident"));
+    try std.testing.expectEqual(0, (ProcessMemory{}).mapped);
+}
 
 /// Fixed-size public process record. The name contains only the basename,
 /// with no pointers, arguments or residual bytes from earlier images.

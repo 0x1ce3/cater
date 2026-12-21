@@ -1,5 +1,5 @@
 //! Userspace process viewer. Capture one bounded snapshot before sorting
-//! and formatting. CPU time is sampled separately and may race a reap.
+//! and formatting. Per-process CPU and memory queries may race a reap.
 
 const std = @import("std");
 const cater = @import("cater");
@@ -7,7 +7,7 @@ const abi = cater.abi.native;
 const api = cater.posix;
 const io = cater.io;
 
-const usage = "usage: ps [-t] [-p pid | -g pgid | -s sid]\n";
+const usage = "usage: ps [-t] [-m] [-p pid | -g pgid | -s sid]\n";
 const Filter = enum { all, pid, group, session };
 
 fn byPid(_: void, left: abi.ProcessInfo, right: abi.ProcessInfo) bool {
@@ -23,8 +23,16 @@ fn cpuTime(pid: u32, buf: *[32]u8) []const u8 {
 }
 
 fn list(argv: []const [:0]const u8) !u8 {
-    const timing = argv.len > 1 and std.mem.eql(u8, argv[1], "-t");
-    const args = argv[if (timing) @as(usize, 2) else 1..];
+    var timing = false;
+    var memory = false;
+    var args = argv[1..];
+    while (args.len != 0) : (args = args[1..]) {
+        if (!timing and std.mem.eql(u8, args[0], "-t")) {
+            timing = true;
+        } else if (!memory and std.mem.eql(u8, args[0], "-m")) {
+            memory = true;
+        } else break;
+    }
     var filter: Filter = .all;
     var id: u32 = 0;
     if (args.len == 2) {
@@ -50,8 +58,8 @@ fn list(argv: []const [:0]const u8) !u8 {
     }
     const rows = records[0..@intCast(count)];
     std.mem.sort(abi.ProcessInfo, rows, {}, byPid);
-    const header = "  PID  PPID  PGID   SID  THR STATE    ";
-    io.writeAll(1, if (timing) header ++ "   CPU(ms) COMMAND\n" else header ++ "COMMAND\n");
+    const header = if (memory) "  PID   VSZ(KiB)   RSS(KiB)  DATA(KiB) STACK(KiB)  PEAK(KiB) " else "  PID  PPID  PGID   SID  THR STATE    ";
+    io.print("{s}{s}COMMAND\n", .{ header, if (timing) "   CPU(ms) " else "" });
     var found = false;
     for (rows) |*row| {
         const value = switch (filter) {
@@ -66,6 +74,17 @@ fn list(argv: []const [:0]const u8) !u8 {
         var ms: [32]u8 = undefined;
         var column: [40]u8 = undefined;
         const cpu = if (timing) try std.fmt.bufPrint(&column, "{s:>10} ", .{cpuTime(row.pid, &ms)}) else "";
+        if (memory) {
+            var info: abi.ProcessMemory = undefined;
+            if (cater.native.processMemory(row.pid, &info) == 0) {
+                io.print("{d:>5} {d:>10} {d:>10} {d:>10} {d:>10} {d:>10} {s}{s}\n", .{
+                    row.pid, info.mapped / 1024, info.resident / 1024, info.data / 1024, info.stack / 1024, info.peak_resident / 1024, cpu, row.displayName(&name),
+                });
+            } else {
+                io.print("{d:>5}          -          -          -          -          - {s}{s}\n", .{ row.pid, cpu, row.displayName(&name) });
+            }
+            continue;
+        }
         io.print("{d:>5} {d:>5} {d:>5} {d:>5} {d:>4} {s:<8} {s}{s}\n", .{
             row.pid, row.ppid, row.pgid, row.sid, row.threads, @tagName(row.state), cpu, row.displayName(&name),
         });
@@ -76,7 +95,7 @@ fn list(argv: []const [:0]const u8) !u8 {
 /// Filter by process, group or session. Zero selects this program's ID.
 pub fn main(args: []const [:0]const u8) u8 {
     if (args.len == 2 and std.mem.eql(u8, args[1], "--help")) {
-        io.writeAll(1, usage ++ "Use zero for the current process, group or session. Use -t for total CPU milliseconds.\n");
+        io.writeAll(1, usage ++ "Use zero for the current process, group or session. Use -t for total CPU milliseconds.\nUse -m for virtual, resident, private data, initial stack and peak resident KiB.\n");
         return 0;
     }
     return list(args) catch {

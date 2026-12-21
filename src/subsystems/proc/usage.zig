@@ -3,6 +3,7 @@
 //! just its own run queue lock. The address-space peak is atomic.
 
 const std = @import("std");
+const native = @import("../../abi/native.zig");
 const p = @import("../../abi/posix.zig");
 const scheduler = @import("../../ke/sched/scheduler.zig");
 const Counters = @import("../../ke/sched/runtime.zig").Counters;
@@ -38,6 +39,30 @@ pub const Usage = struct {
         };
     }
 };
+
+/// Pin one image while looking up the PID. Drop the lifecycle lock
+/// before the lower-ranked VM lock and before a possible final release.
+pub fn memory(caller: *Process, pid: u32) error{NoProcess}!native.ProcessMemory {
+    var peak: u64 = 0;
+    const image = blk: {
+        const lock = proc.lifecycleLock();
+        const guard = lock.lock();
+        defer lock.unlock(guard);
+        const target = if (pid == 0) caller else proc.findLocked(pid) orelse return error.NoProcess;
+        peak = target.retired_usage.peak_kib * 1024;
+        if (target.state == .zombie) return .{ .peak_resident = peak };
+        break :blk target.image.retainRoot();
+    };
+    defer image.release();
+    const sample = image.space.memory();
+    return .{
+        .mapped = sample.usage.mapped,
+        .resident = sample.resident,
+        .data = sample.usage.data,
+        .stack = sample.usage.stack,
+        .peak_resident = @max(peak, sample.peak),
+    };
+}
 
 /// The last task is outside the live list during final file writeback.
 /// Until the zombie is published its final interval still advances.

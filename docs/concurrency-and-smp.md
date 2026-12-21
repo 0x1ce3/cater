@@ -114,6 +114,8 @@ Descriptor allocation samples its atomic ceiling under the table lock. The local
 
 Regular writes sample the byte ceiling once per system call. They gather one page from userspace before taking the file cursor and filesystem locks. The filesystem chooses the append position and clips the prefix with the same lock held. Size changes check the old length under that lock as well. A rejected operation sends `SIGXFSZ` only after the file locks have been released.
 
+A memory query takes a root reference while the lifecycle lock protects the PID and its current image. It then drops that lock before taking the lower-ranked VM lock. The root reference protects page tables without extending the lifetime of writable file mappings. The last observer can release the old root after exec or reap. Usercopy runs after releasing both locks. See [mapping budgets](memory-management.md#mapping-budgets) for how each check and VMA change share one critical section.
+
 ### Futex synchronization
 
 A waiter registers a stack token before testing the user word. The kernel resolves any fault before holding the rank-2 VM lock and compares the aligned word under the rank-3 queue lock. A wake marks the entry and notifies its rank-4 I/O registration. The waiter releases both locks before blocking and removes its entry under the queue lock before returning. A wake that beats cancellation takes priority. Expired entries cannot consume a wake.

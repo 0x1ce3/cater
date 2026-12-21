@@ -99,7 +99,7 @@ pub fn main(_: []const [:0]const u8) u8 {
                     "Commands:  ls, cat, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, timeout, time, prlimit, ps, setsid, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
                     "UDP:       udp [--info] [--ttl 1-255] [--tos 0-255] host port message [timeout-ms]\n" ++
                     "Events:    events [samples [period-ms]], timeout [--cpu] [-g] [-v] [-k grace] duration command [args...]\n" ++
-                    "Processes: ps [-t] [-p pid | -g pgid | -s sid], setsid [-f] [-w] command [args...]\n" ++
+                    "Processes: ps [-t] [-m] [-p pid | -g pgid | -s sid], setsid [-f] [-w] command [args...]\n" ++
                     "Timing:    time [-p|-v] command [args...]\n" ++
                     "Limits:    prlimit [-p PID] [--nofile], prlimit --cpu=soft:hard command [args...]\n" ++
                     "Probes:    musl-test or dynamic-test --eventfd|--timerfd|--epoll|--epoll-wait|--pselect|--signalfd\n" ++

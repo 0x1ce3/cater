@@ -69,6 +69,19 @@ pub const PageTableRoot = struct {
             .size_2m => 1,
             .size_1g => 2,
         };
+        const entry = try self.prepareLeaf(virt, target_level, alloc_frame);
+        if ((entry.* & PteBits.valid) != 0) return error.AlreadyMapped;
+        entry.* = encodeLeafPte(phys, flags);
+    }
+
+    /// Allocate missing branches without changing the leaf. Under the
+    /// same VM lock a subsequent 4 KiB replacement needs no allocation.
+    pub fn prepare4k(self: PageTableRoot, virt: VirtAddr, alloc_frame: mmu_types.FrameAllocFn) MapError!void {
+        if (!virt.isAligned(addr.page_size)) return error.InvalidAlignment;
+        _ = try self.prepareLeaf(virt, 0, alloc_frame);
+    }
+
+    fn prepareLeaf(self: PageTableRoot, virt: VirtAddr, target_level: u8, alloc_frame: mmu_types.FrameAllocFn) MapError!*u64 {
         if (target_level >= self.levels) return error.UnsupportedPageSize;
 
         var table_phys = self.root_phys;
@@ -95,11 +108,7 @@ pub const PageTableRoot = struct {
 
         const leaf_entries = table_phys.toManyPtr(u64);
         const leaf_idx = vpnIndex(virt.value, target_level);
-        if ((leaf_entries[leaf_idx] & PteBits.valid) != 0) {
-            return error.AlreadyMapped;
-        }
-
-        leaf_entries[leaf_idx] = encodeLeafPte(phys, flags);
+        return &leaf_entries[leaf_idx];
     }
 
     /// Unmaps a single 4 KiB page at `virt`, returning its previously mapped physical address.

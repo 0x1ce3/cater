@@ -47,12 +47,12 @@ pub const FileMappings = struct {
 
     /// Acquire the backing first, then install the range without allocating
     /// metadata after the page table has changed.
-    pub fn map(self: *FileMappings, space: *mm.AddressSpace, node: *vnode.Vnode, offset: u64, length: usize, writable: bool) !u64 {
+    pub fn map(self: *FileMappings, space: *mm.AddressSpace, node: *vnode.Vnode, offset: u64, length: usize, writable: bool, budget: mm.Budget) !u64 {
         const share = node.ops.share orelse return error.NoDevice;
         try self.ranges.ensureUnusedCapacity(space.allocator, 1);
         const pages = try share(node);
         errdefer pages.release(pages);
-        const va = try space.reserveFile(&pages.pager, offset, length, writable);
+        const va = try space.reserveFile(&pages.pager, offset, length, writable, budget);
         self.ranges.appendAssumeCapacity(.{
             .base = va,
             .end = std.mem.alignForward(u64, va + length, mm.page_size),

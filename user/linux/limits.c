@@ -75,9 +75,9 @@ int test_limits(const char *image) {
         CHECK(!memcmp(&r, &before, sizeof r));
         CHECK(!syscall(SYS_setrlimit, i, &r));
     }
-    CHECK(get(RLIMIT_STACK).rlim_cur == 64 * 1024);
+    CHECK(get(RLIMIT_STACK).rlim_max <= 1024 * 1024);
     CHECK(get(RLIMIT_CORE).rlim_cur == 0);
-    FAILS(setrlimit(RLIMIT_STACK, &(struct rlimit){1, 1}), EOPNOTSUPP);
+    FAILS(setrlimit(RLIMIT_RSS, &(struct rlimit){1, 1}), EOPNOTSUPP);
     FAILS(getrlimit(RLIM_NLIMITS, &before), EINVAL);
     FAILS(syscall(SYS_getrlimit, RLIMIT_CPU, 1), EFAULT);
     FAILS(syscall(SYS_setrlimit, RLIMIT_CPU, 1), EFAULT);

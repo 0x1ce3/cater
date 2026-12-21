@@ -115,6 +115,8 @@ fn verifyArchContract(comptime Impl: type) void {
 
     // Shared kernel mappings can outlive the address space of their creator.
     comptime {
+        const Root = Impl.Mmu.PageTableRoot;
+        expectFn(Root.prepare4k, &.{ Root, Impl.Mmu.VirtAddr, mmu_types.FrameAllocFn }, mmu_types.MapError!void);
         expectFn(Impl.Mmu.flushLocal, &.{Impl.Mmu.VirtAddr}, void);
         expectFn(Impl.Mmu.flushShared, &.{ Impl.Mmu.VirtAddr, usize }, void);
     }

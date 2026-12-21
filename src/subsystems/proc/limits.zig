@@ -3,6 +3,7 @@
 //! descriptor allocation and filesystem operations take no extra locks.
 
 const std = @import("std");
+const footprint = @import("../../mm/footprint.zig");
 const p = @import("../../abi/posix.zig");
 const proc = @import("process.zig");
 const Process = proc.Process;
@@ -51,16 +52,22 @@ pub const Limits = struct {
     fsize: Setting = .{},
     tasks: Setting = .{},
     pending: Setting = .{},
+    mapped: Setting = .{},
+    data: Setting = .{},
+    stack: Setting = .{ .soft = .init(footprint.default_stack), .hard = footprint.max_stack },
+
+    /// Capture ceilings for one VM operation, including an unpublished exec.
+    pub fn memory(self: *const Limits) footprint.Budget {
+        return .{ .mapped = self.mapped.current(), .data = self.data.current(), .stack = self.stack.current() };
+    }
 };
 
 /// Copy the parent's ceilings while publishing a new process. CPU usage
 /// starts at zero and the child receives its own next warning threshold.
 pub fn inheritLocked(child: *Process, parent: *Process) void {
     child.fd_table.limit.set(parent.fd_table.limit.read());
-    child.limits.fsize.set(parent.limits.fsize.read());
-    child.limits.cpu.set(parent.limits.cpu.read());
-    child.limits.tasks.set(parent.limits.tasks.read());
-    child.limits.pending.set(parent.limits.pending.read());
+    inline for (@typeInfo(Limits).@"struct".field_names) |name|
+        @field(child.limits, name).set(@field(parent.limits, name).read());
     proc.timers.cpuLimitLocked(child);
 }
 
@@ -101,9 +108,8 @@ pub fn checkPendingLocked(owner: *Process) error{WouldBlock}!void {
 // a changed ceiling until the corresponding operation enforces it.
 fn fixed(resource: u32, next: ?p.Rlimit) !p.Rlimit {
     const size: u64 = switch (resource) {
-        p.RLIMIT_STACK => @import("../../mm/address_space.zig").user_stack_size,
         p.RLIMIT_CORE, p.RLIMIT_MEMLOCK, p.RLIMIT_LOCKS, p.RLIMIT_MSGQUEUE, p.RLIMIT_NICE, p.RLIMIT_RTPRIO => 0,
-        p.RLIMIT_DATA, p.RLIMIT_AS, p.RLIMIT_RSS, p.RLIMIT_RTTIME => infinity,
+        p.RLIMIT_RSS, p.RLIMIT_RTTIME => infinity,
         else => return error.InvalidArgument,
     };
     if (next) |value| {
@@ -130,6 +136,9 @@ pub fn exchange(caller: *Process, pid: i32, resource: u32, next: ?p.Rlimit) !p.R
     if (next != null and target != caller and target.ppid != caller.pid) return error.RaiseLimit;
     if (next != null and (target.state != .running or target.task_count == 0)) return error.NoProcess;
     const field = switch (resource) {
+        p.RLIMIT_AS => &target.limits.mapped,
+        p.RLIMIT_DATA => &target.limits.data,
+        p.RLIMIT_STACK => &target.limits.stack,
         p.RLIMIT_CPU => &target.limits.cpu,
         p.RLIMIT_FSIZE => &target.limits.fsize,
         p.RLIMIT_NOFILE => &target.fd_table.limit,

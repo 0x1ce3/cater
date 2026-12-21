@@ -345,7 +345,7 @@ pub fn spawnFromVfs(
     const as = image.space;
 
     const effective_argv: []const []const u8 = if (argv.len > 0) argv else &.{path};
-    const loaded = try elf_loader.loadIntoAddressSpace(as, elf_bytes, path, effective_argv, envp);
+    const loaded = try elf_loader.loadIntoAddressSpace(as, elf_bytes, path, effective_argv, envp, if (parent) |p| p.limits.memory() else .{});
 
     const proc = try gpa.create(Process);
     errdefer gpa.destroy(proc);
@@ -492,9 +492,9 @@ pub fn spawnRawUmodeTest(name_label: []const u8, code_bytes: []const u8) ProcErr
 
     const code_va: u64 = 0x0000_0000_0040_0000;
     const stack_va: u64 = 0x0000_0000_0050_0000;
-    try as.mapSegmentZeroed(code_va, mm_addr.page_size, true, false, true);
+    try as.mapSegmentZeroed(code_va, mm_addr.page_size, .{ .read = true, .write = false, .execute = true }, false, .{});
     try as.writeInitialImageBytes(code_va, code_bytes);
-    try as.mapSegmentZeroed(stack_va, mm_addr.page_size, true, true, false);
+    try as.mapSegmentZeroed(stack_va, mm_addr.page_size, .{ .read = true, .write = true, .execute = false }, true, .{});
     hal.Cpu.syncInstructionCache();
 
     const proc = try gpa.create(Process);
@@ -623,7 +623,7 @@ pub fn execveFromVfs(
     const new_as = replacement.space;
 
     const effective_argv: []const []const u8 = if (argv.len > 0) argv else &.{path};
-    const loaded = try elf_loader.loadIntoAddressSpace(new_as, elf_bytes, path, effective_argv, envp);
+    const loaded = try elf_loader.loadIntoAddressSpace(new_as, elf_bytes, path, effective_argv, envp, proc.limits.memory());
 
     // Report image and writeback failures before stopping sibling threads.
     {
