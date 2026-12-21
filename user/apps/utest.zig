@@ -63,6 +63,7 @@ pub fn main(args: []const [:0]const u8) u8 {
     @import("event_tests.zig").run();
     @import("process_tests.zig").run();
     @import("terminal_tests.zig").run();
+    @import("usage_tests.zig").run();
 
     cater.io.writeAll(1, "[UTEST] === All " ++ std.fmt.comptimePrint("{d}", .{support.count}) ++ " U-Mode Integration Suites Passed ===\n");
     cater.io.writeAll(1, "[KTEST] ALL TESTS PASSED\n");
@@ -2311,7 +2312,14 @@ fn suite35Paging() void {
     const alias: *const volatile u8 = @ptrFromInt(alias_base);
     var vec: [count]u8 = undefined;
     assert(api.mincore(base, length, &vec) == 0 and mem.allEqual(u8, &vec, 0), "suite35: sparse start");
+    var before: posix.Rusage = undefined;
+    var loaded: posix.Rusage = undefined;
+    var hit: posix.Rusage = undefined;
+    assert(api.getrusage(posix.RUSAGE_THREAD, &before) == 0, "suite35: initial faults");
     assert(alias.* == @as(u8, if (first) 0 else 1), "suite35: first page alias");
+    assert(api.getrusage(posix.RUSAGE_THREAD, &loaded) == 0 and loaded.ru_majflt == before.ru_majflt + 1, "suite35: storage fault");
+    assert(view[0] == alias.*, "suite35: cached alias");
+    assert(api.getrusage(posix.RUSAGE_THREAD, &hit) == 0 and hit.ru_majflt == loaded.ru_majflt and hit.ru_minflt > loaded.ru_minflt, "suite35: cache fault");
     for (0..count) |i| {
         const marker: u8 = @intCast(i + 1);
         if (first) view[i * page] = marker;

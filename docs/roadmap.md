@@ -6,7 +6,7 @@ Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M
 | --- | --- | --- |
 | Complete | The milestone passed the required local checks. | M1–M42 |
 | Implemented, awaiting verification | Code exists and a named acceptance check remains open. | None |
-| In progress | Part of a larger feature works. The remaining scope is listed below. | Networking and PCI |
+| In progress | Part of a larger feature works. The remaining scope is listed below. | M43 accounting, networking and PCI |
 | Planned | Work has yet to start. Unnumbered items have no committed order. | [Backlog](#open-work) |
 
 ## Milestone map
@@ -43,7 +43,7 @@ flowchart LR
     eventfds --> signal_io["✓ M40<br/>Signal descriptors and timed commands"]
     signal_io --> groups["✓ M41<br/>Process groups and sessions"]
     groups --> terminal["✓ M42<br/>Terminal and shell job control"]
-    terminal -.-> usage["Planned M43<br/>CPU time and resource usage"]
+    terminal -.-> usage["In progress M43<br/>CPU time and resource usage"]
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
     classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
     class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals,entropy,linking,threads,control,local,named,eventfds,signal_io,groups,terminal complete
@@ -149,7 +149,7 @@ flowchart LR
 
 ## Open work
 
-The next milestone covers CPU time and resource usage.
+M43 is in development. CPU clocks, resource records, `time` and `ps -t` passed both MMIO boots with 83 user suites and three offline disk checks. Both BusyBox `time` applets still need `vfork`. Shared address space lifetime, launch tests and the final matrix are pending.
 
 - [ ] **M43 — CPU time and resource usage.** Measure per-thread and process CPU time, report resource usage on child waits, expose Linux clocks, `times` and `getrusage`, and add a `time` command. Verify sleeping and running workloads, parallel threads, exec and child accounting with both musl builds.
 - [ ] **Network expansion.** Add IPv6, multicast, broadcast and support for multiple interfaces.
@@ -259,4 +259,4 @@ Update this file with every completed task as required by [AGENTS.md](../AGENTS.
 
 **M42 staged verification.** The first MMIO run preserved all 75 existing user suites on both boots. In a separate PCI guest both BusyBox builds reported `/dev/console` after adding descriptor name lookup. Both musl probes exercised session separation, SIGWINCH, raw timers and background I/O. Stopping a sleeping command exposed an early return on continue. The sleep now retains its monotonic deadline. A single Windows QEMU stdio burst lost characters, so the host paces individual bytes and waits for each guest acknowledgment. Both MMIO boots then passed 79 user suites and three offline checks. Manual PCI checks covered interrupting `wait`, restoring a stopped pipeline, timed group input, single-key `muxd` shutdown and PID 1 restarting the shell. Final checks include the grouped supervisor and descriptor lookup after a FAT rename.
 
-**M42 combined local verification.** Formatting, 148 host tests, the 32-program image and Linux cross-compilation checks for three host tools passed. A transient Windows toolchain read cleared on retry. Debug MMIO and PCI, both without entropy as well as with it, plus release-safe MMIO and PCI passed all 12 four-hart boots with 8 kernel and 79 user suites each. All 18 offline disk checks passed. A separate PCI guest filled and drained all 16 jobs, rejected an extra command before fork, repeated 12 pipeline handoffs, rejected an overlong line and returned from a nested shell. Cleanup retired 453 cached files (1,322,643,363 bytes). The interactive disk checksum stayed unchanged. Hosted CI will run on the M41–M42 acceptance merge.
+**M42 combined local verification.** Formatting, 148 host tests, the 32-program image and Linux cross-compilation checks for three host tools passed. A transient Windows toolchain read cleared on retry. Debug MMIO and PCI, both without entropy as well as with it, plus release-safe MMIO and PCI passed all 12 four-hart boots with 8 kernel and 79 user suites each. All 18 offline disk checks passed. A separate PCI guest filled and drained all 16 jobs, rejected an extra command before fork, repeated 12 pipeline handoffs, rejected an overlong line and returned from a nested shell. Cleanup retired 453 cached files (1,322,643,363 bytes). The interactive disk checksum stayed unchanged. [M42 CI](https://github.com/0x1ce3/cater/actions/runs/50721879543) passed the Ubuntu and Windows host checks and all three QEMU configurations.
