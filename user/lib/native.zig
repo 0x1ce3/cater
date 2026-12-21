@@ -279,6 +279,16 @@ pub fn tcpConnect(address: u32, port: u16) i64 {
     return posix_wrap.syscall2(native.Sys.tcp_connect, address, port);
 }
 
+/// Open a native TCP stream with a network-order IPv6 address and zone.
+pub fn tcpConnect6(address: abi.ipv6.Address, port: u16, scope: u32) i64 {
+    return posix_wrap.syscall3(native.Sys.tcp_connect6, @intFromPtr(&address), port, scope);
+}
+
+/// Snapshot IPv6 TCP streams and listener queues.
+pub fn tcp6Info(records: []native.Tcp6Info) i64 {
+    return posix_wrap.syscall2(native.Sys.tcp6_info, @intFromPtr(records.ptr), records.len);
+}
+
 /// Returns the acknowledged prefix length or a negative errno.
 pub fn tcpWrite(handle: u32, bytes: []const u8) i64 {
     return posix_wrap.syscall3(native.Sys.tcp_write, handle, @intFromPtr(bytes.ptr), bytes.len);

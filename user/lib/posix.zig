@@ -254,6 +254,12 @@ pub fn listen(fd: i32, backlog: u32) i64 {
     return syscall2(posix.Sys.listen, @bitCast(@as(i64, fd)), backlog);
 }
 
+/// Receive an IPv6 TCP connection and optionally copy its full peer name.
+pub fn accept6(fd: i32, peer: ?*posix.SockAddrIn6, flags: u32) i64 {
+    var len: u32 = @sizeOf(posix.SockAddrIn6);
+    return syscall4(posix.Sys.accept4, @bitCast(@as(i64, fd)), @intFromPtr(peer), if (peer == null) 0 else @intFromPtr(&len), flags);
+}
+
 /// Receives the next TCP connection and optionally copies the peer address.
 pub fn accept(fd: i32, peer: ?*posix.SockAddrIn) i64 {
     var len: u32 = @sizeOf(posix.SockAddrIn);

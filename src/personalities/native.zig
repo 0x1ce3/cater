@@ -56,6 +56,8 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
         native.Sys.udp_groups => copySnapshot(proc, args[0], args[1], native.GroupInfo, native.udp_capacity, net.udpGroups),
         native.Sys.udp_exchange => udpExchange(proc, args),
         native.Sys.tcp_connect => tcpConnect(proc, args[0], args[1]),
+        native.Sys.tcp6_info => copySnapshot(proc, args[0], args[1], native.Tcp6Info, native.tcp6_capacity, net.tcp6Info),
+        native.Sys.tcp_connect6 => tcpConnect6(proc, args[0], args[1], args[2]),
         native.Sys.tcp_write, native.Sys.tcp_read, native.Sys.tcp_shutdown => tcpIo(proc, nr, args),
         native.Sys.net_ping => netPing(args[0]),
         native.Sys.sys_info => sysInfo(proc, args[0]),
@@ -87,6 +89,7 @@ fn mapNativeError(err: anyerror) i64 {
         error.NoDevice => negErrno(.ENODEV),
         error.NetworkUnreachable => negErrno(.ENETUNREACH),
         error.HostUnreachable => negErrno(.EHOSTUNREACH),
+        error.AddressNotAvailable => negErrno(.EADDRNOTAVAIL),
         error.IoError => negErrno(.EIO),
         error.ConnectionRefused => negErrno(.ECONNREFUSED),
         error.ConnectionReset => negErrno(.ECONNRESET),
@@ -185,6 +188,21 @@ fn tcpConnect(proc: *Process, address: u64, port_value: u64) i64 {
     const port = std.math.cast(u16, port_value) orelse return negErrno(.EINVAL);
     if (port == 0) return negErrno(.EINVAL);
     const stream = net.tcpConnect(ip, port) catch |err| return mapNativeError(err);
+    return adoptStream(proc, stream);
+}
+
+fn tcpConnect6(proc: *Process, address: u64, port_value: u64, scope: u64) i64 {
+    const port = std.math.cast(u16, port_value) orelse return negErrno(.EINVAL);
+    if (port == 0) return negErrno(.EINVAL);
+    const ip = mm_usercopy.readUserValue(@import("../abi/ipv6.zig").Address, proc.image.space, address) catch |err| return mapNativeError(err);
+    if (ip.isLinkLocal()) {
+        if (scope != native.ethernet_index) return negErrno(.ENODEV);
+    } else if (scope != 0) return negErrno(.EINVAL);
+    const stream = net.tcpConnectBound(.{ .v6 = ip }, port, null, false) catch |err| return mapNativeError(err);
+    return adoptStream(proc, stream);
+}
+
+fn adoptStream(proc: *Process, stream: *net.TcpStream) i64 {
     const handle = proc.handle_table.adopt(&stream.header, .{
         .read = true,
         .write = true,
