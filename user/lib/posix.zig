@@ -395,6 +395,11 @@ pub fn fchdir(dir: i32) i64 {
     return syscall1(posix.Sys.fchdir, @bitCast(@as(i64, dir)));
 }
 
+/// Read up to buf.len bytes from a link without appending a NUL.
+pub fn readlinkat(dir: i32, path: [*:0]const u8, buf: []u8) i64 {
+    return syscall4(posix.Sys.readlinkat, @bitCast(@as(i64, dir)), @intFromPtr(path), @intFromPtr(buf.ptr), buf.len);
+}
+
 /// Copies the process's current working directory into `buf`.
 pub fn getcwd(buf: []u8) i64 {
     return syscall2(posix.Sys.getcwd, @intFromPtr(buf.ptr), buf.len);
@@ -554,9 +559,45 @@ pub fn munmap(addr: u64, length: usize) i64 {
     return syscall2(posix.Sys.munmap, addr, length);
 }
 
+/// Exchange a machine word or a pointer with an open device.
+pub fn ioctl(fd: i32, request: u32, arg: usize) i64 {
+    return syscall3(posix.Sys.ioctl, @bitCast(@as(i64, fd)), request, arg);
+}
+
+/// Read the terminal modes and control character bindings.
+pub fn tcgetattr(fd: i32, modes: *posix.tty.Termios) i64 {
+    return ioctl(fd, posix.tty.TCGETS, @intFromPtr(modes));
+}
+
+/// Set terminal modes with TCSETS, TCSETSW or TCSETSF.
+pub fn tcsetattr(fd: i32, request: u32, modes: *const posix.tty.Termios) i64 {
+    if (request != posix.tty.TCSETS and request != posix.tty.TCSETSW and request != posix.tty.TCSETSF)
+        return posix.negErrno(.EINVAL);
+    return ioctl(fd, request, @intFromPtr(modes));
+}
+
+/// Return the controlling terminal's foreground group or negative errno.
+pub fn tcgetpgrp(fd: i32) i64 {
+    var pgid: u32 = 0;
+    const rc = ioctl(fd, posix.tty.TIOCGPGRP, @intFromPtr(&pgid));
+    return if (rc < 0) rc else pgid;
+}
+
+/// Hand the terminal to a group in this session.
+pub fn tcsetpgrp(fd: i32, pgid: u32) i64 {
+    return ioctl(fd, posix.tty.TIOCSPGRP, @intFromPtr(&pgid));
+}
+
+/// Return the session controlling this terminal or negative errno.
+pub fn tcgetsid(fd: i32) i64 {
+    var sid: u32 = 0;
+    const rc = ioctl(fd, posix.tty.TIOCGSID, @intFromPtr(&sid));
+    return if (rc < 0) rc else sid;
+}
+
 /// Read the terminal size of an open console.
 pub fn windowSize(fd: i32, size: *posix.Winsize) i64 {
-    return syscall3(posix.Sys.ioctl, @bitCast(@as(i64, fd)), posix.TIOCGWINSZ, @intFromPtr(size));
+    return ioctl(fd, posix.TIOCGWINSZ, @intFromPtr(size));
 }
 
 /// Copy from a regular file. A supplied offset leaves the input cursor unchanged.

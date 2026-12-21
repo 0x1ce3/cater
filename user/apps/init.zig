@@ -9,6 +9,8 @@ const posix = cater.abi.posix;
 /// PID 1 entry point.
 pub fn main(_: []const [:0]const u8) u8 {
     printMotd();
+    var initial: posix.tty.Termios = .{};
+    _ = cater.posix.tcgetattr(0, &initial);
 
     const envp = [_:null]?[*:0]const u8{
         "PATH=/bin",
@@ -38,6 +40,14 @@ pub fn main(_: []const [:0]const u8) u8 {
             const reaped = cater.posix.wait4(-1, &wstatus, 0);
             if (reaped < 0) break;
             if (reaped == pid) {
+                // An uncatchable signal can bypass the shell's cleanup.
+                // Reclaim the console before its next child inherits it.
+                const mask = posix.signalBit(posix.SIGTTOU);
+                var old: u64 = 0;
+                _ = cater.posix.sigprocmask(posix.SIG_BLOCK, &mask, &old);
+                _ = cater.posix.tcsetpgrp(0, @intCast(cater.posix.getpgid(0)));
+                _ = cater.posix.tcsetattr(0, posix.tty.TCSETSF, &initial);
+                _ = cater.posix.sigprocmask(posix.SIG_SETMASK, &old, null);
                 const code = (wstatus >> 8) & 0xFF;
                 cater.io.print("init: /bin/sh exited (code={d}); respawning...\n", .{code});
                 break;

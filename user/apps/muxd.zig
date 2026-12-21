@@ -38,6 +38,20 @@ pub fn main(args: []const [:0]const u8) u8 {
     if (tcp < 0) return fail("bind TCP", tcp);
     const rc = api.listen(@intCast(tcp), 8);
     if (rc < 0) return fail("listen", rc);
+    // Console control stays single-key. Pipe control needs no mode change.
+    var saved: p.tty.Termios = undefined;
+    const console = api.tcgetattr(0, &saved) == 0;
+    if (console) {
+        var mode = saved;
+        mode.lflag &= ~(p.tty.ICANON | p.tty.ECHO);
+        mode.cc[p.tty.VMIN] = 1;
+        mode.cc[p.tty.VTIME] = 0;
+        const result = api.tcsetattr(0, p.tty.TCSETS, &mode);
+        if (result < 0) return fail("terminal", result);
+    }
+    defer if (console) {
+        _ = api.tcsetattr(0, p.tty.TCSETS, &saved);
+    };
     cater.io.print("muxd: TCP {d}, UDP {d}, press q to drain and exit\n", .{ tcp_port, udp_port });
     return @import("echo_loop.zig").serve(@intCast(tcp), 0, @intCast(udp));
 }
