@@ -227,6 +227,41 @@ static int receive_dump(int fd, unsigned seq, unsigned type, unsigned family) {
     return -1;
 }
 
+static void check_batches(int fd) {
+    struct nlmsghdr ack[3];
+    struct iovec vectors[3];
+    struct mmsghdr batch[3] = {0};
+    for (unsigned i = 0; i < ARRAY_LEN(ack); ++i) {
+        ack[i] = (struct nlmsghdr){
+            .nlmsg_len = sizeof ack[i], .nlmsg_type = NLMSG_NOOP,
+            .nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK, .nlmsg_seq = 110 + i,
+        };
+        vectors[i] = (struct iovec){ &ack[i], sizeof ack[i] };
+        batch[i].msg_hdr.msg_iov = &vectors[i];
+        batch[i].msg_hdr.msg_iovlen = 1;
+    }
+    /* A failing tail must neither send the third request nor consume a
+     * reply whose destination cannot be written. */
+    vectors[2].iov_len = 1;
+    CHECK(sendmmsg(fd, batch, 3, 0) == 2);
+    CHECK(batch[0].msg_len == sizeof ack[0] && batch[1].msg_len == sizeof ack[1] && !batch[2].msg_len);
+    struct {
+        struct nlmsghdr h;
+        struct nlmsgerr result;
+    } replies[2];
+    vectors[0] = (struct iovec){ &replies[0], sizeof replies[0] };
+    vectors[1] = (struct iovec){ (void *)(uintptr_t)1, sizeof replies[1] };
+    CHECK(recvmmsg(fd, batch, 2, MSG_DONTWAIT, NULL) == 1);
+    vectors[1].iov_base = &replies[1];
+    CHECK(recvmmsg(fd, batch + 1, 2, MSG_WAITFORONE, NULL) == 1);
+    for (unsigned i = 0; i < ARRAY_LEN(replies); ++i) {
+        CHECK(batch[i].msg_len == sizeof replies[i]);
+        CHECK(replies[i].h.nlmsg_type == NLMSG_ERROR && replies[i].h.nlmsg_seq == ack[i].nlmsg_seq);
+        CHECK(replies[i].result.error == 0 && !memcmp(&replies[i].result.msg, &ack[i], sizeof ack[i]));
+    }
+    FAILS(recv(fd, replies, sizeof replies, MSG_DONTWAIT), EAGAIN);
+}
+
 int test_netlink_dump(void) {
     int fd = open_route(SOCK_RAW), alias = dup(fd);
     CHECK(alias >= 0 && !(fcntl(alias, F_GETFD) & FD_CLOEXEC));
@@ -265,6 +300,7 @@ int test_netlink_dump(void) {
     CHECK(recv(fd, &prefix, sizeof prefix, MSG_TRUNC) == length);
     CHECK(prefix.nlmsg_seq == 106);
     CHECK(receive_dump(alias, 106, RTM_NEWLINK, 0) < links);
+    check_batches(alias);
     CHECK(!close(alias) && !close(fd));
     puts("netlink dump passed");
     return 0;
