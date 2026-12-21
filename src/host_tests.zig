@@ -31,6 +31,7 @@ comptime {
     _ = @import("subsystems/entropy.zig");
     _ = @import("subsystems/proc/elf_loader.zig");
     _ = @import("subsystems/net/ipv4.zig");
+    _ = @import("subsystems/net/igmp.zig");
     _ = @import("subsystems/net/ip_options.zig");
     _ = @import("subsystems/proc/signals.zig");
     _ = @import("subsystems/proc/child_wait.zig");

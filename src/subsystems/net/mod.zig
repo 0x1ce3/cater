@@ -19,6 +19,7 @@ const TcpFlow = @import("ipv4.zig").TcpFlow;
 /// A bound TCP socket. Only the interface mutex may mutate its queues.
 pub const TcpListener = @import("ipv4.zig").TcpListener;
 const udp = @import("udp.zig");
+const groups = @import("ip_group.zig");
 const ip_address = @import("ip_address.zig");
 const ObjectHeader = @import("../../ob/object.zig").ObjectHeader;
 
@@ -196,6 +197,15 @@ const Interface = struct {
             if (!self.failed and len > 0) self.transmit(len) catch {
                 log.err(.net, "DHCP transmission failed", .{});
             };
+            // Drain a bounded batch to keep query responses timely when
+            // several sockets have joined the same link at once.
+            if (!self.failed and self.device != null) {
+                for (0..8) |_| {
+                    const size = self.stack.membershipFrame(now, &self.tx);
+                    if (size == 0) break;
+                    self.transmit(size) catch break;
+                }
+            }
             self.serviceTcp(time.uptimeUs()) catch {
                 log.err(.net, "TCP transmission failed", .{});
             };
@@ -306,6 +316,42 @@ pub fn loopbackInfo() error{NoDevice}!native.LoopbackInfo {
     return iface.stack.loopback;
 }
 
+/// Return a coherent count of link traffic and local group deliveries.
+pub fn groupStats() error{NoDevice}!native.GroupStats {
+    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    iface.lock.lock();
+    defer iface.lock.unlock();
+    return iface.stack.group_stats;
+}
+
+/// Include pre-bind subscriptions but never expose endpoint storage.
+pub fn udpGroups(records: []native.GroupInfo) error{NoDevice}!usize {
+    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    iface.lock.lock();
+    defer iface.lock.unlock();
+    var count: usize = 0;
+    for (iface.stack.ports.slots) |slot| {
+        const ep = slot orelse continue;
+        if (ep.dropped.load(.acquire)) continue;
+        if (count == records.len) break;
+        records[count] = .{
+            .local_address = ep.local.ip,
+            .local_port = ep.local.port,
+            .multicast_ttl = ep.settings.ttl,
+            .count = @intCast(ep.memberships.count),
+            .output_address = ep.settings.output.address,
+            .output_index = ep.settings.output.index,
+            .broadcast = @intFromBool(ep.settings.broadcast_allowed),
+            .reuse = @intFromBool(ep.settings.reuse),
+            .loop = @intFromBool(ep.settings.loop),
+            .all = @intFromBool(ep.settings.all),
+            .memberships = ep.memberships.list,
+        };
+        count += 1;
+    }
+    return count;
+}
+
 /// Takes a coherent transport snapshot without exposing a live queue.
 pub fn endpoints(records: []native.EndpointInfo) error{NoDevice}!usize {
     const iface = primary.load(.acquire) orelse return error.NoDevice;
@@ -370,6 +416,7 @@ fn exchange(target: u32, port: u16, buffer: []u8, size: usize) ExchangeError!u64
 /// Callers retain the file across waits and across the unlocked copy to user.
 pub const Datagram = struct {
     endpoint: ?*udp.Endpoint = null,
+    unbound: groups.Settings = .{},
 
     fn lockInterface() !*Interface {
         const iface = primary.load(.acquire) orelse return error.NoDevice;
@@ -381,23 +428,76 @@ pub const Datagram = struct {
         return iface;
     }
 
+    fn settings(self: *Datagram) *groups.Settings {
+        return if (self.endpoint) |ep| &ep.settings else &self.unbound;
+    }
+
+    /// Snapshot scalar options and the outgoing multicast interface.
+    pub fn groupSettings(self: *Datagram) !groups.Settings {
+        const iface = try lockInterface();
+        defer iface.lock.unlock();
+        return self.settings().*;
+    }
+
+    /// Serialize port reuse changes with the complete bind conflict check.
+    pub fn setGroupOption(self: *Datagram, level: u64, name: u64, value: i32) !void {
+        const iface = try lockInterface();
+        defer iface.lock.unlock();
+        try self.settings().set(level, name, value);
+    }
+
+    /// An empty request restores automatic route selection.
+    pub fn setGroupInterface(self: *Datagram, request: groups.Interface) !void {
+        const iface = try lockInterface();
+        defer iface.lock.unlock();
+        const bound_ip = if (self.endpoint) |ep| ep.local.ip else 0;
+        self.settings().output = if (request.index == 0 and request.address == 0) .{} else try request.select(iface.stack.address, bound_ip);
+    }
+
+    /// Join and leave before or after binding. A subscription reserves
+    /// storage but never assigns a source port or changes an existing bind.
+    pub fn membership(self: *Datagram, address: u32, request: groups.Interface, join: bool) !void {
+        const iface = try lockInterface();
+        defer iface.lock.unlock();
+        if (!groups.multicast(address)) return error.InvalidArgument;
+        const ports = &iface.stack.ports;
+        const selected = try request.select(iface.stack.address, 0);
+        if (join) {
+            if (self.endpoint == null) self.endpoint = try ports.reserve(iface.allocator, self.unbound);
+            try self.endpoint.?.memberships.join(address, selected.index);
+        } else {
+            const ep = self.endpoint orelse return error.AddressNotAvailable;
+            try ep.memberships.leave(address, selected.index);
+            if (ep.local.port == 0 and ep.memberships.count == 0) {
+                self.unbound = ep.settings;
+                self.endpoint = null;
+                io_wait.notify(ep);
+                ep.release();
+                ports.reap(iface.allocator);
+            }
+        }
+        io_wait.notify(self);
+    }
+
     fn attach(self: *Datagram, iface: *Interface, address: udp.Address) !*udp.Endpoint {
         const stack = &iface.stack;
-        const ep = try stack.ports.bind(iface.allocator, address, stack.address, stack.nativePort());
+        const ep = try stack.ports.bindSocket(iface.allocator, self.endpoint, self.unbound, address, stack.address, stack.mask, stack.nativePort());
         self.endpoint = ep;
         io_wait.notify(self);
         return ep;
     }
 
     fn bound(self: *Datagram, iface: *Interface) !*udp.Endpoint {
-        return self.endpoint orelse self.attach(iface, .{ .ip = 0, .port = 0 });
+        if (self.endpoint) |ep| {
+            if (ep.local.port != 0) return ep;
+        }
+        return self.attach(iface, .{ .ip = 0, .port = 0 });
     }
 
     /// Binds once. Port zero selects an ephemeral port on this interface.
     pub fn bind(self: *Datagram, address: udp.Address) !void {
         const iface = try lockInterface();
         defer iface.lock.unlock();
-        if (self.endpoint != null) return error.InvalidArgument;
         _ = try self.attach(iface, address);
     }
 
@@ -407,10 +507,15 @@ pub const Datagram = struct {
         defer iface.lock.unlock();
         defer if (self.endpoint) |ep| io_wait.notify(ep);
         if (target) |peer| {
-            if (iface.stack.address == 0 and !iface.stack.isLocal(peer.ip)) return error.WouldBlock;
-            try iface.stack.validatePeer(peer);
+            if (peer.port == 0) return error.InvalidAddress;
+            const bound_ip = if (self.endpoint) |ep| ep.local.ip else 0;
+            const stack = &iface.stack;
+            if (try groups.route(stack.address, stack.mask, self.settings().*, bound_ip, peer.ip, .{}, 64) == null) {
+                if (stack.address == 0 and !stack.isLocal(peer.ip)) return error.WouldBlock;
+                try stack.validatePeer(peer);
+                _ = try ip_address.source(bound_ip, peer.ip, stack.address);
+            }
             const ep = try self.bound(iface);
-            _ = try ip_address.source(ep.local.ip, peer.ip, iface.stack.address);
             try ep.setPeer(peer);
         } else if (self.endpoint) |ep| try ep.setPeer(null);
     }
@@ -477,7 +582,7 @@ pub const Datagram = struct {
         if (ep.refused) ready |= posix.POLLERR;
         if (ep.read_closed) ready |= posix.POLLIN | posix.POLLRDHUP;
         if (ep.read_closed and ep.write_closed) ready |= posix.POLLHUP;
-        const routed = iface.stack.address != 0 or (if (ep.peer) |peer| iface.stack.isLocal(peer.ip) else true);
+        const routed = iface.stack.address != 0 or (if (ep.peer) |peer| iface.stack.isLocal(peer.ip) or groups.multicast(peer.ip) else true);
         if (routed and ep.writable(time.uptimeUs())) ready |= posix.POLLOUT;
         return ready;
     }
@@ -490,12 +595,13 @@ pub const Datagram = struct {
         const ep = try self.bound(iface);
         if (ep.takeRefusal()) return error.ConnectionRefused;
         const peer = try ep.destination(override);
-        if (iface.stack.address == 0 and !iface.stack.isLocal(peer.ip)) return error.WouldBlock;
+        if (iface.stack.address == 0 and !iface.stack.isLocal(peer.ip) and !groups.multicast(peer.ip) and peer.ip != 0xffffffff) return error.WouldBlock;
         const start_us = time.uptimeUs();
         const resolving = ep.resolving;
         const tx = try iface.stack.beginDatagram(ep, peer, bytes, options, dont_wait, start_us, &iface.tx);
         if (resolving != null and ep.resolving == null) io_wait.notify(ep);
         const arp_len = switch (tx) {
+            .local => return,
             .packet => |len| return iface.transmit(len),
             .arp => |len| len,
         };

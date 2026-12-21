@@ -10,6 +10,7 @@ const Process = @import("../subsystems/proc/process.zig").Process;
 const Socket = @import("../subsystems/net/socket.zig").Socket;
 const datagram = @import("../subsystems/net/udp.zig");
 const Address = datagram.Address;
+const groups = @import("../subsystems/net/ip_group.zig");
 const ip_options = @import("../subsystems/net/ip_options.zig");
 const common = @import("posix_common.zig");
 const mapError = common.mapError;
@@ -150,6 +151,7 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
         return 0;
     }
     if (socket.asDatagram() != null) {
+        if (groupOption(proc, nr, args, socket) catch |err| return mapError(err)) return 0;
         if (ip_options.Option.lookup(args[1], args[2])) |option| {
             if (nr == posix.Sys.setsockopt) {
                 if (args[4] == 0 or args[4] > std.math.maxInt(i32)) return negErrno(.EINVAL);
@@ -212,6 +214,63 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
     };
     if (pending != 0) socket.finishError(true);
     return 0;
+}
+
+// Decode all three Linux interface selector layouts before taking the
+// network mutex. A failed copy must never change an existing membership.
+fn groupOption(proc: *Process, nr: u64, args: [6]u64, socket: *Socket) !bool {
+    const level = args[1];
+    const name = args[2];
+    const value = args[3];
+    const length = args[4];
+    const ip_level = level == posix.IPPROTO_IP;
+    const special = ip_level and (name == posix.IP_MULTICAST_IF or name == posix.IP_ADD_MEMBERSHIP or name == posix.IP_DROP_MEMBERSHIP);
+    if (!special and (groups.Settings{}).get(level, name) == null) return false;
+    const d = socket.asDatagram() orelse return false;
+    const space = proc.image.space;
+    if (nr == posix.Sys.getsockopt) {
+        const settings = try d.groupSettings();
+        if (special) {
+            if (name != posix.IP_MULTICAST_IF) return false;
+            const answer = mem.nativeToBig(u32, settings.output.address);
+            try writeOption(proc, value, length, mem.asBytes(&answer));
+        } else {
+            const answer = settings.get(level, name).?;
+            const byte = ip_level and try mm_usercopy.readUserValue(i32, space, length) < @sizeOf(i32);
+            try writeOption(proc, value, length, if (byte) mem.asBytes(&answer)[0..1] else mem.asBytes(&answer));
+        }
+        return true;
+    }
+    if (length == 0 or length > std.math.maxInt(i32)) return error.InvalidArgument;
+    if (special) {
+        var request: posix.IpMreqn = .{};
+        if (length >= @sizeOf(posix.IpMreqn)) {
+            request = try mm_usercopy.readUserValue(posix.IpMreqn, space, value);
+        } else if (length >= @sizeOf(posix.IpMreq)) {
+            const short = try mm_usercopy.readUserValue(posix.IpMreq, space, value);
+            request.imr_multiaddr = short.imr_multiaddr;
+            request.imr_address = short.imr_interface;
+        } else if (name == posix.IP_MULTICAST_IF and length >= @sizeOf(u32)) {
+            request.imr_address = try mm_usercopy.readUserValue(u32, space, value);
+        } else return error.InvalidArgument;
+        const selector = groups.Interface{
+            .address = mem.bigToNative(u32, request.imr_address),
+            .index = request.imr_ifindex,
+        };
+        if (name == posix.IP_MULTICAST_IF)
+            try d.setGroupInterface(selector)
+        else
+            try d.membership(mem.bigToNative(u32, request.imr_multiaddr), selector, name == posix.IP_ADD_MEMBERSHIP);
+    } else {
+        const scalar: i32 = if (length >= @sizeOf(i32))
+            try mm_usercopy.readUserValue(i32, space, value)
+        else if (ip_level)
+            try mm_usercopy.readUserValue(u8, space, value)
+        else
+            return error.InvalidArgument;
+        try d.setGroupOption(level, name, scalar);
+    }
+    return true;
 }
 
 fn writeOption(proc: *Process, addr: u64, len: u64, value: []const u8) !void {
