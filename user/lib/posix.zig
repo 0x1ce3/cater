@@ -475,9 +475,24 @@ pub fn uname(uts: *posix.UtsName) i64 {
     return syscall1(posix.Sys.uname, @intFromPtr(uts));
 }
 
-/// Reads the monotonic kernel clock into `ts`.
+/// Read elapsed or CPU time in seconds and nanoseconds.
 pub fn clockGettime(clk_id: u32, ts: *posix.Timespec) i64 {
     return syscall2(posix.Sys.clock_gettime, clk_id, @intFromPtr(ts));
+}
+
+/// Query the resolution of an elapsed or CPU clock.
+pub fn clockGetres(clk_id: u32, ts: ?*posix.Timespec) i64 {
+    return syscall2(posix.Sys.clock_getres, clk_id, @intFromPtr(ts));
+}
+
+/// Read thread, process or collected child usage.
+pub fn getrusage(which: i32, record: *posix.Rusage) i64 {
+    return syscall2(posix.Sys.getrusage, @bitCast(@as(i64, which)), @intFromPtr(record));
+}
+
+/// Return elapsed user clock ticks and optionally copy process ticks.
+pub fn times(record: ?*posix.Tms) i64 {
+    return syscall1(posix.Sys.times, @intFromPtr(record));
 }
 
 /// Sleeps for the duration specified by `req`.
@@ -684,13 +699,22 @@ pub fn execve(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8, envp: [*:
 
 /// Wait for selected child transitions. WNOWAIT preserves a matching record.
 pub fn waitid(kind: u32, id: u32, info: *posix.SigInfo, options: u32) i64 {
-    return syscall6(posix.Sys.waitid, kind, id, @intFromPtr(info), options, 0, 0);
+    return waitidUsage(kind, id, info, options, null);
+}
+
+/// Use the Linux fifth argument to inspect a selected child's resources.
+pub fn waitidUsage(kind: u32, id: u32, info: ?*posix.SigInfo, options: u32, usage: ?*posix.Rusage) i64 {
+    return syscall6(posix.Sys.waitid, kind, id, @intFromPtr(info), options, @intFromPtr(usage), 0);
 }
 
 /// Waits for a child process (`pid = -1` for any child), writing its encoded status into `wstatus`.
 pub fn wait4(pid: i32, wstatus: ?*i32, options: u32) i64 {
-    const status_addr: u64 = if (wstatus) |p| @intFromPtr(p) else 0;
-    return syscall4(posix.Sys.wait4, @bitCast(@as(i64, pid)), status_addr, options, 0);
+    return wait4Usage(pid, wstatus, options, null);
+}
+
+/// Collect a child status with its CPU time, faults, switches and memory peak.
+pub fn wait4Usage(pid: i32, wstatus: ?*i32, options: u32, usage: ?*posix.Rusage) i64 {
+    return syscall4(posix.Sys.wait4, @bitCast(@as(i64, pid)), @intFromPtr(wstatus), options, @intFromPtr(usage));
 }
 
 /// Terminates the calling process with exit code `code`.
