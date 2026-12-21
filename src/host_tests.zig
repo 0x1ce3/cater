@@ -16,6 +16,7 @@ comptime {
     _ = @import("drivers/entropy/virtio_rng.zig");
     _ = @import("ke/sched/runtime.zig");
     _ = @import("ke/sched/cpu_set.zig");
+    _ = @import("ke/sched/fair.zig");
     _ = @import("lib/align.zig");
     _ = @import("lib/bitmap.zig");
     _ = @import("lib/ring_buffer.zig");
@@ -33,6 +34,7 @@ comptime {
     _ = @import("subsystems/proc/usage.zig");
     _ = @import("subsystems/proc/timers.zig");
     _ = @import("subsystems/proc/limits.zig");
+    _ = @import("subsystems/proc/scheduling.zig");
     _ = @import("subsystems/tty/line.zig");
     _ = @import("subsystems/proc/futex.zig");
     _ = @import("subsystems/vfs/mount.zig");

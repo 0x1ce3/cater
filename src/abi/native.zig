@@ -97,7 +97,9 @@ pub const ThreadInfo = extern struct {
     tid: u32,
     cpu: u32,
     state: ThreadState,
-    reserved: [3]u8 = @splat(0),
+    policy: u8,
+    nice: i8,
+    reset_on_fork: u8,
     allowed: u64,
     migrations: u64,
     user_us: u64,
@@ -108,6 +110,8 @@ pub const ThreadInfo = extern struct {
 
 test "one process fits in a page of fixed-size thread records" {
     try std.testing.expectEqual(64, @sizeOf(ThreadInfo));
+    try std.testing.expectEqual(13, @offsetOf(ThreadInfo, "policy"));
+    try std.testing.expectEqual(14, @offsetOf(ThreadInfo, "nice"));
     try std.testing.expectEqual(16, @offsetOf(ThreadInfo, "allowed"));
     try std.testing.expectEqual(4096, thread_capacity * @sizeOf(ThreadInfo));
 }

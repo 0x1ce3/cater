@@ -504,6 +504,66 @@ pub fn getcpu(cpu: *u32) i64 {
     return syscall3(posix.Sys.getcpu, @intFromPtr(cpu), 0, 0);
 }
 
+/// Read a Linux nice value separately from the syscall status.
+pub fn getPriority(which: u32, who: u32, nice: *i32) i64 {
+    const raw = syscall2(posix.Sys.getpriority, which, who);
+    if (raw < 0) return raw;
+    nice.* = 20 - @as(i32, @intCast(raw));
+    return 0;
+}
+
+/// Set an absolute nice value for a TID, process group or UID.
+pub fn setPriority(which: u32, who: u32, nice: i32) i64 {
+    return syscall3(posix.Sys.setpriority, which, who, @bitCast(@as(i64, nice)));
+}
+
+/// Query the class and legacy reset flag of one TID.
+pub fn schedGetScheduler(tid: u32) i64 {
+    return syscall1(posix.Sys.sched_getscheduler, tid);
+}
+
+/// Change a task's class and static priority together.
+pub fn schedSetScheduler(tid: u32, policy: u32, param: *const posix.SchedParam) i64 {
+    return syscall3(posix.Sys.sched_setscheduler, tid, policy, @intFromPtr(param));
+}
+
+/// Query the static scheduling priority.
+pub fn schedGetParam(tid: u32, param: *posix.SchedParam) i64 {
+    return syscall2(posix.Sys.sched_getparam, tid, @intFromPtr(param));
+}
+
+/// Change the static priority while preserving the scheduling class.
+pub fn schedSetParam(tid: u32, param: *const posix.SchedParam) i64 {
+    return syscall2(posix.Sys.sched_setparam, tid, @intFromPtr(param));
+}
+
+/// Lowest static priority in a Linux policy.
+pub fn schedPriorityMin(policy: u32) i64 {
+    return syscall1(posix.Sys.sched_get_priority_min, policy);
+}
+
+/// Highest static priority in a Linux policy.
+pub fn schedPriorityMax(policy: u32) i64 {
+    return syscall1(posix.Sys.sched_get_priority_max, policy);
+}
+
+/// Query the scheduler quantum of a live TID.
+pub fn schedInterval(tid: u32, interval: *posix.Timespec) i64 {
+    return syscall2(posix.Sys.sched_rr_get_interval, tid, @intFromPtr(interval));
+}
+
+/// Query the extended Linux scheduler record.
+pub fn schedGetAttr(tid: u32, attr: *posix.SchedAttr) i64 {
+    return syscall4(posix.Sys.sched_getattr, tid, @intFromPtr(attr), @sizeOf(posix.SchedAttr), 0);
+}
+
+/// Set a complete record without exposing bytes beyond the supplied value.
+pub fn schedSetAttr(tid: u32, attr: posix.SchedAttr) i64 {
+    var record = attr;
+    record.size = @sizeOf(posix.SchedAttr);
+    return syscall3(posix.Sys.sched_setattr, tid, @intFromPtr(&record), 0);
+}
+
 /// Restrict one thread to an allowed set. TID zero selects the caller.
 pub fn setAffinity(tid: u32, mask: u64) i64 {
     return syscall3(posix.Sys.sched_setaffinity, tid, @sizeOf(u64), @intFromPtr(&mask));

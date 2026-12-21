@@ -26,6 +26,7 @@ const fd_table_mod = @import("../subsystems/proc/fd_table.zig");
 const posix = @import("../abi/posix.zig");
 const signals = @import("signals.zig");
 const threads = @import("threads.zig");
+const scheduling = @import("scheduling.zig");
 
 const Process = proc_mod.Process;
 const negErrno = posix.negErrno;
@@ -115,6 +116,18 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         => @import("timers.zig").dispatch(proc, nr, args) catch |err| return mapError(err),
         posix.Sys.nanosleep => signals.sleep(proc, posix.CLOCK_MONOTONIC, 0, args[0], args[1]),
         posix.Sys.clock_nanosleep => signals.sleep(proc, args[0], args[1], args[2], args[3]),
+        posix.Sys.sched_setparam,
+        posix.Sys.sched_setscheduler,
+        posix.Sys.sched_getscheduler,
+        posix.Sys.sched_getparam,
+        posix.Sys.sched_get_priority_max,
+        posix.Sys.sched_get_priority_min,
+        posix.Sys.sched_rr_get_interval,
+        posix.Sys.setpriority,
+        posix.Sys.getpriority,
+        posix.Sys.sched_setattr,
+        posix.Sys.sched_getattr,
+        => scheduling.dispatch(proc, nr, args),
         posix.Sys.sched_yield => blk: {
             scheduler.yield();
             break :blk 0;
