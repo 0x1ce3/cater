@@ -67,3 +67,28 @@ pub const Endpoint = union(enum) {
         return name.portValue();
     }
 };
+
+/// Shared command prefix. Remaining arguments are borrowed from argv.
+pub const LinkOptions = struct {
+    index: u32 = 0,
+    v6: bool = false,
+    args: []const [:0]const u8,
+
+    /// Consume -I and -6 in either order, rejecting missing values and repeats.
+    pub fn parse(args: []const [:0]const u8) ?LinkOptions {
+        const mem = @import("std").mem;
+        var out = LinkOptions{ .args = args };
+        while (out.args.len > 0) {
+            if (mem.eql(u8, out.args[0], "-6")) {
+                if (out.v6) return null;
+                out.v6 = true;
+                out.args = out.args[1..];
+            } else if (mem.eql(u8, out.args[0], "-I")) {
+                if (out.index != 0 or out.args.len < 2) return null;
+                out.index = ipv6.zone(out.args[1]) orelse return null;
+                out.args = out.args[2..];
+            } else break;
+        }
+        return out;
+    }
+};

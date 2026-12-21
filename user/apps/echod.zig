@@ -7,7 +7,7 @@ const api = cater.posix;
 const posix = cater.abi.posix;
 
 fn usage() u8 {
-    cater.io.eprint("usage: echod [-6] [--fork] [port [connections]]\n", .{});
+    cater.io.eprint("usage: echod [-6] [-I interface] [--fork] [port [connections]]\n", .{});
     return 2;
 }
 
@@ -86,10 +86,11 @@ fn serveForked(server: i32, limit: u32) u8 {
 
 /// Serves in the foreground until the optional connection count is reached.
 pub fn main(argv: []const [:0]const u8) u8 {
-    const v6 = argv.len > 1 and std.mem.eql(u8, argv[1], "-6");
-    const args = if (v6) argv[1..] else argv;
-    const forked = args.len > 1 and std.mem.eql(u8, args[1], "--fork");
-    const params = args[if (forked) @as(usize, 2) else 1..];
+    const opts = cater.LinkOptions.parse(argv[1..]) orelse return usage();
+    const v6 = opts.v6;
+    const args = opts.args;
+    const forked = args.len > 0 and std.mem.eql(u8, args[0], "--fork");
+    const params = if (forked) args[1..] else args;
     if (params.len > 2) return usage();
     const port = if (params.len > 0) std.fmt.parseInt(u16, params[0], 10) catch return usage() else 2222;
     const limit = if (params.len > 1) std.fmt.parseInt(u32, params[1], 10) catch return usage() else 0;
@@ -99,6 +100,10 @@ pub fn main(argv: []const [:0]const u8) u8 {
     const rc = api.socket(local.family(), posix.SOCK_STREAM | flags, 0);
     if (rc < 0) return fail("socket", rc);
     const server: i32 = @intCast(rc);
+    if (opts.index != 0) {
+        const selected = api.bindInterface(server, opts.index);
+        if (selected < 0) return fail("interface", selected);
+    }
     const bound = local.bind(server);
     if (bound < 0) return fail("bind", bound);
     const listening = api.listen(server, 8);

@@ -5,16 +5,15 @@ const std = @import("std");
 const cater = @import("cater");
 const api = cater.posix;
 const posix = cater.abi.posix;
-const mem = std.mem;
 
 /// Prints the complete response, including status line and headers, to stdout.
-pub fn main(args: []const [:0]const u8) u8 {
-    const v6 = args.len > 1 and mem.eql(u8, args[1], "-6");
-    if (args.len != 2 + @as(usize, @intFromBool(v6))) return usage();
-    const url = cater.http.Url.parse(args[args.len - 1]) orelse return usage();
+pub fn main(argv: []const [:0]const u8) u8 {
+    const opts = cater.LinkOptions.parse(argv[1..]) orelse return usage();
+    if (opts.args.len != 1) return usage();
+    const url = cater.http.Url.parse(opts.args[0]) orelse return usage();
     var buf: [1024]u8 = undefined;
     const request = std.fmt.bufPrint(&buf, "GET {s} HTTP/1.0\r\nHost: {s}\r\nConnection: close\r\n\r\n", .{ url.path, url.authority }) catch return usage();
-    const peer = cater.native.resolveEndpoint(url.host, url.port, v6) catch |err| {
+    const peer = cater.native.resolveEndpointOn(url.host, url.port, opts.v6, opts.index) catch |err| {
         cater.io.eprint("httpget: {s}: {s}\n", .{ url.host, @errorName(err) });
         return 1;
     };
@@ -22,6 +21,10 @@ pub fn main(args: []const [:0]const u8) u8 {
     if (rc < 0) return failure(rc);
     const fd: i32 = @intCast(rc);
     defer _ = api.close(fd);
+    if (opts.index != 0) {
+        const result = api.bindInterface(fd, opts.index);
+        if (result < 0) return failure(result);
+    }
     const connected = peer.connect(fd);
     if (connected < 0) return failure(connected);
     const sent = writeAll(fd, request);
@@ -59,7 +62,7 @@ fn writeAll(fd: i32, bytes: []const u8) i64 {
 }
 
 fn usage() u8 {
-    cater.io.eprint("usage: httpget [-6] http://host[:port][/path] (use brackets for IPv6 literals)\n", .{});
+    cater.io.eprint("usage: httpget [-6] [-I interface] http://host[:port][/path] (use brackets for IPv6 literals)\n", .{});
     return 2;
 }
 

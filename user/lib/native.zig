@@ -199,49 +199,91 @@ fn localhost(host: []const u8) bool {
     return ascii.eqlIgnoreCase(host, "localhost") or ascii.eqlIgnoreCase(host, "localhost.");
 }
 
-fn serverFor(prefer_v6: bool) !Endpoint {
-    var config: native.NetConfig = .{};
-    if (!prefer_v6 and netConfig(&config) == 0 and config.dns != 0) return .init4(config.dns, 53);
-    var info: native.Ipv6Info = .{};
-    if (ipv6Info(&info) == 0 and !info.dns.isAny() and info.link_state == .preferred and
-        (info.dns.isLinkLocal() or info.global_state == .preferred or info.global_state == .deprecated))
-        return .init6(info.dns, 53, if (info.dns.isLinkLocal()) native.ethernet_index else 0);
-    if (prefer_v6 and netConfig(&config) == 0 and config.dns != 0) return .init4(config.dns, 53);
-    return error.NoDnsServer;
+const Server = struct { endpoint: Endpoint, index: u32 };
+
+fn serverFor(prefer_v6: bool, index: u32) !Server {
+    // Keep the chosen resolver on its advertising interface, including
+    // identical private DNS addresses behind separate gateways.
+    var fallback: ?Server = null;
+    for (0..abi.net_link.capacity) |slot| {
+        const id = abi.net_link.indexForSlot(slot);
+        if (index != 0 and id != index) continue;
+        var link: native.LinkInfo = .{};
+        if (linkInfo(id, &link) < 0 or link.flags & 1 == 0) continue;
+        const info = link.ipv6;
+        if (link.config.dns != 0) {
+            const server = Server{ .endpoint = .init4(link.config.dns, 53), .index = id };
+            if (!prefer_v6) return server;
+            if (fallback == null) fallback = server;
+        }
+        if (!info.dns.isAny() and info.link_state == .preferred and
+            (info.dns.isLinkLocal() or info.global_state == .preferred or info.global_state == .deprecated))
+        {
+            const server = Server{ .endpoint = .init6(info.dns, 53, if (info.dns.isLinkLocal()) id else 0), .index = id };
+            if (prefer_v6) return server;
+            if (fallback == null) fallback = server;
+        }
+    }
+    return fallback orelse error.NoDnsServer;
 }
 
 /// Resolve a hostname to an IPv4 address, preferring a DHCP resolver.
 pub fn resolve(host: []const u8) !u32 {
+    return resolveOn(host, 0);
+}
+
+/// Restrict DNS to one interface when index is nonzero.
+pub fn resolveOn(host: []const u8, index: u32) !u32 {
     if (localhost(host)) return native.loopback_address;
-    return resolver.lookup(u32, host, try serverFor(false));
+    const server = try serverFor(false, index);
+    return resolver.lookupOn(u32, host, server.endpoint, server.index);
 }
 
 /// Resolve an AAAA record, preferring an advertised IPv6 resolver.
 pub fn resolve6(host: []const u8) !Address6 {
+    return resolve6On(host, 0);
+}
+
+/// Use the selected link's RDNSS or DHCP server for an AAAA lookup.
+pub fn resolve6On(host: []const u8, index: u32) !Address6 {
     if (localhost(host)) return .loopback;
-    return resolver.lookup(Address6, host, try serverFor(true));
+    const server = try serverFor(true, index);
+    return resolver.lookupOn(Address6, host, server.endpoint, server.index);
 }
 
 /// Decode a scoped literal locally or ask for an AAAA record.
 pub fn resolveScoped(host: []const u8) !@import("ipv6.zig").Scoped {
+    return resolveScopedOn(host, 0);
+}
+
+/// A device can supply a missing link-local scope but cannot replace one.
+pub fn resolveScopedOn(host: []const u8, index: u32) !@import("ipv6.zig").Scoped {
     if (@import("ipv6.zig").parseScoped(host)) |ip| {
+        if (index != 0 and ip.scope != 0 and ip.scope != index) return error.InvalidName;
+        if (index != 0 and ip.scope == 0 and ip.address.scoped()) return .{ .address = ip.address, .scope = index };
         if (ip.address.mapped() != null) return error.InvalidName;
         return ip;
     }
     if (@import("std").mem.indexOfAny(u8, host, ":%") != null or @import("ipv4.zig").parse(host) != null)
         return error.InvalidName;
-    return .{ .address = try resolve6(host) };
+    const address = try resolve6On(host, index);
+    return .{ .address = address, .scope = if (address.scoped()) index else 0 };
 }
 
 /// Accept a numeric literal or resolve the requested address family.
 pub fn resolveEndpoint(host: []const u8, port: u16, v6: bool) !Endpoint {
+    return resolveEndpointOn(host, port, v6, 0);
+}
+
+/// Parse a literal or use DNS from the selected device.
+pub fn resolveEndpointOn(host: []const u8, port: u16, v6: bool, index: u32) !Endpoint {
     if (Endpoint.parse(host, port)) |numeric| {
         if (v6 and numeric != .v6) return error.InvalidName;
         return numeric;
     }
     if (@import("std").mem.indexOfScalar(u8, host, ':') != null) return error.InvalidName;
-    if (v6) return .init6(try resolve6(host), port, 0);
-    return .init4(try resolve(host), port);
+    if (v6) return .init6(try resolve6On(host, index), port, 0);
+    return .init4(try resolveOn(host, index), port);
 }
 
 /// Query a specific IPv4 resolver for an A record.

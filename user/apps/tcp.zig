@@ -10,15 +10,16 @@ const again = p.negErrno(.EAGAIN);
 const timeout_ms = 10_000;
 
 fn usage() u8 {
-    cater.io.eprint("usage: tcp [-6] <host> <port> [file|-]\n       tcp [-6] --bench <host> <port> <bytes> [streams]\n", .{});
+    cater.io.eprint("usage: tcp [-6] [-I interface] <host> <port> [file|-]\n       tcp [-6] [-I interface] --bench <host> <port> <bytes> [streams]\n", .{});
     return 2;
 }
 
-fn connect(peer: *const cater.Endpoint) !i32 {
+fn connect(device: u32, peer: *const cater.Endpoint) !i32 {
     const raw = api.socket(peer.family(), p.SOCK_STREAM | p.SOCK_CLOEXEC, 0);
     if (raw < 0) return error.SocketFailed;
     const fd: i32 = @intCast(raw);
     errdefer _ = api.close(fd);
+    if (device != 0 and api.bindInterface(fd, device) < 0) return error.InterfaceUnavailable;
     const rc = peer.connect(fd);
     if (rc < 0) {
         cater.io.eprint("tcp: connect failed ({d})\n", .{rc});
@@ -41,7 +42,7 @@ fn finish(fd: i32) !void {
     if (api.shutdown(fd, p.SHUT_WR) < 0) return error.ShutdownFailed;
 }
 
-fn transfer(peer: *const cater.Endpoint, path: ?[:0]const u8) !void {
+fn transfer(device: u32, peer: *const cater.Endpoint, path: ?[:0]const u8) !void {
     const input: i32 = if (path) |name| blk: {
         if (std.mem.eql(u8, name, "-")) break :blk 0;
         const rc = api.open(name.ptr, p.O_RDONLY | p.O_CLOEXEC, 0);
@@ -51,7 +52,7 @@ fn transfer(peer: *const cater.Endpoint, path: ?[:0]const u8) !void {
     defer {
         if (input > 0) _ = api.close(input);
     }
-    const fd = try connect(peer);
+    const fd = try connect(device, peer);
     defer _ = api.close(fd);
     var out: [4096]u8 = undefined;
     var in: [4096]u8 = undefined;
@@ -139,14 +140,14 @@ const Flow = struct {
     }
 };
 
-fn benchmark(peer: *const cater.Endpoint, len: usize, count: usize) !void {
+fn benchmark(device: u32, peer: *const cater.Endpoint, len: usize, count: usize) !void {
     var storage: [native.tcp_capacity]Flow = @splat(.{});
     const flows = storage[0..count];
     defer for (flows) |flow| {
         if (flow.fd >= 0) _ = api.close(flow.fd);
     };
     for (flows) |*flow| {
-        flow.fd = try connect(peer);
+        flow.fd = try connect(device, peer);
         flow.local = try peer.localPort(flow.fd);
     }
     var events: [native.tcp_capacity]p.PollFd = undefined;
@@ -202,21 +203,22 @@ fn statsFor(peer: anytype, flows: []const Flow) !Totals {
 
 /// Send a file or stdin, or time concurrent transfers against an echo server.
 pub fn main(argv: []const [:0]const u8) u8 {
-    const v6 = argv.len > 1 and std.mem.eql(u8, argv[1], "-6");
-    const args = if (v6) argv[1..] else argv;
-    const bench = args.len > 1 and std.mem.eql(u8, args[1], "--bench");
-    if (if (bench) args.len < 5 or args.len > 6 else args.len < 3 or args.len > 4) return usage();
-    const index: usize = if (bench) 2 else 1;
-    const host = args[index];
-    const port = std.fmt.parseInt(u16, args[index + 1], 10) catch return usage();
-    const len = if (bench) std.fmt.parseInt(u32, args[4], 10) catch return usage() else 0;
-    const streams = if (args.len == 6) std.fmt.parseInt(u8, args[5], 10) catch return usage() else 1;
+    const opts = cater.LinkOptions.parse(argv[1..]) orelse return usage();
+    const v6 = opts.v6;
+    const args = opts.args;
+    const bench = args.len > 0 and std.mem.eql(u8, args[0], "--bench");
+    const params = if (bench) args[1..] else args;
+    if (if (bench) params.len < 3 or params.len > 4 else params.len < 2 or params.len > 3) return usage();
+    const host = params[0];
+    const port = std.fmt.parseInt(u16, params[1], 10) catch return usage();
+    const len = if (bench) std.fmt.parseInt(u32, params[2], 10) catch return usage() else 0;
+    const streams = if (params.len == 4) std.fmt.parseInt(u8, params[3], 10) catch return usage() else 1;
     if (port == 0 or (bench and len == 0) or streams == 0 or streams > native.tcp_capacity) return usage();
-    const peer = cater.native.resolveEndpoint(host, port, v6) catch |err| {
+    const peer = cater.native.resolveEndpointOn(host, port, v6, opts.index) catch |err| {
         cater.io.eprint("tcp: {s}: {s}\n", .{ host, @errorName(err) });
         return 1;
     };
-    const result = if (bench) benchmark(&peer, len, streams) else transfer(&peer, if (args.len == 4) args[3] else null);
+    const result = if (bench) benchmark(opts.index, &peer, len, streams) else transfer(opts.index, &peer, if (params.len == 3) params[2] else null);
     result catch |err| {
         cater.io.eprint("tcp: {s}\n", .{@errorName(err)});
         return 1;

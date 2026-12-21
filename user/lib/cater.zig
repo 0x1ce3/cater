@@ -18,6 +18,8 @@ pub const pty = @import("pty.zig");
 pub const native = @import("native.zig");
 /// Typed IPv4 and IPv6 socket endpoints.
 pub const Endpoint = @import("inet.zig").Endpoint;
+/// Shared device and family options for network commands.
+pub const LinkOptions = @import("inet.zig").LinkOptions;
 /// DNS transport with independent query and resolver address families.
 pub const resolver = @import("resolver.zig");
 /// Plain HTTP request targets and bracketed addresses.

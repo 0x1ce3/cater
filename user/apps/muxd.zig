@@ -7,15 +7,16 @@ const api = cater.posix;
 const p = cater.abi.posix;
 
 fn usage() u8 {
-    cater.io.eprint("usage: muxd [-6|--dual] [tcp-port udp-port]\n", .{});
+    cater.io.eprint("usage: muxd [-6|--dual] [-I interface] [tcp-port udp-port]\n", .{});
     return 2;
 }
 
-fn bind(kind: u32, v6: bool, port: u16) i64 {
+fn bind(device: u32, kind: u32, v6: bool, port: u16) i64 {
     const local = cater.Endpoint.wildcard(v6, port);
     const fd = api.socket(local.family(), kind | p.SOCK_NONBLOCK | p.SOCK_CLOEXEC, 0);
     if (fd < 0) return fd;
-    const result = local.bind(@intCast(fd));
+    const rc = if (device == 0) 0 else api.bindInterface(@intCast(fd), device);
+    const result = if (rc < 0) rc else local.bind(@intCast(fd));
     if (result >= 0) return fd;
     _ = api.close(@intCast(fd));
     return result;
@@ -28,12 +29,15 @@ fn fail(operation: []const u8, code: i64) u8 {
 
 /// Run until stdin supplies q or closes. A pipe can control the service too.
 pub fn main(argv: []const [:0]const u8) u8 {
-    const v6 = argv.len > 1 and std.mem.eql(u8, argv[1], "-6");
-    const dual = argv.len > 1 and std.mem.eql(u8, argv[1], "--dual");
-    const args = if (dual or v6) argv[1..] else argv;
-    if (args.len != 1 and args.len != 3) return usage();
-    const tcp_port = if (args.len == 3) std.fmt.parseInt(u16, args[1], 10) catch return usage() else 2222;
-    const udp_port = if (args.len == 3) std.fmt.parseInt(u16, args[2], 10) catch return usage() else 2223;
+    const leading = argv.len > 1 and std.mem.eql(u8, argv[1], "--dual");
+    const opts = cater.LinkOptions.parse(if (leading) argv[2..] else argv[1..]) orelse return usage();
+    const v6 = opts.v6;
+    const trailing = !leading and opts.args.len > 0 and std.mem.eql(u8, opts.args[0], "--dual");
+    const dual = leading or trailing;
+    const args = if (trailing) opts.args[1..] else opts.args;
+    if ((dual and v6) or (args.len != 0 and args.len != 2)) return usage();
+    const tcp_port = if (args.len == 2) std.fmt.parseInt(u16, args[0], 10) catch return usage() else 2222;
+    const udp_port = if (args.len == 2) std.fmt.parseInt(u16, args[1], 10) catch return usage() else 2223;
     if (tcp_port == 0 or udp_port == 0) return usage();
     const loop = @import("echo_loop.zig");
     var storage: [2]loop.Service = @splat(.{});
@@ -41,12 +45,12 @@ pub fn main(argv: []const [:0]const u8) u8 {
     defer for (services) |*service| service.deinit();
     for (services, 0..) |*service, i| {
         const ipv6 = v6 or i == 1;
-        const udp = bind(p.SOCK_DGRAM, ipv6, udp_port);
+        const udp = bind(opts.index, p.SOCK_DGRAM, ipv6, udp_port);
         if (udp < 0) return fail("bind UDP", udp);
         service.udp = @intCast(udp);
         const prepared = service.packet.prepare(service.udp, ipv6);
         if (prepared < 0) return fail("UDP packet info", prepared);
-        const tcp = bind(p.SOCK_STREAM, ipv6, tcp_port);
+        const tcp = bind(opts.index, p.SOCK_STREAM, ipv6, tcp_port);
         if (tcp < 0) return fail("bind TCP", tcp);
         service.server = @intCast(tcp);
         const rc = api.listen(service.server, 8);
