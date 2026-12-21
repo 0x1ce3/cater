@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/resource.h>
 #include <sys/mman.h>
 #include <stdlib.h>
 #include <time.h>
@@ -355,6 +356,41 @@ static void limits(void) {
     close_pair(p);
 }
 
+static void in_flight(void) {
+    int p[2], other[2], pipefd[2];
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, p));
+    CHECK(!socketpair(AF_UNIX, SOCK_DGRAM, 0, other));
+    CHECK(!pipe(pipefd));
+    const int pair[2] = {pipefd[1], pipefd[1]};
+    struct rlimit old;
+    CHECK(!getrlimit(RLIMIT_NOFILE, &old));
+    CHECK(!setrlimit(RLIMIT_NOFILE, &(struct rlimit){1, old.rlim_max}));
+    CHECK(send_control(p[0], SCM_RIGHTS, pair, sizeof pair, "abc") == 3);
+    // An ordinary write is still allowed. A peek with no descriptor
+    // space reports truncation but leaves the pending rights charged.
+    CHECK(write(other[0], "z", 1) == 1);
+    char c;
+    CHECK(read(other[1], &c, 1) == 1 && c == 'z');
+    union control buffer = {0};
+    struct iovec iov = {&c, 1};
+    struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1,
+        .msg_control = &buffer, .msg_controllen = sizeof buffer };
+    CHECK(recvmsg(p[1], &msg, MSG_PEEK) == 1 && c == 'a' && !msg.msg_controllen);
+    CHECK(msg.msg_flags & MSG_CTRUNC);
+    CHECK(send_control(other[0], SCM_RIGHTS, pair, sizeof pair, "x") == -1 && errno == ETOOMANYREFS);
+    msg.msg_controllen = sizeof buffer;
+    CHECK(recvmsg(p[1], &msg, 0) == 1 && c == 'a' && (msg.msg_flags & MSG_CTRUNC));
+    CHECK(send_control(other[0], SCM_RIGHTS, pair, sizeof pair, "x") == 1);
+    CHECK(send_control(p[0], SCM_RIGHTS, pair, sizeof pair, "y") == -1 && errno == ETOOMANYREFS);
+    close_pair(other);
+    // Closing the receiver drops the entire unread datagram's charge.
+    pass(p[0], pipefd[1]);
+    CHECK(!close(pipefd[1]));
+    close_pair(p);
+    CHECK(read(pipefd[0], &c, 1) == 0 && !close(pipefd[0]));
+    CHECK(!setrlimit(RLIMIT_NOFILE, &old));
+}
+
 static void nested(void) {
     int a[2], b[2];
     CHECK(!socketpair(AF_UNIX, SOCK_DGRAM, 0, a) && !socketpair(AF_UNIX, SOCK_STREAM, 0, b));
@@ -376,6 +412,7 @@ int test_rights(void) {
     rollback();
     truncation();
     limits();
+    in_flight();
     nested();
     puts("musl local rights passed");
     return 0;
