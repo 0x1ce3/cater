@@ -104,7 +104,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
             break :blk task.tid;
         },
         posix.Sys.futex => threads.operate(proc, args) catch |err| return mapError(err),
-        posix.Sys.set_robust_list, posix.Sys.get_robust_list, posix.Sys.getcpu, posix.Sys.sched_getaffinity => threads.query(proc, nr, args) catch |err| return mapError(err),
+        posix.Sys.set_robust_list, posix.Sys.get_robust_list, posix.Sys.getcpu, posix.Sys.sched_setaffinity, posix.Sys.sched_getaffinity => threads.query(proc, nr, args) catch |err| return mapError(err),
         posix.Sys.getitimer,
         posix.Sys.setitimer,
         posix.Sys.timer_create,

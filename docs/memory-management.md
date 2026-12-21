@@ -4,6 +4,8 @@ Cater implements a **3-tier memory management subsystem** built atop the 64-bit 
 
 ## 1. Strongly Typed Addresses (`src/mm/addr.zig`)
 
+[Layer 0](../src/lib/addr.zig) defines the physical and virtual types and the boot-time HHDM offset. The [memory API](../src/mm/addr.zig) exports those same definitions to keep page table, scheduler and allocator addresses interchangeable only within their own type.
+
 Raw integer addresses are a major source of kernel bugs (accidentally dereferencing physical addresses or double-applying HHDM offsets). Cater wraps addresses in zero-cost distinct structs:
 - `PhysAddr { value: u64 }`: Physical memory address. Converted to a kernel virtual pointer exclusively through `PhysAddr.toVirt(hhdm_offset)` or `PhysAddr.toPtr(T, hhdm_offset)`.
 - `VirtAddr { value: u64 }`: Canonical virtual address.

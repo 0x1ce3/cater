@@ -34,7 +34,7 @@ pub const signal = @import("signal_delivery.zig");
 /// Linux execution context owned by a single kernel thread.
 pub const Task = @import("task.zig").Task;
 /// Per-process bound on runnable and blocked user threads.
-pub const max_tasks: usize = 64;
+pub const max_tasks: usize = native.thread_capacity;
 /// Shared POSIX descriptor table.
 pub const FdTable = fd_table_mod.FdTable;
 
@@ -253,6 +253,42 @@ pub fn snapshot(records: []native.ProcessInfo) error{}!usize {
             .name_len = p.name_len,
         };
         @memcpy(records[n].name[0..p.name_len], p.name());
+        n += 1;
+    }
+    return n;
+}
+
+/// Read one live group while membership is stable. Each scheduler sample
+/// takes only its owner's run queue lock and contains no kernel addresses.
+pub fn threads(caller: *Process, pid: u32, records: []native.ThreadInfo) error{NoProcess}!usize {
+    const guard = proc_table_lock.lock();
+    defer proc_table_lock.unlock(guard);
+    const target = if (pid == 0) caller else findLocked(pid) orelse return error.NoProcess;
+    var n: usize = 0;
+    var cursor = target.tasks.first;
+    while (cursor) |node| : (cursor = node.next) {
+        if (n == records.len) break;
+        const task = Task.fromNode(node);
+        const sample = scheduler.placement(task.thread);
+        records[n] = .{
+            .pid = target.pid,
+            .tid = task.tid,
+            .cpu = sample.cpu,
+            .state = if (task.exiting) .exiting else switch (sample.state) {
+                .ready => .ready,
+                .running => .running,
+                .sleeping => .sleeping,
+                .blocked => .blocked,
+                .waiting_io => .waiting_io,
+                .exited => .exiting,
+            },
+            .allowed = sample.allowed,
+            .migrations = sample.migrations,
+            .user_us = sample.counters.user_us,
+            .system_us = sample.counters.system_us,
+            .voluntary = sample.counters.voluntary,
+            .involuntary = sample.counters.involuntary,
+        };
         n += 1;
     }
     return n;

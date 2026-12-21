@@ -8,7 +8,7 @@
 
 const std = @import("std");
 const boot_info = @import("boot_info.zig");
-const addr = @import("../mm/addr.zig");
+const addr = @import("../lib/addr.zig");
 
 const common_magic_0: u64 = 0xc7b1dd30df4c8b88;
 const common_magic_1: u64 = 0x0a82e883a194f07b;

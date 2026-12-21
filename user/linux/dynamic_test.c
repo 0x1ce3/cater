@@ -42,6 +42,10 @@ static int inspect(struct dl_phdr_info *info, size_t size, void *context) {
 int main(int argc, char **argv) {
     const int result = run_probe(argc, argv, "/bin/dynamic-test", counter_add);
     if (result >= 0) return result;
+    if (argc != 1) {
+        fputs("dynamic-test: unknown probe or invalid arguments\n", stderr);
+        return 2;
+    }
     const Elf64_Ehdr *loader = (const Elf64_Ehdr *)getauxval(AT_BASE);
     const Elf64_Phdr *ph = (const Elf64_Phdr *)getauxval(AT_PHDR);
     const uintptr_t entry = getauxval(AT_ENTRY);

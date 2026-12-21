@@ -504,6 +504,11 @@ pub fn getcpu(cpu: *u32) i64 {
     return syscall3(posix.Sys.getcpu, @intFromPtr(cpu), 0, 0);
 }
 
+/// Restrict one thread to an allowed set. TID zero selects the caller.
+pub fn setAffinity(tid: u32, mask: u64) i64 {
+    return syscall3(posix.Sys.sched_setaffinity, tid, @sizeOf(u64), @intFromPtr(&mask));
+}
+
 /// Look up the scheduler's CPU mask for a TID, or zero for the caller.
 pub fn getAffinity(tid: u32, mask: *u64) i64 {
     return syscall3(posix.Sys.sched_getaffinity, tid, @sizeOf(u64), @intFromPtr(mask));

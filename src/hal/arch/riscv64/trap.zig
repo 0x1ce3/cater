@@ -8,7 +8,6 @@
 const std = @import("std");
 const csr = @import("csr.zig");
 const trap_types = @import("../../trap.zig");
-const log = @import("../../../ke/log.zig");
 
 /// Full architectural register state saved by `trap_entry.S` (560 bytes).
 pub const TrapFrame = extern struct {
@@ -130,7 +129,7 @@ export fn riscvDispatchIrq(frame: *const TrapFrame) callconv(.c) void {
             if (active_hooks.on_external_irq) |cb| cb();
         },
         else => {
-            log.warn(.hal, "Unhandled RISC-V interrupt code={d} sepc=0x{x:0>16}", .{ code, frame.sepc });
+            if (active_hooks.on_unhandled_irq) |cb| cb(code, frame.sepc);
         },
     }
 }
@@ -196,18 +195,14 @@ export fn riscvTrapDispatch(frame: *TrapFrame) callconv(.c) *TrapFrame {
 
 // Keep register formatting out of the stack frame of every trap.
 noinline fn unhandled(frame: *const TrapFrame, kind: trap_types.TrapKind) noreturn {
-    log.enterEmergencyMode();
-    log.printRaw(
-        "\r\n[TRAP] Unhandled RISC-V exception: kind={s} scause=0x{x:0>16} sepc=0x{x:0>16} stval=0x{x:0>16} sstatus=0x{x:0>16}\r\n",
-        .{ @tagName(kind), frame.scause, frame.sepc, frame.stval, frame.sstatus },
-    );
-    log.printRaw(
-        "  ra=0x{x:0>16} sp=0x{x:0>16} tp=0x{x:0>16} s0=0x{x:0>16}\r\n",
-        .{ frame.regs[1], frame.regs[2], frame.regs[4], frame.regs[8] },
-    );
-    log.printRaw(
-        "  a0=0x{x:0>16} a1=0x{x:0>16} a2=0x{x:0>16} a3=0x{x:0>16}\r\n",
-        .{ frame.regs[10], frame.regs[11], frame.regs[12], frame.regs[13] },
-    );
-    @panic("unhandled supervisor exception");
+    // The root panic handler owns emergency output, including early traps.
+    var buffer: [448]u8 = undefined;
+    const message = std.fmt.bufPrint(
+        &buffer,
+        "[TRAP] Unhandled RISC-V exception: kind={s} scause=0x{x:0>16} sepc=0x{x:0>16} stval=0x{x:0>16} sstatus=0x{x:0>16}\r\n" ++
+            "  ra=0x{x:0>16} sp=0x{x:0>16} tp=0x{x:0>16} s0=0x{x:0>16}\r\n" ++
+            "  a0=0x{x:0>16} a1=0x{x:0>16} a2=0x{x:0>16} a3=0x{x:0>16}",
+        .{ @tagName(kind), frame.scause, frame.sepc, frame.stval, frame.sstatus, frame.regs[1], frame.regs[2], frame.regs[4], frame.regs[8], frame.regs[10], frame.regs[11], frame.regs[12], frame.regs[13] },
+    ) catch "unhandled supervisor exception";
+    @panic(message);
 }

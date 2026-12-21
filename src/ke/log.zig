@@ -7,8 +7,6 @@
 
 const std = @import("std");
 const spinlock = @import("sync/spinlock.zig");
-const fb_console = @import("../drivers/video/fb_console.zig");
-const boot_info = @import("../boot/boot_info.zig");
 
 /// Log severity levels ordered from most verbose to most critical.
 pub const Level = enum(u8) {
@@ -73,7 +71,12 @@ pub const UptimeUsFn = *const fn () u64;
 var serial_writer: ?SerialWriteByteFn = null;
 var cpu_id_fn: ?CpuIdFn = null;
 var uptime_us_fn: ?UptimeUsFn = null;
-var fb_sink: fb_console.FbConsole = .{};
+const Sink = struct {
+    context: *anyopaque,
+    write: *const fn (*anyopaque, []const u8) void,
+};
+
+var fb_sink: ?Sink = null;
 var min_level: Level = .debug;
 
 // A timer must not switch from the idle thread to a console writer while
@@ -97,10 +100,10 @@ pub fn setUptimeProvider(provider: UptimeUsFn) void {
     uptime_us_fn = provider;
 }
 
-/// Initializes the graphical Flanterm framebuffer sink from `BootInfo`, if available.
-pub fn initFramebuffer(fb: boot_info.FramebufferInfo) bool {
-    fb_sink = fb_console.FbConsole.init(fb);
-    return fb_sink.isActive();
+/// Bind a boot-lifetime console before bringing up other CPUs. The
+/// caller owns the device and the logger serializes subsequent writes.
+pub fn setFramebufferSink(context: *anyopaque, write: *const fn (*anyopaque, []const u8) void) void {
+    fb_sink = .{ .context = context, .write = write };
 }
 
 /// Enables lock-free emergency output mode during fatal kernel panics.
@@ -196,5 +199,5 @@ fn writeSinksLocked(bytes: []const u8) void {
             put(b);
         }
     }
-    fb_sink.write(bytes);
+    if (fb_sink) |sink| sink.write(sink.context, bytes);
 }

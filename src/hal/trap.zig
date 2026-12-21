@@ -32,6 +32,8 @@ pub const TrapHooks = struct {
     /// Top of this CPU's guarded interrupt stack. Handlers cannot sleep
     /// or switch threads until control returns to the interrupted stack.
     irq_stack_top: ?*const fn () usize = null,
+    /// Report unexpected interrupt codes on the guarded IRQ stack.
+    on_unhandled_irq: ?*const fn (code: u64, pc: u64) void = null,
     on_timer_irq: ?*const fn () void = null,
     on_software_ipi: ?*const fn () void = null,
     on_external_irq: ?*const fn () void = null,

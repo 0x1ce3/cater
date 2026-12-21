@@ -706,11 +706,11 @@ fn runTestBoot(
             stdout_writer.interface.writeAll(chunk[0..n]) catch {};
             stdout_writer.flush() catch {};
             while (script.next(captured.items)) |bytes| {
-                // The Windows QEMU stdio backend drops bytes in a burst
-                // when its UART cannot accept another byte immediately.
-                // Pace characters only. Completion always needs a reply.
+                // Shell commands are acknowledged one byte at a time.
+                // Raw and silent reads have no echo to pace the Windows
+                // stdio backend. Leave a full guest tick between bytes.
                 for (bytes, 0..) |byte, i| {
-                    if (i != 0) try io.sleep(.fromMilliseconds(4), .awake);
+                    if (i != 0) try io.sleep(.fromMilliseconds(20), .awake);
                     try input.writeStreamingAll(io, &.{byte});
                 }
             }
@@ -720,7 +720,7 @@ fn runTestBoot(
     // The watchdog owns kill and reaping on timeout. Join it before wait
     // so both paths never operate on the same child simultaneously.
     if (script.missing()) |marker|
-        std.debug.print("\n[qemu_runner] Missing serial step {d} ({s})\n", .{ script.index + 1, marker });
+        std.debug.print("\n[qemu_runner] Missing serial step {d} ({s})\n", .{ script.index + @as(usize, @intFromBool(script.pending.len == 0)), marker });
     if (watchdog.timed_out.load(.acquire)) {
         std.debug.print("\n[qemu_runner] FAIL: QEMU timed out after {d}s\n", .{timeout_sec});
         return error.QemuTimeout;

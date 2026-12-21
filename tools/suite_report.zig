@@ -112,6 +112,12 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Concurrent memory limits",
         "Image limits",
         "Memory commands",
+        "Affinity SDK",
+        "Group affinity",
+        "Linux affinity",
+        "Concurrent migrations",
+        "Remote affinity",
+        "Affinity commands",
     };
     return check(output, &titles);
 }
