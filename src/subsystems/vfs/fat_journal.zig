@@ -46,6 +46,9 @@ fn publish(disk: Device, buf: *Sector, state: u8, digest: u32) !void {
 /// until the commit barrier, even for a large sparse extension.
 pub const Journal = struct {
     header: Sector = @splat(0),
+    // The volume mutex covers staging, validation and replay. Reuse one
+    // sector across these phases, including file writeback on thread exit.
+    scratch: Sector = undefined,
 
     /// Save the final version of a directory or existing data sector.
     pub fn stage(self: *Journal, disk: Device, lba: u32, bytes: *const Sector) !void {
@@ -70,9 +73,8 @@ pub const Journal = struct {
         var new = Crc.init();
         var it = dirty.iterator(.{});
         while (it.next()) |i| {
-            var sector: Sector = undefined;
-            try disk.read(fat_start + i, &sector);
-            old.update(&sector);
+            try disk.read(fat_start + i, &self.scratch);
+            old.update(&self.scratch);
             new.update(&fat[i]);
             buf[bitmap + i / 8] |= @as(u8, 1) << @intCast(i % 8);
         }
@@ -83,9 +85,11 @@ pub const Journal = struct {
         }
         try disk.flush();
         try publish(disk, buf, committed, new.final());
-        try replay(disk, fat.len, buf);
+        var at: u64 = undefined;
+        validate(disk, fat.len, buf, &at, &self.scratch) catch return error.IoError;
+        try apply(disk, fat.len, buf, &self.scratch);
         dirty.* = .empty;
-        self.* = .{};
+        @memset(buf, 0);
     }
 };
 
@@ -126,7 +130,8 @@ pub fn inspect(disk: Device, fat_len: usize, at: *u64) !Plan {
         (buf[8] != prepare and buf[8] != committed) or buf[9] > capacity or
         get(buf, 12) != fat_len or get(buf, 16) != disk.sectors) return error.InvalidHeader;
     plan.state = if (buf[8] == committed) .replay else .rollback;
-    try validate(disk, fat_len, buf, at);
+    var scratch: Sector = undefined;
+    try validate(disk, fat_len, buf, at, &scratch);
     return plan;
 }
 
@@ -134,20 +139,20 @@ pub fn inspect(disk: Device, fat_len: usize, at: *u64) !Plan {
 pub fn recover(disk: Device, fat_len: usize) !Recovery {
     var at: u64 = undefined;
     const plan = inspect(disk, fat_len, &at) catch return error.IoError;
-    if (plan.state != .clean) try apply(disk, fat_len, &plan.header);
+    var scratch: Sector = undefined;
+    if (plan.state != .clean) try apply(disk, fat_len, &plan.header, &scratch);
     return plan.state;
 }
 
-fn validate(disk: Device, fat_len: usize, buf: *const Sector, at: *u64) !void {
+fn validate(disk: Device, fat_len: usize, buf: *const Sector, at: *u64, sector: *Sector) !void {
     const redo = buf[8] == committed;
     const src = if (redo) fat_start + fat_len else fat_start;
-    var sector: Sector = undefined;
     var crc = Crc.init();
     for (0..1024) |i| {
         if (!selected(buf, i)) continue;
         if (i >= fat_len) return error.InvalidBitmap;
-        try disk.read(src + i, &sector);
-        crc.update(&sector);
+        try disk.read(src + i, sector);
+        crc.update(sector);
     }
     if (crc.final() != get(buf, 20)) return error.InvalidFatDigest;
     if (redo) for (0..buf[9]) |i| {
@@ -158,32 +163,25 @@ fn validate(disk: Device, fat_len: usize, buf: *const Sector, at: *u64) !void {
             if (get(buf, destinations + previous * 4) == lba) return error.DuplicateDestination;
         }
         at.* = header_lba + 1 + i;
-        try disk.read(at.*, &sector);
-        if (Crc.hash(&sector) != get(buf, destinations + capacity * 4 + i * 4)) return error.InvalidRedoDigest;
+        try disk.read(at.*, sector);
+        if (Crc.hash(sector) != get(buf, destinations + capacity * 4 + i * 4)) return error.InvalidRedoDigest;
     };
 }
 
-fn replay(disk: Device, fat_len: usize, buf: *const Sector) !void {
-    var at: u64 = undefined;
-    validate(disk, fat_len, buf, &at) catch return error.IoError;
-    try apply(disk, fat_len, buf);
-}
-
-fn apply(disk: Device, fat_len: usize, buf: *const Sector) !void {
+fn apply(disk: Device, fat_len: usize, buf: *const Sector, sector: *Sector) !void {
     const redo = buf[8] == committed;
     const src = if (redo) fat_start + fat_len else fat_start;
     const dst = if (redo) fat_start else fat_start + fat_len;
-    var sector: Sector = undefined;
     // Replay never alters its sources. Losing power during replay leaves
     // the same decision and source images available on the next mount.
     for (0..fat_len) |i| {
         if (!selected(buf, i)) continue;
-        try disk.read(src + i, &sector);
-        try disk.write(dst + i, &sector);
+        try disk.read(src + i, sector);
+        try disk.write(dst + i, sector);
     }
     if (redo) for (0..buf[9]) |i| {
-        try disk.read(header_lba + 1 + i, &sector);
-        try disk.write(get(buf, destinations + i * 4), &sector);
+        try disk.read(header_lba + 1 + i, sector);
+        try disk.write(get(buf, destinations + i * 4), sector);
     };
     try disk.flush();
     try disk.write(header_lba, &@as(Sector, @splat(0)));

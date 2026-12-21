@@ -29,6 +29,9 @@ pub const TrapInfo = struct {
 
 /// Upward callback hooks installed by Layer 1 (`ke`) and Layer 4 (`personalities`) during init.
 pub const TrapHooks = struct {
+    /// Top of this CPU's guarded interrupt stack. Handlers cannot sleep
+    /// or switch threads until control returns to the interrupted stack.
+    irq_stack_top: ?*const fn () usize = null,
     on_timer_irq: ?*const fn () void = null,
     on_software_ipi: ?*const fn () void = null,
     on_external_irq: ?*const fn () void = null,

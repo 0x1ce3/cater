@@ -174,6 +174,27 @@ riscvTrapVector:
     sret
 .size riscvTrapVector, . - riscvTrapVector
 
+/* Hard IRQs run with SIE clear. Leave the frame and return link on the
+ * interrupted stack so trap-exit preemption can suspend that thread safely.
+ * The C ABI preserves s0 across the call, even with frame pointers off. */
+.global riscvRunIrq
+.type riscvRunIrq, @function
+.balign 4
+riscvRunIrq:
+    addi sp, sp, -16
+    sd ra, 8(sp)
+    sd s0, 0(sp)
+    addi s0, sp, 16
+    mv sp, a0
+    mv a0, a1
+    call riscvDispatchIrq
+    addi sp, s0, -16
+    ld s0, 0(sp)
+    ld ra, 8(sp)
+    addi sp, sp, 16
+    ret
+.size riscvRunIrq, . - riscvRunIrq
+
 /* void riscvReturnToUser(const TrapFrame *src_frame [a0], usize trap_stack_top [a1])
  *
  * Copies `src_frame` (560 bytes) from heap storage to `trap_stack_top - 560`,

@@ -210,7 +210,7 @@ pub fn tableLocked() []const ?*Process {
 
 /// Borrow a process only until the caller releases the lifecycle lock.
 pub fn findLocked(pid: u32) ?*Process {
-    for (proc_table) |slot| {
+    for (&proc_table) |slot| {
         const p = slot orelse continue;
         if (p.pid == pid and p.state != .detached) return p;
     }
@@ -219,7 +219,7 @@ pub fn findLocked(pid: u32) ?*Process {
 
 /// Thread IDs share the PID allocator, so tkill can search the live groups.
 pub fn findTaskLocked(tid: u32) ?*Task {
-    for (proc_table) |slot| {
+    for (&proc_table) |slot| {
         const p = slot orelse continue;
         if (p.findTaskLocked(tid)) |task| return task;
     }
@@ -232,7 +232,7 @@ pub fn snapshot(records: []native.ProcessInfo) error{}!usize {
     const guard = proc_table_lock.lock();
     defer proc_table_lock.unlock(guard);
     var n: usize = 0;
-    for (proc_table) |entry| {
+    for (&proc_table) |entry| {
         const p = entry orelse continue;
         if (n == records.len) break;
         if (p.state == .detached) continue;
@@ -303,7 +303,7 @@ pub fn activeCount() u32 {
     const guard = proc_table_lock.lock();
     defer proc_table_lock.unlock(guard);
     var count: u32 = 0;
-    for (proc_table) |slot| {
+    for (&proc_table) |slot| {
         if (slot != null) count += 1;
     }
     return count;
@@ -313,7 +313,7 @@ pub fn activeCount() u32 {
 pub fn resetPidCounterIfEmpty() void {
     const guard = proc_table_lock.lock();
     defer proc_table_lock.unlock(guard);
-    for (proc_table) |slot| {
+    for (&proc_table) |slot| {
         if (slot != null) return;
     }
     next_pid.store(1, .release);
@@ -742,11 +742,11 @@ fn terminateCurrent(status: i32, group: bool) noreturn {
         // Reparent any living/zombie children to PID 1 (init) and wake init if any are zombies.
         var init_proc: ?*Process = null;
         var reparented_zombie = false;
-        for (proc_table) |maybe_p| {
+        for (&proc_table) |maybe_p| {
             const p = maybe_p orelse continue;
             if (p.pid == 1 and p != proc) init_proc = p;
         }
-        for (proc_table) |maybe_p| {
+        for (&proc_table) |maybe_p| {
             const p = maybe_p orelse continue;
             if (p.ppid == proc.pid) {
                 p.ppid = 1;

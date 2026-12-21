@@ -64,6 +64,24 @@ fn testSmpAndIpi() void {
     const total = percpu.totalCount();
     if (percpu.onlineCount() != total) @panic("ktest[1]: not all CPUs came online");
 
+    const root = mm_kernel.rootPageTable();
+    const tick_deadline = time.uptimeUs() + 500_000;
+    for (0..total) |i| {
+        const cpu = percpu.byId(@intCast(i));
+        const base = cpu.irq_stack_base;
+        if (base.isNull() or root.translate(base) == null or
+            root.translate(.fromInt(base.value - mm_frame.page_size)) != null)
+            @panic("ktest[1]: unguarded IRQ stack");
+        for (0..i) |prior| {
+            if (percpu.byId(@intCast(prior)).irq_stack_base.value == base.value)
+                @panic("ktest[1]: shared IRQ stack");
+        }
+        const before = cpu.ticks.load(.acquire);
+        while (cpu.ticks.load(.acquire) == before) {
+            if (time.uptimeUs() > tick_deadline) @panic("ktest[1]: IRQ stack timer timeout");
+            hal.Cpu.pause();
+        }
+    }
     for (1..total) |i| {
         const cid: u32 = @intCast(i);
         const before = percpu.byId(cid).ipi_count.load(.acquire);
@@ -74,7 +92,7 @@ fn testSmpAndIpi() void {
             hal.Cpu.pause();
         }
     }
-    log.info(.ktest, "[PASS 1/8] SMP topology ({d}/{d} CPUs online) & cross-hart SBI IPI", .{
+    log.info(.ktest, "[PASS 1/8] SMP topology ({d}/{d} CPUs online), guarded IRQ stacks & cross-hart SBI IPI", .{
         percpu.onlineCount(),
         total,
     });

@@ -37,9 +37,24 @@ var rr_cpu_cursor: std.atomic.Value(u32) = .init(0);
 var panic_halt_peers: std.atomic.Value(bool) = .init(false);
 var ap_boot_contexts: [percpu.max_cpus]hal.cpu_types.SecondaryBootContext = undefined;
 
-/// Initializes the scheduler for the calling CPU (creates its `idle` thread).
+// The VMAR retains these mappings for the lifetime of each online CPU.
+fn mapCpuStack() !@import("../../mm/addr.zig").VirtAddr {
+    const vmo = try mm_vmo.VmObject.createAnonymous(mm_slab.allocator(), thread_mod.default_stack_size);
+    defer vmo.release();
+    return mm_kernel.kernelVmar().mapVmo(vmo, hal.mmu_types.PageFlags.kernel_rw, thread_mod.stack_guard_size);
+}
+
+/// Return the aligned upper bound while local interrupts are masked.
+pub fn irqStackTop() usize {
+    const base = percpu.current().irq_stack_base;
+    std.debug.assert(!base.isNull());
+    return @intCast(base.add(thread_mod.default_stack_size).value);
+}
+
+/// Initialize the guarded interrupt stack and idle thread before IRQs.
 pub fn initCurrentCpu() !void {
     const cpu = percpu.current();
+    cpu.irq_stack_base = try mapCpuStack();
     const idle = try Thread.createIdle(mm_slab.allocator(), cpu.cpu_id);
     cpu.idle_thread = @ptrCast(idle);
     cpu.current_thread = @ptrCast(idle);
@@ -272,9 +287,13 @@ pub fn exitCurrentThread() noreturn {
 /// Per-CPU timer tick hook: wakes expired sleepers and requests slice preemption.
 pub fn onTimerTick() void {
     const cpu = percpu.current();
-    _ = cpu.ticks.fetchAdd(1, .monotonic);
-
+    // Every timer IRQ, even one interrupting a deep file write, must
+    // have the full budget of this CPU's private stack available.
     const now_us = time.uptimeUs();
+    const sp = @intFromPtr(&now_us);
+    std.debug.assert(sp >= cpu.irq_stack_base.value and sp < irqStackTop());
+    _ = cpu.ticks.fetchAdd(1, .release);
+
     const rq = &run_queues[cpu.cpu_id];
     const guard = rq.lock.lock();
 
@@ -356,12 +375,7 @@ pub fn bringUpSecondaryCpus(info: *const boot_info.BootInfo) !u32 {
         if (desc.cpu_id >= percpu.max_cpus) continue;
 
         // Allocate a dedicated 16 KiB guard-paged boot/idle stack for each secondary CPU.
-        const stack_vmo = try mm_vmo.VmObject.createAnonymous(mm_slab.allocator(), thread_mod.default_stack_size);
-        const stack_base = try mm_kernel.kernelVmar().mapVmo(
-            stack_vmo,
-            hal.mmu_types.PageFlags.kernel_rw,
-            thread_mod.stack_guard_size,
-        );
+        const stack_base = try mapCpuStack();
         const stack_top: usize = @intCast(stack_base.add(thread_mod.default_stack_size).value);
 
         ap_boot_contexts[desc.cpu_id] = .{

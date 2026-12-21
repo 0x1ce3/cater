@@ -162,6 +162,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     time.setSchedulerTickHook(scheduler.onTimerTick);
     panic_mod.setStopPeersHook(scheduler.broadcastStopPeers);
     hal.Trap.setHooks(.{
+        .irq_stack_top = scheduler.irqStackTop,
         .on_timer_irq = time.onTimerIrq,
         .on_software_ipi = scheduler.onSoftwareIpi,
         .on_external_irq = handleExternalIrq,

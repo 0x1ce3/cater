@@ -33,6 +33,7 @@ comptime {
 }
 
 extern fn riscvTrapVector() callconv(.c) void;
+extern fn riscvRunIrq(stack_top: usize, frame: *const TrapFrame) callconv(.c) void;
 extern fn riscvReturnToUser(src_frame: *const TrapFrame, trap_stack_top: usize) callconv(.c) noreturn;
 
 var active_hooks: trap_types.TrapHooks = .{};
@@ -111,6 +112,29 @@ pub fn returnToUser(src_frame: *TrapFrame, trap_stack_top: usize) noreturn {
     riscvReturnToUser(src_frame, trap_stack_top);
 }
 
+// Only nonblocking interrupt handlers run on the shared per-hart stack.
+export fn riscvDispatchIrq(frame: *const TrapFrame) callconv(.c) void {
+    const code = frame.scause & ((@as(u64, 1) << 63) - 1);
+    switch (code) {
+        1 => {
+            // Supervisor Software Interrupt (IPI): clear pending bit first.
+            csr.clearSip(csr.Sie.ssie);
+            if (active_hooks.on_software_ipi) |cb| cb();
+        },
+        5 => {
+            // Supervisor Timer Interrupt.
+            if (active_hooks.on_timer_irq) |cb| cb();
+        },
+        9 => {
+            // Supervisor External Interrupt (PLIC).
+            if (active_hooks.on_external_irq) |cb| cb();
+        },
+        else => {
+            log.warn(.hal, "Unhandled RISC-V interrupt code={d} sepc=0x{x:0>16}", .{ code, frame.sepc });
+        },
+    }
+}
+
 /// C-ABI dispatcher invoked by `trap_entry.S` on every S-mode trap.
 export fn riscvTrapDispatch(frame: *TrapFrame) callconv(.c) *TrapFrame {
     const from_user = (frame.sstatus & csr.Sstatus.spp) == 0;
@@ -124,23 +148,11 @@ export fn riscvTrapDispatch(frame: *TrapFrame) callconv(.c) *TrapFrame {
     const code = frame.scause & ((@as(u64, 1) << 63) - 1);
 
     if (is_interrupt) {
-        switch (code) {
-            1 => {
-                // Supervisor Software Interrupt (IPI): clear pending bit first.
-                csr.clearSip(csr.Sie.ssie);
-                if (active_hooks.on_software_ipi) |cb| cb();
-            },
-            5 => {
-                // Supervisor Timer Interrupt.
-                if (active_hooks.on_timer_irq) |cb| cb();
-            },
-            9 => {
-                // Supervisor External Interrupt (PLIC).
-                if (active_hooks.on_external_irq) |cb| cb();
-            },
-            else => {
-                log.warn(.hal, "Unhandled RISC-V interrupt code={d} sepc=0x{x:0>16}", .{ code, frame.sepc });
-            },
+        // Switch back before any hook can yield, deliver a signal or exit.
+        if (active_hooks.irq_stack_top) |top| {
+            riscvRunIrq(top(), frame);
+        } else {
+            riscvDispatchIrq(frame);
         }
         if (active_hooks.on_irq_exit) |cb| cb();
         return frame;
@@ -179,7 +191,11 @@ export fn riscvTrapDispatch(frame: *TrapFrame) callconv(.c) *TrapFrame {
         }
     }
 
-    // Fatal unhandled synchronous exception: dump registers before panicking.
+    unhandled(frame, kind);
+}
+
+// Keep register formatting out of the stack frame of every trap.
+noinline fn unhandled(frame: *const TrapFrame, kind: trap_types.TrapKind) noreturn {
     log.enterEmergencyMode();
     log.printRaw(
         "\r\n[TRAP] Unhandled RISC-V exception: kind={s} scause=0x{x:0>16} sepc=0x{x:0>16} stval=0x{x:0>16} sstatus=0x{x:0>16}\r\n",
