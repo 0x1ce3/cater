@@ -4,7 +4,7 @@
 
 POSIX file descriptors and native handles can refer to the same open `FileObject`.
 
-- **`Vnode` (`src/subsystems/vfs/vnode.zig`)**: Reference-counted filesystem node exposing a polymorphic `VnodeOps` VTable (`read`, `write`, `append`, `lookup`, `parent`, `rename`, `readdir`, `create`, `mkdir`, `unlink`, `truncate`, `stat`, `asVmo`, `destroy`).
+- **`Vnode` (`src/subsystems/vfs/vnode.zig`)**: Reference-counted filesystem node exposing a polymorphic `VnodeOps` VTable (`read`, `write`, `append`, `lookup`, `parent`, `rename`, `readdir`, `create`, `mkdir`, `unlink`, `truncate`, `stat`, `asVmo`, `follow`, `readlink`, `open_instance`, `destroy`).
 - **`FileObject` (`src/subsystems/vfs/file_object.zig`)**: Embeds `ob.ObjectHeader` with `ObjectType.file`, carrying a retained `*Vnode`, open flags, an atomic byte offset and a [serialized directory cursor](concurrency-and-smp.md#directory-lifetime-and-iteration). Because `FileObject` is a first-class kernel object:
   - When the filesystem supplies `asVmo`, it exports file contents as a `VmObject` (`FileObject.asVmo()`) for private mappings and Cater Native `file_as_vmo`. The `share` operation supplies common frames for [shared mappings](userspace-and-syscalls.md#file-mappings-and-writeback).
   - It can be placed into a process `HandleTable` and transferred across processes over `Channel` IPC with capability rights.
@@ -18,13 +18,16 @@ POSIX file descriptors and native handles can refer to the same open `FileObject
 
 The [component walker](../src/subsystems/vfs/mount.zig) starts at the namespace root, a working directory or a [directory descriptor](userspace-and-syscalls.md#directory-descriptors). Each component must exist before the walker can advance through `..`. For example, `missing/../etc` fails with `ENOENT` and `file/..` fails with `ENOTDIR`. A trailing slash requires a directory.
 
-Boot registers each mounted root and its containing directory. Descending through a mount point selects its root. Ascending from that root returns the containing directory, and `/..` stays at `/`. The boot archive stores immutable names and parent links. RAM directory moves update both under the tree lock. On FAT32 each subdirectory points to its owning record, so opening its parent follows the current record even after a cross-directory move.
+Each procfs link resolves directly to a retained target. The walker follows up to 40 links per path, including intermediate components, and releases the previous vnode after acquiring its successor. `readlinkat` and `AT_SYMLINK_NOFOLLOW` can select the final link. A trailing slash requires a directory target. `O_NOFOLLOW` on a final link returns `ELOOP`, while `O_CREAT | O_EXCL` recognizes an existing link. Filesystem users cannot create arbitrary links.
+
+Boot registers each mounted root and its containing directory. Descending through a mount point selects its root. Directory enumeration uses the mounted inode and type so that a child lookup and a directory entry agree. Ascending from that root returns the containing directory, and `/..` stays at `/`. The boot archive stores immutable names and parent links. RAM directory moves update both under the tree lock. On FAT32 each subdirectory points to its owning record, so opening its parent follows the current record even after a cross-directory move.
 
 | Mountpoint | Implementation | Characteristics |
 | :--- | :--- | :--- |
 | `/` | `tarfs` (`src/subsystems/vfs/tarfs.zig`) | Read-only USTAR archive backed by Limine `BootModule` (`/boot/initrd.tar`). Parsed via freestanding `std.tar.Iterator` over `std.Io.Reader.fixed` with **zero-copy** payload slices directly into HHDM memory (`fixed_reader.seek`). |
 | `/tmp` | `ramfs` (`src/subsystems/vfs/ramfs.zig`) | Writable heap-backed filesystem supporting `create`, `mkdir`, `write`, `truncate`, `readdir`, `rename`, `unlink` and `asVmo`. Rank-3 locks protect the tree and individual file contents. No blocking I/O occurs under these locks. |
 | `/dev` | `devfs` (`src/subsystems/vfs/devfs.zig`) | `/dev/null`, `/dev/zero`, `/dev/console`, `/dev/tty`, [pseudoterminals](#pseudoterminal-lifetime) and optional [random devices](#8-virtio-entropy). |
+| `/proc` | [`procfs`](../src/subsystems/procfs/mod.zig) | Read-only [process and thread records](userspace-and-syscalls.md#process-inspection), live links and descriptor inspection. |
 | `/data` | `fatfs` (`src/subsystems/vfs/fatfs.zig`) | Writable FAT32 volume on an optional VirtIO disk. |
 | *(anonymous)* | `pipe` (`src/subsystems/vfs/pipe.zig`) | Connected `(read_file, write_file)` `FileObject` pair backed by a 4 KiB `RingBuffer` and paired `WaitQueue`s under a Rank-4 `IrqSpinLock` (`.ipc_channel < .scheduler_rq`). Delivers immediate EOF when all writers close and `error.BrokenPipe` (`-EPIPE`) when all readers close. |
 

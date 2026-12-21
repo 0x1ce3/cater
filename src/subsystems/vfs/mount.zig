@@ -75,9 +75,18 @@ fn mountedChild(parent: *Vnode, leaf: []const u8) ?*Vnode {
     return null;
 }
 
+/// The namespace has one inode domain. Replace a covered mountpoint in a
+/// directory listing with the identity that lookup and stat will return.
+pub fn visibleEntry(parent: *Vnode, entry: *vnode_mod.DirEntry) void {
+    const mounted = mountedChild(parent, entry.name()) orelse return;
+    entry.ino = mounted.ino;
+    entry.kind = mounted.kind;
+}
+
 fn ascend(node: *Vnode, entry: ?*vnode_mod.DirEntry) VfsError!*Vnode {
     for (mounts[0..mount_count]) |*m| {
-        if (node != m.root) continue;
+        // A per-open directory snapshot shares its mount root's inode.
+        if (node.ino != m.root.?.ino) continue;
         const parent = m.parent orelse return retained(node);
         if (entry) |out| out.* = vnode_mod.DirEntry.init(node.ino, .directory, m.prefix()[m.leaf_start..]);
         return retained(parent);
@@ -100,16 +109,36 @@ pub fn child(parent: *Vnode, leaf: []const u8) VfsError!*Vnode {
 
 /// Null denotes the namespace root. Absolute inputs ignore the supplied base.
 pub fn resolve(base: ?*Vnode, path: []const u8) VfsError!*Vnode {
+    return resolveFinal(base, path, true);
+}
+
+/// Intermediate links and a trailing slash always require a target.
+/// readlinkat and lstat can retain the final link itself. Each transition
+/// pins its successor before releasing the previous node.
+pub fn resolveFinal(base: ?*Vnode, path: []const u8, follow_final: bool) VfsError!*Vnode {
     if (path.len == 0) return error.NotFound;
+    const trailing = path[path.len - 1] == '/';
+    var remaining: u8 = 40;
     var cur = retained(if (path[0] == '/') try rootNode() else base orelse try rootNode());
     errdefer cur.release();
     var parts = mem.tokenizeScalar(u8, path, '/');
-    while (parts.next()) |leaf| {
+    var part = parts.next();
+    while (part) |leaf| {
+        part = parts.next();
         const next = try child(cur, leaf);
         cur.release();
         cur = next;
+        if (part == null and !trailing and !follow_final) break;
+        while (cur.kind == .symlink) {
+            if (remaining == 0) return error.LinkLoop;
+            remaining -= 1;
+            const follow = cur.ops.follow orelse return error.NotFound;
+            const target = try follow(cur);
+            cur.release();
+            cur = target;
+        }
     }
-    if (path[path.len - 1] == '/' and cur.kind != .directory) return error.NotADirectory;
+    if (trailing and cur.kind != .directory) return error.NotADirectory;
     return cur;
 }
 
@@ -215,6 +244,12 @@ test "component walks cross retained mount parents and never erase missing prefi
     try mount("/", &root);
     try mount("/tmp", &tmp);
     try mount("/tmp/sub", &nested);
+    var overlay = vnode_mod.DirEntry.init(0, .directory, "tmp");
+    visibleEntry(&root, &overlay);
+    try t.expectEqual(tmp.ino, overlay.ino);
+    overlay = vnode_mod.DirEntry.init(7, .file, "untouched");
+    visibleEntry(&root, &overlay);
+    try t.expectEqual(7, overlay.ino);
     const child_dir = try resolve(&tmp, ".//sub/../../tmp/./sub/");
     defer child_dir.release();
     try t.expectEqual(&nested, child_dir);
@@ -234,4 +269,52 @@ test "component walks cross retained mount parents and never erase missing prefi
     try t.expectEqual(3, nested.ref_count.load(.acquire));
     try t.expectEqual(4, tmp.ref_count.load(.acquire));
     try t.expectEqual(4, root.ref_count.load(.acquire));
+}
+
+test "direct links respect no-follow, trailing slash, loop bounds and reference ownership" {
+    const t = std.testing;
+    const Link = struct {
+        vnode: Vnode,
+        target: *Vnode,
+        const ops = vnode_mod.VnodeOps{
+            .stat = stat,
+            .destroy = destroy,
+            .follow = follow,
+            .lookup = lookup,
+        };
+        fn lookup(node: *Vnode, name: []const u8) VfsError!*Vnode {
+            const self: *@This() = @fieldParentPtr("vnode", node);
+            if (!mem.eql(u8, name, "link")) return error.NotFound;
+            return retained(self.target);
+        }
+        fn follow(node: *Vnode) VfsError!*Vnode {
+            const self: *@This() = @fieldParentPtr("vnode", node);
+            return retained(self.target);
+        }
+        fn stat(_: *Vnode) vnode_mod.NodeStat {
+            unreachable;
+        }
+        fn destroy(_: *Vnode) void {
+            unreachable;
+        }
+    };
+    var file = Vnode.init(.file, 0o400, &Link.ops);
+    var link = Link{ .vnode = Vnode.init(.symlink, 0o777, &Link.ops), .target = &file };
+    var dir = Link{ .vnode = Vnode.init(.directory, 0o555, &Link.ops), .target = &link.vnode };
+    const itself = try resolveFinal(&dir.vnode, "link", false);
+    try t.expectEqual(&link.vnode, itself);
+    itself.release();
+    const target = try resolve(&dir.vnode, "link");
+    try t.expectEqual(&file, target);
+    target.release();
+    try t.expectError(error.NotADirectory, resolveFinal(&dir.vnode, "link/", false));
+    link.target = &dir.vnode;
+    const nested = try resolveFinal(&dir.vnode, "link/link", false);
+    try t.expectEqual(&link.vnode, nested);
+    nested.release();
+    link.target = &link.vnode;
+    try t.expectError(error.LinkLoop, resolve(&dir.vnode, "link"));
+    try t.expectEqual(1, link.vnode.ref_count.load(.acquire));
+    try t.expectEqual(1, dir.vnode.ref_count.load(.acquire));
+    try t.expectEqual(1, file.ref_count.load(.acquire));
 }

@@ -144,6 +144,9 @@ fn insertFile(
     errdefer node.vnode.release();
     const owned_name = try allocator.dupe(u8, base_name);
     errdefer allocator.free(owned_name);
+    // Reverse walks need the same immutable ancestry for files and directories.
+    node.parent = parent;
+    node.name = owned_name;
     try parent.children.append(allocator, .{ .name = owned_name, .node = node });
 }
 

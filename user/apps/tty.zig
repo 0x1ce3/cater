@@ -62,12 +62,11 @@ pub fn main(args: []const [:0]const u8) u8 {
     }
     if (silent) return 0;
     var buf: [128]u8 = undefined;
-    const n = api.readlinkat(p.AT_FDCWD, "/proc/self/fd/0", &buf);
-    if (n <= 0 or n >= buf.len) {
+    const path = cater.procfs.readLink(p.AT_FDCWD, "/proc/self/fd/0", &buf) catch {
         io.writeAll(2, "tty: terminal name unavailable\n");
         return 1;
-    }
-    io.print("{s}\n", .{buf[0..@intCast(n)]});
+    };
+    io.print("{s}\n", .{path});
     if (verbose) {
         var size: p.Winsize = undefined;
         if (api.windowSize(0, &size) < 0) return 1;

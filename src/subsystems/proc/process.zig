@@ -77,6 +77,7 @@ pub const Process = struct {
     pid: u32,
     ppid: u32,
     membership: groups.Membership = undefined,
+    started_us: u64 = 0,
     executed: bool = false,
     vfork_active: bool = false,
     adopted: bool = false,
@@ -357,6 +358,18 @@ pub fn activeCount() u32 {
     return count;
 }
 
+/// Count live user threads independently of unreaped zombie records.
+pub fn taskCount() u16 {
+    const guard = proc_table_lock.lock();
+    defer proc_table_lock.unlock(guard);
+    var count: usize = 0;
+    for (&proc_table) |slot| {
+        const owner = slot orelse continue;
+        if (owner.state == .running) count += owner.task_count;
+    }
+    return @intCast(count);
+}
+
 /// Resets the PID counter back to 1 when no processes are registered (used before launching PID 1).
 pub fn resetPidCounterIfEmpty() void {
     const guard = proc_table_lock.lock();
@@ -378,7 +391,9 @@ pub fn spawnFromVfs(
     const base_cwd = if (parent) |p| p.retainCwd() else null;
     defer if (base_cwd) |dir| dir.release();
 
-    const elf_bytes = try vfs.readFileAlloc(gpa, base_cwd, path);
+    const executable = try vfs.open(base_cwd, path, posix_abi.O_RDONLY, 0);
+    defer executable.release();
+    const elf_bytes = try vfs.readContentsAlloc(gpa, executable);
     defer gpa.free(elf_bytes);
 
     const image = try Image.create(gpa);
@@ -386,6 +401,7 @@ pub fn spawnFromVfs(
     const as = image.space;
 
     const effective_argv: []const []const u8 = if (argv.len > 0) argv else &.{path};
+    try image.setProgram(executable.vnode, effective_argv);
     const loaded = try elf_loader.loadIntoAddressSpace(as, elf_bytes, path, effective_argv, envp, if (parent) |p| p.limits.memory() else .{});
 
     const proc = try gpa.create(Process);
@@ -440,6 +456,7 @@ fn publishLocked(proc: *Process, task: *Task) void {
 
 fn start(proc: *Process, frame: hal.Trap.TrapFrame, kind: enum { fresh, initial, spawn, fork }) ProcError!void {
     const task = try Task.create(proc, proc.pid, frame);
+    proc.started_us = task.started_us;
     errdefer task.discard();
     {
         const guard = proc_table_lock.lock();
@@ -656,7 +673,9 @@ pub fn execveFromVfs(
     const cwd = proc.retainCwd();
     defer if (cwd) |dir| dir.release();
 
-    const elf_bytes = try vfs.readFileAlloc(gpa, cwd, path);
+    const executable = try vfs.open(cwd, path, posix_abi.O_RDONLY, 0);
+    defer executable.release();
+    const elf_bytes = try vfs.readContentsAlloc(gpa, executable);
     defer gpa.free(elf_bytes);
 
     const replacement = try Image.create(gpa);
@@ -664,6 +683,7 @@ pub fn execveFromVfs(
     const new_as = replacement.space;
 
     const effective_argv: []const []const u8 = if (argv.len > 0) argv else &.{path};
+    try replacement.setProgram(executable.vnode, effective_argv);
     const loaded = try elf_loader.loadIntoAddressSpace(new_as, elf_bytes, path, effective_argv, envp, proc.limits.memory());
 
     // Report image and writeback failures before stopping sibling threads.

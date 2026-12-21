@@ -173,6 +173,7 @@ const Endpoint = struct {
 };
 
 const endpoint_ops = nodes.VnodeOps{
+    .open_instance = reopenEndpoint,
     .parent = parent,
     .read_stream = read,
     .write_stream = write,
@@ -180,6 +181,14 @@ const endpoint_ops = nodes.VnodeOps{
     .stat = stat,
     .destroy = close,
 };
+
+// A procfs descriptor link points at the live endpoint. A new open must
+// still go through the original device, including PTMX allocation, slave
+// exclusivity and the caller's current /dev/tty association.
+fn reopenEndpoint(node: *Vnode, flags: u32) Error!*Vnode {
+    const path = Endpoint.from(node).path;
+    return path.ops.open_instance.?(path, flags);
+}
 
 fn parent(node: *Vnode, name: ?*Entry) Error!*Vnode {
     const path = Endpoint.from(node).path;
@@ -475,6 +484,14 @@ fn record(term: *const Terminal, slot: ?*const Pair) native.TerminalInfo {
         .stopped = @intFromBool(if (out) |queue| queue.stopped else false),
         .hung_up = @intFromBool(if (out) |queue| queue.closed else false),
     };
+}
+
+/// Linux device number for a retained controlling terminal. The lifecycle
+/// lock protects the session association and PTY indices.
+pub fn deviceNumberLocked(term: *Terminal) u32 {
+    if (term == @import("console.zig").device()) return (5 << 8) | 1;
+    for (&slots) |*slot| if (&slot.term == term) return (136 << 8) | slot.index;
+    return 0;
 }
 
 /// Observe the serial console, live pairs and slaves retained after hangup.

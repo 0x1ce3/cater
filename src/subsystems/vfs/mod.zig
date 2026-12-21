@@ -2,7 +2,7 @@
 //!
 //! Coordinates mounting of the Limine USTAR Initrd (`tarfs` at `/`), writable
 //! heap filesystem (`ramfs` at `/tmp`), persistent FAT32 data at `/data`, and device tree
-//! (`devfs` at `/dev`), exposing unified `FileObject` open/stat/mkdir/unlink
+//! (`devfs` at `/dev`) and process inspection at `/proc`, exposing unified `FileObject` open/stat/mkdir/unlink
 //! and anonymous `pipe` creation to `subsystems/proc` and `personalities/`.
 
 const std = @import("std");
@@ -31,7 +31,7 @@ pub const FileObject = file_object.FileObject;
 
 var vfs_ready: bool = false;
 
-/// Mounts `/`, `/tmp`, and `/dev` from `BootInfo.modules`.
+/// Mounts `/`, `/tmp`, `/dev` and `/proc` from `BootInfo.modules`.
 pub fn initFromBootInfo(info: *const boot_info.BootInfo) VfsError!void {
     const gpa = mm_slab.allocator();
 
@@ -58,8 +58,12 @@ pub fn initFromBootInfo(info: *const boot_info.BootInfo) VfsError!void {
     defer dev_root.release();
     try mount_mod.mount("/dev", dev_root);
 
+    const proc_root = try @import("../procfs/mod.zig").root();
+    defer proc_root.release();
+    try mount_mod.mount("/proc", proc_root);
+
     vfs_ready = true;
-    log.info(.vfs, "Mounted VFS: / (tarfs {s}, {d} bytes), /tmp (ramfs), /dev (devfs)", .{
+    log.info(.vfs, "Mounted VFS: / (tarfs {s}, {d} bytes), /tmp (ramfs), /dev (devfs), /proc (procfs)", .{
         initrd_path,
         initrd_bytes.len,
     });
@@ -84,7 +88,8 @@ pub fn open(base: ?*Vnode, raw_path: []const u8, flags: u32, mode: u32) VfsError
     const exclusive = create and flags & posix_abi.O_EXCL != 0;
     if (flags & posix_abi.O_ACCMODE == posix_abi.O_ACCMODE or
         (create and flags & posix_abi.O_DIRECTORY != 0)) return error.InvalidPath;
-    const target = if (mount_mod.resolve(base, raw_path)) |existing| blk: {
+    const follow = !exclusive and flags & posix_abi.O_NOFOLLOW == 0;
+    const target = if (mount_mod.resolveFinal(base, raw_path, follow)) |existing| blk: {
         if (exclusive) {
             existing.release();
             return error.AlreadyExists;
@@ -110,7 +115,10 @@ pub fn openNode(target: *Vnode, flags: u32) VfsError!*FileObject {
     if ((flags & posix_abi.O_DIRECTORY) != 0 and target.kind != .directory) {
         return error.NotADirectory;
     }
-    if (target.kind == .socket) return error.SocketPath;
+    if (target.kind == .symlink) return error.LinkLoop;
+    // Anonymous streams have per-description state. A path lookup may
+    // inspect them but must never synthesize an opposite pipe endpoint.
+    if (target.kind == .socket or target.kind == .fifo or target.kind == .anonymous) return error.SocketPath;
     const acc = flags & posix_abi.O_ACCMODE;
     if (target.kind == .char_dev and acc != posix_abi.O_RDONLY and target.ops.write == null and target.ops.write_stream == null and target.ops.open_instance == null)
         return error.PermissionDenied;
@@ -209,7 +217,12 @@ pub fn exists(path: []const u8) bool {
 pub fn readFileAlloc(allocator: mem.Allocator, base: ?*Vnode, raw_path: []const u8) VfsError![]u8 {
     const file = try open(base, raw_path, posix_abi.O_RDONLY, 0);
     defer file.release();
+    return readContentsAlloc(allocator, file);
+}
 
+/// Read a freshly opened file from its initial cursor. The caller retains
+/// the description so an executable and its bytes have identical identity.
+pub fn readContentsAlloc(allocator: mem.Allocator, file: *FileObject) VfsError![]u8 {
     const st = file.stat();
     if (st.kind != .file) return error.IsADirectory;
     const size: usize = @intCast(st.size);

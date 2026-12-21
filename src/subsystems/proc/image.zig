@@ -6,12 +6,47 @@ const std = @import("std");
 const mm = @import("../../mm/address_space.zig");
 const FileMappings = @import("file_mappings.zig").FileMappings;
 const Atomic = std.atomic.Value(u32);
+const Vnode = @import("../vfs/vnode.zig").Vnode;
+
+/// Immutable exec metadata shared by forked images. The executable
+/// remains identifiable across renames without pinning an open cursor.
+pub const Program = struct {
+    refs: Atomic = .init(1),
+    executable: *Vnode,
+    command: []const u8,
+
+    fn create(allocator: std.mem.Allocator, node: *Vnode, argv: []const []const u8) !*Program {
+        const program = try allocator.create(Program);
+        errdefer allocator.destroy(program);
+        var size: usize = 0;
+        for (argv) |arg| size += arg.len + 1;
+        const bytes = try allocator.alloc(u8, size);
+        var cursor: usize = 0;
+        for (argv) |arg| {
+            @memcpy(bytes[cursor..][0..arg.len], arg);
+            cursor += arg.len;
+            bytes[cursor] = 0;
+            cursor += 1;
+        }
+        node.retain();
+        program.* = .{ .executable = node, .command = bytes };
+        return program;
+    }
+
+    fn release(self: *Program, allocator: std.mem.Allocator) void {
+        if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+        self.executable.release();
+        allocator.free(self.command);
+        allocator.destroy(self);
+    }
+};
 
 /// One process holds one live reference regardless of its thread count.
 /// A zombie retains only its root reference through the scheduler barrier.
 pub const Image = struct {
     space: *mm.AddressSpace,
     files: FileMappings = .{},
+    program: ?*Program = null,
     live: Atomic = .init(1),
     roots: Atomic = .init(1),
 
@@ -21,6 +56,12 @@ pub const Image = struct {
         errdefer allocator.destroy(image);
         image.* = .{ .space = try mm.AddressSpace.create(allocator) };
         return image;
+    }
+
+    /// Attach a complete argument vector before publishing an image.
+    pub fn setProgram(self: *Image, executable: *Vnode, argv: []const []const u8) !void {
+        std.debug.assert(self.program == null);
+        self.program = try Program.create(self.space.allocator, executable, argv);
     }
 
     /// Snapshot the ranges and page table at one mapping transaction.
@@ -33,6 +74,10 @@ pub const Image = struct {
         image.* = .{ .space = try self.space.cloneCow() };
         errdefer image.space.destroy();
         try image.files.clone(allocator, &self.files);
+        if (self.program) |program| {
+            _ = program.refs.fetchAdd(1, .monotonic);
+            image.program = program;
+        }
         return image;
     }
 
@@ -68,6 +113,7 @@ pub const Image = struct {
         if (self.roots.fetchSub(1, .acq_rel) != 1) return;
         std.debug.assert(self.live.load(.monotonic) == 0);
         const allocator = self.space.allocator;
+        if (self.program) |program| program.release(allocator);
         self.space.destroy();
         allocator.destroy(self);
     }

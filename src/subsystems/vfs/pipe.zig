@@ -77,6 +77,9 @@ pub fn createPair(allocator: mem.Allocator, extra_flags: u32) error{OutOfMemory}
         .is_write_end = true,
     };
 
+    // The two directions have distinct operations but identify one pipe.
+    w_node.vnode.ino = r_node.vnode.ino;
+
     // Keep the initial vnode references until both descriptions exist.
     // On failure, unwinding a file cannot invoke pipeDestroy a second time.
     const read_file = try FileObject.create(allocator, &r_node.vnode, posix_abi.O_RDONLY);

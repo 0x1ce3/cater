@@ -22,6 +22,8 @@ pub const ipv4 = @import("ipv4.zig");
 pub const local = @import("local.zig");
 /// UDP per-packet send settings and decoded receive metadata.
 pub const udp = @import("udp.zig");
+/// Bounded reads of process records, links and descriptor metadata.
+pub const procfs = @import("procfs.zig");
 /// Checked directory iteration and depth-first traversal.
 pub const directory = @import("directory.zig");
 /// Parent and child synchronization for process group launch.

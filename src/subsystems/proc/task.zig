@@ -12,6 +12,7 @@ const signals = @import("signals.zig");
 pub const Task = struct {
     process: *Process,
     tid: u32,
+    started_us: u64,
     thread: *scheduler.Thread,
     node: std.DoublyLinkedList.Node = .{},
     signals: signals.Local = .{},
@@ -27,7 +28,7 @@ pub const Task = struct {
         const task = try p.allocator.create(Task);
         errdefer p.allocator.destroy(task);
         const thread = try scheduler.createUserThread(p.name(), task, p.image.space.pt_root, frame);
-        task.* = .{ .process = p, .tid = tid, .thread = thread };
+        task.* = .{ .process = p, .tid = tid, .thread = thread, .started_us = @import("../../ke/time.zig").uptimeUs() };
         return task;
     }
 

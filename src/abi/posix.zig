@@ -181,6 +181,8 @@ pub const Sys = struct {
     /// Effective group ID.
     pub const getegid: u64 = 177;
     pub const gettid: u64 = 178;
+    /// Read Linux uptime, load averages, memory and task totals.
+    pub const sysinfo: u64 = 179;
     /// Allocate a socket descriptor.
     pub const socket: u64 = 198;
     /// Create two connected local sockets and publish both descriptors.
@@ -354,6 +356,8 @@ pub const O_NONBLOCK: u32 = 0o4000;
 /// Linux large-offset marker. File offsets are already 64-bit in Cater.
 pub const O_LARGEFILE: u32 = 0o100000;
 pub const O_DIRECTORY: u32 = 0o200000;
+/// Reject a final symbolic link when opening a path.
+pub const O_NOFOLLOW: u32 = 0o400000;
 pub const O_CLOEXEC: u32 = 0o2000000;
 
 /// Local interprocess socket address family.
@@ -712,6 +716,8 @@ pub const DT_SOCK: u8 = 12;
 pub const DT_CHR: u8 = 2;
 pub const DT_DIR: u8 = 4;
 pub const DT_REG: u8 = 8;
+/// Directory entry for a symbolic link.
+pub const DT_LNK: u8 = 10;
 
 /// File type mode bits (`Stat.st_mode`).
 pub const S_IFMT: u32 = 0o170000;
@@ -721,6 +727,8 @@ pub const S_IFIFO: u32 = 0o010000;
 pub const S_IFCHR: u32 = 0o020000;
 pub const S_IFDIR: u32 = 0o040000;
 pub const S_IFREG: u32 = 0o100000;
+/// Mode bits for a symbolic link.
+pub const S_IFLNK: u32 = 0o120000;
 
 /// Hangup on controlling terminal.
 pub const SIGHUP = 1;
@@ -1301,6 +1309,35 @@ pub const IoVec = extern struct {
         return input(bytes);
     }
 };
+
+/// Linux 64-bit sysinfo layout. Explicit padding avoids exposing kernel
+/// stack bytes when copying this record to musl's larger destination.
+pub const SysInfo = extern struct {
+    uptime: i64 = 0,
+    loads: [3]u64 = @splat(0),
+    totalram: u64 = 0,
+    freeram: u64 = 0,
+    sharedram: u64 = 0,
+    bufferram: u64 = 0,
+    totalswap: u64 = 0,
+    freeswap: u64 = 0,
+    procs: u16 = 0,
+    _pad: [6]u8 = @splat(0),
+    totalhigh: u64 = 0,
+    freehigh: u64 = 0,
+    mem_unit: u32 = 1,
+    _tail: u32 = 0,
+};
+
+test "64-bit sysinfo carries Linux byte units and no uninitialized padding" {
+    const t = std.testing;
+    try t.expectEqual(112, @sizeOf(SysInfo));
+    try t.expectEqual(80, @offsetOf(SysInfo, "procs"));
+    try t.expectEqual(88, @offsetOf(SysInfo, "totalhigh"));
+    try t.expectEqual(104, @offsetOf(SysInfo, "mem_unit"));
+    const record = SysInfo{};
+    for (std.mem.asBytes(&record), 0..) |b, i| try t.expectEqual(@as(u8, @intFromBool(i == 104)), b);
+}
 
 /// Linux `utsname` structure populated by `uname` (`6 * 65 = 390` bytes).
 pub const UtsName = extern struct {
