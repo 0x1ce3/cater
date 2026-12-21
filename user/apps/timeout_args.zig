@@ -16,7 +16,6 @@ pub const Options = struct {
     command: usize,
 };
 
-const decimal = @import("signal_arg.zig").decimal;
 const signal = @import("signal_arg.zig").signal;
 
 fn duration(arg: []const u8) !u64 {
@@ -28,15 +27,7 @@ fn duration(arg: []const u8) !u64 {
         scale = ns;
         break;
     }
-    const dot = mem.indexOfScalar(u8, value, '.') orelse return std.math.mul(u64, try decimal(value), scale);
-    const whole = if (dot == 0) 0 else try decimal(value[0..dot]);
-    const fraction = value[dot + 1 ..];
-    if (fraction.len > 9) return error.InvalidNumber;
-    var divisor: u64 = 1;
-    for (fraction) |_| divisor *= 10;
-    const sub = @as(u128, try decimal(fraction)) * scale;
-    if (sub % divisor != 0) return error.InvalidNumber;
-    return std.math.add(u64, try std.math.mul(u64, whole, scale), @intCast(sub / divisor));
+    return @import("decimal.zig").scaled(value, scale);
 }
 
 /// Parse options through the duration. Leave command arguments untouched.

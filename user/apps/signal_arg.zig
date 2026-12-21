@@ -4,16 +4,8 @@
 const std = @import("std");
 const mem = std.mem;
 
-/// Accept nonempty ASCII decimal digits without signs or separators.
-pub fn decimal(bytes: []const u8) !u64 {
-    if (bytes.len == 0) return error.InvalidNumber;
-    var value: u64 = 0;
-    for (bytes) |c| {
-        if (!std.ascii.isDigit(c)) return error.InvalidNumber;
-        value = try std.math.add(u64, try std.math.mul(u64, value, 10), c - '0');
-    }
-    return value;
-}
+/// Parse a complete decimal argument without signs or separators.
+pub const decimal = @import("decimal.zig").decimal;
 
 /// Resolve a Linux signal name or number in the supported mask.
 pub fn signal(arg: []const u8) !u32 {
