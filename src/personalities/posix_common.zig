@@ -5,6 +5,7 @@
 const std = @import("std");
 const mm_usercopy = @import("../mm/usercopy.zig");
 const Process = @import("../subsystems/proc/process.zig").Process;
+const vfs = @import("../subsystems/vfs/mod.zig");
 const FileObject = @import("../subsystems/vfs/file_object.zig").FileObject;
 const posix = @import("../abi/posix.zig");
 const fd_table_mod = @import("../subsystems/proc/fd_table.zig");
@@ -15,6 +16,19 @@ pub fn castFd(raw: u64) ?u32 {
     const signed: i64 = @bitCast(raw);
     if (signed < 0 or signed >= fd_table_mod.max_fds) return null;
     return @intCast(signed);
+}
+
+/// Linux ignores the base descriptor for absolute paths. Relative walks
+/// retain a vnode under the descriptor lock and drop the lock before I/O.
+pub fn pathBase(proc: *Process, raw: u64, path: []const u8) !?*vfs.Vnode {
+    if (path.len != 0 and path[0] == '/') return null;
+    if (@as(i32, @truncate(@as(i64, @bitCast(raw)))) == posix.AT_FDCWD) return proc.retainCwd();
+    const fd = castFd(raw) orelse return error.BadFd;
+    const file = try proc.fd_table.getRetained(fd);
+    defer file.release();
+    if (path.len != 0 and file.vnode.kind != .directory) return error.NotADirectory;
+    file.vnode.retain();
+    return file.vnode;
 }
 
 /// Install a pipe or socket pair only after both numbers reach the caller.

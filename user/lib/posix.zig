@@ -444,6 +444,21 @@ pub fn fstatat(dir: i32, path: [*:0]const u8, st: *posix.Stat, flags: u32) i64 {
     return syscall4(posix.Sys.fstatat, @bitCast(@as(i64, dir)), @intFromPtr(path), @intFromPtr(st), flags);
 }
 
+/// Read Linux extended metadata. A null path with AT_EMPTY_PATH queries dir.
+pub fn statx(dir: i32, path: ?[*:0]const u8, flags: u32, mask: u32, out: *posix.Statx) i64 {
+    return syscall6(posix.Sys.statx, @bitCast(@as(i64, dir)), @intFromPtr(path), flags, mask, @intFromPtr(out), 0);
+}
+
+/// Set access and modification stamps. A null pair selects the current time.
+pub fn utimensat(dir: i32, path: ?[*:0]const u8, stamps: ?*const [2]posix.Timespec, flags: u32) i64 {
+    return syscall4(posix.Sys.utimensat, @bitCast(@as(i64, dir)), @intFromPtr(path), @intFromPtr(stamps), flags);
+}
+
+/// Apply a timestamp pair to the retained file even after a rename.
+pub fn futimens(fd: i32, stamps: ?*const [2]posix.Timespec) i64 {
+    return utimensat(fd, null, stamps, 0);
+}
+
 /// Creates directory `path` relative to `AT_FDCWD`.
 pub fn mkdir(path: [*:0]const u8, mode: u32) i64 {
     return mkdirat(posix.AT_FDCWD, path, mode);

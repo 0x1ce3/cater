@@ -93,8 +93,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.recvmmsg,
         => messages.dispatch(proc, nr, args),
         posix.Sys.readlinkat => sysReadlinkat(proc, args[0], args[1], args[2], args[3]),
-        posix.Sys.fstatat => sysFstatat(proc, args[0], args[1], args[2], args[3]),
-        posix.Sys.fstat => sysFstat(proc, args[0], args[1]),
+        posix.Sys.fstatat, posix.Sys.fstat, posix.Sys.statx, posix.Sys.utimensat => @import("file_metadata.zig").dispatch(proc, nr, args) catch |e| mapError(e),
         posix.Sys.exit, posix.Sys.exit_group => {
             const code: i32 = @truncate(@as(i64, @bitCast(args[0])));
             if (nr == posix.Sys.exit) proc_mod.exitThread(code);
@@ -227,7 +226,7 @@ noinline fn sysReadlinkat(proc: *Process, dirfd_raw: u64, path_va: u64, dst: u64
     if (capacity <= 0) return negErrno(.EINVAL);
     var path_buf: [256]u8 = undefined;
     const path = mm_usercopy.copyStringFromUser(proc.image.space, path_va, &path_buf) catch |e| return mapError(e);
-    const base = pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
+    const base = common.pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
     defer if (base) |dir| dir.release();
     const link = vfs.mount_mod.resolveFinal(base, path, false) catch |e| return mapError(e);
     defer link.release();
@@ -255,23 +254,10 @@ fn sysDup3(proc: *Process, old_fd_raw: u64, new_fd_raw: u64, flags: u64) i64 {
     return @intCast(res);
 }
 
-// Linux ignores the base descriptor for absolute paths. Relative walks
-// retain a vnode under the descriptor lock and drop the lock before I/O.
-fn pathBase(proc: *Process, raw: u64, path: []const u8) !?*vfs.Vnode {
-    if (path.len != 0 and path[0] == '/') return null;
-    if (@as(i32, @truncate(@as(i64, @bitCast(raw)))) == posix.AT_FDCWD) return proc.retainCwd();
-    const fd = castFd(raw) orelse return error.BadFd;
-    const file = try proc.fd_table.getRetained(fd);
-    defer file.release();
-    if (path.len != 0 and file.vnode.kind != .directory) return error.NotADirectory;
-    file.vnode.retain();
-    return file.vnode;
-}
-
 fn sysMkdirat(proc: *Process, dirfd_raw: u64, path_va: u64, mode: u64) i64 {
     var path_buf: [256]u8 = undefined;
     const path = mm_usercopy.copyStringFromUser(proc.image.space, path_va, &path_buf) catch |e| return mapError(e);
-    const cwd = pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
+    const cwd = common.pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
     defer if (cwd) |dir| dir.release();
     vfs.mkdir(cwd, path, @as(u32, @truncate(mode)) & 0o7777 & ~proc.creation_mask.load(.monotonic)) catch |e| return mapError(e);
     return 0;
@@ -283,9 +269,9 @@ noinline fn sysRenameat2(proc: *Process, args: [6]u64) i64 {
     var dst: [256]u8 = undefined;
     const old = mm_usercopy.copyStringFromUser(proc.image.space, args[1], &src) catch |e| return mapError(e);
     const new = mm_usercopy.copyStringFromUser(proc.image.space, args[3], &dst) catch |e| return mapError(e);
-    const from = pathBase(proc, args[0], old) catch |e| return mapError(e);
+    const from = common.pathBase(proc, args[0], old) catch |e| return mapError(e);
     defer if (from) |node| node.release();
-    const to = pathBase(proc, args[2], new) catch |e| return mapError(e);
+    const to = common.pathBase(proc, args[2], new) catch |e| return mapError(e);
     defer if (to) |node| node.release();
     vfs.rename(from, old, to, new, args[4] != 0) catch |e| return if (e == error.NotSupported) negErrno(.EOPNOTSUPP) else mapError(e);
     return 0;
@@ -331,7 +317,7 @@ fn sysFsync(proc: *Process, fd_raw: u64) i64 {
 fn sysUnlinkat(proc: *Process, dirfd_raw: u64, path_va: u64, flags: u64) i64 {
     var path_buf: [256]u8 = undefined;
     const path = mm_usercopy.copyStringFromUser(proc.image.space, path_va, &path_buf) catch |e| return mapError(e);
-    const cwd = pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
+    const cwd = common.pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
     defer if (cwd) |dir| dir.release();
     if (flags & ~@as(u64, posix.AT_REMOVEDIR) != 0) return negErrno(.EINVAL);
     const is_dir = (flags & posix.AT_REMOVEDIR) != 0;
@@ -363,7 +349,7 @@ fn sysFchdir(proc: *Process, raw: u64) i64 {
 fn sysOpenat(proc: *Process, dirfd_raw: u64, path_va: u64, flags_raw: u64, mode_raw: u64) i64 {
     var path_buf: [256]u8 = undefined;
     const path = mm_usercopy.copyStringFromUser(proc.image.space, path_va, &path_buf) catch |e| return mapError(e);
-    const cwd = pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
+    const cwd = common.pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
     defer if (cwd) |dir| dir.release();
     const flags: u32 = @truncate(flags_raw);
     const mode: u32 = @as(u32, @truncate(mode_raw)) & 0o7777 & ~proc.creation_mask.load(.monotonic);
@@ -518,36 +504,6 @@ noinline fn sysGetrandom(proc: *Process, buf_va: u64, count: u64, flags: u64) i6
     const n = entropy.read(bounce[0..len], mode) catch |err| return mapError(err);
     mm_usercopy.copyToUser(proc.image.space, buf_va, bounce[0..n]) catch |err| return mapError(err);
     return @intCast(n);
-}
-
-fn sysFstat(proc: *Process, fd_raw: u64, stat_va: u64) i64 {
-    const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
-    const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
-    defer file.release();
-
-    const st = buildPosixStat(file.stat());
-    mm_usercopy.writeUserValue(posix.Stat, proc.image.space, stat_va, &st) catch |e| return mapError(e);
-    return 0;
-}
-
-fn sysFstatat(proc: *Process, dirfd_raw: u64, path_va: u64, stat_va: u64, flags: u64) i64 {
-    if (flags & ~@as(u64, posix.AT_EMPTY_PATH | posix.AT_SYMLINK_NOFOLLOW) != 0) return negErrno(.EINVAL);
-    var path_buf: [256]u8 = undefined;
-    const path = mm_usercopy.copyStringFromUser(proc.image.space, path_va, &path_buf) catch |e| return mapError(e);
-    const cwd = pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
-    defer if (cwd) |dir| dir.release();
-    const node_st = if (path.len == 0 and flags & posix.AT_EMPTY_PATH != 0) blk: {
-        if (cwd) |node| break :blk node.ops.stat(node);
-        break :blk vfs.statPath(null, "/") catch |e| return mapError(e);
-    } else blk: {
-        const follow = flags & posix.AT_SYMLINK_NOFOLLOW == 0;
-        const target = vfs.mount_mod.resolveFinal(cwd, path, follow) catch |e| return mapError(e);
-        defer target.release();
-        break :blk target.ops.stat(target);
-    };
-    const st = buildPosixStat(node_st);
-    mm_usercopy.writeUserValue(posix.Stat, proc.image.space, stat_va, &st) catch |e| return mapError(e);
-    return 0;
 }
 
 fn sysInfo(proc: *Process, addr: u64) i64 {
@@ -742,24 +698,6 @@ pub fn copyUserStringArray(
         errdefer allocator.free(duped);
         try out.append(allocator, duped);
     }
-}
-
-fn buildPosixStat(st: vfs.NodeStat) posix.Stat {
-    const type_bits: u32 = switch (st.kind) {
-        .file => posix.S_IFREG,
-        .directory => posix.S_IFDIR,
-        .char_dev => posix.S_IFCHR,
-        .fifo => posix.S_IFIFO,
-        .socket => posix.S_IFSOCK,
-        .symlink => posix.S_IFLNK,
-        .anonymous => 0,
-    };
-    return .{
-        .st_ino = st.ino,
-        .st_mode = type_bits | (st.mode & 0o7777),
-        .st_size = @intCast(st.size),
-        .st_blocks = @intCast((st.size + 511) / 512),
-    };
 }
 
 fn copyZ(dst: []u8, src: []const u8) void {
