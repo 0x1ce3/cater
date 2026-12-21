@@ -312,7 +312,7 @@ pub const Socket = struct {
         const self: *Socket = @fieldParentPtr("node", node);
         if (self.localEndpoint()) |ep| {
             const pid = if (process.current()) |p| p.pid else 0;
-            return ep.send(data, &.{}, .{ .pid = @intCast(pid) }, self.nonblocking.load(.monotonic), self.send_timeout.load(.monotonic), null, null) catch |err| ioError(err);
+            return ep.send(data, .{}, .{ .pid = @intCast(pid) }, self.nonblocking.load(.monotonic), self.send_timeout.load(.monotonic), null, null) catch |err| ioError(err);
         }
         if (self.asDatagram()) |d| {
             d.send(null, data, self.ipOptions().tx, self.nonblocking.load(.monotonic)) catch |err| return ioError(err);

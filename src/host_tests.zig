@@ -30,8 +30,10 @@ comptime {
     _ = @import("subsystems/proc/child_wait.zig");
     _ = @import("subsystems/proc/usage.zig");
     _ = @import("subsystems/proc/timers.zig");
+    _ = @import("subsystems/proc/limits.zig");
     _ = @import("subsystems/tty/line.zig");
     _ = @import("subsystems/proc/futex.zig");
     _ = @import("subsystems/vfs/mount.zig");
+    _ = @import("subsystems/vfs/vnode.zig");
     _ = @import("subsystems/vfs/fat32_test.zig");
 }

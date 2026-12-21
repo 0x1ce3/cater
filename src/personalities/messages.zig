@@ -33,8 +33,10 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
     if (file.vnode.kind == .anonymous and (nr == posix.Sys.read or nr == posix.Sys.write))
         return events.transfer(proc, file, nr == posix.Sys.write, &.{.{ .iov_base = args[1], .iov_len = args[2] }});
     return switch (nr) {
-        posix.Sys.read => sysRead(proc, file, args[1], args[2]),
-        posix.Sys.write => sysWrite(proc, file, args[1], args[2]),
+        posix.Sys.read => sysRead(proc, file, args[1], args[2], null),
+        posix.Sys.pread64 => sysRead(proc, file, args[1], args[2], args[3]),
+        posix.Sys.write => sysWrite(proc, file, args[1], args[2], null),
+        posix.Sys.pwrite64 => sysWrite(proc, file, args[1], args[2], args[3]),
         posix.Sys.sendto, posix.Sys.recvfrom => sysSocketIo(proc, file, nr, args),
         else => sysVector(proc, file, nr, args),
     };
@@ -219,7 +221,7 @@ noinline fn sendLocal(proc: *Process, socket: *Socket, ep: *local.Endpoint, targ
     const peer = if (target.address == 0 or target.length == 0) null else try sockets.readLocal(proc, target.address, target.length, false);
     const cwd = if (peer != null and peer.?.pathName() != null) proc.retainCwd() else null;
     defer if (cwd) |dir| dir.release();
-    return ep.send(payload, rights.files[0..rights.count], sender, no_wait, socket.send_timeout.load(.monotonic), peer, cwd);
+    return ep.send(payload, .{ .files = rights.files[0..rights.count], .ceiling = proc.fd_table.limit.current() }, sender, no_wait, socket.send_timeout.load(.monotonic), peer, cwd);
 }
 
 noinline fn sendPacket(proc: *Process, socket: *Socket, vectors: []const posix.IoVec, target: SendTarget, flags: u64) i64 {
@@ -250,7 +252,13 @@ noinline fn sysSocketIo(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6
     return dest.receive(socket, args[3]);
 }
 
-noinline fn sysRead(proc: *Process, file: *vfs.FileObject, buf_va: u64, count: u64) i64 {
+noinline fn sysRead(proc: *Process, file: *vfs.FileObject, buf_va: u64, count: u64, offset: ?u64) i64 {
+    if (offset) |start| {
+        if (start > std.math.maxInt(i64)) return negErrno(.EINVAL);
+        if (file.flags & posix.O_ACCMODE == posix.O_WRONLY) return negErrno(.EBADF);
+        if (file.vnode.kind == .directory) return negErrno(.EISDIR);
+        if (file.vnode.kind != .file) return negErrno(.ESPIPE);
+    }
     if (count == 0) return 0;
     // Validate that the target user buffer is writable BEFORE potentially blocking on console/pipe I/O.
     const check_end = std.math.add(u64, buf_va, count) catch return negErrno(.EFAULT);
@@ -269,7 +277,7 @@ noinline fn sysRead(proc: *Process, file: *vfs.FileObject, buf_va: u64, count: u
     }
     const chunk_len: usize = @intCast(@min(count, 4096));
     const bounce = proc.ioBuffer() catch return negErrno(.ENOMEM);
-    const n = file.read(bounce[0..chunk_len]) catch |e| return mapError(e);
+    const n = (if (offset) |start| file.readAt(start, bounce[0..chunk_len]) else file.read(bounce[0..chunk_len])) catch |e| return mapError(e);
     defer if (file.vnode.kind == .char_dev) std.crypto.secureZero(u8, bounce[0..n]);
     if (n > 0) {
         mm_usercopy.copyToUser(proc.image.space, buf_va, bounce[0..n]) catch |e| return mapError(e);
@@ -277,19 +285,66 @@ noinline fn sysRead(proc: *Process, file: *vfs.FileObject, buf_va: u64, count: u
     return @intCast(n);
 }
 
-noinline fn sysWrite(proc: *Process, file: *vfs.FileObject, buf_va: u64, count: u64) i64 {
+const WriteOptions = vfs.FileObject.WriteOptions;
+
+// Collect a page before locking the cursor or finding EOF. A scatter list
+// that fits one page commits as a single record, even across independent
+// append descriptions. No user page is touched under a filesystem lock.
+noinline fn writeFile(proc: *Process, file: *vfs.FileObject, vectors: []const posix.IoVec, options: WriteOptions) i64 {
+    if (file.flags & posix.O_ACCMODE == posix.O_RDONLY) return negErrno(.EBADF);
+    const limit = @min(vectorLength(vectors), 16 * 1024 * 1024);
+    if (limit == 0) return 0;
+    const bounce = proc.ioBuffer() catch return negErrno(.ENOMEM);
+    var index: usize = 0;
+    var skip: usize = 0;
+    var total: usize = 0;
+    var part = options;
+    part.ceiling = proc.limits.fsize.current();
+    while (total < limit) {
+        const capacity = @min(bounce.len, limit - total);
+        var used: usize = 0;
+        while (used < capacity) {
+            const vec = vectors[index];
+            const n = @min(capacity - used, vec.iov_len - skip);
+            if (n > 0) {
+                const address = std.math.add(u64, vec.iov_base, skip) catch break;
+                mm_usercopy.copyFromUser(proc.image.space, bounce[used..][0..n], address) catch break;
+                skip += n;
+                used += n;
+            }
+            if (skip == vec.iov_len) {
+                index += 1;
+                skip = 0;
+            }
+        }
+        if (used == 0) return if (total > 0) @intCast(total) else negErrno(.EFAULT);
+        if (options.position) |offset| part.position = offset + total;
+        const n = file.writeBounded(bounce[0..used], part) catch |err| {
+            return if (total > 0) @intCast(total) else common.writeError(proc, err);
+        };
+        total += n;
+        if (n < capacity) break;
+    }
+    return @intCast(total);
+}
+
+noinline fn sysWrite(proc: *Process, file: *vfs.FileObject, buf_va: u64, count: u64, offset: ?u64) i64 {
+    if (offset) |start| {
+        if (start > std.math.maxInt(i64)) return negErrno(.EINVAL);
+        if (file.vnode.kind != .file) return negErrno(.ESPIPE);
+    }
+    const vector = [_]posix.IoVec{.{ .iov_base = buf_va, .iov_len = count }};
+    if (file.vnode.kind == .file) return writeFile(proc, file, &vector, .{ .position = offset });
     if (Socket.fromFile(file)) |socket| {
         if (socket.asDatagram() != null or socket.localEndpoint() != null)
-            return sendMessage(proc, socket, &.{.{ .iov_base = buf_va, .iov_len = count }}, .{}, 0, null);
+            return sendMessage(proc, socket, &vector, .{}, 0, null);
     }
     if (count == 0) return 0;
-
     const bounce = proc.ioBuffer() catch return negErrno(.ENOMEM);
     var total: usize = 0;
     // A stream write which made progress must not sleep again waiting for
     // window credit. Each bounce can already span several TCP segments.
-    const limit: usize = @intCast(@min(count, if (file.vnode.kind == .socket) bounce.len else 16 * 1024 * 1024));
-
+    const limit = @min(count, if (file.vnode.kind == .socket) bounce.len else 16 * 1024 * 1024);
     while (total < limit) {
         const chunk = @min(bounce.len, limit - total);
         mm_usercopy.copyFromUser(proc.image.space, bounce[0..chunk], buf_va + total) catch |e| {
@@ -353,7 +408,26 @@ noinline fn sysVector(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u
 noinline fn vectorIo(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u64, batch: ?*Batch) i64 {
     const socket = Socket.fromFile(file);
     const message = nr == posix.Sys.sendmsg or nr == posix.Sys.recvmsg;
-    const writing = nr == posix.Sys.writev or nr == posix.Sys.sendmsg;
+    const writing = nr == posix.Sys.writev or nr == posix.Sys.sendmsg or nr == posix.Sys.pwritev or nr == posix.Sys.pwritev2;
+    const v2 = nr == posix.Sys.preadv2 or nr == posix.Sys.pwritev2;
+    var options = WriteOptions{};
+    if (v2 or nr == posix.Sys.preadv or nr == posix.Sys.pwritev) {
+        // The low offset argument is already a full machine word on
+        // Linux 64-bit targets. Only the v2 calls accept -1 for the cursor.
+        if (!v2 or args[3] != std.math.maxInt(u64)) {
+            if (args[3] > std.math.maxInt(i64)) return negErrno(.EINVAL);
+            if (file.vnode.kind != .file) return negErrno(.ESPIPE);
+            options.position = args[3];
+        }
+        const flags: u32 = if (v2) @truncate(args[5]) else 0;
+        const allowed = posix.RWF_APPEND | posix.RWF_NOAPPEND;
+        if (flags & ~allowed != 0 or (!writing and flags != 0)) return negErrno(.EOPNOTSUPP);
+        if (flags == allowed) return negErrno(.EINVAL);
+        if (flags != 0) {
+            if (file.vnode.kind != .file) return negErrno(.EOPNOTSUPP);
+            options.append = flags == posix.RWF_APPEND;
+        }
+    }
     var msg = posix.MsgHdr{ .msg_iov = args[1], .msg_iovlen = args[2] };
     if (message) {
         if (socket == null) return negErrno(.ENOTSOCK);
@@ -386,6 +460,7 @@ noinline fn vectorIo(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u6
         };
         return dest.receive(socket.?, flags);
     }
+    if (writing and file.vnode.kind == .file) return writeFile(proc, file, vectors, options);
     var total: i64 = 0;
     for (vectors) |vec| {
         if (vec.iov_len == 0) continue;
@@ -395,7 +470,9 @@ noinline fn vectorIo(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u6
                 if (ready(file.vnode, null) & posix.POLLIN == 0) break;
             }
         }
-        const n = if (writing) sysWrite(proc, file, vec.iov_base, vec.iov_len) else sysRead(proc, file, vec.iov_base, vec.iov_len);
+        var part = options;
+        if (options.position) |start| part.position = start + @as(u64, @intCast(total));
+        const n = if (writing) sysWrite(proc, file, vec.iov_base, vec.iov_len, null) else sysRead(proc, file, vec.iov_base, vec.iov_len, part.position);
         if (n < 0) return if (total > 0) total else n;
         total += n;
         if (@as(u64, @intCast(n)) < vec.iov_len) break;

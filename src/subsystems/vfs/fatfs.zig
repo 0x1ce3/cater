@@ -408,21 +408,23 @@ const Node = struct {
         return self.writeLocked(offset, src);
     }
 
-    fn append(node: *Vnode, src: []const u8) Error!u64 {
+    fn append(node: *Vnode, src: []const u8, ceiling: u64) Error!vnode.Appended {
         const self = from(node);
         self.fs.lock.lock();
         defer self.fs.lock.unlock();
         const offset = self.record.?.size();
-        const n = try self.writeLocked(offset, src);
-        return offset + n;
+        const allowed = try vnode.writePrefix(offset, src.len, ceiling);
+        const n = try self.writeLocked(offset, src[0..allowed]);
+        return .{ .end = offset + n, .count = n };
     }
 
-    fn truncate(node: *Vnode, new_size: u64) Error!void {
+    fn truncate(node: *Vnode, new_size: u64, ceiling: u64) Error!void {
         const self = from(node);
         self.fs.lock.lock();
         defer self.fs.lock.unlock();
         const record = self.record.?;
         const old = record.size();
+        try vnode.checkResize(old, new_size, ceiling);
         const mapped = self.fs.find(record);
         if (new_size != old) {
             if (mapped) |cache| try cache.prepareResize(@min(old, new_size));

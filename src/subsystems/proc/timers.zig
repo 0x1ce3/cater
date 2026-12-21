@@ -88,6 +88,16 @@ pub const Table = struct {
     sleepers: std.DoublyLinkedList = .{},
     next_id: u32 = 1,
     tracked: bool = false,
+    cpu_warning: ?u64 = null,
+
+    /// Include unpublished reservations while a creator copies the ID.
+    pub fn reservedCount(self: *const Table) usize {
+        var count: usize = 0;
+        for (&self.slots) |*slot| {
+            if (slot.id != 0) count += 1;
+        }
+        return count;
+    }
 
     fn find(self: *Table, id: u32) ?*Slot {
         if (id == 0) return null;
@@ -115,7 +125,7 @@ pub const Table = struct {
     }
 
     fn armed(self: *const Table) bool {
-        if (self.sleepers.first != null) return true;
+        if (self.cpu_warning != null or self.sleepers.first != null) return true;
         for (&self.legacy) |*schedule| if (schedule.next_ns != null) return true;
         for (&self.slots) |*slot| if (slot.target.sig != 0 and slot.schedule.next_ns != null) return true;
         return false;
@@ -177,6 +187,32 @@ fn serviceLegacy(owner: *Process, which: usize, now: u64) void {
     proc.signal.timerLocked(owner, null, .{ .sig = legacy_signals[which], .code = 128 }) catch unreachable;
 }
 
+/// A finite budget uses the same tick and aggregate process sample as
+/// CPU timers. Infinite ceilings add no work to otherwise idle ticks.
+pub fn cpuLimitLocked(owner: *Process) void {
+    const soft = owner.limits.cpu.current();
+    owner.timers.cpu_warning = if (soft == abi.RLIM_INFINITY) null else soft;
+    owner.timers.track();
+}
+
+fn budgetSignal(threshold: *?u64, hard: u64, seconds: u64) ?u32 {
+    const warning = threshold.* orelse return null;
+    if (seconds >= hard) {
+        threshold.* = null;
+        return abi.SIGKILL;
+    }
+    if (seconds < warning) return null;
+    threshold.* = seconds + 1;
+    return abi.SIGXCPU;
+}
+
+fn serviceBudget(owner: *Process, sample: *Sample) void {
+    if (owner.timers.cpu_warning == null) return;
+    const seconds = sample.process(owner, false) / std.time.ns_per_s;
+    const sig = budgetSignal(&owner.timers.cpu_warning, owner.limits.cpu.hard, seconds) orelse return;
+    proc.signal.timerLocked(owner, null, .{ .sig = sig, .code = 128 }) catch unreachable;
+}
+
 /// One CPU supplies the shared tick after dropping its scheduler lock.
 pub fn onTick() void {
     if (active_owners.load(.acquire) == 0) return;
@@ -188,6 +224,7 @@ pub fn onTick() void {
         const table = &owner.timers;
         if (!table.tracked) continue;
         var sample = wall;
+        serviceBudget(owner, &sample);
         var node = table.sleepers.first;
         while (node) |entry_node| : (node = entry_node.next) {
             const wait: *CpuSleep = @fieldParentPtr("node", entry_node);
@@ -299,6 +336,7 @@ pub fn execLocked(owner: *Process) void {
 
 /// Stop all tick work when the last member leaves the process.
 pub fn exitLocked(owner: *Process) void {
+    owner.timers.cpu_warning = null;
     owner.timers.legacy = @splat(.{});
     execLocked(owner);
 }
@@ -352,6 +390,7 @@ pub fn create(owner: *Process, raw: u32, event: ?abi.SigEvent, context: anytype,
         const clock = try bindClock(owner, raw);
         const target = try Target.init(event orelse .{});
         if (target.tid != 0 and owner.findTaskLocked(target.tid) == null) return error.InvalidArgument;
+        try proc.resources.checkPendingLocked(owner);
         const slot = try owner.timers.reserve();
         slot.creating = true;
         slot.clock = clock;
@@ -459,4 +498,18 @@ test "notification validation, inactive schedules and microsecond normalization"
     try t.expectError(error.InvalidArgument, toSpec(.{ .tv_usec = 1_000_000 }));
     const from = abi.Timeval{ .tv_sec = 1, .tv_usec = 123456 };
     try t.expectEqual(from, toVal(try toSpec(from)));
+}
+
+test "CPU limits warn at most once per consumed second and kill first at the hard ceiling" {
+    const t = std.testing;
+    var next: ?u64 = 2;
+    try t.expect(budgetSignal(&next, 6, 1) == null);
+    try t.expectEqual(abi.SIGXCPU, budgetSignal(&next, 6, 2).?);
+    try t.expect(budgetSignal(&next, 6, 2) == null);
+    try t.expectEqual(abi.SIGXCPU, budgetSignal(&next, 6, 4).?);
+    try t.expectEqual(5, next.?);
+    try t.expectEqual(abi.SIGKILL, budgetSignal(&next, 6, 6).?);
+    try t.expect(next == null);
+    next = 0;
+    try t.expectEqual(abi.SIGKILL, budgetSignal(&next, 0, 0).?);
 }

@@ -33,6 +33,9 @@ const FdSlot = struct {
 pub const FdTable = struct {
     lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.object_handle),
     slots: [max_fds]FdSlot = @splat(.{}),
+    // A lower ceiling affects only future allocations. Existing entries
+    // and in-flight reservations retain their numbers.
+    limit: @import("limits.zig").Setting = .capped(max_fds),
 
     /// Initializes an empty `FdTable`.
     pub fn init() FdTable {
@@ -44,8 +47,9 @@ pub const FdTable = struct {
         const guard = self.lock.lock();
         defer self.lock.unlock(guard);
 
+        const ceiling = self.limit.current();
         var fd: usize = min_fd;
-        while (fd < max_fds) : (fd += 1) {
+        while (fd < ceiling) : (fd += 1) {
             if (self.slots[fd].file == null and !self.slots[fd].reserved) {
                 file.retain();
                 self.slots[fd] = .{
@@ -64,7 +68,8 @@ pub const FdTable = struct {
         const guard = self.lock.lock();
         defer self.lock.unlock(guard);
         var count: usize = 0;
-        for (&self.slots, 0..) |*slot, i| {
+        const ceiling = self.limit.current();
+        for (self.slots[0..ceiling], 0..) |*slot, i| {
             if (count == numbers.len) break;
             if (slot.file != null or slot.reserved) continue;
             slot.reserved = true;
@@ -117,13 +122,12 @@ pub const FdTable = struct {
 
     /// Installs `file` (+1 ref) into exact slot `target_fd`, closing any previously installed file.
     pub fn installAt(self: *FdTable, target_fd: u32, file: *vfs.FileObject, cloexec: bool) FdError!u32 {
-        if (target_fd >= max_fds) return error.BadFd;
-
         var replaced: ?*vfs.FileObject = null;
         {
             const guard = self.lock.lock();
             defer self.lock.unlock(guard);
 
+            if (target_fd >= self.limit.current()) return error.BadFd;
             if (self.slots[target_fd].reserved) return error.Busy;
             replaced = self.slots[target_fd].file;
             file.retain();

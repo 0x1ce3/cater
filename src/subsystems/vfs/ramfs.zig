@@ -40,6 +40,7 @@ const RamNode = struct {
 const ram_vnode_ops = VnodeOps{
     .read = ramRead,
     .write = ramWrite,
+    .append = ramAppend,
     .lookup = ramLookup,
     .parent = ramParent,
     .rename = ramRename,
@@ -92,7 +93,21 @@ fn ramWrite(v: *Vnode, offset: u64, src: []const u8) VfsError!usize {
     const guard = node.lock.lock();
     defer node.lock.unlock(guard);
 
-    const off: usize = @intCast(offset);
+    return writeLocked(node, @intCast(offset), src);
+}
+
+fn ramAppend(v: *Vnode, src: []const u8, ceiling: u64) VfsError!vnode_mod.Appended {
+    const node = RamNode.fromVnode(v);
+    if (v.kind != .file) return error.IsADirectory;
+    const guard = node.lock.lock();
+    defer node.lock.unlock(guard);
+    const off = node.data.items.len;
+    const allowed = try vnode_mod.writePrefix(off, src.len, ceiling);
+    const n = try writeLocked(node, off, src[0..allowed]);
+    return .{ .end = off + n, .count = n };
+}
+
+fn writeLocked(node: *RamNode, off: usize, src: []const u8) VfsError!usize {
     const end = std.math.add(usize, off, src.len) catch return error.OutOfMemory;
     if (end > node.data.items.len) {
         const old_len = node.data.items.len;
@@ -105,13 +120,14 @@ fn ramWrite(v: *Vnode, offset: u64, src: []const u8) VfsError!usize {
     return src.len;
 }
 
-fn ramTruncate(v: *Vnode, new_size: u64) VfsError!void {
+fn ramTruncate(v: *Vnode, new_size: u64, ceiling: u64) VfsError!void {
     const node = RamNode.fromVnode(v);
     if (v.kind != .file) return error.IsADirectory;
 
     const guard = node.lock.lock();
     defer node.lock.unlock(guard);
 
+    try vnode_mod.checkResize(node.data.items.len, new_size, ceiling);
     const target: usize = @intCast(new_size);
     const old_len = node.data.items.len;
     try node.data.resize(node.allocator, target);

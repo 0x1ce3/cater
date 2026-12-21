@@ -26,6 +26,15 @@ var registry = names.Registry{};
 var abandoned: std.DoublyLinkedList = .{};
 var discarded: std.DoublyLinkedList = .{};
 var draining = false;
+// All processes currently have the same real user. Count queued references
+// under the transport lock, including a receive reserved across usercopy.
+var in_flight: usize = 0;
+
+/// Borrowed descriptors and the sending process's allocation ceiling.
+pub const Offer = struct {
+    files: []const *FileObject = &.{},
+    ceiling: u64 = 0,
+};
 
 /// Data borrowed from a reserved queue head for one receive callback.
 pub const Delivery = struct {
@@ -103,6 +112,7 @@ const Queue = struct {
     fn discardHead(self: *Queue) void {
         const node = self.messages.popFirst().?;
         self.count -= 1;
+        in_flight -= Message.fromNode(node).count;
         discarded.append(node);
     }
 
@@ -119,6 +129,7 @@ const Queue = struct {
         for (files) |file| file.retain();
         @memcpy(message.files[0..files.len], files);
         message.count = files.len;
+        in_flight += files.len;
         self.messages.append(&message.node);
         self.count += 1;
     }
@@ -546,9 +557,10 @@ pub const Endpoint = struct {
 
     /// Queue a complete record or a stream prefix. A full target is rechecked
     /// using its ID, so a newly bound socket cannot receive a stalled send.
-    pub fn send(self: *Endpoint, bytes: []const u8, files: []const *FileObject, sender: abi.Ucred, no_wait: bool, timeout_us: u64, addr: ?Address, base: ?*vfs.Vnode) !usize {
+    pub fn send(self: *Endpoint, bytes: []const u8, offer: Offer, sender: abi.Ucred, no_wait: bool, timeout_us: u64, addr: ?Address, base: ?*vfs.Vnode) !usize {
         const stream = self.kind == abi.SOCK_STREAM;
         if (!stream and bytes.len > max_payload) return error.MessageTooLarge;
+        const files = offer.files;
         if (files.len > max_rights) return error.InvalidArgument;
         const target = try self.sendTarget(addr, base);
         if (stream and bytes.len == 0) return if (files.len == 0) 0 else error.InvalidArgument;
@@ -578,6 +590,12 @@ pub const Endpoint = struct {
             if (self.rx.write_closed or tx.read_closed) {
                 lock.unlock(guard);
                 return error.PeerClosed;
+            }
+            // Linux tests the outstanding count before admitting a whole
+            // control message. It never splits a rights list on send.
+            if (files.len != 0 and in_flight > offer.ceiling) {
+                lock.unlock(guard);
+                return error.TooManyReferences;
             }
             if (stream and files.len == 0 and tx.tailSpace(sender) >= n) {
                 const tail = Message.fromNode(tx.messages.last.?);
@@ -660,6 +678,7 @@ pub const Endpoint = struct {
                 // Rights accompany the first consumed stream byte only.
                 count = message.count;
                 @memcpy(released[0..count], message.files[0..count]);
+                in_flight -= count;
                 message.count = 0;
             }
         }

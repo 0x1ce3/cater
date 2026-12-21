@@ -52,6 +52,8 @@ pub const ProcessState = enum(u8) {
 pub const groups = @import("groups.zig");
 /// CPU clocks, memory peaks and collected child resource usage.
 pub const accounting = @import("usage.zig");
+/// Resource limit exchange and inheritance.
+pub const resources = @import("limits.zig");
 /// Process interval timers and POSIX timer notifications.
 pub const timers = @import("timers.zig");
 /// Shared selection and status conversion for wait4 and waitid.
@@ -85,11 +87,13 @@ pub const Process = struct {
     // Shared with signal producers under the process table lock.
     signals: signals.State = .{},
     timers: timers.Table = .{},
+    limits: resources.Limits = .{},
     child_event: ?i32 = null,
     // The lifecycle lock covers live membership and group transitions.
     clone_mutex: @import("../../ke/sync/mutex.zig").Mutex = .{},
     tasks: std.DoublyLinkedList = .{},
     task_count: usize = 0,
+    creating_task: bool = false,
     retired: usize = 0,
     // Fold a departing thread into the process exactly when it leaves
     // the list. Only a consuming final wait may update child_usage.
@@ -411,6 +415,8 @@ fn start(proc: *Process, frame: hal.Trap.TrapFrame, kind: enum { fresh, initial,
                 std.debug.assert(source.process.pid == proc.ppid);
                 proc.membership = source.process.membership;
                 proc.has_terminal = source.process.has_terminal;
+                try resources.checkTaskLocked(source.process);
+                resources.inheritLocked(proc, source.process);
                 proc.signals.inherit(&source.process.signals);
                 task.signals.inherit(&source.signals, kind == .fork);
                 if (kind == .spawn) proc.signals.exec();
@@ -449,6 +455,13 @@ pub fn cloneThread(proc: *Process, frame: *const hal.Trap.TrapFrame, args: [6]u6
         const guard = proc_table_lock.lock();
         defer proc_table_lock.unlock(guard);
         if (proc.task_count >= max_tasks or proc.group_status != null or proc.exec_owner != null) return error.WouldBlock;
+        try resources.checkTaskLocked(proc);
+        proc.creating_task = true;
+    }
+    errdefer {
+        const guard = proc_table_lock.lock();
+        proc.creating_task = false;
+        proc_table_lock.unlock(guard);
     }
     const tid = next_pid.fetchAdd(1, .monotonic);
     const task = try Task.create(proc, tid, hal.Trap.cloneThreadFrame(frame, stack, tls));
@@ -462,6 +475,7 @@ pub fn cloneThread(proc: *Process, frame: *const hal.Trap.TrapFrame, args: [6]u6
     if (flags & Clone.parent_settid != 0) try usercopy.AtomicWord.store(proc.image.space, args[2], tid);
     proc.image.space.shareRoot();
     const guard = proc_table_lock.lock();
+    proc.creating_task = false;
     task.signals.inherit(&currentTask().signals, false);
     publishLocked(proc, task);
     proc_table_lock.unlock(guard);
