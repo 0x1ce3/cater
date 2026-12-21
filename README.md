@@ -35,7 +35,7 @@ zig build test
 # 3. Build kernel ELF, 33 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 85 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 91 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -114,16 +114,22 @@ The [SDK](docs/userspace-and-syscalls.md#event-descriptors) also supports one-sh
 
 ## Timed commands
 
-Run a command under a monotonic deadline. These examples show successful input forwarding, a timeout and the [Linux signal descriptor probes](docs/userspace-and-syscalls.md#signal-descriptors).
+Use `timeout` for elapsed time or `timeout --cpu` for CPU time. The sleeping command below finishes normally. The shell loop runs until it spends its CPU budget.
 
 ```sh
 echo hello | timeout 2s cat
 timeout -v -k 200ms 100ms busybox sleep 5
+time -v timeout --cpu 100ms busybox sleep 0.35
+timeout -v --cpu 50ms busybox sh -c 'while :; do :; done'
+musl-test --itimer
+dynamic-test --cpu-timers
 musl-test --signalfd
 dynamic-test --timeout
 ```
 
 [`timeout`](user/apps/timeout.zig) accepts seconds by default or a duration ending in `ms`, `s`, `m` or `h`. Zero disables the deadline. On expiration it sends `TERM` (override with `-s`), waits one second (override with `-k`) and sends `KILL` if needed. It forwards `HUP`, `INT` and `TERM` to its direct child by default. Use `-g` to target a new process group, including workers left in it when the leader exits during the grace period. It returns 124 on timeout. Use `--preserve-status` for the child's status, including 128 plus the signal number on termination. Errors in the supervisor, execution failures and missing commands return 125, 126 and 127 respectively.
+
+With `--cpu` a [process timer](docs/userspace-and-syscalls.md#interval-and-posix-timers) measures user and kernel time across all threads in the direct child. Separate child processes have their own clocks. Sleeping or waiting for input can take arbitrarily long. The `-g` option expands the signal recipients while keeping the same CPU clock. The `-k` grace period always uses elapsed time.
 
 ## CPU time and resource usage
 

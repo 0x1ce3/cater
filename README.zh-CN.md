@@ -35,7 +35,7 @@ zig build test
 # 3. 编译内核 ELF、33 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 85 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 91 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -114,16 +114,22 @@ dynamic-test --epoll-wait
 
 ## 限时运行命令
 
-下面的示例分别演示管道输入、超时终止，以及在两种 musl 环境下验证[信号描述符](docs/userspace-and-syscalls.md#signal-descriptors)和信号转发。
+`timeout` 默认限制实际经过的时间，加 `--cpu` 可以限制 CPU 用时。下面的休眠命令能正常结束，持续循环的 shell 则会在用完 CPU 额度时被终止。
 
 ```sh
 echo hello | timeout 2s cat
 timeout -v -k 200ms 100ms busybox sleep 5
+time -v timeout --cpu 100ms busybox sleep 0.35
+timeout -v --cpu 50ms busybox sh -c 'while :; do :; done'
+musl-test --itimer
+dynamic-test --cpu-timers
 musl-test --signalfd
 dynamic-test --timeout
 ```
 
 [`timeout`](user/apps/timeout.zig) 按单调时钟计时，默认单位是秒，支持 `ms`、`s`、`m`、`h` 后缀。时长为零时不限时。超时先发 `TERM`（可用 `-s` 指定），默认再等一秒（可用 `-k` 修改），仍未退出就发 `KILL`。默认向直接子进程转发 `HUP`、`INT` 和 `TERM`。加 `-g` 可以为命令单独建组，在宽限期内即使组长先退出，仍会处理留在组内的进程。超时返回 124。加 `--preserve-status` 可保留子进程的退出码，信号终止时返回 128 加信号编号。监控出错、无法执行和找不到命令分别返回 125、126 和 127。
+
+`--cpu` 通过[进程定时器](docs/userspace-and-syscalls.md#interval-and-posix-timers)累计直接子进程所有线程的用户态和内核态 CPU 时间。它启动的其他进程单独计时。休眠或等待输入时，实际经过的时间可能很长。`-g` 只扩大接收信号的范围，计时对象仍是直接子进程。`-k` 指定的宽限期始终按实际经过的时间计算。
 
 ## CPU 时间和资源统计
 

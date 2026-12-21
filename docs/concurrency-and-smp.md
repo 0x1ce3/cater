@@ -98,6 +98,14 @@ The [scheduler](../src/ke/sched/scheduler.zig) samples a single monotonic timest
 
 [Resource sampling](../src/subsystems/proc/usage.zig) takes the lifecycle lock, then samples one home queue at a time. Task membership stays stable while active intervals are read at successive timestamps. The VM lock serializes the resident count. An atomic high-water mark avoids taking the VM lock from the lifecycle lock. Exec retains the old peak. Retiring threads move their sample into the process total when unlinked. The last thread remains visible until the zombie freezes the total. Only a consuming final wait adds the whole subtree to its parent.
 
+### Process timers
+
+The [per-process table](../src/subsystems/proc/timers.zig) holds three interval timers and 16 POSIX slots. The lifecycle lock serializes creation, arming, delivery, thread exit and exec. An ID is reserved before copying it to the caller. The reservation stays hidden during usercopy and a failed copy releases it.
+
+CPU 0 checks the active count after dropping its run queue lock. When work exists it takes the lifecycle lock and samples one home queue at a time. Timers on the same process share a CPU sample. A periodic timer advances by all elapsed periods in one operation. A full real-time queue or a reserved signal keeps the expiration due for retry. A descriptor read records delivery only after successful usercopy.
+
+A CPU sleep links a stack-owned request under the lifecycle lock. The waiter subscribes before checking its deadline. A tick latches completion or clock loss and wakes that request. The waiter unlinks before returning, including on interruption. No polling thread runs against the sleeping process's CPU budget.
+
 ### Futex synchronization
 
 A waiter registers a stack token before testing the user word. The kernel resolves any fault before holding the rank-2 VM lock and compares the aligned word under the rank-3 queue lock. A wake marks the entry and notifies its rank-4 I/O registration. The waiter releases both locks before blocking and removes its entry under the queue lock before returning. A wake that beats cancellation takes priority. Expired entries cannot consume a wake.
@@ -122,6 +130,7 @@ An interruptible wait has one extra key for the current thread's atomic interrup
 
 ## 3. Preemptive Kernel Thread Scheduler (`src/ke/sched/`)
 
+- **Interrupt stacks**. Each online CPU owns a separate 16 KiB VMAR stack with a 4 KiB unmapped guard. The HAL leaves the trap frame on the interrupted stack and runs timer, IPI and device callbacks on the CPU stack with interrupts masked. They cannot block or switch threads. [Trap entry](../src/hal/arch/riscv64/trap_entry.S) restores the interrupted stack before preemption or user return. The first kernel suite checks distinct mappings, guard pages and timer delivery on each CPU.
 - **Guard-Paged Stacks**: Every spawned kernel thread receives a dedicated `VmAddressRegion` of `20 KiB`: the bottom `4 KiB` page is deliberately left **unmapped** as a hardware guard page, and the top `16 KiB` is backed by an anonymous `VmObject`. Any stack overflow triggers an immediate, diagnosable Page Fault rather than silent heap corruption.
 - **Per-CPU RunQueues**: Each CPU maintains an independent `RunQueue` + dedicated `idle` thread executing `hal.Cpu.halt()` (`wfi`).
 - **Context Switching (`context.S`)**: Saves and restores callee-saved registers (`ra`, `sp`, `s0`–`s11` on `riscv64`). Newly spawned threads start inside a clean trampoline that releases the previous scheduler lock, enables interrupts, and calls the thread entry function.
