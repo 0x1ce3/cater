@@ -248,6 +248,67 @@ static void limited(rlim_t size, const char *word) {
     cleanup();
 }
 
+/* Check the already committed offsets when only the timing file would
+ * exceed its limit. A faulty rollback can destroy a previous session. */
+static void append_limit(void) {
+    const char *original[] = { "keep", "0.500000 4\n" };
+    const char *path[] = { out, timing };
+    for (int i = 0; i < 2; ++i) {
+        int fd = open(path[i], O_CREAT | O_EXCL | O_WRONLY, 0600);
+        CHECK(fd >= 0);
+        send_all(fd, original[i], strlen(original[i]));
+        close(fd);
+    }
+    int m;
+    pid_t pid = forkpty(&m, NULL, NULL, NULL);
+    CHECK(pid >= 0);
+    if (!pid) {
+        CHECK(!setrlimit(RLIMIT_FSIZE, &(struct rlimit){ 16, 16 }));
+        execl("/bin/script", "script", "-qat", timing, out, "--", "echo", "ok", (char *)0);
+        _exit(127);
+    }
+    expect(m, "script: WriteFailed\r\n");
+    reap(pid, 125);
+    flags(m, 0);
+    close(m);
+    for (int i = 0; i < 2; ++i) {
+        int fd = open(path[i], O_RDONLY);
+        CHECK(fd >= 0);
+        expect(fd, original[i]);
+        char c;
+        CHECK(!read(fd, &c, 1));
+        close(fd);
+    }
+    cleanup();
+}
+
+/* Keep a terminal on stdin and stderr while the final consumer disappears.
+ * Closing the read end before fork makes the write error deterministic. */
+static void broken_pipe(const char *image) {
+    int m, pipefd[2];
+    CHECK(!pipe(pipefd));
+    close(pipefd[0]);
+    pid_t pid = forkpty(&m, NULL, NULL, NULL);
+    CHECK(pid >= 0);
+    if (!pid) {
+        CHECK(dup2(pipefd[1], 1) == 1);
+        close(pipefd[1]);
+        execl("/bin/script", "script", "-qet", timing, out, "--", image,
+              "--record-client", "ignore", (char *)0);
+        _exit(127);
+    }
+    close(pipefd[1]);
+    expect(m, "script: Write\r\n");
+    reap(pid, 125);
+    flags(m, 0);
+    close(m);
+    int fd = open(out, O_RDONLY);
+    CHECK(fd >= 0);
+    expect(fd, "hold\r\n");
+    close(fd);
+    cleanup();
+}
+
 int test_record_shutdown(const char *image) {
     alarm(15);
     int m;
@@ -264,6 +325,16 @@ int test_record_shutdown(const char *image) {
      * output but cuts through its timing entry. Both files must roll back. */
     limited(2, "data");
     limited(6, "ok");
+    append_limit();
+    broken_pipe(image);
+
+    child = start(&m, image, "ignore");
+    expect(m, "hold\r\n");
+    CHECK(!kill(child, SIGINT));
+    reap(child, 128 + SIGINT);
+    flags(m, 0);
+    close(m);
+    cleanup();
     alarm(0);
     puts("musl recorder shutdown and write rollback passed");
     return 0;
