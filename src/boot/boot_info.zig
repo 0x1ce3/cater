@@ -4,7 +4,7 @@
 //! (Limine, OpenSBI, UEFI stub). Only modules under `src/boot/` populate this
 //! structure before transferring control to `kernelMain`.
 
-const addr = @import("../mm/addr.zig");
+const addr = @import("../lib/addr.zig");
 
 pub const PhysAddr = addr.PhysAddr;
 pub const VirtAddr = addr.VirtAddr;

@@ -46,7 +46,7 @@ pub fn startSecondaryCpu(
     if (desc.is_bsp or ctx.cpu_id >= max_launch_blocks) return false;
 
     const root = mmu.PageTableRoot{
-        .root_phys = @import("../../../mm/addr.zig").PhysAddr.fromInt(ctx.kernel_pt_root_phys),
+        .root_phys = @import("../../../lib/addr.zig").PhysAddr.fromInt(ctx.kernel_pt_root_phys),
         .levels = ctx.paging_levels,
     };
 

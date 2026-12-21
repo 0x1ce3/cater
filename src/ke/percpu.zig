@@ -8,7 +8,7 @@
 const std = @import("std");
 const hal = @import("../hal/hal.zig");
 const boot_info = @import("../boot/boot_info.zig");
-const VirtAddr = @import("../mm/addr.zig").VirtAddr;
+const VirtAddr = @import("../lib/addr.zig").VirtAddr;
 
 /// Maximum logical CPUs supported in static Per-CPU storage.
 pub const max_cpus: usize = 64;

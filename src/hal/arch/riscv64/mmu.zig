@@ -10,7 +10,7 @@ const std = @import("std");
 const csr = @import("csr.zig");
 const sbi = @import("sbi.zig");
 const mmu_types = @import("../../mmu.zig");
-const addr = @import("../../../mm/addr.zig");
+const addr = @import("../../../lib/addr.zig");
 
 pub const PhysAddr = addr.PhysAddr;
 pub const VirtAddr = addr.VirtAddr;

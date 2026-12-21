@@ -3,7 +3,7 @@
 //! Used by Layer 2 virtual memory (`src/mm/vmar.zig`, `src/mm/vmo.zig`) to
 //! manipulate hardware page tables without knowing hardware PTE bit layouts.
 
-const addr = @import("../mm/addr.zig");
+const addr = @import("../lib/addr.zig");
 
 pub const PhysAddr = addr.PhysAddr;
 pub const VirtAddr = addr.VirtAddr;
