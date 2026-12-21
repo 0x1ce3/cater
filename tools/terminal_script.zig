@@ -9,7 +9,11 @@ const Step = struct {
 
 const prompt = "cater:/$ ";
 const steps = [_]Step{
-    .{ .expect = "[TTY] line ready", .send = "ac\x7fb\n" },
+    .{ .expect = "[TTY] line ready", .send = "a" },
+    .{ .expect = "a", .send = "c" },
+    .{ .expect = "c", .send = "\x7f" },
+    .{ .expect = "\x08 \x08", .send = "b" },
+    .{ .expect = "b", .send = "\n" },
     .{ .expect = "[TTY] eof ready", .send = "\x04" },
     .{ .expect = "[TTY] binary ready", .send = "\x03\x00\x7f" },
     .{ .expect = "[TTY] interbyte ready", .send = "z" },
@@ -62,10 +66,28 @@ const steps = [_]Step{
 pub const Script = struct {
     index: usize = 0,
     cursor: usize = 0,
+    // Keep a second cursor for command echoes. Some subsequent checks
+    // include the complete command spelling, so they still need cursor.
+    pending: []const u8 = "",
+    echo_at: usize = 0,
+
+    fn sendOne(self: *Script, len: usize) []const u8 {
+        self.echo_at = len;
+        const byte = self.pending[0..1];
+        // A newline or terminal control ends the input. The next step
+        // checks its effect, which need not be a literal character echo.
+        if (self.pending.len == 1) self.pending = "";
+        return byte;
+    }
 
     /// Advance through consecutive output markers until input is needed.
     /// Retain only the possible partial match for the next read.
     pub fn next(self: *Script, output: []const u8) ?[]const u8 {
+        if (self.pending.len != 0) {
+            if (output.len <= self.echo_at or output[self.echo_at] != self.pending[0]) return null;
+            self.pending = self.pending[1..];
+            return self.sendOne(output.len);
+        }
         while (self.index < steps.len) {
             const step = steps[self.index];
             const found = std.mem.indexOf(u8, output[self.cursor..], step.expect) orelse {
@@ -74,6 +96,10 @@ pub const Script = struct {
             };
             self.cursor += found + step.expect.len;
             self.index += 1;
+            if (step.send.len > 1 and std.mem.eql(u8, step.expect, prompt)) {
+                self.pending = step.send;
+                return self.sendOne(output.len);
+            }
             if (step.send.len != 0) return step.send;
         }
         return null;
@@ -81,6 +107,7 @@ pub const Script = struct {
 
     /// Report the first missing prompt if a test boot stalls or exits.
     pub fn missing(self: *const Script) ?[]const u8 {
+        if (self.pending.len != 0) return self.pending[0..1];
         return if (self.index < steps.len) steps[self.index].expect else null;
     }
 };
@@ -97,7 +124,14 @@ test "serial dialogue preserves prefixes and never sends a command twice" {
             try output.append(t.allocator, byte);
             const input = script.next(output.items);
             if (i + 1 == step.expect.len and step.send.len != 0) {
-                try t.expectEqualStrings(step.send, input.?);
+                if (std.mem.eql(u8, step.expect, prompt) and step.send.len > 1) {
+                    try t.expectEqualStrings(step.send[0..1], input.?);
+                    for (step.send[0 .. step.send.len - 1], 1..) |echo, j| {
+                        try t.expect(script.next(output.items) == null);
+                        try output.append(t.allocator, echo);
+                        try t.expectEqualStrings(step.send[j..][0..1], script.next(output.items).?);
+                    }
+                } else try t.expectEqualStrings(step.send, input.?);
             } else try t.expect(input == null);
             try t.expect(script.next(output.items) == null);
         }
@@ -108,7 +142,19 @@ test "serial dialogue preserves prefixes and never sends a command twice" {
 test "serial dialogue consumes coalesced reports only in order" {
     const t = std.testing;
     var script: Script = .{};
-    try t.expectEqualStrings(steps[0].send, script.next("stale [TTY] eof ready [TTY] line ready [TTY] eof ready").?);
-    try t.expectEqualStrings(steps[1].send, script.next("stale [TTY] eof ready [TTY] line ready [TTY] eof ready").?);
+    const transcript = "stale [TTY] eof ready [TTY] line ready\r\na";
+    try t.expectEqualStrings(steps[0].send, script.next(transcript).?);
+    try t.expectEqualStrings(steps[1].send, script.next(transcript).?);
     try t.expectEqualStrings(steps[2].expect, script.missing().?);
+}
+
+test "a stale, missing or wrong echo cannot release a pending command byte" {
+    var script: Script = .{};
+    while (!std.mem.eql(u8, steps[script.index].expect, prompt)) script.index += 1;
+    const transcript = "echo discard" ++ prompt;
+    try std.testing.expectEqualStrings("e", script.next(transcript).?);
+    try std.testing.expect(script.next(transcript) == null);
+    try std.testing.expectEqualStrings("e", script.missing().?);
+    try std.testing.expect(script.next(transcript ++ "x") == null);
+    try std.testing.expect(script.next(transcript ++ "xe") == null);
 }
