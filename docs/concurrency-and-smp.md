@@ -37,7 +37,7 @@ Each directory `FileObject` has a sleepable cursor mutex. `getdents64` holds it 
 
 ### File mapping lifetime
 
-The [file range table](../src/subsystems/proc/file_mappings.zig) is shared by all members of a process. The address space's sleepable `mapping_mutex` serializes live range changes, writeback, fork snapshots and faults that need a provider. A range pins the shared backing and its owner vnode. The volume mutex protects lookup by stable FAT record, cache removal, file I/O and the two scratch pages used to compare pending stores with disk. Fork and middle unmaps retain the backing before publishing another range.
+The [file range table](../src/subsystems/proc/file_mappings.zig) belongs to one [process image](../src/subsystems/proc/image.zig). Threads and temporary `vfork` children see the same table. The address space's sleepable `mapping_mutex` serializes live range changes, writeback, fork snapshots and faults that need a provider. A range pins the shared backing and its owner vnode. The volume mutex protects lookup by stable FAT record, cache removal, file I/O and the two scratch pages used to compare pending stores with disk. Fork and middle unmaps retain the backing before publishing another range.
 
 A missing page releases the rank-2 address-space lock before taking the mapping mutex. It then revalidates the mapping and checks whether another thread has already installed the page before taking the volume mutex. User faults enable interrupts while the pager may sleep. The pager loads the page, checks the range again under its address-space lock and records the translation before releasing the volume mutex. Fork inherits the range and file offset. Children install shared translations on first access. Private pages follow the usual CoW rules.
 
@@ -87,6 +87,16 @@ Waiters subscribe before checking readiness. No spinlock spans a sleep. An accep
 A process owns its live [tasks](../src/subsystems/proc/task.zig). The lifecycle lock protects membership, exit status, exec ownership and the retired task count. Creation publishes the task before it becomes runnable. A failed clone discards its unpublished stack. Shared roots require [remote invalidation](memory-management.md#shared-address-spaces) before private frames can be recycled.
 
 An exiting member stops accepting signals, processes its registered robust list and clears the join word. If other members remain, it transfers its task to the reaper with interrupts masked until the final switch. The reaper waits for `on_cpu` to clear before unmapping the kernel stack. It decrements the retired count only after releasing the task. The last member waits for that count to reach zero, releases shared resources and publishes one wait status. The parent or detached-child reaper waits for the final stack before freeing the address space. Exec uses the same drain with one surviving member.
+
+Each process owns one live image reference and one page-table root reference. The last live owner finishes file mappings in thread context. Exec then activates its replacement before dropping the old root. An exiting process keeps its root through the last task's `on_cpu` barrier. A killed creator can therefore leave its `vfork` child running without invalidating the child's stack or shared mappings.
+
+A `vfork` caller waits on the parent's child queue under the lifecycle lock. Every wake repeats the PID lookup, including after automatic reaping. No child pointer crosses a sleep. Exec clears the child's pending state after installing its new image. Exit clears it on publication of the zombie. Signals that could run a handler on a borrowed user stack remain pending. A fatal kill, group exit or concurrent exec can end the caller's wait without returning it to the old user context.
+
+### CPU accounting
+
+The [scheduler](../src/ke/sched/scheduler.zig) samples a single monotonic timestamp at a switch. The home run queue protects each thread's current interval, accumulated times, resolved page faults and switch counts. The trap hook closes the user interval on entry. Deferred signals finish before user time resumes. Interrupts received in kernel mode continue the kernel interval. A blocked or preempted task accrues no time off CPU.
+
+[Resource sampling](../src/subsystems/proc/usage.zig) takes the lifecycle lock, then samples one home queue at a time. Task membership stays stable while active intervals are read at successive timestamps. The VM lock serializes the resident count. An atomic high-water mark avoids taking the VM lock from the lifecycle lock. Exec retains the old peak. Retiring threads move their sample into the process total when unlinked. The last thread remains visible until the zombie freezes the total. Only a consuming final wait adds the whole subtree to its parent.
 
 ### Futex synchronization
 

@@ -10,7 +10,7 @@ Cater is a 64-bit operating system kernel written in Zig 0.17.1. It runs on RISC
 
 - The **preemptive scheduler** runs across four harts by default. User programs can use a subset of the Linux RISC-V syscall ABI or the native Cater API for capability handles, shared memory and channel IPC.
 - The **virtual filesystem** provides a read-only boot archive at `/`, temporary storage at `/tmp`, devices at `/dev` and a separate FAT32 disk at `/data`.
-- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `truncate`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci`, `threads`, `fdcat`, `events`, `timeout`, `ps`, `setsid` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
+- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `truncate`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci`, `threads`, `fdcat`, `events`, `timeout`, `time`, `ps`, `setsid` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
 - A **buddy allocator** manages physical frames and a slab allocator backs the kernel heap. Each process has its own page tables with copy-on-write support, W^X mappings and user copies that keep `SUM=0`.
 - **Limine** supplies boot information. The kernel discovers the UART, PLIC, PCIe host and VirtIO-MMIO devices through the device tree and uses Flanterm for framebuffer output. The HAL isolates CPU-specific code.
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 32 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 33 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 79 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 85 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -125,6 +125,25 @@ dynamic-test --timeout
 
 [`timeout`](user/apps/timeout.zig) accepts seconds by default or a duration ending in `ms`, `s`, `m` or `h`. Zero disables the deadline. On expiration it sends `TERM` (override with `-s`), waits one second (override with `-k`) and sends `KILL` if needed. It forwards `HUP`, `INT` and `TERM` to its direct child by default. Use `-g` to target a new process group, including workers left in it when the leader exits during the grace period. It returns 124 on timeout. Use `--preserve-status` for the child's status, including 128 plus the signal number on termination. Errors in the supervisor, execution failures and missing commands return 125, 126 and 127 respectively.
 
+## CPU time and resource usage
+
+Use [`time`](user/apps/time.zig) to compare elapsed seconds (`real`) with CPU seconds spent in userspace (`user`) and the kernel (`sys`). A sleeping command can run for a full second while using very little CPU. Parallel threads can use more than one CPU second per elapsed second.
+
+```text
+time -p busybox sleep 1
+time -v threads 8
+ps -t -s 0
+busybox time -v echo sample
+musl-test --cpu-clocks
+dynamic-test --child-usage
+musl-test --vfork
+dynamic-test --spawn
+```
+
+`time` writes its report to stderr, so pipelines still carry the command's output. The default and `-p` print six fractional digits. `-v` adds CPU percentage, peak resident memory in KiB, page faults, context switches and the exit code. The report includes descendants collected by the command. An interrupted command returns 128 plus its signal number. The launch error codes match [`timeout`](#timed-commands).
+
+Use `ps -t` for each process's accumulated CPU milliseconds. A dash means the clock could no longer be read. Both BusyBox builds support `time`. See [Linux resource records](docs/userspace-and-syscalls.md#cpu-time-and-resource-usage) for the measured counters and [process launch](docs/userspace-and-syscalls.md#process-launch) for the supported spawn operations.
+
 ## Process groups and sessions
 
 Run these commands in the Cater shell to inspect related programs and limit a shell job.
@@ -171,7 +190,7 @@ dynamic-test --terminal-jobs
 
 A final unquoted `&` starts an external command or pipeline in the background. The [shell](user/apps/shell_jobs.zig) tracks 16 jobs with up to two commands each. `fg` and `bg` default to the most recently launched active job. `wait` without arguments waits for each job to finish or stop. Interrupting `wait` leaves those jobs intact. `kill` accepts a positive PID or a job number prefixed with `%`. It sends `TERM` unless you specify a signal.
 
-**Backspace** deletes a character, **Ctrl+W** erases a word, **Ctrl+U** clears the line and **Ctrl+V** quotes the next byte. The shell accepts up to 256 bytes per command line. A stopped application gets its [terminal modes](docs/userspace-and-syscalls.md#terminal-control) back on `fg`. The shell restores its own settings after an interrupt. To time an interactive command, try `timeout -g 30 cat`.
+**Backspace** deletes a character, **Ctrl+W** erases a word, **Ctrl+U** clears the line and **Ctrl+V** quotes the next byte. The shell accepts up to 256 bytes per command line. A stopped application gets its [terminal modes](docs/userspace-and-syscalls.md#terminal-control) back on `fg`. The shell restores its own settings after an interrupt. Use `timeout -g 30 cat` to set a deadline or `time -v cat` to measure the session.
 
 ## Local sockets
 

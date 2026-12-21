@@ -10,7 +10,7 @@ Cater 是用 Zig 0.17.1 编写的 64 位操作系统内核，目前运行在 QEM
 
 - 内核默认在四个硬件线程上进行**抢占式调度**。用户程序可以使用 Linux RISC-V 系统调用子集，也可以通过 Cater 原生接口使用能力句柄、共享内存和通道 IPC。
 - **根文件系统** `/` 来自只读启动归档，`/tmp` 使用内存，`/dev` 提供控制台等设备，`/data` 挂载独立的 FAT32 数据盘。
-- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci`、`threads`、`fdcat`、`events`、`timeout`、`ps`、`setsid` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
+- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci`、`threads`、`fdcat`、`events`、`timeout`、`time`、`ps`、`setsid` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
 - **伙伴分配器和 Slab 分配器**分别管理物理页和内核堆。进程拥有独立的页表，支持写时复制、W^X 和保持 `SUM=0` 的用户内存拷贝。
 - **Limine** 提供启动信息。内核通过设备树发现串口、PLIC、PCIe 主桥和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、32 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、33 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 79 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 85 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -124,6 +124,25 @@ dynamic-test --timeout
 ```
 
 [`timeout`](user/apps/timeout.zig) 按单调时钟计时，默认单位是秒，支持 `ms`、`s`、`m`、`h` 后缀。时长为零时不限时。超时先发 `TERM`（可用 `-s` 指定），默认再等一秒（可用 `-k` 修改），仍未退出就发 `KILL`。默认向直接子进程转发 `HUP`、`INT` 和 `TERM`。加 `-g` 可以为命令单独建组，在宽限期内即使组长先退出，仍会处理留在组内的进程。超时返回 124。加 `--preserve-status` 可保留子进程的退出码，信号终止时返回 128 加信号编号。监控出错、无法执行和找不到命令分别返回 125、126 和 127。
+
+## CPU 时间和资源统计
+
+[`time`](user/apps/time.zig) 分别显示实际经过的时间（`real`）、用户态 CPU 时间（`user`）和内核态 CPU 时间（`sys`），单位为秒。休眠一秒的命令只占用很少的 CPU 时间。多个线程同时运行时，累计 CPU 时间可以超过实际经过的时间。
+
+```text
+time -p busybox sleep 1
+time -v threads 8
+ps -t -s 0
+busybox time -v echo sample
+musl-test --cpu-clocks
+dynamic-test --child-usage
+musl-test --vfork
+dynamic-test --spawn
+```
+
+默认格式和 `-p` 都保留六位小数。`-v` 还显示 CPU 占用率、峰值常驻内存（KiB）、缺页次数、上下文切换和退出码。结果写入标准错误，命令输出仍可接管道。统计包含命令已经回收的后代进程。命令被信号终止时返回 128 加信号编号，启动失败时的退出码与 [`timeout`](#限时运行命令) 相同。
+
+用 `ps -t` 查看进程累计使用的 CPU 毫秒数。采样时进程已经被回收，时间栏会显示短横线。两套 BusyBox 都能运行 `time`。详见[统计范围](docs/userspace-and-syscalls.md#cpu-time-and-resource-usage)和[进程启动](docs/userspace-and-syscalls.md#process-launch)。
 
 ## 进程组和会话
 
