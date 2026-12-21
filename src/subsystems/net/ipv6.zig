@@ -100,31 +100,6 @@ pub const Stack = struct {
         return info;
     }
 
-    /// Bound and subscribed IPv6 sockets, including unnumbered listeners.
-    pub fn endpoints(self: *const Stack, out: []native.Udp6Info) usize {
-        var count: usize = 0;
-        for (self.ports.slots) |slot| {
-            const ep = slot orelse continue;
-            if (ep.dropped.load(.acquire)) continue;
-            if (count == out.len) break;
-            const local = ep.localAddress(&self.config);
-            const peer = ep.peer orelse udp.Address{};
-            out[count] = .{
-                .local = local.ip,
-                .port = local.port,
-                .scope = local.scope,
-                .peer = peer.ip,
-                .peer_port = peer.port,
-                .peer_scope = peer.scope,
-                .queued = @intCast(ep.count),
-                .memberships = @intCast(ep.memberships.count),
-                .drops = ep.drops,
-            };
-            count += 1;
-        }
-        return count;
-    }
-
     /// Capture live flows and passive queues without borrowing any buffers.
     pub fn tcpInfo(self: *const Stack, records: []native.Tcp6Info) usize {
         var used: usize = 0;
@@ -135,6 +110,7 @@ pub const Stack = struct {
             const c = &flow.client;
             records[used] = .{
                 .local = flow.source.v6,
+                .ifindex = @intCast(flow.selector()),
                 .peer = flow.target.v6,
                 .port = c.local,
                 .peer_port = c.port,
@@ -165,6 +141,7 @@ pub const Stack = struct {
             if (used == records.len) break;
             records[used] = .{
                 .local = listener.local.ip.v6,
+                .ifindex = @intCast(listener.local.device),
                 .port = listener.local.port,
                 .state = .listen,
                 .rx_bytes = @intCast(listener.count),

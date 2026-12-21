@@ -502,9 +502,9 @@ pub const Stack = struct {
         return count;
     }
 
-    /// Copies live transport metadata under the caller's interface mutex.
+    /// Copy live TCP metadata under the network mutex.
     /// The returned prefix is independent of subsequent port or slot reuse.
-    pub fn endpoints(self: *const Stack, records: []native.EndpointInfo) usize {
+    pub fn tcpEndpoints(self: *const Stack, records: []native.EndpointInfo) usize {
         var count: usize = 0;
         for (self.connections.flows) |slot| {
             const flow = slot orelse continue;
@@ -524,22 +524,6 @@ pub const Stack = struct {
                 .rx_bytes = @intCast(server.count),
                 .tx_bytes = @intCast(server.backlog),
                 .rx_packets = @intCast(server.pending),
-            };
-            count += 1;
-        }
-        for (self.ports.slots) |slot| {
-            const ep = slot orelse continue;
-            if (ep.dropped.load(.acquire)) continue;
-            if (count == records.len) return count;
-            records[count] = .{
-                .local_address = ep.localAddress(self.address).ip,
-                .local_port = ep.local.port,
-                .remote_address = if (ep.peer) |peer| peer.ip else 0,
-                .remote_port = if (ep.peer) |peer| peer.port else 0,
-                .state = if (ep.peer == null) .udp_bound else .udp_connected,
-                .udp_drops = ep.drops,
-                .rx_bytes = ep.queuedBytes(),
-                .rx_packets = @intCast(ep.count),
             };
             count += 1;
         }
@@ -1204,8 +1188,8 @@ test "TCP isolates endpoints, receive windows, retransmissions and timeout clean
     _ = a.tickTcp(&x, 1_000_010, &tx);
     try testing.expectEqualStrings("stalled", tx[54..61]);
     var rows: [2]native.EndpointInfo = undefined;
-    try testing.expectEqual(1, a.endpoints(rows[0..1]));
-    try testing.expectEqual(2, a.endpoints(&rows));
+    try testing.expectEqual(1, a.tcpEndpoints(rows[0..1]));
+    try testing.expectEqual(2, a.tcpEndpoints(&rows));
     try testing.expectEqual(.established, rows[0].state);
     try testing.expectEqual(tcp.receive_window, rows[0].rx_bytes);
     try testing.expectEqual(7, rows[0].tx_bytes);

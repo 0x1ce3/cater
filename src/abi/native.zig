@@ -621,7 +621,8 @@ pub const Tcp6Info = extern struct {
     peak_flight: u16 = 0,
     threshold: u16 = 0,
     sparse: u16 = 0,
-    reserved: u16 = 0,
+    /// Active route or explicit listener binding. Zero is a wildcard.
+    ifindex: u16 = 0,
     retries: u8 = 0,
     state: EndpointState,
 };

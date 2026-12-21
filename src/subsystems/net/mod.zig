@@ -43,6 +43,12 @@ const Network = struct {
         return self.interfaces[0..self.count];
     }
 
+    // A connected datagram retains the selected link, even on networks
+    // with identical addresses. The primary stack also serves loopback.
+    fn owner(self: *const Network, index: u32) *Interface {
+        return self.interfaces[links.slotForIndex(index) orelse 0];
+    }
+
     fn hardware(self: *const Network, index: u32) ?*Interface {
         const slot = links.slotForIndex(index) orelse return null;
         if (slot >= self.count or self.interfaces[slot].device == null) return null;
@@ -556,7 +562,25 @@ pub fn endpoints(records: []native.EndpointInfo) error{NoDevice}!usize {
     const iface = first() orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
-    return iface.stack.endpoints(records);
+    const network = registry.load(.acquire).?;
+    var count = iface.stack.tcpEndpoints(records);
+    for (iface.stack.ports.slots) |slot| {
+        const ep = slot orelse continue;
+        if (ep.dropped.load(.acquire)) continue;
+        if (count == records.len) return count;
+        records[count] = .{
+            .local_address = ep.localAddress(network.owner(ep.connected_link).stack.address).ip,
+            .local_port = ep.local.port,
+            .remote_address = if (ep.peer) |peer| peer.ip else 0,
+            .remote_port = if (ep.peer) |peer| peer.port else 0,
+            .state = if (ep.peer == null) .udp_bound else .udp_connected,
+            .udp_drops = ep.drops,
+            .rx_bytes = ep.queuedBytes(),
+            .rx_packets = @intCast(ep.count),
+        };
+        count += 1;
+    }
+    return count;
 }
 
 /// Copy TCP counters under the same lock as sequence and window updates.
@@ -636,7 +660,28 @@ pub fn udp6Info(records: []native.Udp6Info) error{NoDevice}!usize {
     const iface = first() orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
-    return iface.stack6.endpoints(records);
+    const network = registry.load(.acquire).?;
+    var count: usize = 0;
+    for (iface.stack6.ports.slots) |slot| {
+        const ep = slot orelse continue;
+        if (ep.dropped.load(.acquire)) continue;
+        if (count == records.len) break;
+        const local = ep.localAddress(&network.owner(ep.connected_link).stack6.config);
+        const peer = ep.peer orelse @import("udp6.zig").Address{};
+        records[count] = .{
+            .local = local.ip,
+            .port = local.port,
+            .scope = local.scope,
+            .peer = peer.ip,
+            .peer_port = peer.port,
+            .peer_scope = peer.scope,
+            .queued = @intCast(ep.count),
+            .memberships = @intCast(ep.memberships.count),
+            .drops = ep.drops,
+        };
+        count += 1;
+    }
+    return count;
 }
 
 /// Bound resolution separately from the echo reply timeout. A request
@@ -917,12 +962,21 @@ pub fn tcpBind(local: streams.Address, backlog: ?usize) !*TcpListener {
     return binding;
 }
 
+// A failed adapter cannot invalidate a wildcard listener with another
+// live interface. Address-bound listeners must still own their source.
+fn listenerAvailable(binding: *const TcpListener) bool {
+    const network = registry.load(.acquire).?;
+    const local = binding.local;
+    _ = network.select(local.device, local.ip, local.ip) catch return false;
+    return true;
+}
+
 /// Enables or resizes a listener without dropping previously queued peers.
 pub fn tcpListen(binding: *TcpListener, backlog: usize) !void {
     const iface = first() orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
-    if (iface.failed) return error.IoError;
+    if (!listenerAvailable(binding)) return error.IoError;
     binding.listen(backlog);
 }
 
@@ -940,7 +994,7 @@ pub fn pollBinding(binding: *TcpListener, waiter: ?*io_wait.Waiter) u16 {
     const iface = first() orelse return posix.POLLERR;
     iface.lock.lock();
     defer iface.lock.unlock();
-    if (iface.failed) return posix.POLLERR;
+    if (!listenerAvailable(binding)) return posix.POLLERR;
     if (binding.backlog == 0) return posix.POLLHUP;
     for (binding.ready[0..binding.count]) |flow| {
         if (flow.client.failed == null) return posix.POLLIN;
@@ -957,7 +1011,7 @@ pub fn tcpAccept(binding: *TcpListener, wait_us: u64, dont_wait: bool) !*TcpStre
     if (binding.backlog == 0) return error.InvalidArgument;
     const start_us = time.uptimeUs();
     while (true) {
-        if (iface.failed) return error.IoError;
+        if (!listenerAvailable(binding)) return error.IoError;
         if (binding.count != 0) {
             const flow = binding.ready[0];
             if (flow.client.failed != null) {
