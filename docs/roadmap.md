@@ -1,13 +1,13 @@
 # Cater Kernel roadmap
 
-Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M51**. The Linux userspace series passed local and hosted acceptance. Each verified merge is published to `main`. Hosted CI runs at module acceptance. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
+Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M52**. The Linux userspace series passed local and hosted acceptance. Each verified merge is published to `main`. Hosted CI runs at module acceptance. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
 
 | Status | Meaning | Current scope |
 | --- | --- | --- |
-| Complete | The milestone passed the required local checks. | M1–M51 |
+| Complete | The milestone passed the required local checks. | M1–M52 |
 | Implemented, awaiting verification | Code exists and a named acceptance check remains open. | None |
 | In progress | Part of a larger feature works. The remaining scope is listed below. | Networking and PCI |
-| Planned | Work has yet to start. Unnumbered items have no committed order. | M52 system monitoring and [backlog](#open-work) |
+| Planned | Work has yet to start. Unnumbered items have no committed order. | M53–M54 timekeeping and [backlog](#open-work) |
 
 ## Milestone map
 
@@ -52,11 +52,13 @@ flowchart LR
     policy --> ptys["✓ M49<br/>Pseudoterminals"]
     ptys --> recording["✓ M50<br/>Terminal sessions and recording"]
     recording --> processes["✓ M51<br/>Process inspection"]
-    processes -.-> monitoring["Planned M52<br/>System monitoring"]
+    processes --> monitoring["✓ M52<br/>System monitoring"]
+    monitoring -.-> clocks["Planned M53<br/>Wall clock and deadlines"]
+    clocks -.-> timestamps["Planned M54<br/>File timestamps"]
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
     classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
-    class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals,entropy,linking,threads,control,local,named,eventfds,signal_io,groups,terminal,usage,timers,limits,memory_limits,affinity,policy,ptys,recording,processes complete
-    class monitoring planned
+    class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals,entropy,linking,threads,control,local,named,eventfds,signal_io,groups,terminal,usage,timers,limits,memory_limits,affinity,policy,ptys,recording,processes,monitoring complete
+    class clocks,timestamps planned
 ```
 
 ## Completed milestones
@@ -151,6 +153,7 @@ flowchart LR
 ### Process and system monitoring
 
 - [x] **M51 — Process inspection.** [Procfs](userspace-and-syscalls.md#process-inspection) exposes process and thread records, initial arguments, limits, working directories, executable links and descriptor metadata. [`pfiles`](../README.md#process-inspection), the SDK and both BusyBox builds inspect live programs. Linux `sysinfo` supplies uptime, task count and memory for process tools.
+- [x] **M52 — System monitoring.** [CPU meters](concurrency-and-smp.md#system-accounting) preserve runtime across task exit and migration. [System files and the monitoring SDK](userspace-and-syscalls.md#system-monitoring) expose CPU, interrupt, load, memory and file cache data. [`top`, `vmstat`, `free` and `uptime`](../README.md#system-monitoring) support direct diagnostics and pipelines.
 
 ## Current capabilities
 
@@ -184,6 +187,7 @@ flowchart LR
 | [File tools](../README.md#copying-and-comparing-trees) | Try `cp -r /etc /tmp`, `find /tmp/etc -name motd` and `cmp /etc/motd /tmp/etc/motd`. | Traversal supports 24 directory levels. `find` matches exact names. `cp` publishes one regular file at a time. A failed tree copy can leave completed entries. |
 | [Mapped files](userspace-and-syscalls.md#file-mappings-and-writeback) | Run `truncate -s 12345 /data/probe` and `mmap --probe /data/probe 9000`. A new view goes from 0 to 1 resident page. | Shared views on FAT32 only, 64 cache pages per file, eager private snapshots. A whole page past EOF faults with `SIGBUS`. |
 | [PCIe](vfs-and-drivers.md#7-pcie-and-virtio-pci) | Start with `zig build run -Dvirtio-pci=true` and run `lspci`. | The firmware assigns BARs and configures bridges. Device interrupts use INTx. |
+| [System monitoring](../README.md#system-monitoring) | Try `top -b1n1`, `vmstat 250ms 4`, `uptime` and `free -h`. | CPU rows are sampled separately. Load covers runnable jobs. Only free pages count as available. No wall-clock epoch yet. |
 | [Process inspection](../README.md#process-inspection) | Run `cat /proc/1/status`, `pfiles -v 1`, `busybox ps -T` and `busybox lsof`. | Read-only records refresh on open. All processes share one identity. Separate lookups can race exec, close and exit. |
 | [Userspace](userspace-and-syscalls.md) | Run `ls /bin`, `sysinfo` or `echo hello \| cat`. | The SDK covers a subset of Linux calls and a separate native ABI. |
 | [Local sockets](userspace-and-syscalls.md#named-local-sockets) | Try `fdcat --send @demo /etc/motd \| fdcat --listen @demo`, `netstat -x` and `dynamic-test --unix-life`. | Pairs, abstract names and ramfs paths under `/tmp`. Up to 64 pending connections. Eight 4096-byte segments per direction. Up to 64 descriptors per message. Cyclic references are rejected. |
@@ -194,9 +198,10 @@ flowchart LR
 
 ## Open work
 
-The system monitoring module spans M51 and M52. Run hosted acceptance on the M52 merge.
+The next module covers wall time and filesystem timestamps.
 
-- [ ] **M52 — System monitoring.** Add system counters and practical monitoring commands. Exercise CPU and memory load, uptime and task churn. Run joint acceptance with M51.
+- [ ] **M53 — Wall clock and deadlines.** Obtain boot time from firmware, separate civil time from elapsed time, expose calendar tools and check real-time sleeps, timers, futex waits, network timestamps and fallback behavior.
+- [ ] **M54 — File timestamps.** Track access, modification and metadata changes through the VFS and Linux ABI. Exercise FAT32 timestamp persistence and file tools across reboots. Verify timekeeping together with M53.
 - [ ] **Network expansion.** Add IPv6, multicast, broadcast and support for multiple interfaces.
 - [ ] **Userspace compatibility.** Track the remaining [Linux ABI gaps](userspace-and-syscalls.md#system-calls-used-by-the-fixtures). Priority-inheritance futexes and additional C runtimes remain open.
 - [ ] **PCIe.** Add resource assignment, MSI/MSI-X and hotplug.
@@ -343,3 +348,7 @@ Update this file with every completed task as required by [AGENTS.md](../AGENTS.
 **M51 development.** The VFS supports retained link targets, relative final-link lookup and bounded traversal. Executable identity and the initial argument vector travel with the process image. Native host tests passed for component aliases, inode identities, stat field ordering, page counts and CPU ranges. Directory enumeration now uses bounded insertion sort after a debug build exhausted the syscall stack in a general sort. Two MMIO boots passed 8 kernel and 141 user suites each with all three offline checks. Both musl builds reproduced and then passed the [terminal reopen regression](../user/linux/pty.c).
 
 **M51 local acceptance.** Formatting, 204 tests in 17 host roots, the 42-program image and Linux compilation of the three host tools passed. Debug and release-safe MMIO and PCI runs passed 8 four-hart boots with 8 kernel and 141 user suites each and all 12 offline disk checks. Both musl builds checked retained snapshots, exec, zombies, thread aliases, terminal exclusivity and concurrent fd reuse. Both BusyBox builds ran `ps`, `pidof`, `pgrep`, `pstree`, `lsof` and `readlink`. Cleanup removed 522 cached files (2,016,314,426 bytes). The interactive disk checksum was unchanged. Hosted acceptance is reserved for M52.
+
+**M52 development.** Per-CPU counters account for scheduling, user, nice, system and idle time. The scheduler samples run queues for one, five and fifteen minute loads with fixed-point arithmetic. A new [native monitoring record](../src/abi/monitor.zig) and Linux `sysinfo` share system observations. Host tests passed for dispatch, migration, priority changes, aging and ABI layout. Both initial MMIO boots passed all 149 suites and three offline checks. The [serial test](../tools/terminal_script.zig) switched `top` to per-CPU output and returned to the shell. A debug boot can exceed 60 seconds. The [runner](../tools/qemu_runner.zig) now measures elapsed time on a monotonic clock and enforces a 120-second limit per boot.
+
+**M51–M52 local acceptance.** Formatting, 215 tests in 18 host roots, the 46-program image and Linux compilation of the three host tools passed. Debug and release-safe MMIO and PCI runs, plus debug MMIO and release-safe PCI without entropy, passed 12 four-hart boots with 8 kernel and 149 user suites each. All 18 offline disk checks passed. Both musl builds checked CPU work, positive nice levels, concurrent migration, process churn and file cache retirement. Both BusyBox builds read the same records. M52 cleanup removed 495 cached files (1,294,027,354 bytes). The interactive disk checksum was unchanged. Hosted acceptance runs on the module merge.

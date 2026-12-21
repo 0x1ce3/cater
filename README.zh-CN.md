@@ -9,8 +9,8 @@ Cater 是用 Zig 0.17.1 编写的 64 位操作系统内核，目前运行在 QEM
 ## 主要功能
 
 - 内核默认在四个硬件线程上进行**抢占式调度**。用户程序可以使用 Linux RISC-V 系统调用子集，也可以通过 Cater 原生接口使用能力句柄、共享内存和通道 IPC。
-- **根文件系统** `/` 来自只读启动归档，`/tmp` 使用内存，`/dev` 提供控制台等设备，`/data` 挂载独立的 FAT32 数据盘。
-- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci`、`threads`、`fdcat`、`events`、`timeout`、`time`、`prlimit`、`taskset`、`nice`、`renice`、`chrt`、`tty`、`ps`、`setsid` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
+- **根文件系统** `/` 来自只读启动归档，`/tmp` 使用内存，`/dev` 提供控制台等设备，`/proc` 提供进程和系统统计，`/data` 挂载独立的 FAT32 数据盘。
+- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci`、`threads`、`fdcat`、`events`、`timeout`、`time`、`prlimit`、`taskset`、`nice`、`renice`、`chrt`、`tty`、`script`、`scriptreplay`、`ps`、`pfiles`、`top`、`free`、`uptime`、`vmstat`、`setsid` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
 - **伙伴分配器和 Slab 分配器**分别管理物理页和内核堆。进程拥有独立的页表，支持写时复制、W^X 和保持 `SUM=0` 的用户内存拷贝。
 - **Limine** 提供启动信息。内核通过设备树发现串口、PLIC、PCIe 主桥和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、42 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、46 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 141 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 149 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -213,6 +213,27 @@ dynamic-test --vm-race
 ```
 
 第三条命令会用 128 KiB 的栈启动 `ps`。BusyBox 的三行输出应为 `128`、`4096` 和 `16384`，单位是 KiB。`prlimit` 的内存参数按**字节**填写。`--as` 限制所有已映射的地址范围，包含尚未读入内存的文件页。`--data` 限制堆、线程栈等私有可写数据。`--stack` 决定下一次启动程序时的初始栈大小，默认为 64 KiB，最高 1 MiB。调整上限不会改变当前程序已有的栈。详见[内存限制和启动错误](docs/userspace-and-syscalls.md#memory-limits)。
+
+## 系统监控
+
+在 Cater 终端里可以直接运行以下命令。
+
+```sh
+uptime
+free -h
+vmstat 250ms 4
+top -b1n2 -d 250ms -l 6
+top -m -p 1
+cat /proc/interrupts
+dynamic-test --system-cpu
+busybox top -bn1
+```
+
+[`top`](user/apps/top.zig) 在首次显示前采样两次。前台交互时输入 `1` 切换分核显示，`m` 按常驻内存排序，`p` 按 CPU 使用率排序，`q` 退出。每次输入后按回车。`-p 0` 选择监控程序自身。`-b` 批处理或输出重定向时默认只显示一次，可以用 `-n` 指定次数。进程 CPU 使用率以占满一个核心为 100%，多线程程序可以超过 100%。读数暂时不可用或缺少上一轮采样时会显示短横线。
+
+[`uptime`](user/apps/uptime.zig) 显示已运行时间和 1、5、15 分钟平均负载。[`free`](user/apps/free.zig) 的 `-b`、`-k`、`-m` 分别按字节、KiB、MiB 显示，`-h` 自动选择单位。已用内存包含文件缓存和 Slab 占用。[`vmstat`](user/apps/vmstat.zig) 第一行显示开机以来的平均速率，后续各行显示采样间隔内的速率。显示次数包含第一行，只给间隔时持续运行到中断。两个监控命令都支持小数秒、`ms` 和 `s`。
+
+[监控 SDK](user/lib/monitor.zig)、[系统文件](docs/userspace-and-syscalls.md#system-monitoring) 和 Linux `sysinfo` 共用统计数据。上面的负载测试把四个线程分别绑定到四个核心，其中两个线程的 nice 值为正。可以对比运行前后 `/proc/stat` 的用户态和 nice 时间。
 
 ## 查看进程和打开的文件
 

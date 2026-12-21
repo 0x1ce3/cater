@@ -109,6 +109,14 @@ The [scheduler](../src/ke/sched/scheduler.zig) samples a single monotonic timest
 
 [Resource sampling](../src/subsystems/proc/usage.zig) takes the lifecycle lock, then samples one home queue at a time. Task membership stays stable while active intervals are read at successive timestamps. The VM lock serializes the resident count. An atomic high-water mark avoids taking the VM lock from the lifecycle lock. Exec retains the old peak. Retiring threads move their sample into the process total when unlinked. The last thread remains visible until the zombie freezes the total. Only a consuming final wait adds the whole subtree to its parent.
 
+### System accounting
+
+Each [run queue](../src/ke/sched/scheduler.zig) owns a [CPU meter](../src/ke/sched/meter.zig). A real switch closes the previous interval and charges the incoming kernel or idle context. Traps and returns use the same timestamp as thread accounting. Changing a running thread's nice level splits its user interval under the owner lock. A thread that exits leaves its charged time in the CPU totals.
+
+The ready tree tracks its size on insertion and removal. Each timer samples the queued entities and the running non-idle thread once per second. Three independent fixed-point exponential averages decay over 60, 300 and 900 seconds. A delayed tick advances the missed seconds using the latest queue depth and exponentiation by squaring. Only the local lock is needed in the timer path. The observer adds CPU averages before converting the 32 fractional bits to the 16 used by Linux.
+
+[Whole-system sampling](../src/subsystems/monitor.zig) releases the frame, slab and process locks before visiting each online CPU independently. Rows are coherent per CPU. Migration and task exit can change the population between rows. The totals include all online CPUs even when the caller requests a short array. First publication and final exit update the live task counter. Moving to another queue does neither. The [file cache](../src/subsystems/vfs/fatfs.zig) counts occupied slots atomically across separate volumes and final releases. Aliases of one page use one slot.
+
 ### Process timers
 
 The [per-process table](../src/subsystems/proc/timers.zig) holds three interval timers and 16 POSIX slots. The lifecycle lock serializes creation, arming, delivery, thread exit and exec. An ID is reserved before copying it to the caller. The reservation stays hidden during usercopy and a failed copy releases it.

@@ -9,8 +9,8 @@ Cater is a 64-bit operating system kernel written in Zig 0.17.1. It runs on RISC
 ## Features
 
 - The **preemptive scheduler** runs across four harts by default. User programs can use a subset of the Linux RISC-V syscall ABI or the native Cater API for capability handles, shared memory and channel IPC.
-- The **virtual filesystem** provides a read-only boot archive at `/`, temporary storage at `/tmp`, devices at `/dev` and a separate FAT32 disk at `/data`.
-- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `truncate`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci`, `threads`, `fdcat`, `events`, `timeout`, `time`, `prlimit`, `taskset`, `nice`, `renice`, `chrt`, `tty`, `ps`, `setsid` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
+- The **virtual filesystem** provides a read-only boot archive at `/`, temporary storage at `/tmp`, devices at `/dev`, process and system statistics at `/proc` and a separate FAT32 disk at `/data`.
+- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `truncate`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci`, `threads`, `fdcat`, `events`, `timeout`, `time`, `prlimit`, `taskset`, `nice`, `renice`, `chrt`, `tty`, `script`, `scriptreplay`, `ps`, `pfiles`, `top`, `free`, `uptime`, `vmstat`, `setsid` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
 - A **buddy allocator** manages physical frames and a slab allocator backs the kernel heap. Each process has its own page tables with copy-on-write support, W^X mappings and user copies that keep `SUM=0`.
 - **Limine** supplies boot information. The kernel discovers the UART, PLIC, PCIe host and VirtIO-MMIO devices through the device tree and uses Flanterm for framebuffer output. The HAL isolates CPU-specific code.
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 42 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 46 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 141 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 149 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -213,6 +213,27 @@ dynamic-test --vm-race
 ```
 
 The third command starts `ps` with a 128 KiB stack. The BusyBox shell prints `128`, `4096` and `16384` in KiB. The launcher accepts **bytes**. `--as` limits all mapped ranges, including sparse file reservations. `--data` limits writable private data, including heap and thread mappings. `--stack` sizes the next program's initial stack. It defaults to 64 KiB and can grow to 1 MiB at launch. A running program keeps its existing stack. See [memory limits and launch errors](docs/userspace-and-syscalls.md#memory-limits) for details.
+
+## System monitoring
+
+Try these commands in the Cater shell.
+
+```sh
+uptime
+free -h
+vmstat 250ms 4
+top -b1n2 -d 250ms -l 6
+top -m -p 1
+cat /proc/interrupts
+dynamic-test --system-cpu
+busybox top -bn1
+```
+
+[`top`](user/apps/top.zig) takes two samples before drawing the first screen. In a foreground terminal, type `1` to toggle per-CPU rows, `m` to sort by resident memory, `p` to sort by CPU or `q` to quit. Press Enter after each command. `-p 0` selects the monitor itself. `-b` and redirected output default to a single report. Use `-n` to request more. The process column treats one busy CPU as 100%, so a multithreaded program may exceed 100%. A dash means a reading was unavailable or there was no previous sample.
+
+[`uptime`](user/apps/uptime.zig) reports elapsed time and load averages over 1, 5 and 15 minutes. [`free`](user/apps/free.zig) accepts `-b` for bytes, `-k` for KiB, `-m` for MiB and `-h` for scaled units. Used memory includes the cache and slab columns. [`vmstat`](user/apps/vmstat.zig) prints rates since boot followed by interval rates. The count includes that first row. A delay alone repeats until interrupted. Both monitors accept fractional seconds and explicit `ms` or `s` suffixes.
+
+The [monitor SDK](user/lib/monitor.zig), [system files](docs/userspace-and-syscalls.md#system-monitoring) and Linux `sysinfo` share measurements. The workload above starts four pinned workers. Two run at a positive nice level. Compare the user and nice columns of `/proc/stat` before and after it runs.
 
 ## Process inspection
 
