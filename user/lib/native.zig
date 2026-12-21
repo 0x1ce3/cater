@@ -319,3 +319,25 @@ pub fn udp6Info(records: []native.Udp6Info) i64 {
 pub fn ping6(address: abi.ipv6.Address, scope: u32) i64 {
     return posix_wrap.syscall2(native.Sys.ping6, @intFromPtr(&address), scope);
 }
+
+/// Inspect a live Ethernet adapter or loopback by packet-info index.
+pub fn linkInfo(index: u32, info: *native.LinkInfo) i64 {
+    return posix_wrap.syscall2(native.Sys.link_info, index, @intFromPtr(info));
+}
+
+/// Copy IPv6 neighbors learned on a single Ethernet interface.
+pub fn linkNeighbors(index: u32, records: []native.Neighbor6) i64 {
+    return posix_wrap.syscall3(native.Sys.link_neighbors, index, @intFromPtr(records.ptr), records.len);
+}
+
+/// Send one IPv4 echo on a named link. Index zero selects the usual route.
+pub fn pingOn(index: u32, address: u32) i64 {
+    if (index == 0) return ping(address);
+    return posix_wrap.syscall2(native.Sys.link_ping, index, address);
+}
+
+/// Keep the outgoing device separate from any explicit IPv6 scope.
+pub fn ping6On(index: u32, address: Address6, scope: u32) i64 {
+    if (index == 0) return ping6(address, scope);
+    return posix_wrap.syscall3(native.Sys.link_ping6, index, @intFromPtr(&address), scope);
+}

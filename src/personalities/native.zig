@@ -51,7 +51,8 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
         native.Sys.ipv6_info => networkSnapshot(proc, args[0], native.Ipv6Info, net.ipv6Info),
         native.Sys.neighbors6 => copySnapshot(proc, args[0], args[1], native.Neighbor6, native.neighbor_capacity, net.neighbors6),
         native.Sys.udp6_info => copySnapshot(proc, args[0], args[1], native.Udp6Info, native.udp6_capacity, net.udp6Info),
-        native.Sys.ping6 => ping6(proc, args[0], args[1]),
+        native.Sys.ping6 => ping6(proc, args[0], args[1], 0),
+        native.Sys.link_info, native.Sys.link_neighbors, native.Sys.link_ping, native.Sys.link_ping6 => linkCall(proc, nr, args),
         native.Sys.group_stats => networkSnapshot(proc, args[0], native.GroupStats, net.groupStats),
         native.Sys.udp_groups => copySnapshot(proc, args[0], args[1], native.GroupInfo, native.udp_capacity, net.udpGroups),
         native.Sys.udp_exchange => udpExchange(proc, args),
@@ -154,10 +155,35 @@ fn networkSnapshot(proc: *Process, info_va: u64, comptime Record: type, comptime
     return 0;
 }
 
-fn ping6(proc: *Process, address: u64, scope: u64) i64 {
+noinline fn linkCall(proc: *Process, nr: u64, args: [6]u64) i64 {
+    const index = std.math.cast(u32, args[0]) orelse return negErrno(.EINVAL);
+    if (!net.present(index)) return negErrno(.ENODEV);
+    switch (nr) {
+        native.Sys.link_info => {
+            const info = net.linkInfo(index) catch |err| return mapNativeError(err);
+            mm_usercopy.writeUserValue(native.LinkInfo, proc.image.space, args[1], &info) catch |err| return mapNativeError(err);
+            return 0;
+        },
+        native.Sys.link_neighbors => {
+            var rows: [native.neighbor_capacity]native.Neighbor6 = undefined;
+            const count = net.linkNeighbors(index, rows[0..@min(args[2], rows.len)]) catch |err| return mapNativeError(err);
+            if (count != 0) mm_usercopy.copyToUser(proc.image.space, args[1], std.mem.sliceAsBytes(rows[0..count])) catch |err| return mapNativeError(err);
+            return @intCast(count);
+        },
+        native.Sys.link_ping => {
+            const ip = std.math.cast(u32, args[1]) orelse return negErrno(.EINVAL);
+            const elapsed = net.pingOn(index, ip) catch |err| return mapNativeError(err);
+            return @intCast(elapsed);
+        },
+        native.Sys.link_ping6 => return ping6(proc, args[1], args[2], index),
+        else => unreachable,
+    }
+}
+
+fn ping6(proc: *Process, address: u64, scope: u64, index: u32) i64 {
     if (scope > std.math.maxInt(u32)) return negErrno(.EINVAL);
     const dest = mm_usercopy.readUserValue(@import("../abi/ipv6.zig").Address, proc.image.space, address) catch |err| return mapNativeError(err);
-    const elapsed = net.ping6(dest, @intCast(scope)) catch |err| return mapNativeError(err);
+    const elapsed = net.ping6On(index, dest, @intCast(scope)) catch |err| return mapNativeError(err);
     return @intCast(elapsed);
 }
 
@@ -196,9 +222,9 @@ fn tcpConnect6(proc: *Process, address: u64, port_value: u64, scope: u64) i64 {
     if (port == 0) return negErrno(.EINVAL);
     const ip = mm_usercopy.readUserValue(@import("../abi/ipv6.zig").Address, proc.image.space, address) catch |err| return mapNativeError(err);
     if (ip.isLinkLocal()) {
-        if (scope != native.ethernet_index) return negErrno(.ENODEV);
+        if (scope > std.math.maxInt(u32) or scope == native.loopback_index or !net.present(@intCast(scope))) return negErrno(.ENODEV);
     } else if (scope != 0) return negErrno(.EINVAL);
-    const stream = net.tcpConnectBound(.{ .v6 = ip }, port, null, false) catch |err| return mapNativeError(err);
+    const stream = net.tcpConnectOn(.{ .v6 = ip }, port, null, false, @intCast(scope)) catch |err| return mapNativeError(err);
     return adoptStream(proc, stream);
 }
 

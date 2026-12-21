@@ -13,8 +13,7 @@ pub const Scoped = struct {
 
 /// Resolve a local zone name or explicit positive index.
 pub fn zone(text: []const u8) ?u32 {
-    if (std.mem.eql(u8, text, "lo")) return abi.native.loopback_index;
-    if (std.mem.eql(u8, text, "eth0")) return abi.native.ethernet_index;
+    if (abi.net_link.lookup(text)) |id| return id;
     for (text) |c| if (!std.ascii.isDigit(c)) return null;
     const index = std.fmt.parseInt(u32, text, 10) catch return null;
     return if (index == 0) null else index;
@@ -129,6 +128,9 @@ test "canonical IPv6 literals, compression ties, mixed syntax and zones" {
     }
     try t.expectEqual(1, parseScoped("fe80::1%eth0").?.scope);
     try t.expectEqual(2, parseScoped("ff02::1%lo").?.scope);
+    try t.expectEqual(3, parseScoped("fe80::ab%eth1").?.scope);
+    try t.expectEqual(5, parseScoped("ff02::2%eth3").?.scope);
+    try t.expect(parseScoped("fe80::1%eth4") == null);
     try t.expectEqual(20, parseScoped("fe80::1%20").?.scope);
 }
 

@@ -953,3 +953,16 @@ pub fn exitGroup(code: u8) noreturn {
 pub fn sysinfo(info: *posix.SysInfo) i64 {
     return syscall1(posix.Sys.sysinfo, @intFromPtr(info));
 }
+
+/// Select an Internet socket's link before binding, or clear it with zero.
+pub fn bindInterface(fd: i32, index: u32) i64 {
+    return setsockopt(fd, posix.SOL_SOCKET, posix.SO_BINDTOIFINDEX, @import("std").mem.asBytes(&index));
+}
+
+/// Read the interface selection shared by aliases of the socket.
+pub fn boundInterface(fd: i32) i64 {
+    var value: u32 = 0;
+    var len: u32 = @sizeOf(u32);
+    const rc = getsockopt(fd, posix.SOL_SOCKET, posix.SO_BINDTOIFINDEX, @import("std").mem.asBytes(&value), &len);
+    return if (rc < 0) rc else value;
+}
