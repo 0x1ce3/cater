@@ -77,7 +77,7 @@ pub fn mapError(err: anyerror) i64 {
         error.InProgress => negErrno(.EINPROGRESS),
         error.AlreadyConnecting => negErrno(.EALREADY),
         error.NotConnected => negErrno(.ENOTCONN),
-        error.SocketPath => negErrno(.ENXIO),
+        error.SocketPath, error.NoTerminal => negErrno(.ENXIO),
         error.ProtocolType => negErrno(.EPROTOTYPE),
         error.TooManyReferences => negErrno(.ETOOMANYREFS),
         error.PeerFiltered => negErrno(.EPERM),

@@ -14,8 +14,23 @@ const parser = @import("shell_parser.zig");
 const Output = parser.Output;
 const Builtin = enum { exit, help, jobs, fg, bg, wait, kill, pwd, cd, mkdir, rmdir, rm, mv, sync, sysinfo, clear, poweroff };
 
-/// Interactive shell entry point.
-pub fn main(_: []const [:0]const u8) u8 {
+/// Keep interactive job control here. Scripts use the pinned ash applet
+/// so callers of /bin/sh -c get shell expansion, positional arguments and
+/// the command's exit status on the original descriptors.
+pub fn main(args: []const [:0]const u8, env: cater.command.Environment) u8 {
+    if (args.len > 1 and mem.eql(u8, args[1], "-c")) {
+        if (args.len < 3) {
+            cater.io.writeAll(2, "sh: -c requires a command\n");
+            return 2;
+        }
+        var argv: [32:null]?[*:0]const u8 = @splat(null);
+        if (args.len > argv.len) return 2;
+        argv[0] = "sh";
+        for (args[1..], 1..) |arg, i| argv[i] = arg.ptr;
+        const rc = cater.posix.execve("/bin/busybox", &argv, env);
+        cater.io.eprint("sh: cannot run ash ({d})\n", .{rc});
+        return 126;
+    }
     var line_buf: [parser.max_line]u8 = undefined;
     var cwd_buf: [4096]u8 = undefined;
 
@@ -95,7 +110,7 @@ pub fn main(_: []const [:0]const u8) u8 {
                 "Built-ins: help, cd [dir], pwd, mkdir dir, rmdir dir, rm file\n" ++
                     "           mv [-n] old new, sync path, sysinfo, clear, poweroff, exit\n" ++
                     "Jobs:      command &, jobs, fg [%job], bg [%job], wait [%job], kill [-SIGNAL] %job|pid\n" ++
-                    "Terminal:  Ctrl-C interrupts, Ctrl-Z stops, Ctrl-D ends input. Try busybox stty -a\n" ++
+                    "Terminal:  tty [-s|-v|-a], busybox stty -a, Ctrl-C interrupts, Ctrl-Z stops, Ctrl-D ends input\n" ++
                     "Commands:  ls, cat, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, timeout, time, prlimit, ps, taskset, nice, renice, chrt, setsid, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
                     "UDP:       udp [--info] [--ttl 1-255] [--tos 0-255] host port message [timeout-ms]\n" ++
                     "Events:    events [samples [period-ms]], timeout [--cpu] [-g] [-v] [-k grace] duration command [args...]\n" ++

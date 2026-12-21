@@ -101,13 +101,18 @@ pub fn open(base: ?*Vnode, raw_path: []const u8, flags: u32, mode: u32) VfsError
         };
     };
     defer target.release();
+    return openNode(target, flags);
+}
 
+/// Apply ordinary open checks to a retained path or a device peer. The
+/// caller pins the original node until this function returns.
+pub fn openNode(target: *Vnode, flags: u32) VfsError!*FileObject {
     if ((flags & posix_abi.O_DIRECTORY) != 0 and target.kind != .directory) {
         return error.NotADirectory;
     }
     if (target.kind == .socket) return error.SocketPath;
     const acc = flags & posix_abi.O_ACCMODE;
-    if (target.kind == .char_dev and acc != posix_abi.O_RDONLY and target.ops.write == null)
+    if (target.kind == .char_dev and acc != posix_abi.O_RDONLY and target.ops.write == null and target.ops.write_stream == null and target.ops.open_instance == null)
         return error.PermissionDenied;
     if (target.kind == .directory and acc != posix_abi.O_RDONLY) {
         return error.IsADirectory;
@@ -117,7 +122,14 @@ pub fn open(base: ?*Vnode, raw_path: []const u8, flags: u32, mode: u32) VfsError
         try trunc_fn(target, 0, 0);
     }
 
-    return FileObject.create(mm_slab.allocator(), target, flags);
+    const file = try FileObject.create(mm_slab.allocator(), target, flags);
+    errdefer file.release();
+    if (target.ops.open_instance) |open_instance| {
+        const instance = try open_instance(target, flags);
+        file.vnode.release();
+        file.vnode = instance;
+    }
+    return file;
 }
 
 /// Return metadata for the object reached from the selected directory.

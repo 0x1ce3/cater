@@ -24,7 +24,7 @@ Boot registers each mounted root and its containing directory. Descending throug
 | :--- | :--- | :--- |
 | `/` | `tarfs` (`src/subsystems/vfs/tarfs.zig`) | Read-only USTAR archive backed by Limine `BootModule` (`/boot/initrd.tar`). Parsed via freestanding `std.tar.Iterator` over `std.Io.Reader.fixed` with **zero-copy** payload slices directly into HHDM memory (`fixed_reader.seek`). |
 | `/tmp` | `ramfs` (`src/subsystems/vfs/ramfs.zig`) | Writable heap-backed filesystem supporting `create`, `mkdir`, `write`, `truncate`, `readdir`, `rename`, `unlink` and `asVmo`. Rank-3 locks protect the tree and individual file contents. No blocking I/O occurs under these locks. |
-| `/dev` | `devfs` (`src/subsystems/vfs/devfs.zig`) | `/dev/null`, `/dev/zero`, `/dev/console`, `/dev/tty` and optional [random devices](#8-virtio-entropy). |
+| `/dev` | `devfs` (`src/subsystems/vfs/devfs.zig`) | `/dev/null`, `/dev/zero`, `/dev/console`, `/dev/tty`, [pseudoterminals](#pseudoterminal-lifetime) and optional [random devices](#8-virtio-entropy). |
 | `/data` | `fatfs` (`src/subsystems/vfs/fatfs.zig`) | Writable FAT32 volume on an optional VirtIO disk. |
 | *(anonymous)* | `pipe` (`src/subsystems/vfs/pipe.zig`) | Connected `(read_file, write_file)` `FileObject` pair backed by a 4 KiB `RingBuffer` and paired `WaitQueue`s under a Rank-4 `IrqSpinLock` (`.ipc_channel < .scheduler_rq`). Delivers immediate EOF when all writers close and `error.BrokenPipe` (`-EPIPE`) when all readers close. |
 
@@ -43,8 +43,14 @@ Boot registers each mounted root and its containing directory. Descending throug
 
 - **Discovery & Routing**: `src/drivers/bus/fdt.zig` reads the UART MMIO base and `interrupts` cell (IRQ 10 on QEMU `virt`) from the Flattened Device Tree. After `mm/kernel_space.zig` maps UART and PLIC MMIO ranges, `main.zig` enables NS16550A Receiver Data Available interrupts (`IER.ERBFI = 0x01`) and configures PLIC S-mode context `hart_id * 2 + 1` on the BSP.
 - **Interrupt delivery.** `main.zig` claims the PLIC interrupt and passes the [terminal receiver](../src/subsystems/tty/console.zig) to the UART. The [driver](../src/drivers/serial/ns16550a.zig) drains at most 64 bytes per claim. It invokes the callback without holding a device lock. The PLIC handler completes each claim before checking for another interrupt.
-- **Input and output.** The serial [line discipline](../src/subsystems/tty/line.zig) owns all received bytes. Both console names use the same input queue. The controlling alias requires a session association. `read` and readiness waits subscribe before checking committed records, mode and timeouts. No reader polls UART hardware directly. The kernel mirrors output to the NS16550A and Flanterm. Userspace writes expand LF to CR LF when both output processing and newline mapping are enabled.
+- **Input and output.** The serial [line discipline](../src/subsystems/tty/line.zig) owns all received bytes. The controlling alias shares this queue while associated with the serial console. `read` and readiness waits subscribe before checking committed records, mode and timeouts. No reader polls UART hardware directly. The kernel mirrors output to the NS16550A and Flanterm. Userspace writes expand LF to CR LF when both output processing and newline mapping are enabled.
 - **Terminal identity.** Device lookup, enumeration and reverse traversal use the same device list. The reverse walk retains the vnode through the [descriptor name query](userspace-and-syscalls.md#terminal-control), including across a concurrent close. A renamed FAT file reports its new path through the original descriptor.
+
+### Pseudoterminal lifetime
+
+[Device opens](../src/subsystems/vfs/mod.zig) can return an instance vnode for one open description. The VFS allocates the file before invoking the device, preserving the descriptor reservation and avoiding an allocation failure after a controlling-session change. The instance retains the path identity for reverse lookup and `fstat`. A second open has independent nonblocking flags. Duplication, fork and [descriptor transfer](userspace-and-syscalls.md#local-socket-pairs) share one description.
+
+[The multiplexer](../src/subsystems/tty/pty.zig) publishes a locked slot in `/dev/pts` when a process opens `/dev/ptmx`. A numbered lookup retains that generation's path inode under the lifecycle lock. The last master close removes the name from lookup and directory listings. A slot becomes reusable only after the last slave and retained path reference are gone. Reallocation creates a new inode. An exhausted pool returns `ENOSPC` for a direct open. musl maps this to `EAGAIN` for `posix_openpt`.
 
 ## 5. Persistent storage
 

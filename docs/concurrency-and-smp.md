@@ -47,9 +47,11 @@ Unmap synchronizes the affected range and detaches its resident entries before c
 
 ### Terminal ownership and job control
 
-The rank-3 process lifecycle lock protects the [terminal](../src/subsystems/tty/console.zig) session, foreground group, window, modes and input queue. The PLIC routes UART input to the boot hart. A control character selects all recipients under the same lifecycle lock that serializes foreground changes, fork, session detachment and exit. Echo runs after unlocking. Long word erasure emits a bounded cursor operation instead of holding the CPU for a full input buffer of repeated backspaces.
+The rank-3 process lifecycle lock protects the [per-terminal](../src/subsystems/tty/terminal.zig) session, foreground group, window, modes and input queue. The PLIC routes UART input to the boot hart. A control character selects all recipients under the same lifecycle lock that serializes foreground changes, fork, session detachment and exit. Serial echo runs after unlocking. Long word erasure emits a bounded cursor operation instead of holding the CPU for a full input buffer of repeated backspaces.
 
 A reader registers an I/O waiter before taking the lifecycle lock. It rechecks the foreground group on every wake and starts a new read timer after a mode change or flush. No copy to userspace, console write or blocking wait holds the lifecycle lock. Group membership changes wake readers to revalidate access. An interrupted timed sleep can enter the usual stop transition, atomically drop the lifecycle lock on the child wait queue and continue against its original deadline.
+
+Each [pseudoterminal](userspace-and-syscalls.md#pseudoterminals) has separate notification keys for master and slave activity. The same lifecycle lock orders control changes, line edits, output packets, last close and a bounded inventory snapshot. Master writes process up to 256 input bytes per lock acquisition. Echo reserves room for one bounded erase before processing input. Flow control and flushing signals can cross a full queue. A blocked writer releases all locks before waiting for the peer to consume data. Terminal links in the process table are borrowed under the lifecycle lock and disappear before a slot can be reused.
 
 ### I/O waits and deadlines
 

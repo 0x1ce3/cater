@@ -40,6 +40,7 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
         native.Sys.local_unlink => localUnlink(proc, args[0]),
         native.Sys.pci_info => pciInfo(proc, args[0], args[1]),
         native.Sys.threads => threadInfo(proc, args[0], args[1], args[2]),
+        native.Sys.terminals => terminalInfo(proc, args[0], args[1]),
         native.Sys.process_memory => processMemory(proc, args[0], args[1]),
         native.Sys.processes => copySnapshot(proc, args[0], args[1], native.ProcessInfo, native.process_capacity, proc_mod.snapshot),
         native.Sys.net_endpoints => copySnapshot(proc, args[0], args[1], native.EndpointInfo, native.endpoint_capacity, net.endpoints),
@@ -202,6 +203,13 @@ fn netPing(target: u64) i64 {
     const ip = std.math.cast(u32, target) orelse return negErrno(.EINVAL);
     const rtt = net.ping(ip) catch |err| return mapNativeError(err);
     return @intCast(rtt);
+}
+
+noinline fn terminalInfo(proc: *Process, address: u64, capacity: u64) i64 {
+    var rows: [native.terminal_capacity]native.TerminalInfo = undefined;
+    const n = @import("../subsystems/tty/pty.zig").snapshot(rows[0..@min(capacity, rows.len)]);
+    if (n != 0) mm_usercopy.copyToUser(proc.image.space, address, mem.sliceAsBytes(rows[0..n])) catch |err| return mapNativeError(err);
+    return @intCast(n);
 }
 
 noinline fn threadInfo(proc: *Process, pid: u64, address: u64, capacity: u64) i64 {

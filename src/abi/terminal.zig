@@ -125,3 +125,48 @@ test "kernel termios offsets and serial defaults" {
     modes.oflag = ONLCR;
     try t.expect(!modes.expandNewline());
 }
+
+/// Suspend or resume terminal flow.
+pub const TCXONC: u32 = 0x540a;
+/// Prevent new opens through the numbered terminal path.
+pub const TIOCEXCL: u32 = 0x540c;
+/// Allow new terminal opens.
+pub const TIOCNXCL: u32 = 0x540d;
+/// Return bytes in the driver transmit queue.
+pub const TIOCOUTQ: u32 = 0x5411;
+/// Set packet mode on a pseudoterminal master.
+pub const TIOCPKT: u32 = 0x5420;
+/// Return the slave index for this master.
+pub const TIOCGPTN: u32 = 0x80045430;
+/// Set the slave open lock through a master.
+pub const TIOCSPTLCK: u32 = 0x40045431;
+/// Signal the slave foreground process group.
+pub const TIOCSIG: u32 = 0x40045436;
+/// Inspect packet mode on a master.
+pub const TIOCGPKT: u32 = 0x80045438;
+/// Inspect the slave open lock.
+pub const TIOCGPTLCK: u32 = 0x80045439;
+/// Inspect the exclusive open flag.
+pub const TIOCGEXCL: u32 = 0x80045440;
+/// Open a slave directly using an existing master.
+pub const TIOCGPTPEER: u32 = 0x5441;
+/// Packet marker for ordinary data.
+pub const TIOCPKT_DATA: u8 = 0;
+/// Slave input was flushed.
+pub const TIOCPKT_FLUSHREAD: u8 = 1;
+/// Slave output was flushed.
+pub const TIOCPKT_FLUSHWRITE: u8 = 2;
+/// Slave output stopped.
+pub const TIOCPKT_STOP: u8 = 4;
+/// Slave output restarted.
+pub const TIOCPKT_START: u8 = 8;
+/// Default software flow control disabled.
+pub const TIOCPKT_NOSTOP: u8 = 16;
+/// Default software flow control enabled.
+pub const TIOCPKT_DOSTOP: u8 = 32;
+/// Recognize software output flow control characters.
+pub const IXON: u32 = 0x400;
+/// Resume terminal output.
+pub const VSTART: usize = 8;
+/// Suspend terminal output.
+pub const VSTOP: usize = 9;

@@ -2,6 +2,7 @@
 //! Devices synchronize their own data and readiness notifications.
 //!
 //! Exposes core pseudo-devices and hardware console endpoints:
+//!   - `/dev/ptmx` allocates a pair with a numbered slave in `/dev/pts`
 //!   - `/dev/tty` refers to the calling process's controlling terminal
 //!   - `/dev/console`: PLIC interrupt-driven NS16550A RX + dual serial/Flanterm TX
 //!   - `/dev/null`:    Bit-bucket sink (writes succeed, reads return immediate EOF)
@@ -11,6 +12,7 @@
 const std = @import("std");
 const mem = std.mem;
 const terminal = @import("../tty/console.zig");
+const pty = @import("../tty/pty.zig");
 const vnode_mod = @import("vnode.zig");
 const entropy = @import("../entropy.zig");
 
@@ -22,6 +24,8 @@ const NodeStat = vnode_mod.NodeStat;
 
 const DevKind = enum {
     root_dir,
+    pts,
+    ptmx,
     console,
     null_dev,
     zero_dev,
@@ -48,6 +52,23 @@ const dev_vnode_ops = VnodeOps{
     .destroy = devDestroyNoop,
 };
 
+const tty_ops = blk: {
+    var ops = dev_vnode_ops;
+    ops.open_instance = pty.openAlias;
+    break :blk ops;
+};
+
+const ptmx_ops = VnodeOps{
+    .open_instance = openMaster,
+    .parent = devParent,
+    .stat = devStat,
+    .destroy = devDestroyNoop,
+};
+
+fn openMaster(path: *Vnode, _: u32) VfsError!*Vnode {
+    return pty.openMaster(path, &pts_node.vnode);
+}
+
 const random_ops = VnodeOps{
     .parent = devParent,
     .read_stream = devRead,
@@ -59,6 +80,8 @@ const random_ops = VnodeOps{
 var root_node: DevNode = undefined;
 var console_node: DevNode = undefined;
 var tty_node: DevNode = undefined;
+var ptmx_node: DevNode = undefined;
+var pts_node: DevNode = undefined;
 var null_node: DevNode = undefined;
 var zero_node: DevNode = undefined;
 var random_node: DevNode = undefined;
@@ -76,8 +99,10 @@ pub fn rootVnode() *Vnode {
             .vnode = Vnode.init(.char_dev, 0o666, &dev_vnode_ops),
             .dev_kind = .console,
         };
+        ptmx_node = .{ .vnode = Vnode.init(.char_dev, 0o666, &ptmx_ops), .dev_kind = .ptmx };
+        pts_node = .{ .vnode = Vnode.init(.directory, 0o755, &dev_vnode_ops), .dev_kind = .pts };
         tty_node = .{
-            .vnode = Vnode.init(.char_dev, 0o666, &dev_vnode_ops),
+            .vnode = Vnode.init(.char_dev, 0o666, &tty_ops),
             .dev_kind = .console,
         };
         null_node = .{
@@ -101,14 +126,15 @@ pub fn isConsole(v: *const Vnode) bool {
     return v == &console_node.vnode or v == &tty_node.vnode;
 }
 
-/// Opening this alias requires an associated terminal in the caller's session.
-pub fn isControllingAlias(v: *const Vnode) bool {
-    return v == &tty_node.vnode;
+/// Translate a retained open device into its terminal view.
+pub fn terminalHandle(v: *Vnode) ?pty.Handle {
+    if (isConsole(v)) return .{ .term = terminal.device() };
+    return pty.handle(v);
 }
 
 fn devPoll(v: *Vnode, waiter: ?*@import("../../ke/sync/io_wait.zig").Waiter) u16 {
     if (DevNode.fromVnode(v).dev_kind == .random) return entropy.poll(waiter);
-    if (isConsole(v)) return terminal.poll(waiter);
+    if (isConsole(v)) return terminal.device().poll(waiter);
     const posix = @import("../../abi/posix.zig");
     return posix.POLLIN | posix.POLLOUT;
 }
@@ -118,7 +144,8 @@ fn devRead(v: *Vnode, buf: []u8, nonblocking: bool) VfsError!usize {
     if (buf.len == 0) return 0;
 
     return switch (dev.dev_kind) {
-        .root_dir => error.IsADirectory,
+        .root_dir, .pts => error.IsADirectory,
+        .ptmx => unreachable,
         .null_dev => 0,
         .random => entropy.read(buf, if (nonblocking) .nonblocking else .stream) catch |err| switch (err) {
             error.NoDevice => return error.IoError,
@@ -128,14 +155,15 @@ fn devRead(v: *Vnode, buf: []u8, nonblocking: bool) VfsError!usize {
             @memset(buf, 0);
             return buf.len;
         },
-        .console => terminal.read(buf, nonblocking),
+        .console => terminal.device().read(buf, nonblocking),
     };
 }
 
 fn devWrite(v: *Vnode, _: u64, data: []const u8) VfsError!usize {
     const dev = DevNode.fromVnode(v);
     return switch (dev.dev_kind) {
-        .root_dir => error.IsADirectory,
+        .root_dir, .pts => error.IsADirectory,
+        .ptmx => unreachable,
         .null_dev, .zero_dev => data.len,
         .random => error.PermissionDenied,
         .console => terminal.write(data),
@@ -151,7 +179,7 @@ const Device = struct {
     }
 
     fn entry(self: Device) DirEntry {
-        return DirEntry.init(self.node.vnode.ino, .char_dev, self.name);
+        return DirEntry.init(self.node.vnode.ino, self.node.vnode.kind, self.name);
     }
 };
 
@@ -162,6 +190,8 @@ const devices = [_]Device{
     .{ .name = "null", .node = &null_node },
     .{ .name = "zero", .node = &zero_node },
     .{ .name = "tty", .node = &tty_node },
+    .{ .name = "ptmx", .node = &ptmx_node },
+    .{ .name = "pts", .node = &pts_node },
     .{ .name = "random", .node = &random_node },
     .{ .name = "urandom", .node = &urandom_node },
 };
@@ -177,6 +207,7 @@ fn devParent(v: *Vnode, entry: ?*DirEntry) VfsError!*Vnode {
 }
 
 fn devLookup(dir: *Vnode, name: []const u8) VfsError!*Vnode {
+    if (dir == &pts_node.vnode) return pty.lookup(name);
     if (dir != &root_node.vnode) return error.NotADirectory;
     for (devices) |dev| {
         if (!mem.eql(u8, name, dev.name) or !dev.present()) continue;
@@ -187,6 +218,7 @@ fn devLookup(dir: *Vnode, name: []const u8) VfsError!*Vnode {
 }
 
 fn devReaddir(dir: *Vnode, index: usize) VfsError!?DirEntry {
+    if (dir == &pts_node.vnode) return pty.readdir(index);
     if (dir != &root_node.vnode) return error.NotADirectory;
     var i = index;
     for (devices) |dev| {

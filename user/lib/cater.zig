@@ -12,6 +12,8 @@ pub const posix = @import("posix.zig");
 pub const events = @import("events.zig");
 /// Joinable freestanding user threads with guarded stacks.
 pub const Thread = @import("thread.zig").Thread;
+/// Unix98 pseudoterminals and controlling-session launch.
+pub const pty = @import("pty.zig");
 /// Native capability operations.
 pub const native = @import("native.zig");
 /// Dotted-decimal IPv4 parsing and formatting.

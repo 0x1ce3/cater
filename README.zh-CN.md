@@ -10,7 +10,7 @@ Cater 是用 Zig 0.17.1 编写的 64 位操作系统内核，目前运行在 QEM
 
 - 内核默认在四个硬件线程上进行**抢占式调度**。用户程序可以使用 Linux RISC-V 系统调用子集，也可以通过 Cater 原生接口使用能力句柄、共享内存和通道 IPC。
 - **根文件系统** `/` 来自只读启动归档，`/tmp` 使用内存，`/dev` 提供控制台等设备，`/data` 挂载独立的 FAT32 数据盘。
-- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci`、`threads`、`fdcat`、`events`、`timeout`、`time`、`prlimit`、`taskset`、`nice`、`renice`、`chrt`、`ps`、`setsid` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
+- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci`、`threads`、`fdcat`、`events`、`timeout`、`time`、`prlimit`、`taskset`、`nice`、`renice`、`chrt`、`tty`、`ps`、`setsid` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
 - **伙伴分配器和 Slab 分配器**分别管理物理页和内核堆。进程拥有独立的页表，支持写时复制、W^X 和保持 `SUM=0` 的用户内存拷贝。
 - **Limine** 提供启动信息。内核通过设备树发现串口、PLIC、PCIe 主桥和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、38 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、39 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 116 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 125 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -230,6 +230,23 @@ timeout -g -v -k 100ms 400ms busybox sh -c '(trap "" TERM; exec /bin/busybox sle
 [`ps`](user/apps/ps.zig) 按 PID 排序显示进程号、父进程号、进程组、会话、线程数、状态和命令。用 `-p`、`-g`、`-s` 分别按进程、进程组、会话筛选，参数为零时取 `ps` 自身的对应编号。`running` 包括等待输入的进程，`stopped` 表示暂停，`zombie` 表示已退出、等待父进程回收。
 
 [`setsid`](user/apps/setsid.zig) 让命令在新会话里运行。如果当前进程是组长或指定了 `-f`，它会先创建子进程。加 `-w` 可等待子进程并返回其退出码。最后一行示例中，shell 收到 `TERM` 退出，工作进程忽略 `TERM`，宽限期结束后收到 `KILL`。另建会话的后代会离开受监控的进程组。详见[进程组和子进程等待接口](docs/userspace-and-syscalls.md#process-groups-and-child-waits)。
+
+## 伪终端
+
+在 Cater shell 中，[`tty -v`](user/apps/tty.zig) 显示标准输入所在的终端、窗口大小和会话信息。`tty -s` 通过退出状态判断输入是否为终端。`tty -a` 查看串口和已分配的伪终端。
+
+```sh
+tty -v
+busybox script -q -c 'tty -a' /tmp/session
+cat /tmp/session
+tty -a
+musl-test --pty-session
+dynamic-test --pty-pressure
+```
+
+在没有其他伪终端的环境里，录制文件会同时列出 `/dev/console` 和 `/dev/pts/0`，两者的会话号和前台进程组不同。录制结束后再执行 `tty -a`，就只剩串口。`OPEN` 统计从端独立打开的次数，`IN` 和 `OUT` 分别显示可读输入和排队输出的字节数。
+
+系统最多同时支持 [16 对伪终端](docs/userspace-and-syscalls.md#pseudoterminals)，每对独立处理行编辑、信号、读取超时和流量控制。`/bin/sh -c` 使用镜像内的 BusyBox ash 执行脚本。在交互环境中直接运行 `sh` 会启动 Cater shell。
 
 ## 终端和作业控制
 

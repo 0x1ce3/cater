@@ -73,7 +73,7 @@ pub const FileObject = struct {
 
     /// Duplicated descriptors share status changes, including across fork.
     pub fn nonblockingFlag(self: *FileObject) ?*std.atomic.Value(bool) {
-        if (self.vnode.ops.read_stream != null) return &self.stream_nonblocking;
+        if (self.vnode.ops.read_stream != null or self.vnode.ops.write_stream != null) return &self.stream_nonblocking;
         const get = self.vnode.ops.nonblocking orelse return null;
         return get(self.vnode);
     }
@@ -153,6 +153,8 @@ pub const FileObject = struct {
         const ceiling = options.ceiling;
         if (self.flags & posix_abi.O_ACCMODE == posix_abi.O_RDONLY) return error.PermissionDenied;
         if (self.vnode.kind == .directory) return error.IsADirectory;
+        if (self.vnode.ops.write_stream) |stream|
+            return stream(self.vnode, data, self.stream_nonblocking.load(.monotonic));
         const write_fn = self.vnode.ops.write orelse return error.ReadOnlyFs;
         if (self.vnode.kind != .file) return write_fn(self.vnode, 0, data);
         if (data.len == 0) return 0;
