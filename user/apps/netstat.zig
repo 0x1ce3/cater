@@ -101,11 +101,8 @@ fn localSockets() u8 {
 }
 
 fn interfaceName(index: i32) []const u8 {
-    return switch (index) {
-        native.ethernet_index => "eth0",
-        native.loopback_index => "lo",
-        else => "auto",
-    };
+    if (index <= 0) return "auto";
+    return cater.abi.net_link.name(@intCast(index)) orelse "unknown";
 }
 
 fn groups() u8 {
@@ -199,11 +196,12 @@ fn tcp6(details: bool) u8 {
     for (rows[0..@intCast(count)]) |row| {
         var local: [64]u8 = undefined;
         var peer: [64]u8 = undefined;
-        const src = endpoint6(&local, row.local, if (row.local.isLinkLocal()) native.ethernet_index else 0, row.port);
-        const dst = if (row.state == .listen) "*:*" else endpoint6(&peer, row.peer, if (row.peer.isLinkLocal()) native.ethernet_index else 0, row.peer_port);
+        const src = endpoint6(&local, row.local, if (row.local.isLinkLocal()) row.ifindex else 0, row.port);
+        const dst = if (row.state == .listen) "*:*" else endpoint6(&peer, row.peer, if (row.peer.isLinkLocal()) row.ifindex else 0, row.peer_port);
         const state = if (row.state == .resolving) "NDP" else stateName(row.state);
         cater.io.print("tcp6  {d:>6} {d:>6} {s:<12} {s}  {s}\n", .{ row.rx_bytes, row.tx_bytes, state, src, dst });
         if (!details) continue;
+        if (row.ifindex != 0) cater.io.print("  interface={s}\n", .{interfaceName(row.ifindex)});
         if (row.state == .listen) {
             cater.io.print("  pending={d} ready={d} backlog={d}\n", .{ row.pending, row.rx_bytes, row.tx_bytes });
             continue;

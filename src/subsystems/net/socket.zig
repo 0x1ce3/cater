@@ -5,7 +5,7 @@
 const io_wait = @import("../../ke/sync/io_wait.zig");
 const std = @import("std");
 const net = @import("mod.zig");
-const ethernet_index = @import("../../abi/native.zig").ethernet_index;
+const routes = @import("route.zig");
 const udp = @import("udp.zig");
 const udp6 = @import("udp6.zig");
 const streams = @import("tcp_table.zig");
@@ -25,6 +25,7 @@ pub const Socket = struct {
     allocator: std.mem.Allocator,
     lock: IrqSpinLock = IrqSpinLock.init(.object_handle),
     connecting: bool = false,
+    stream_device: u32 = 0,
     binding: ?*net.TcpListener = null,
     stream: ?*net.TcpStream = null,
     transport: union(enum) { stream, stream6, udp: net.Datagram, udp6: net.Datagram6 } = .stream,
@@ -116,6 +117,24 @@ pub const Socket = struct {
         return if (self.transport == .udp) &self.transport.udp else null;
     }
 
+    /// The socket lock protects the selector until beginChange freezes it.
+    /// Datagram selectors use the port table lock for the same purpose.
+    pub fn device(self: *Socket, replacement: ?u32) !u32 {
+        if (self.localEndpoint() != null) return error.SocketOperationUnsupported;
+        if (self.asDatagram()) |d| return d.device(replacement);
+        if (self.asDatagram6()) |d| return d.device(replacement);
+        const guard = self.lock.lock();
+        defer self.lock.unlock(guard);
+        if (replacement) |index| {
+            if (index != 0 and !net.present(index)) return error.NoDevice;
+            if (self.stream_device != index) {
+                if (self.connecting or self.binding != null or self.stream != null) return error.InvalidArgument;
+                self.stream_device = index;
+            }
+        }
+        return self.stream_device;
+    }
+
     /// V6ONLY is fixed, and cannot be changed after a stream is bound.
     pub fn setStreamV6Only(self: *Socket, value: i32) !void {
         const guard = self.lock.lock();
@@ -126,7 +145,8 @@ pub const Socket = struct {
     /// Read the active path MTU without holding the socket spinlock.
     pub fn streamMtu6(self: *Socket) !i32 {
         const stream = try self.connected();
-        const iface = try net.lockInterface();
+        const iface = stream.iface;
+        iface.lock.lock();
         defer iface.lock.unlock();
         return if (iface.stack6.config.owns(stream.flow.target.v6)) 1500 else iface.stack6.config.info.mtu;
     }
@@ -174,15 +194,20 @@ pub const Socket = struct {
     pub fn bind6(self: *Socket, local: udp6.Address) !void {
         if (self.asDatagram6()) |d| return d.bind(local);
         if (local.ip.isMulticast()) return error.InvalidArgument;
-        const address = try local.normalize(0);
-        return self.bindStream(.{ .ip = .{ .v6 = address.ip }, .port = address.port });
+        return self.bindStream(.{ .ip = .{ .v6 = local.ip }, .port = local.port, .device = local.scope });
     }
 
     fn bindStream(self: *Socket, local: streams.Address) !void {
         const old = try self.beginChange();
         errdefer self.finishChange(old);
         if (old != null) return error.InvalidArgument;
-        self.finishChange(try net.tcpBind(local, null));
+        var selected = local;
+        if (local.ip == .v6) {
+            const address = udp6.Address{ .ip = local.ip.v6, .port = local.port, .scope = local.device };
+            selected.device = (try address.normalize(self.stream_device)).scope;
+        }
+        selected.device = try routes.combine(selected.device, self.stream_device);
+        self.finishChange(try net.tcpBind(selected, null));
     }
 
     /// An unbound listener automatically selects a wildcard ephemeral port.
@@ -195,7 +220,7 @@ pub const Socket = struct {
             self.finishChange(binding);
         } else {
             const ip: streams.Ip = if (self.isIpv6()) .{ .v6 = .any } else .{ .v4 = 0 };
-            self.finishChange(try net.tcpBind(.{ .ip = ip, .port = 0 }, backlog));
+            self.finishChange(try net.tcpBind(.{ .ip = ip, .port = 0, .device = self.stream_device }, backlog));
         }
     }
 
@@ -259,6 +284,7 @@ pub const Socket = struct {
         const child = fromFile(file).?;
         const timeout = self.receive_timeout.load(.monotonic);
         child.stream = try net.tcpAccept(listener, timeout, self.nonblocking.load(.monotonic));
+        child.stream_device = self.stream_device;
         child.receive_timeout.store(timeout, .monotonic);
         return file;
     }
@@ -267,20 +293,17 @@ pub const Socket = struct {
     /// descriptor or vnode lock across ARP, TCP or scheduler waits.
     pub fn connect(self: *Socket, address: u32, port: u16) !void {
         if (self.asDatagram()) |d| return d.connect(.{ .ip = address, .port = port });
-        return self.connectStream(.{ .v4 = address }, port);
+        return self.connectStream(.{ .v4 = address }, port, 0);
     }
 
-    /// Unicast IPv6 streams use the sole Ethernet zone for link-local peers.
+    /// A bound device supplies an omitted zone for link-local peers.
     pub fn connect6(self: *Socket, address: ?udp6.Address) !void {
         if (self.asDatagram6()) |d| return d.connect(address);
         const peer = address orelse return error.AddressFamilyUnsupported;
-        const binding = self.bound();
-        const fallback: u32 = if (binding != null and binding.?.local.ip.v6.isLinkLocal()) ethernet_index else 0;
-        const target = try peer.normalize(fallback);
-        return self.connectStream(.{ .v6 = target.ip }, target.port);
+        return self.connectStream(.{ .v6 = peer.ip }, peer.port, peer.scope);
     }
 
-    fn connectStream(self: *Socket, address: streams.Ip, port: u16) !void {
+    fn connectStream(self: *Socket, address: streams.Ip, port: u16, scope: u32) !void {
         const old = self.beginChange() catch |err| {
             if (err == error.AlreadyConnected) {
                 const stream = try self.connected();
@@ -289,13 +312,23 @@ pub const Socket = struct {
             return err;
         };
         const async_open = self.nonblocking.load(.monotonic);
-        const result = net.tcpConnectBound(address, port, old, async_open);
+        const result = self.openOn(address, port, scope, old, async_open);
         const guard = self.lock.lock();
         defer self.lock.unlock(guard);
         self.connecting = false;
         io_wait.notify(self);
         self.stream = try result;
         if (async_open) return error.InProgress;
+    }
+
+    fn openOn(self: *Socket, address: streams.Ip, port: u16, scope: u32, old: ?*net.TcpListener, async_open: bool) !*net.TcpStream {
+        var index = self.stream_device;
+        if (old) |binding| index = try routes.combine(index, binding.local.device);
+        if (address == .v6) {
+            const peer = udp6.Address{ .ip = address.v6, .port = port, .scope = scope };
+            index = try routes.combine(index, (try peer.normalize(index)).scope);
+        }
+        return net.tcpConnectOn(address, port, old, async_open, index);
     }
 
     fn connected(self: *Socket) error{NotConnected}!*net.TcpStream {
@@ -318,7 +351,7 @@ pub const Socket = struct {
         if (self.asDatagram6()) |d| return if (peer) d.peerAddress() else d.localAddress();
         const address = try self.streamAddress(peer);
         const ip = address.ip.v6;
-        return .{ .ip = ip, .port = address.port, .scope = if (ip.isLinkLocal()) ethernet_index else 0 };
+        return .{ .ip = ip, .port = address.port, .scope = if (ip.isLinkLocal()) address.device else 0 };
     }
 
     fn streamAddress(self: *Socket, peer: bool) !streams.Address {
@@ -329,8 +362,8 @@ pub const Socket = struct {
         };
         const flow = &stream.flow;
         if (peer and !stream.established()) return error.NotConnected;
-        if (peer) return .{ .ip = flow.target, .port = flow.client.port };
-        return .{ .ip = flow.source, .port = flow.client.local };
+        if (peer) return .{ .ip = flow.target, .port = flow.client.port, .device = flow.link };
+        return .{ .ip = flow.source, .port = flow.client.local, .device = flow.link };
     }
 
     /// A user copy must complete before TCP consumes its reserved prefix.

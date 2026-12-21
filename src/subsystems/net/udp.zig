@@ -105,7 +105,7 @@ const Policy = struct {
         if (local.ip != 0) return local;
         const peer = remote orelse return local;
         const address = if (groups.multicast(peer.ip))
-            (settings.output.select(interface, 0) catch return local).address
+            (settings.output.select(if (settings.output.index > 0) @intCast(settings.output.index) else native.ethernet_index, interface, 0) catch return local).address
         else
             ip_address.preferred(peer.ip, interface);
         return .{ .ip = address, .port = local.port };
@@ -266,12 +266,12 @@ test "only accepted UDP packets and matching errors signal the bound endpoint" {
     try std.testing.expectEqual(0, trace.wakes);
     _ = ports.deliver(local.ip, local.port, peer, testMetadata(local.ip), "");
     try std.testing.expectEqual(1, trace.wakes);
-    ports.noteSend(trace.ep.generation, peer, local, @splat(42));
-    ports.refuse(local, local, @splat(42));
-    ports.refuse(peer, local, @splat(0));
+    ports.noteSend(1, trace.ep.generation, peer, local, @splat(42));
+    ports.refuse(1, local, local, @splat(42));
+    ports.refuse(1, peer, local, @splat(0));
     try std.testing.expectEqual(1, trace.wakes);
-    ports.refuse(peer, local, @splat(42));
-    ports.refuse(peer, local, @splat(42));
+    ports.refuse(1, peer, local, @splat(42));
+    ports.refuse(1, peer, local, @splat(42));
     try std.testing.expectEqual(2, trace.wakes);
 }
 
@@ -288,23 +288,84 @@ test "reused connected ports route ICMP quotes to the sender, including after sl
     const b = try ports.bindSocket(t.allocator, null, .{ .reuse = true }, local, .{ .interface = 0 }, 0);
     try a.setPeer(peer);
     try b.setPeer(peer);
-    ports.noteSend(b.generation, peer, local, @splat(1));
-    ports.noteSend(a.generation, peer, local, @splat(2));
-    ports.refuse(peer, local, @splat(2));
+    ports.noteSend(1, b.generation, peer, local, @splat(1));
+    ports.noteSend(1, a.generation, peer, local, @splat(2));
+    ports.refuse(1, peer, local, @splat(2));
     try t.expect(a.takeRefusal() and !b.takeRefusal());
-    ports.refuse(peer, local, @splat(1));
+    ports.refuse(1, peer, local, @splat(1));
     try t.expect(!a.takeRefusal() and b.takeRefusal());
-    ports.noteSend(b.generation, peer, local, @splat(3));
-    ports.noteSend(a.generation, peer, local, @splat(3));
-    ports.refuse(peer, local, @splat(3));
-    ports.refuse(peer, local, @splat(3));
+    ports.noteSend(1, b.generation, peer, local, @splat(3));
+    ports.noteSend(1, a.generation, peer, local, @splat(3));
+    ports.refuse(1, peer, local, @splat(3));
+    ports.refuse(1, peer, local, @splat(3));
     try t.expect(a.takeRefusal() and !b.takeRefusal());
     const stale = b.generation;
     b.release();
     const c = try ports.bindSocket(t.allocator, null, .{ .reuse = true }, local, .{ .interface = 0 }, 0);
     defer c.release();
     try c.setPeer(peer);
-    ports.noteSend(stale, peer, local, @splat(4));
-    ports.refuse(peer, local, @splat(4));
+    ports.noteSend(1, stale, peer, local, @splat(4));
+    ports.refuse(1, peer, local, @splat(4));
     try t.expect(!c.takeRefusal() and !a.takeRefusal());
+}
+
+test "independent interfaces isolate UDP binds, identical quotes and group copies" {
+    const t = std.testing;
+    const local = Address{ .ip = 0, .port = 41000 };
+    const bound = Address{ .ip = 0x0a00020f, .port = local.port };
+    const peer = Address{ .ip = 0x0a000202, .port = 53535 };
+    var ports: Table = .{};
+    const a = try ports.bindSocket(t.allocator, null, .{ .device = 1 }, local, .{ .interface = bound.ip }, 0);
+    defer {
+        a.release();
+        ports.reap(t.allocator);
+    }
+    const b = try ports.bindSocket(t.allocator, null, .{ .device = 3 }, local, .{ .interface = bound.ip }, 0);
+    defer {
+        b.release();
+        ports.reap(t.allocator);
+    }
+    try t.expectError(error.AddressInUse, ports.bind(t.allocator, local, bound.ip, 0));
+    try t.expectError(error.AddressInUse, ports.bindSocket(t.allocator, null, .{ .device = 3 }, local, .{ .interface = bound.ip }, 0));
+    var info = testMetadata(bound.ip);
+    info.ifindex = 3;
+    try t.expect(ports.deliver(bound.ip, local.port, peer, info, "second"));
+    try t.expectEqual(0, a.count);
+    try t.expectEqualStrings("second", b.peek().?.data[0..6]);
+    b.pop();
+    info.destination = groups.all_hosts;
+    var stats: native.GroupStats = .{};
+    ports.fanout(local.port, peer, info, "group", &stats);
+    try t.expectEqual(1, stats.delivered);
+    try t.expectEqual(0, a.count);
+    try t.expectEqual(1, b.count);
+    b.pop();
+    try a.connectOn(peer, 1);
+    try b.connectOn(peer, 3);
+    ports.noteSend(1, a.generation, peer, bound, @splat(9));
+    ports.noteSend(3, b.generation, peer, bound, @splat(9));
+    ports.refuse(2, peer, bound, @splat(9));
+    try t.expect(!a.takeRefusal() and !b.takeRefusal());
+    ports.refuse(3, peer, bound, @splat(9));
+    try t.expect(!a.takeRefusal() and b.takeRefusal());
+    ports.refuse(1, peer, bound, @splat(9));
+    try t.expect(a.takeRefusal() and !b.takeRefusal());
+}
+
+test "native UDP exchanges reserve ports across interfaces until release" {
+    const t = std.testing;
+    var ports: Table = .{};
+    const a = ports.reserveQuery(1);
+    ports.cursor = a;
+    const b = ports.reserveQuery(3);
+    try t.expect(a != b);
+    try t.expectError(error.AddressInUse, ports.bind(t.allocator, .{ .ip = 0, .port = a }, 0, 0));
+    ports.releaseQuery(1);
+    const socket = try ports.bind(t.allocator, .{ .ip = 0, .port = a }, 0, 0);
+    defer {
+        socket.release();
+        ports.reap(t.allocator);
+    }
+    try t.expectError(error.AddressInUse, ports.bind(t.allocator, .{ .ip = 0, .port = b }, 0, 0));
+    ports.releaseQuery(3);
 }

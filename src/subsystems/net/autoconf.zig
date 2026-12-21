@@ -57,6 +57,7 @@ pub const Action = union(enum) {
 /// One link-local and one SLAAC address per Ethernet interface. The
 /// on-link prefix and the autonomous address have independent lifetimes.
 pub const Config = struct {
+    index: u32 = native.ethernet_index,
     info: native.Ipv6Info = .{},
     mac: Mac = @splat(0),
     cache: neighbor.Cache = .{},
@@ -253,11 +254,11 @@ pub const Config = struct {
     /// matching the scope of the route. Never leak ::1 onto the link.
     pub fn source(self: *const Config, bound: Address, dest: Address, index: u32) !Address {
         if (dest.isAny() or dest.mapped() != null) return error.InvalidAddress;
-        if (index > native.loopback_index) return error.NoDevice;
+        if (index != 0 and index != self.index and index != native.loopback_index) return error.NoDevice;
         if (dest.isMulticast() and (dest.bytes[1] & 15 == 0 or dest.bytes[1] & 15 == 15)) return error.InvalidAddress;
         if (!bound.isAny() and !self.owns(bound)) return error.AddressNotAvailable;
         if (self.owns(dest)) {
-            if (dest.isLoopback() and index == native.ethernet_index) return error.NoDevice;
+            if (dest.isLoopback() and index == self.index) return error.NoDevice;
             if (dest.isLinkLocal() and index == native.loopback_index) return error.NoDevice;
             return if (bound.isAny()) dest else bound;
         }

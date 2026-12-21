@@ -623,6 +623,22 @@ Datagrams can use per-message names with `sendto`, `sendmsg` or `sendmmsg`. A co
 
 The SDK exposes `local.Address.abstract` and `local.Address.pathname`, `local.socket`, `bind`, `connect`, `accept`, `address`, `sendTo` and `Received.source`. Call `cater.posix.listen` or `cater.posix.disconnect` for family-independent operations. The single-use `fdcat --listen` command calls `cater.native.localUnlink` to remove its original path safely. If the path is relative, cleanup resolves it against the current directory. Manual cleanup may be necessary after termination by a signal.
 
+### Network interfaces
+
+Cater uses [stable names and indexes](../src/abi/net_link.zig) for [up to four Ethernet adapters and loopback](../README.md#multiple-network-interfaces). The [Linux interface queries](https://man7.org/linux/man-pages/man7/netdevice.7.html) accept a 40-byte `ifreq`. Use `SIOCGIFINDEX` and `SIOCGIFNAME` to convert a name or number. `SIOCGIFFLAGS`, `SIOCGIFMTU`, `SIOCGIFHWADDR`, `SIOCGIFADDR`, `SIOCGIFNETMASK` and `SIOCGIFBRDADDR` return current values. `SIOCGIFCONF` uses a 16-byte `ifconf`. A null buffer asks for the number of bytes needed. A short buffer gets only complete IPv4 records. An unknown interface returns `ENODEV`.
+
+Use [`SO_BINDTODEVICE`](https://man7.org/linux/man-pages/man7/socket.7.html) with a name or `SO_BINDTOIFINDEX` with a 32-bit index on IPv4 and IPv6 datagram and stream sockets. Set the option before binding, joining a group or opening a connection. An empty name or zero index clears it. Once a port or membership exists the selection is fixed. Aliases refer to the same setting. Reading a name requires space for `IFNAMSIZ` and returns the length including NUL, or zero for automatic placement. [SDK calls](../user/lib/posix.zig) `bindInterface` and `boundInterface` use indexes. A packet selector, scoped destination and explicit device must agree. An invalid combination returns `EINVAL`.
+
+[Network records](https://man7.org/linux/man-pages/man5/proc_pid_net.5.html) are available under `/proc/net`, `/proc/self/net` and the corresponding live process and task directories. Each open captures one [immutable sample](../src/subsystems/procfs/network.zig). Seeking to zero rereads the same sample. Reopen to refresh it. All tasks share the boot network.
+
+| File | Contents |
+| --- | --- |
+| `dev` | [Interface statistics](https://docs.kernel.org/networking/statistics.html) in 16 columns. Ethernet bytes include frame headers. Loopback combines both IP families without link headers. Unmeasured error counters stay zero. |
+| `if_inet6` | IPv6 address bytes, index, prefix length, scope and address flags in hexadecimal, followed by the interface name. |
+| `route` | Direct IPv4 prefixes and default gateways. Destination, next hop and mask use network bytes read as native 32-bit integers. |
+| `ipv6_route` | Loopback, link-local, advertised on-link prefixes and usable default routers. Addresses are 32 hexadecimal digits in network order. |
+| `arp` | Each adapter's unexpired IPv4 next hop, hardware address and device name. |
+
 ### Local IPv4 addresses
 
 Use `127.0.0.1` or `localhost` to reach services inside Cater. The SDK resolves `localhost` directly and musl reads `/etc/hosts`. [Local routes](vfs-and-drivers.md#ipv4-loopback) work before DHCP and without a NIC. A missing Ethernet device makes `net_info` and `net_config` return `-ENODEV`. The separate `loopback_info` snapshot always uses a 48-byte `LoopbackInfo` with six 64-bit counters for packets, bytes, ICMP, UDP, TCP and routing drops.
@@ -690,7 +706,7 @@ The [SDK](../user/lib/posix.zig) provides `bind6`, `connect6`, `accept6`, `getso
 
 ### IPv6 datagram sockets
 
-Use `socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP)` or protocol zero. Each [Linux IPv6 socket](https://man7.org/linux/man-pages/man7/ipv6.7.html) uses a 28-byte `sockaddr_in6`. The port and 16 address octets are in network order. The final `sin6_scope_id` is a host-order interface index. `eth0` is 1 and `lo` is 2. Link-local addresses require the Ethernet zone. The [address library](../user/lib/ipv6.zig) accepts a numeric or named suffix and emits compressed [IPv6 text](https://www.rfc-editor.org/rfc/rfc5952.html). Use `::` for a wildcard bind and `::1` for loopback. `IPV6_V6ONLY` stays enabled. Use a separate IPv4 socket for mapped destinations.
+Use `socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP)` or protocol zero. Each [Linux IPv6 socket](https://man7.org/linux/man-pages/man7/ipv6.7.html) uses a 28-byte `sockaddr_in6`. The port and 16 address octets are in network order. The final `sin6_scope_id` is a host-order interface index. Use the [owner's index](#network-interfaces) as the zone for a link-local address. A bound device can supply a missing zone. The [address library](../user/lib/ipv6.zig) accepts a numeric or named suffix and emits compressed [IPv6 text](https://www.rfc-editor.org/rfc/rfc5952.html). Use `::` for a wildcard bind and `::1` for loopback. `IPV6_V6ONLY` stays enabled. Use a separate IPv4 socket for mapped destinations.
 
 The [shared datagram implementation](../src/subsystems/net/datagram.zig) preserves the IPv4 receive reservation, peer filtering, readiness, timeouts, shutdown and failed-copy rollback rules. IPv6 has its own 16 slots, four receive packets per file and eight memberships per socket. A membership acquired before bind reserves a slot without assigning a port. `SO_REUSEADDR` permits shared bindings when every overlapping socket opts in. `IPV6_JOIN_GROUP` and `IPV6_LEAVE_GROUP` take a 20-byte `ipv6_mreq`. `IPV6_MULTICAST_IF`, `IPV6_MULTICAST_LOOP`, `IPV6_MULTICAST_HOPS` and `IPV6_MULTICAST_ALL` control output and delivery. A zero group hop limit allows local copies only.
 
@@ -722,7 +738,7 @@ The [Cater SDK](../user/lib/udp.zig) accepts addresses in host order. Linux call
 | `IP_MULTICAST_LOOP` | `multicastLoop` enables or disables local copies of outgoing multicast. Enabled by default. |
 | `IP_MULTICAST_ALL` | `multicastAll(fd, false)` limits this socket to its own subscriptions. The [default](https://man7.org/linux/man-pages/man2/IP_MULTICAST_ALL.2const.html) allows groups joined on the incoming interface by any socket. Local address, port and connected peer filters still apply. |
 
-All `IP_*` options use `IPPROTO_IP`. Interface 1 selects `eth0` and 2 selects `lo`. A local address also selects its interface. Automatic selection uses the bound unicast source when sending, then the leased Ethernet address if available, falling back to loopback. An unknown or inconsistent index returns `ENODEV`. An unavailable address returns `EADDRNOTAVAIL`. Each descriptor alias shares the same outgoing settings and up to eight group/interface pairs. A pre-bind join occupies one UDP table entry but leaves the port at zero. A duplicate join returns `EADDRINUSE`, a missing membership returns `EADDRNOTAVAIL` on leave and a full list returns `ENOBUFS`. Final close releases the subscriptions.
+All `IP_*` options use `IPPROTO_IP`. Use a [device index](#network-interfaces) or a local unicast address to select an interface. Automatic selection uses the bound unicast source when sending, then the leased Ethernet address if available, falling back to loopback. An unknown or inconsistent index returns `ENODEV`. An unavailable address returns `EADDRNOTAVAIL`. Each descriptor alias shares the same outgoing settings and up to eight group/interface pairs. A pre-bind join occupies one UDP table entry but leaves the port at zero. A duplicate join returns `EADDRINUSE`, a missing membership returns `EADDRNOTAVAIL` on leave and a full list returns `ENOBUFS`. Final close releases the subscriptions.
 
 For group traffic `IP_PKTINFO` supplies the receiving unicast address in `ipi_spec_dst` and the actual destination in `ipi_addr`. `IP_RECVORIGDSTADDR` preserves the destination and port. Use [`netstat -g`](../README.md#broadcast-and-multicast) to see these bindings. The native `udpGroups` and `groupStats` calls return independent snapshots. [Packet delivery](vfs-and-drivers.md#ipv4-group-delivery) and [both musl probes](../user/linux/groups.c) cover the error paths and filtering rules.
 
@@ -749,7 +765,7 @@ The [SDK](../user/lib/udp.zig) provides `cater.udp.send`, `enableInfo` and `rece
 
 | Level | Option | Behavior on UDP sockets |
 | --- | --- | --- |
-| `IPPROTO_IP` | `IP_PKTINFO` | Receive [interface and destination](https://man7.org/linux/man-pages/man2/IP_PKTINFO.2const.html) in a 12-byte `InPktInfo`. Interface 1 is Ethernet and 2 is loopback. Both addresses use wire byte order. On send, zero selects the default. An unknown or mismatched interface returns `ENODEV` and an unavailable `ipi_spec_dst` returns `EADDRNOTAVAIL`. |
+| `IPPROTO_IP` | `IP_PKTINFO` | Receive [interface and destination](https://man7.org/linux/man-pages/man2/IP_PKTINFO.2const.html) in a 12-byte `InPktInfo`. Index 2 identifies `127/8`. Assigned addresses keep the owning [interface](#network-interfaces) on local delivery. Both addresses use wire byte order. On send, zero selects the default. An unknown or mismatched interface returns `ENODEV` and an unavailable `ipi_spec_dst` returns `EADDRNOTAVAIL`. |
 | `IPPROTO_IP` | `IP_TTL`, `IP_TOS` | Set defaults or override a single send. TTL accepts a 32-bit integer from 1 to 255. A socket setting of −1 restores 64. Per-message type of service accepts an integer or byte from 0 to 255. |
 | `IPPROTO_IP` | `IP_RECVTTL`, `IP_RECVTOS` | Return [TTL](https://man7.org/linux/man-pages/man2/IP_RECVTTL.2const.html) as an integer and type of service as one byte in `IP_TTL` and `IP_TOS` records. |
 | `IPPROTO_IP` | `IP_RECVORIGDSTADDR` | Return the original local address and port as an `IP_ORIGDSTADDR` record containing `SockAddrIn`. |
@@ -800,13 +816,17 @@ A receive writes only the control bytes that fit and reports their length in `ms
 | `udp6_info` | `0xCA7E_006B` | Copy up to `a1` 48-byte UDPv6 records to `a0` and return the count, at most 16. |
 | `tcp6_info` | `0xCA7E_006C` | Copy up to `a1` 96-byte IPv6 stream and listener records to `a0` and return the count, at most 24. |
 | `tcp_connect6` | `0xCA7E_006D` | Open a native stream using the 16 address bytes at `a0`, host-order port `a1` and interface zone `a2`. |
+| `link_info` | `0xCA7E_0070` | Copy one 312-byte `LinkInfo` for index `a0` to `a1`. Includes flags, MTU, IRQ, IPv4 lease and IPv6 state. |
+| `link_neighbors` | `0xCA7E_0071` | Copy up to `a2` IPv6 neighbors of Ethernet index `a0` to `a1`. Return the record count. |
+| `link_ping` | `0xCA7E_0072` | Send an IPv4 echo on index `a0` to the host-order address in `a1`. |
+| `link_ping6` | `0xCA7E_0073` | Send an IPv6 echo on index `a0` to 16 address bytes at `a1` with zone `a2`. |
 | `debug_poweroff` | `0xCA7E_00FF` | Controlled QEMU/platform shutdown via SiFive Test Finisher |
 
 `pci_info` returns 1 for an entry, 0 at the end of the boot inventory and `-EFAULT` for an invalid output buffer when an entry exists. The read-only record contains the bus, slot, function, vendor and device IDs, class, subclass, programming interface, revision, header type and routed INTx IRQ. A zero IRQ means no route was found. The ABI exposes no configuration writes, BAR addresses or DMA mappings.
 
 IPv4 addresses are unsigned 32-bit integers with the first octet in bits 31–24. For example, `10.0.2.2` is `0x0a000202`. The kernel copies the interface snapshot through `usercopy`. The ping call accepts one local or remote unicast address and returns a signed result. A negative result reports `ENODEV` for a missing interface, `EINVAL` for an invalid target, `EBUSY` for a concurrent probe, `ETIMEDOUT` for an unanswered request or `EIO` for a failed device.
 
-A zero lease duration means DHCP is still negotiating. A zero DNS address means the lease supplied no resolver. The original `net_info` ABI remains 40 bytes. Native ICMP and UDP requests share one pending exchange. They return `-EAGAIN` when a required lease is unavailable or the route changes, and `-EBUSY` when the slot is occupied.
+A zero lease duration means DHCP is still negotiating. A zero DNS address means the lease supplied no resolver. The original `net_info` ABI remains 40 bytes. Native IPv4 ICMP and UDP requests share one pending exchange on each interface. They return `-EAGAIN` when a required lease is unavailable or the route changes, and `-EBUSY` when the slot is occupied.
 
 `udp_exchange` takes a remote IPv4 address in `a0`, a nonzero port in `a1`, the request pointer and length in `a2` and `a3`, and the response pointer and capacity in `a4` and `a5`. Address and port are numeric values in host byte order. The kernel copies the request before transmission and copies the reply after releasing the network mutex. Invalid user memory returns `-EFAULT`. Requests above 1472 bytes and insufficient reply capacity return `-EINVAL` without partial delivery. A closed local destination returns `-ECONNREFUSED`. The one-second timeout includes ARP. The SDK retains `udpExchange` for native callers. `lookup` and `resolve` use [datagram sockets](#ipv4-datagram-sockets).
 
@@ -814,7 +834,7 @@ Each thread lazily allocates its own 4 KiB scratch page for synchronous POSIX I/
 
 ### Network diagnostics
 
-`netinfo -6` displays [IPv6 configuration](vfs-and-drivers.md#ipv6-discovery-and-routing), router, resolver, echo, UDP and MLD counters and neighbor states. The [native records](../src/abi/native.zig) use absolute uptime microseconds for expiry. `netstat -6` lists TCP and UDP separately. A UDP subscription before bind has port zero. Its row includes the scope, queue depth, drops and membership count.
+`netinfo -a` shows both families and `netinfo -i NAME` selects one interface. `netinfo -6` displays [IPv6 configuration](vfs-and-drivers.md#ipv6-discovery-and-routing), router, resolver, echo, UDP and MLD counters and neighbor states. The [native records](../src/abi/native.zig) use absolute uptime microseconds for expiry. `netstat -6` lists TCP and UDP separately. A UDP subscription before bind has port zero. Its row includes the scope, queue depth, drops and membership count.
 
 `netstat -6t` uses `tcp6Info` to show live IPv6 streams and listeners. Each `Tcp6Info` holds two address arrays in network order, host-order ports, queue sizes, state and the timing and loss counters below. `NDP` denotes an unresolved neighbor. A listener reports pending children, the number ready to accept and the backlog limit. Both families keep closing streams visible while a FIN is outstanding. An already failed or fully closed stream disappears after its last reference is released, even before the timer recycles its storage.
 

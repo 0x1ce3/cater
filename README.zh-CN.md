@@ -35,7 +35,7 @@ zig build test
 # 3. 编译内核 ELF、49 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 196 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 201 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -431,6 +431,36 @@ cat /data/roadmap.txt
 
 [网络自测](docs/vfs-and-drivers.md#network-tests)使用两个不同的 DHCP 子网，在宿主机 `127.0.0.1:53535` 启动 UDP 和 TCP 测试服务，在 53536 端口启动第二个 UDP 服务。QEMU 将宿主机回环地址的 TCP 53536 端口转发到虚拟机的 2222 端口，将 UDP 53537 端口转发到 2223 端口。测试无需访问公网。同一台宿主机上的 QEMU 测试请依次运行。
 
+### 多网卡
+
+在宿主机执行 `zig build run -Dnet-links=2`，即可启动带两张网卡的 Cater。两张网卡接入[独立的 QEMU 子网](docs/vfs-and-drivers.md#multiple-ethernet-links)。使用 PCI 时加上 `-Dvirtio-pci=true`。默认挂载一张网卡，最多支持四张。使用 `-Dvirtio-net=false` 启动时仍可使用回环接口。
+
+| 接口 | 编号 | 虚拟机 IPv4 地址 | 网关 | IPv6 前缀 |
+| --- | --- | --- | --- | --- |
+| `eth0` | 1 | `10.0.2.15/24` | `10.0.2.2` | `fec0::/64` |
+| `lo` | 2 | `127.0.0.1/8` | 本机 | `::1/128` |
+| `eth1` | 3 | `10.42.1.42/16` | `10.42.0.2` | `fec1::/64` |
+| `eth2` | 4 | `10.43.1.43/16` | `10.43.0.2` | `fec2::/64` |
+| `eth3` | 5 | `10.44.1.44/16` | `10.44.0.2` | `fec3::/64` |
+
+进入 Cater 后等待 DHCP 分配地址，IPv6 地址显示 `preferred` 后即可使用。
+
+```sh
+netinfo -a
+netinfo -6 -i eth1
+ping -I eth1
+ping -6 fe80::2%eth1
+busybox ifconfig -a
+busybox route -n
+busybox route -A inet6 -n
+busybox arp -an
+cat /proc/net/dev
+```
+
+`ping`、`nslookup`、`httpget`、`tcp`、`udp`、`echod`、`udpechod` 和 `muxd` 都可以在其他参数前加 `-I 接口名`。例如 `-I lo` 可以将服务限制在回环接口上。IPv6 地址中的区域编号必须与显式选择的接口一致。未指定接口时，内核依次选择本机地址、最长匹配前缀和默认网关。详见[接口绑定与诊断](docs/userspace-and-syscalls.md#network-interfaces)。
+
+在宿主机依次执行 `zig build test-links` 和 `zig build test-links -Dvirtio-pci=true`。测试使用临时数据盘，宿主机回环地址的 TCP 和 UDP 端口均为 53535。PCI 测试把第二张网卡挂在桥后，与第一张网卡共享中断。
+
 ### IPv4 回环
 
 DHCP 分配地址前就可以进行本机通信。使用 `zig build run -Dvirtio-net=false` 可以不挂载网卡启动。以下命令都在 Cater 内运行，先将服务放到后台，再启动相应的客户端。
@@ -444,7 +474,7 @@ tcp --bench localhost 2469 65539 4
 netinfo
 ```
 
-[回环路由](docs/vfs-and-drivers.md#ipv4-loopback)覆盖 `127.0.0.1` 到 `127.255.255.254`，也包括 DHCP 分给本机的地址。`lo` 的接口编号为 2。每条本机 TCP 连接占用 16 个流槽位中的两个。挂载网卡时，监听通配地址的服务也能接收外部连接。若只允许本机访问，请在[套接字程序](docs/userspace-and-syscalls.md#local-ipv4-addresses)中绑定具体的回环地址。
+[回环路由](docs/vfs-and-drivers.md#ipv4-loopback)覆盖 `127.0.0.1` 到 `127.255.255.254`，也包括 DHCP 分给本机的地址。`127/8` 的数据包使用 `lo` 的接口编号 2，发给本机以太网地址的数据包会保留所属网卡的编号，供服务回包。每条本机 TCP 连接占用 16 个流槽位中的两个。挂载网卡时，监听通配地址的服务也能接收外部连接。若只允许本机访问，请在[套接字程序](docs/userspace-and-syscalls.md#local-ipv4-addresses)中绑定具体的回环地址。
 
 ### 广播和组播
 

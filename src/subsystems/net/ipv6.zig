@@ -18,7 +18,6 @@ const put16 = wire.put16;
 const start = wire.start;
 const icmp = 58;
 const echo_id = 0xca7e;
-const eth = native.ethernet_index;
 const lo = native.loopback_index;
 
 /// A send either completes immediately or waits for a shared neighbor lookup.
@@ -58,9 +57,10 @@ fn option(out: *[8]u8, kind: u8, mac: Mac) void {
 pub const Stack = struct {
     config: autoconf.Config = .{},
     memberships: @import("mld.zig").Host = .{},
-    ports: udp.Table = .{},
-    connections: streams.Table = .{},
+    ports: *udp.Table,
+    connections: *streams.Table,
     stats: udp.Statistics = .{},
+    local_bytes: u64 = 0,
     ping: ?Echo = null,
     sequence: u16 = 0,
     error_credit: u64 = 1_000_000,
@@ -101,31 +101,6 @@ pub const Stack = struct {
         return info;
     }
 
-    /// Bound and subscribed IPv6 sockets, including unnumbered listeners.
-    pub fn endpoints(self: *const Stack, out: []native.Udp6Info) usize {
-        var count: usize = 0;
-        for (self.ports.slots) |slot| {
-            const ep = slot orelse continue;
-            if (ep.dropped.load(.acquire)) continue;
-            if (count == out.len) break;
-            const local = ep.localAddress(&self.config);
-            const peer = ep.peer orelse udp.Address{};
-            out[count] = .{
-                .local = local.ip,
-                .port = local.port,
-                .scope = local.scope,
-                .peer = peer.ip,
-                .peer_port = peer.port,
-                .peer_scope = peer.scope,
-                .queued = @intCast(ep.count),
-                .memberships = @intCast(ep.memberships.count),
-                .drops = ep.drops,
-            };
-            count += 1;
-        }
-        return count;
-    }
-
     /// Capture live flows and passive queues without borrowing any buffers.
     pub fn tcpInfo(self: *const Stack, records: []native.Tcp6Info) usize {
         var used: usize = 0;
@@ -136,6 +111,7 @@ pub const Stack = struct {
             const c = &flow.client;
             records[used] = .{
                 .local = flow.source.v6,
+                .ifindex = @intCast(flow.selector()),
                 .peer = flow.target.v6,
                 .port = c.local,
                 .peer_port = c.port,
@@ -166,6 +142,7 @@ pub const Stack = struct {
             if (used == records.len) break;
             records[used] = .{
                 .local = listener.local.ip.v6,
+                .ifindex = @intCast(listener.local.device),
                 .port = listener.local.port,
                 .state = .listen,
                 .rx_bytes = @intCast(listener.count),
@@ -209,6 +186,7 @@ pub const Stack = struct {
         flow.source = .{ .v6 = route.src };
         flow.hop = .{ .v6 = route.next };
         flow.client.setMss(self.mss(route.local), 1220);
+        flow.link = self.config.index;
         try self.connections.attach(flow, route.local, now);
         errdefer self.connections.detach(flow, now);
         flow.mac = try self.macFor(route, now);
@@ -222,7 +200,7 @@ pub const Stack = struct {
     fn refreshTcp(self: *Stack) void {
         for (self.connections.flows) |entry| {
             const flow = entry orelse continue;
-            if (flow.client.failed != null) continue;
+            if (flow.link != self.config.index or flow.client.failed != null) continue;
             if (!self.config.owns(flow.source.v6)) {
                 flow.client.failed = error.AddressNotAvailable;
                 self.changed(flow);
@@ -259,13 +237,14 @@ pub const Stack = struct {
 
     noinline fn tcpPacket(self: *Stack, mac: Mac, packet: wire.Packet, local: bool, now: u64, out: *Frame) usize {
         if (packet.dst.isMulticast() or packet.body.len < 20) return self.drop();
-        const n = self.connections.receive(mac, .{ .v6 = packet.src }, .{ .v6 = packet.dst }, packet.body, now, out[start..], self.mss(local));
+        const n = self.connections.receive(self.config.index, mac, .{ .v6 = packet.src }, .{ .v6 = packet.dst }, packet.body, now, out[start..], self.mss(local));
         return self.tcpFrame(mac, packet.dst, packet.src, n, out);
     }
 
     fn completeLookups(self: *Stack) void {
         for (self.ports.slots) |slot| {
             const ep = slot orelse continue;
+            if (ep.resolving_link != self.config.index) continue;
             const target = ep.resolving orelse continue;
             if (self.config.cache.waiting(target)) continue;
             ep.resolving = null;
@@ -279,7 +258,7 @@ pub const Stack = struct {
     }
 
     fn solicit(self: *Stack, address: Address, probe: ?Mac, detect: bool, out: *Frame) usize {
-        const src = if (detect) Address.any else if (address.isLinkLocal()) self.config.info.link else self.config.source(.any, address, eth) catch self.config.info.link;
+        const src = if (detect) Address.any else if (address.isLinkLocal()) self.config.info.link else self.config.source(.any, address, self.config.index) catch self.config.info.link;
         const dst = if (probe == null) address.solicitedNode() else address;
         const target = probe orelse neighbor.multicastMac(dst);
         const message = out[start..][0..32];
@@ -297,7 +276,7 @@ pub const Stack = struct {
         const info = &self.config.info;
         if (info.link_state == .tentative and !self.memberships.seeded) {
             // Subscribe before the first DAD probe on a snooping switch.
-            const report = self.memberships.tick(&self.config, &self.ports, now, out);
+            const report = self.memberships.tick(&self.config, self.ports, now, out);
             if (report != 0) return report;
         }
         const link_state = info.link_state;
@@ -309,7 +288,7 @@ pub const Stack = struct {
             self.wakeAll();
         }
         self.completeLookups();
-        switch (action orelse return self.memberships.tick(&self.config, &self.ports, now, out)) {
+        switch (action orelse return self.memberships.tick(&self.config, self.ports, now, out)) {
             .detect => |target| return self.solicit(target, null, true, out),
             .resolve => |request| return self.solicit(request.target, request.mac, false, out),
             .solicit_router => {
@@ -331,7 +310,7 @@ pub const Stack = struct {
         return .{
             .src = src,
             .dst = dest,
-            .index = if (local) lo else eth,
+            .index = if (local) lo else self.config.index,
             .local = local,
             .next = if (local) dest else try self.config.nextHop(dest),
         };
@@ -363,7 +342,7 @@ pub const Stack = struct {
     /// Validate source and zone conflicts before publishing a peer change.
     pub fn datagramPath(self: *const Stack, local: udp.Address, peer: udp.Address, settings: udp.Settings, options: udp.Transmit) !Path {
         if (peer.port == 0) return error.InvalidArgument;
-        const index = try udp.selectIndex(peer, options, settings, self.config.info.link_state == .preferred);
+        const index = try udp.selectIndex(peer, options, settings, if (self.config.info.link_state == .preferred) self.config.index else 0);
         const normalized = try peer.normalize(if (index != 0) index else local.scope);
         const bound = if (local.ip.isMulticast()) Address.any else local.ip;
         if (!udp.overlaps(bound, options.source)) return error.AddressNotAvailable;
@@ -380,6 +359,7 @@ pub const Stack = struct {
             return error.MessageTooLarge;
         const mac = (try self.macFor(route, now)) orelse {
             ep.resolving = route.next;
+            ep.resolving_link = self.config.index;
             ep.retry_us = now +| 4 * self.config.cache.retransmit;
             return .{ .pending = route.next };
         };
@@ -391,6 +371,7 @@ pub const Stack = struct {
         if (group) {
             if (ep.settings.loop) {
                 info.local +%= 1;
+                self.local_bytes +%= 48 + bytes.len;
                 self.ports.fanout(peer.port, .{ .ip = route.src, .port = ep.local.port, .scope = if (route.src.scoped()) route.index else 0 }, .{
                     .destination = peer.ip,
                     .ifindex = @intCast(route.index),
@@ -409,7 +390,7 @@ pub const Stack = struct {
         @memcpy(body[8..], bytes);
         const sum = wire.checksum(route.src, route.dst, 17, body);
         put16(body[6..], if (sum == 0) 0xffff else sum);
-        if (!group) self.ports.noteSend(ep.generation, peer, .{ .ip = route.src, .port = ep.local.port }, body[0..8].*);
+        if (!group) self.ports.noteSend(self.config.index, ep.generation, peer, .{ .ip = route.src, .port = ep.local.port }, body[0..8].*);
         return .{ .packet = wire.header(out, self.config.mac, mac, route.src, route.dst, 17, hops, options.traffic, body.len) };
     }
 
@@ -426,6 +407,7 @@ pub const Stack = struct {
             const packet = wire.Packet.parse(current[14..size]) orelse break;
             if (!self.config.owns(packet.dst) or !self.config.owns(packet.src)) break;
             self.config.info.local +%= 1;
+            self.local_bytes +%= size - 14;
             size = self.input(self.config.mac, packet, current[14..size], true, now, reply);
             if (size == 0) return true;
             std.mem.swap(*Frame, &current, &reply);
@@ -454,7 +436,7 @@ pub const Stack = struct {
         if (!mem.eql(u8, frame[0..6], &target)) return self.drop();
         if (group) {
             if (packet.dst.bytes[1] & 15 < 2 or packet.dst.bytes[1] & 15 == 15) return self.drop();
-            if (!self.config.solicited(packet.dst) and !self.ports.joined(packet.dst, eth)) return self.drop();
+            if (!self.config.solicited(packet.dst) and !self.ports.joined(packet.dst, @intCast(self.config.index))) return self.drop();
         } else if (!self.config.owns(packet.dst)) return self.drop();
         if (packet.src.isAny() and !(packet.proto == icmp and packet.body.len >= 24 and packet.body[0] == 135))
             return self.drop();
@@ -476,10 +458,11 @@ pub const Stack = struct {
         const body = packet.body;
         const port = get16(body[2..]);
         if (port == 0 or get16(body[4..]) != body.len or get16(body[6..]) == 0) return self.drop();
-        const source = udp.Address{ .ip = packet.src, .port = get16(body), .scope = if (packet.src.scoped()) eth else 0 };
+        const source = udp.Address{ .ip = packet.src, .port = get16(body), .scope = if (packet.src.scoped()) self.config.index else 0 };
         const metadata = udp.Metadata{
             .destination = packet.dst,
-            .ifindex = if (local) lo else eth,
+            // An internally delivered link-local request keeps its zone.
+            .ifindex = if (packet.dst.isLoopback()) lo else @intCast(self.config.index),
             .arrival_us = now,
             .hops = packet.hops,
             .traffic = packet.traffic,
@@ -522,13 +505,13 @@ pub const Stack = struct {
                 get16(ip[4..]) < 8 or get16(ip[4..]) != get16(ip[44..])) return self.drop();
             const peer = Address{ .bytes = ip[24..40].* };
             if (peer.isMulticast() or peer.isAny() or (!local and peer.isLoopback())) return self.drop();
-            self.ports.refuse(.{ .ip = peer, .port = get16(ip[42..]), .scope = if (peer.scoped()) eth else 0 }, .{ .ip = dst, .port = get16(ip[40..]) }, ip[40..48].*);
+            self.ports.refuse(self.config.index, .{ .ip = peer, .port = get16(ip[42..]), .scope = if (peer.scoped()) self.config.index else 0 }, .{ .ip = dst, .port = get16(ip[40..]) }, ip[40..48].*);
             return 0;
         }
         if (body[1] != 0) return self.drop();
         switch (body[0]) {
             128 => {
-                const source = if (dst.isMulticast()) config.source(.any, src, eth) catch return self.drop() else dst;
+                const source = if (dst.isMulticast()) config.source(.any, src, self.config.index) catch return self.drop() else dst;
                 @memcpy(out[start..][0..body.len], body);
                 out[start] = 129;
                 return finishIcmp(out, config.mac, mac, source, src, config.info.hops, body.len);
@@ -613,13 +596,15 @@ fn startTest(stack: *Stack, mac: Mac, frame: *Frame) void {
 }
 
 test "local ICMPv6 and UDP errors work without a NIC and reject spoofed wire sources" {
-    var a = Stack{};
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack();
     var tx: Frame = undefined;
     var rx: Frame = undefined;
     const action = try a.beginEcho(.loopback, 0, 1, &tx);
     try t.expect(a.dispatchLocal(&tx, action.packet, &rx, 7));
     try t.expectEqual(6, a.ping.?.elapsed.?);
     try t.expectEqual(2, a.snapshot().local);
+    try t.expectEqual(2 * (action.packet - 14), a.local_bytes);
     try t.expectEqual(1, a.snapshot().echo_replies);
     const dest = udp.Address{ .ip = .loopback, .port = 2222 };
     const ep = try a.ports.bind(t.allocator, .{ .port = 3000 }, &a.config, 0);
@@ -639,8 +624,10 @@ test "local ICMPv6 and UDP errors work without a NIC and reject spoofed wire sou
 }
 
 test "IPv6 neighbors resolve with NS and NA before echo and full-sized UDP" {
-    var a = Stack{};
-    var b = Stack{};
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack();
+    var b_tables: TestTables = .{};
+    var b = b_tables.stack();
     var x: Frame = undefined;
     var y: Frame = undefined;
     startTest(&a, first_mac, &x);
@@ -687,8 +674,10 @@ test "IPv6 neighbors resolve with NS and NA before echo and full-sized UDP" {
 }
 
 test "IPv6 duplicate detection ignores malformed probes and rejects real conflicts" {
-    var a = Stack{};
-    var b = Stack{};
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack();
+    var b_tables: TestTables = .{};
+    var b = b_tables.stack();
     var x: Frame = undefined;
     var y: Frame = undefined;
     a.config.start(first_mac, 0);
@@ -708,8 +697,10 @@ test "IPv6 duplicate detection ignores malformed probes and rejects real conflic
 }
 
 test "ICMPv6 wire errors are bounded by time and quote no more than the minimum MTU" {
-    var a = Stack{};
-    var b = Stack{};
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack();
+    var b_tables: TestTables = .{};
+    var b = b_tables.stack();
     var x: Frame = undefined;
     var y: Frame = undefined;
     startTest(&a, first_mac, &x);
@@ -733,22 +724,34 @@ test "ICMPv6 wire errors are bounded by time and quote no more than the minimum 
 }
 
 const tcp = @import("tcp.zig");
+const TestTables = struct {
+    ports: udp.Table = .{},
+    connections: streams.Table = .{},
+
+    fn stack(self: *TestTables) Stack {
+        return .{ .ports = &self.ports, .connections = &self.connections };
+    }
+};
+
 const PassivePeer = struct {
-    stack: Stack = .{},
+    tables: TestTables = .{},
+    stack: Stack = undefined,
     child: streams.Flow = undefined,
     buffers: tcp.Buffers = undefined,
 
-    fn allocate(table: *streams.Table, target: streams.Ip, request: tcp.Opening) ?*streams.Flow {
-        const stack: *Stack = @fieldParentPtr("connections", table);
-        const self: *PassivePeer = @fieldParentPtr("stack", stack);
+    fn allocate(table: *streams.Table, _: u32, target: streams.Ip, request: tcp.Opening) ?*streams.Flow {
+        const tables: *TestTables = @fieldParentPtr("connections", table);
+        const self: *PassivePeer = @fieldParentPtr("tables", tables);
         self.child = .{ .target = target, .client = .{ .port = request.remote, .local = request.local, .buffers = &self.buffers } };
         return &self.child;
     }
 };
 
 test "IPv6 TCP waits for NDP, checks SYN headers and respects both MTUs" {
-    var a = Stack{};
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack();
     var b = PassivePeer{};
+    b.stack = b.tables.stack();
     var x: Frame = undefined;
     var y: Frame = undefined;
     startTest(&a, first_mac, &x);

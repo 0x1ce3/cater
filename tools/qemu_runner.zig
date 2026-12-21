@@ -53,6 +53,8 @@ pub fn main(init: std.process.Init) !void {
     var memory_str: []const u8 = "256M";
     var test_mode: bool = false;
     var private: ?Link = null;
+    var links_test = false;
+    var net_links: usize = 1;
     var clock: @import("suite_report.zig").Clock = .auto;
     var pci = false;
     var rng = true;
@@ -113,6 +115,14 @@ pub fn main(init: std.process.Init) !void {
             ethernet = false;
         } else if (mem.eql(u8, arg, "--no-rng")) {
             rng = false;
+        } else if (mem.eql(u8, arg, "--links")) {
+            if (links_test) return error.InvalidArguments;
+            links_test = true;
+            headless = true;
+        } else if (mem.eql(u8, arg, "--net-links") and idx + 1 < args.len) {
+            idx += 1;
+            net_links = try std.fmt.parseInt(u8, args[idx], 10);
+            if (net_links == 0 or net_links > 4) return error.InvalidArguments;
         } else if (mem.eql(u8, arg, "--groups") or mem.eql(u8, arg, "--ipv6")) {
             if (private != null) return error.InvalidArguments;
             private = std.meta.stringToEnum(Link, arg[2..]) orelse return error.InvalidArguments;
@@ -128,6 +138,8 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
+    if (links_test and (private != null or test_mode or !ethernet or udp_port != null or echo_port != null)) return error.InvalidArguments;
+    if (net_links != 1 and (links_test or test_mode or private != null or !ethernet)) return error.InvalidArguments;
     if (!ethernet and (test_mode or udp_port != null or echo_port != null)) return error.InvalidArguments;
     if (private != null and (test_mode or !ethernet or udp_port != null or echo_port != null)) return error.InvalidArguments;
     const img = image_path orelse {
@@ -145,7 +157,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Test boots share only their own scratch disk. Interactive data lives
     // outside the build cache so installing a new kernel preserves user files.
-    const data_path = if (test_mode or private != null) blk: {
+    const data_path = if (test_mode or private != null or links_test) blk: {
         var nonce: u64 = undefined;
         io.random(mem.asBytes(&nonce));
         const path = try std.fmt.allocPrint(arena, "zig-out/img/ktest-{x}.img", .{nonce});
@@ -156,7 +168,7 @@ pub fn main(init: std.process.Init) !void {
         if (!fileExists(io, path)) try mkimage.createDataDisk(io, arena, path);
         break :blk path;
     };
-    defer if (test_mode or private != null) Io.Dir.cwd().deleteFile(io, data_path) catch {};
+    defer if (test_mode or private != null or links_test) Io.Dir.cwd().deleteFile(io, data_path) catch {};
 
     const pflash0 = try std.fmt.allocPrint(arena, "if=pflash,format=raw,unit=0,readonly=on,file={s}", .{fw_code});
     const pflash1 = try std.fmt.allocPrint(arena, "if=pflash,format=raw,unit=1,file={s}", .{vars_out_path});
@@ -224,7 +236,11 @@ pub fn main(init: std.process.Init) !void {
     if (udp_forward) |port| network = try std.fmt.allocPrint(arena, "{s},hostfwd=udp:127.0.0.1:{d}-10.0.2.15:2223", .{ network, port });
     if (ethernet) try argv.appendSlice(arena, &.{ "-netdev", network }) else try argv.appendSlice(arena, &.{ "-nic", "none" });
     const common_len = argv.items.len;
-    if (ethernet) try argv.appendSlice(arena, &.{ "-device", if (pci) pci_net else mmio_net });
+    // Put the direct adapter four slots before the root port. The PCI
+    // interrupt map then routes both INTx pins to the same PLIC input.
+    if (ethernet) try argv.appendSlice(arena, &.{ "-device", if (links_test and pci) pci_net ++ ",addr=5" else if (pci) pci_net else mmio_net });
+    if (links_test or net_links > 1) try extraLinks(arena, &argv, pci, if (links_test) 2 else net_links, links_test);
+    if (links_test) return runLinks(io, arena, argv.items, timeout_sec, pci);
     if (!test_mode) {
         var child = try std.process.spawn(io, .{
             .argv = argv.items,
@@ -674,6 +690,65 @@ fn completeSuites(output: []const u8, first: bool, rng: bool) bool {
         return false;
     }
     return true;
+}
+
+// Extra SLIRP instances have separate DHCP, router and DNS records.
+// Their MAC addresses sort in slot order even if firmware scans backwards.
+fn extraLinks(arena: mem.Allocator, argv: *std.ArrayList([]const u8), pci: bool, count: usize, bridge: bool) !void {
+    const backend = [_][]const u8{
+        "user,id=net1,ipv4=on,ipv6=on,net=10.42.0.0/16,host=10.42.0.2,dns=10.42.0.3,dhcpstart=10.42.1.42,ipv6-net=fec1::/64,ipv6-host=fec1::2,ipv6-dns=fec1::3",
+        "user,id=net2,ipv4=on,ipv6=on,net=10.43.0.0/16,host=10.43.0.2,dns=10.43.0.3,dhcpstart=10.43.1.43,ipv6-net=fec2::/64,ipv6-host=fec2::2,ipv6-dns=fec2::3",
+        "user,id=net3,ipv4=on,ipv6=on,net=10.44.0.0/16,host=10.44.0.2,dns=10.44.0.3,dhcpstart=10.44.1.44,ipv6-net=fec3::/64,ipv6-host=fec3::2,ipv6-dns=fec3::3",
+    };
+    if (count < 1 or count > backend.len + 1) return error.InvalidArguments;
+    for (backend[0 .. count - 1], 1..) |net, id| {
+        const bridged = bridge and pci and id == 1;
+        if (bridged) try argv.appendSlice(arena, &.{ "-device", "pcie-root-port,id=netport,addr=9,chassis=1" });
+        const driver = if (pci) "virtio-net-pci,disable-legacy=on" else "virtio-net-device";
+        const device = try std.fmt.allocPrint(arena, "{s},netdev=net{d},mac=52:54:00:ca:7e:{x:0>2}{s}", .{ driver, id, 0x15 + id, if (bridged) @as([]const u8, ",bus=netport,addr=0") else "" });
+        try argv.appendSlice(arena, &.{ "-netdev", net, "-device", device });
+    }
+}
+
+fn runLinks(io: Io, arena: mem.Allocator, argv: []const []const u8, timeout_sec: u64, pci: bool) !void {
+    const address: Io.net.IpAddress = .{ .ip4 = .loopback(53535) };
+    const echo = try address.bind(io, .{ .mode = .dgram, .protocol = .udp });
+    defer echo.close(io);
+    var datagrams = try io.concurrent(serveUdp, .{ io, echo });
+    defer datagrams.cancel(io);
+    var server = try address.listen(io, .{ .reuse_address = true });
+    defer server.deinit(io);
+    var streams = try io.concurrent(serveTcp, .{ io, &server, TcpMode.echo });
+    defer streams.cancel(io);
+    var script = @import("terminal_script.zig").Script.linksTest();
+    const result = try captureBoot(io, arena, argv, timeout_sec, "links", &script);
+    if (!result.term.success() or script.missing() != null) return error.LinkTestFailed;
+    const log = result.captured.items;
+    if (pci and (mem.count(u8, log, "VirtIO Ethernet (PCI, IRQ 33)") != 2 or mem.indexOf(u8, log, "01:00.0 1af4:1041") == null)) return error.SharedInterruptMissing;
+    for ([_][]const u8{ "links inventory passed", "links binding passed", "links routing passed", "links isolation passed", "links parallel passed", "links records passed" }) |marker| {
+        if (mem.count(u8, log, marker) != 2) {
+            std.debug.print("[links] expected both musl clients to report {s}\n", .{marker});
+            return error.LinkTestFailed;
+        }
+    }
+    for ([_][]const u8{
+        "eth0  52:54:00:ca:7e:15  ifindex=1",         "eth1  52:54:00:ca:7e:16  ifindex=3",
+        "IPv4 10.0.2.15/24  gateway 10.0.2.2",        "IPv4 10.42.1.42/16  gateway 10.42.0.2",
+        "fe80::5054:ff:feca:7e16%eth1/64  preferred", "address fec1::5054:ff:feca:7e16/64  preferred",
+        "Reply from 10.42.0.2",                       "Reply from fec1::2",
+        "Reply from 10.0.2.2",                        "ifindex=3 ttl=",
+        "No active IPv6 TCP connections",             "Mask:255.255.0.0",
+        "inet6 addr: fec1::5054:ff:feca:7e16/64",     "RX bytes:",
+        "10.42.0.0",                                  "fec1::/64",
+        "(10.42.0.2) at",                             "on eth1",
+    }) |marker| {
+        if (mem.indexOf(u8, log, marker) == null) {
+            std.debug.print("[links] missing marker {s}\n", .{marker});
+            return error.LinkTestFailed;
+        }
+    }
+    if (mem.count(u8, log, "secondary-datagram") < 2 or mem.indexOf(u8, log, "ping: ") != null or mem.indexOf(u8, log, "[FAIL") != null) return error.LinkTestFailed;
+    std.debug.print("[qemu_runner] PASS: two Ethernet links, DHCP, IPv6, device binding, routing and concurrent TCP and UDP\n", .{});
 }
 
 const Link = enum { groups, ipv6 };

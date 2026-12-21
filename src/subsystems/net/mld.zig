@@ -28,7 +28,7 @@ pub const Host = struct {
             self.timers.random = .init(now ^ std.mem.readInt(u32, config.mac[2..6], .big));
             self.seeded = true;
         }
-        self.timers.collect(ports, now);
+        self.timers.collect(ports, config.index, now);
         self.timers.subscribe(info.link.solicitedNode(), now);
         if (info.global_state != .absent and info.global_state != .duplicate)
             self.timers.subscribe(info.global.solicitedNode(), now);

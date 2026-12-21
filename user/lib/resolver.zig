@@ -9,6 +9,11 @@ const dns = @import("dns.zig");
 
 /// Ask the same server over TCP only after a matching truncated reply.
 pub fn lookup(comptime T: type, host: []const u8, peer: Endpoint) !T {
+    return lookupOn(T, host, peer, 0);
+}
+
+/// Use the same outgoing device for the initial question and TCP retry.
+pub fn lookupOn(comptime T: type, host: []const u8, peer: Endpoint, index: u32) !T {
     var clock: abi.posix.Timespec = .{};
     if (posix_wrap.clockGettime(abi.posix.CLOCK_MONOTONIC, &clock) < 0) return error.ClockUnavailable;
     const id: u16 = @truncate(@as(u64, @bitCast(clock.tv_nsec ^ clock.tv_sec)));
@@ -20,6 +25,7 @@ pub fn lookup(comptime T: type, host: []const u8, peer: Endpoint) !T {
     if (rc < 0) return error.NetworkUnavailable;
     const fd: i32 = @intCast(rc);
     defer _ = posix_wrap.close(fd);
+    if (index != 0 and posix_wrap.bindInterface(fd, index) < 0) return error.NetworkUnavailable;
     if (peer.connect(fd) < 0) return error.NetworkUnavailable;
     const sent = posix_wrap.write(fd, packet);
     if (sent == p.negErrno(.ETIMEDOUT)) return error.TimedOut;
@@ -31,7 +37,7 @@ pub fn lookup(comptime T: type, host: []const u8, peer: Endpoint) !T {
         if (n < 0) return error.NetworkUnavailable;
         if (n < 2 or reply[0] != packet[0] or reply[1] != packet[1]) continue;
         return dns.resultFor(T, packet, reply[0..@intCast(n)]) catch |err| switch (err) {
-            error.Truncated => lookupTcp(T, &peer, packet),
+            error.Truncated => lookupTcp(T, &peer, packet, index),
             else => err,
         };
     }
@@ -51,13 +57,14 @@ fn readExact(fd: i32, buffer: []u8) !void {
 
 // DNS over TCP uses a two-byte network-order length. Bound stack use and
 // consume exactly one response even when the prefix crosses segment boundaries.
-noinline fn lookupTcp(comptime T: type, peer: *const Endpoint, query: []const u8) !T {
+noinline fn lookupTcp(comptime T: type, peer: *const Endpoint, query: []const u8, index: u32) !T {
     const mem = @import("std").mem;
     const p = abi.posix;
     const rc = posix_wrap.socket(peer.family(), p.SOCK_STREAM | p.SOCK_CLOEXEC, 0);
     if (rc < 0) return error.NetworkUnavailable;
     const fd: i32 = @intCast(rc);
     defer _ = posix_wrap.close(fd);
+    if (index != 0 and posix_wrap.bindInterface(fd, index) < 0) return error.NetworkUnavailable;
     if (peer.connect(fd) != 0) return error.NetworkUnavailable;
     if (posix_wrap.setReceiveTimeout(fd, 2_000_000) < 0) return error.NetworkUnavailable;
     var request: [514]u8 = undefined;

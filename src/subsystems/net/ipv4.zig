@@ -98,6 +98,7 @@ fn tcpEndpoint(flow: *const TcpFlow) native.EndpointInfo {
 /// One pending probe and independent TCP clients share the interface.
 /// Each table entry is pinned until the interface owner detaches it.
 pub const Stack = struct {
+    index: u32 = native.ethernet_index,
     mac: Mac,
     address: u32 = 0,
     gateway: u32 = 0,
@@ -106,13 +107,13 @@ pub const Stack = struct {
     payload: [max_payload]u8 = undefined,
     neighbor: ?Neighbor = null,
     pending: ?Probe = null,
-    ports: udp.Table = .{},
+    ports: *udp.Table,
 
     loopback: native.LoopbackInfo = .{},
     group_stats: native.GroupStats = .{},
     memberships: Igmp = .{},
     sequence: u16 = 0,
-    connections: streams.Table = .{},
+    connections: *streams.Table,
 
     // Share the port table's optional hook so packet logic stays independent
     // of the scheduler. Keys identify only the affected endpoint or probe.
@@ -207,8 +208,10 @@ pub const Stack = struct {
         self.neighbor = null;
         for (self.ports.slots) |slot| {
             if (slot) |ep| {
-                ep.resolving = null;
-                ep.last_tx = null;
+                if (ep.resolving_link == self.index) ep.resolving = null;
+                if (ep.last_tx) |tx| {
+                    if (tx.link == self.index) ep.last_tx = null;
+                }
             }
         }
         if (self.pending) |*probe| {
@@ -216,11 +219,13 @@ pub const Stack = struct {
         }
         for (self.connections.flows) |entry| {
             const flow = entry orelse continue;
+            if (flow.link != self.index) continue;
             if (ip_address.loopback(flow.source.v4) and ip_address.loopback(flow.target.v4)) continue;
             if (flow.client.failed == null) flow.client.failed = error.WouldBlock;
         }
         for (&self.connections.recent) |*slot| {
             const old = slot.* orelse continue;
+            if (old.link != self.index) continue;
             if (!ip_address.loopback(old.source.v4) or !ip_address.loopback(old.target.v4)) slot.* = null;
         }
         self.wakeAll();
@@ -239,7 +244,7 @@ pub const Stack = struct {
     pub fn tick(self: *Stack, now: u64, out: *Frame) usize {
         for (self.ports.slots) |slot| {
             const ep = slot orelse continue;
-            if (ep.resolving != null and now >= ep.retry_us) {
+            if (ep.resolving_link == self.index and ep.resolving != null and now >= ep.retry_us) {
                 ep.resolving = null;
                 self.changed(ep);
             }
@@ -256,7 +261,7 @@ pub const Stack = struct {
         if (probe.port != 0) {
             @memcpy(out[42..][0..probe.size], self.payload[0..probe.size]);
             const len = self.udpFrame(dst, probe.source, probe.target, probe.local, probe.port, probe.size, probe.options, out);
-            if (probe.sender) |sender| self.ports.noteSend(sender, .{ .ip = probe.target, .port = probe.port }, .{ .ip = probe.source, .port = probe.local }, out[34..42].*);
+            if (probe.sender) |sender| self.ports.noteSend(self.index, sender, .{ .ip = probe.target, .port = probe.port }, .{ .ip = probe.source, .port = probe.local }, out[34..42].*);
             return len;
         }
         self.header(dst, probe.source, probe.target, 1, 16, .{}, out);
@@ -293,7 +298,7 @@ pub const Stack = struct {
     /// Router Alert option. The protocol timer owns retries and final leaves.
     pub fn membershipFrame(self: *Stack, now: u64, out: *Frame) usize {
         if (self.address == 0) return 0;
-        const message = self.memberships.tick(&self.ports, now) orelse return 0;
+        const message = self.memberships.tick(self.ports, self.index, now) orelse return 0;
         const leaving = message.kind == 0x17;
         const target = if (leaving) groups.all_routers else message.address;
         self.header(groups.mac(target), self.address, target, 2, 12, .{ .ttl = 1 }, out);
@@ -345,31 +350,38 @@ pub const Stack = struct {
         if (peer.port == 0 or local.port == 0) return error.InvalidAddress;
         if (data.len > max_payload) return error.MessageTooLarge;
         const request = groups.Interface{ .address = options.source, .index = options.ifindex };
-        if (try groups.route(self.address, self.mask, ep.settings, local.ip, peer.ip, request, options.ttl)) |path|
+        if (try groups.route(self.index, self.address, self.mask, ep.settings, local.ip, peer.ip, request, options.ttl)) |path|
             return self.groupDatagram(ep, peer, data, options, path, now, out);
         if (!ip_address.overlaps(local.ip, options.source)) return error.AddressNotAvailable;
         const source = try ip_address.source(if (options.source != 0) options.source else local.ip, peer.ip, self.address);
-        const ifindex = if (self.isLocal(peer.ip)) native.loopback_index else native.ethernet_index;
+        const ifindex: i32 = if (ip_address.loopback(peer.ip)) native.loopback_index else @intCast(self.index);
         if (options.ifindex != 0 and options.ifindex != ifindex) return error.NoDevice;
         const hop = try self.route(peer.ip);
         if (self.cachedMac(hop, now)) |mac| {
             ep.resolving = null;
             @memcpy(out[42..][0..data.len], data);
             const len = self.udpFrame(mac, source, peer.ip, local.port, peer.port, data.len, options, out);
-            self.ports.noteSend(ep.generation, peer, .{ .ip = source, .port = local.port }, out[34..42].*);
+            self.ports.noteSend(self.index, ep.generation, peer, .{ .ip = source, .port = local.port }, out[34..42].*);
             return .{ .packet = len };
         }
         if (!dont_wait) return .{ .arp = try self.beginProbe(peer.ip, peer.port, ep, data, options, now, out) };
-        if (ep.resolving == hop and !ep.writable(now)) return error.WouldBlock;
+        if (ep.resolving_link == self.index and ep.resolving == hop and !ep.writable(now)) return error.WouldBlock;
         ep.resolving = hop;
+        ep.resolving_link = self.index;
         ep.retry_us = now +| 1_000_000;
         return .{ .arp = self.arp(hop, null, out) };
     }
 
+    /// Report only entries still eligible for a packet transmission.
+    pub fn activeNeighbor(self: *const Stack, now: u64) ?Neighbor {
+        const peer = self.neighbor orelse return null;
+        return if (now -| peer.learned_us < cache_us) peer else null;
+    }
+
     fn cachedMac(self: *const Stack, hop: u32, now: u64) ?Mac {
         if (self.isLocal(hop)) return self.mac;
-        const peer = self.neighbor orelse return null;
-        return if (peer.ip == hop and now -| peer.learned_us < cache_us) peer.mac else null;
+        const peer = self.activeNeighbor(now) orelse return null;
+        return if (peer.ip == hop) peer.mac else null;
     }
 
     fn beginProbe(self: *Stack, target: u32, port: u16, sender: ?*const udp.Endpoint, data: []const u8, options: udp.Transmit, now: u64, out: *Frame) error{ Busy, InvalidAddress }!usize {
@@ -381,7 +393,7 @@ pub const Stack = struct {
             .target = target,
             .hop = hop,
             .port = port,
-            .local = if (sender) |ep| ep.local.port else if (port != 0) self.ports.ephemeral(0) else 0,
+            .local = if (sender) |ep| ep.local.port else if (port != 0) self.ports.reserveQuery(self.index) else 0,
             .size = data.len,
             .sender = if (sender) |ep| ep.generation else null,
             .options = options,
@@ -437,6 +449,7 @@ pub const Stack = struct {
         const target = flow.target.v4;
         const hop = try self.route(target);
         flow.source = .{ .v4 = try ip_address.source(flow.source.v4, target, self.address) };
+        flow.link = self.index;
         try self.connections.attach(flow, self.isLocal(target), now);
         flow.hop = .{ .v4 = hop };
         flow.mac = self.cachedMac(hop, now);
@@ -495,9 +508,9 @@ pub const Stack = struct {
         return count;
     }
 
-    /// Copies live transport metadata under the caller's interface mutex.
+    /// Copy live TCP metadata under the network mutex.
     /// The returned prefix is independent of subsequent port or slot reuse.
-    pub fn endpoints(self: *const Stack, records: []native.EndpointInfo) usize {
+    pub fn tcpEndpoints(self: *const Stack, records: []native.EndpointInfo) usize {
         var count: usize = 0;
         for (self.connections.flows) |slot| {
             const flow = slot orelse continue;
@@ -520,22 +533,6 @@ pub const Stack = struct {
             };
             count += 1;
         }
-        for (self.ports.slots) |slot| {
-            const ep = slot orelse continue;
-            if (ep.dropped.load(.acquire)) continue;
-            if (count == records.len) return count;
-            records[count] = .{
-                .local_address = ep.localAddress(self.address).ip,
-                .local_port = ep.local.port,
-                .remote_address = if (ep.peer) |peer| peer.ip else 0,
-                .remote_port = if (ep.peer) |peer| peer.port else 0,
-                .state = if (ep.peer == null) .udp_bound else .udp_connected,
-                .udp_drops = ep.drops,
-                .rx_bytes = ep.queuedBytes(),
-                .rx_packets = @intCast(ep.count),
-            };
-            count += 1;
-        }
         return count;
     }
 
@@ -549,6 +546,7 @@ pub const Stack = struct {
         if (self.pending) |probe| {
             if (!self.isLocal(probe.target) and probe.rtt_us == null and !(probe.sender != null and probe.sent_us != null)) self.neighbor = null;
         }
+        self.ports.releaseQuery(self.index);
         self.pending = null;
     }
 
@@ -618,7 +616,7 @@ pub const Stack = struct {
                 if (op != 2 or !ours or !mem.eql(u8, data[32..38], &self.mac)) return 0;
                 for (self.ports.slots) |slot| {
                     const ep = slot orelse continue;
-                    if (ep.resolving == ip and !ep.dropped.load(.acquire) and now < ep.retry_us) {
+                    if (ep.resolving_link == self.index and ep.resolving == ip and !ep.dropped.load(.acquire) and now < ep.retry_us) {
                         self.neighbor = .{ .ip = ip, .mac = src, .learned_us = now };
                         ep.resolving = null;
                         self.changed(ep);
@@ -627,7 +625,7 @@ pub const Stack = struct {
                 var first: ?*TcpFlow = null;
                 for (self.connections.flows) |entry| {
                     const flow = entry orelse continue;
-                    if (flow.mac != null or flow.client.failed != null or flow.hop.v4 != ip) continue;
+                    if (flow.link != self.index or flow.mac != null or flow.client.failed != null or flow.hop.v4 != ip) continue;
                     flow.mac = src;
                     if (first == null) first = flow;
                 }
@@ -688,7 +686,7 @@ pub const Stack = struct {
 
     noinline fn tcpPacket(self: *Stack, src: Mac, sender: u32, dest: u32, body: []const u8, now: u64, out: *Frame) usize {
         if (body.len < 20 or transportChecksum(sender, dest, 6, body) != 0) return 0;
-        const size = self.connections.receive(src, .{ .v4 = sender }, .{ .v4 = dest }, body, now, out[34..], 1460);
+        const size = self.connections.receive(self.index, src, .{ .v4 = sender }, .{ .v4 = dest }, body, now, out[34..], 1460);
         return self.tcpFrame(src, dest, sender, size, out);
     }
 
@@ -718,6 +716,7 @@ pub const Stack = struct {
             self.ports.fanout(to, .{ .ip = sender, .port = port }, .{
                 .destination = dest,
                 .local_ip = self.address,
+                .ifindex = @intCast(self.index),
                 .arrival_us = now,
                 .ttl = ip[8],
                 .tos = ip[1],
@@ -727,7 +726,9 @@ pub const Stack = struct {
         if (to != self.nativePort()) {
             const matched = self.ports.deliver(self.address, to, .{ .ip = sender, .port = port }, .{
                 .destination = dest,
-                .ifindex = if (internal) native.loopback_index else native.ethernet_index,
+                // Retain the address owner so a local service can reuse
+                // packet info for a reply through its bound interface.
+                .ifindex = if (ip_address.loopback(dest)) native.loopback_index else @intCast(self.index),
                 .arrival_us = now,
                 .ttl = ip[8],
                 .tos = ip[1],
@@ -764,7 +765,7 @@ pub const Stack = struct {
                     probe.refused = true;
                     self.changed(&self.pending);
                 }
-            } else self.ports.refuse(peer, origin, header_bytes.*);
+            } else self.ports.refuse(self.index, peer, origin, header_bytes.*);
             return 0;
         }
         if (icmp[1] != 0) return 0;
@@ -791,12 +792,24 @@ pub const Stack = struct {
 };
 
 const testing = std.testing;
-const client = Stack{ .mask = 0xffffff00, .mac = .{ 2, 0, 0, 0, 0, 1 }, .address = 0x0a00020f, .gateway = 0x0a000202 };
-const router = Stack{ .mask = 0xffffff00, .mac = .{ 2, 0, 0, 0, 0, 2 }, .address = 0x0a000202, .gateway = 0x0a000202 };
+const TestTables = struct {
+    ports: udp.Table = .{},
+    connections: streams.Table = .{},
+
+    fn stack(self: *TestTables, link: TestLink) Stack {
+        return .{ .ports = &self.ports, .connections = &self.connections, .mac = link.mac, .address = link.address, .mask = link.mask, .gateway = link.gateway };
+    }
+};
+
+const TestLink = struct { mac: Mac, address: u32 = 0, gateway: u32 = 0, mask: u32 = 0 };
+const client = TestLink{ .mask = 0xffffff00, .mac = .{ 2, 0, 0, 0, 0, 1 }, .address = 0x0a00020f, .gateway = 0x0a000202 };
+const router = TestLink{ .mask = 0xffffff00, .mac = .{ 2, 0, 0, 0, 0, 2 }, .address = 0x0a000202, .gateway = 0x0a000202 };
 
 test "ARP resolution, ICMP echo, correlation, route selection and cache lifetime" {
-    var a = client;
-    var b = router;
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack(client);
+    var b_tables: TestTables = .{};
+    var b = b_tables.stack(router);
     var x: Frame = undefined;
     var y: Frame = undefined;
     try testing.expectEqual(60, try a.begin(b.address, 1, &x));
@@ -828,14 +841,18 @@ test "ARP resolution, ICMP echo, correlation, route selection and cache lifetime
     a.finish();
     try testing.expect(a.neighbor == null);
     a.neighbor = .{ .ip = b.address, .mac = b.mac, .learned_us = 5 };
+    try testing.expectEqual(b.address, a.activeNeighbor(4 + cache_us).?.ip);
+    try testing.expect(a.activeNeighbor(5 + cache_us) == null);
     _ = try a.begin(b.address, 5 + cache_us, &x);
     try testing.expectEqual(0x0806, get16(x[12..]));
 }
 
 test "ICMP checksum, odd payload and Ethernet padding" {
     try testing.expectEqual(0x220d, checksum("\x00\x01\xf2\x03\xf4\xf5\xf6\xf7"));
-    var a = client;
-    var b = router;
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack(client);
+    var b_tables: TestTables = .{};
+    var b = b_tables.stack(router);
     var x: Frame = @splat(0);
     var y: Frame = @splat(0xaa);
     a.header(b.mac, a.address, b.address, 1, 11, .{}, &x);
@@ -861,7 +878,8 @@ test "ICMP checksum, odd payload and Ethernet padding" {
 }
 
 test "reject non-unicast targets before creating a probe" {
-    var a = client;
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack(client);
     var x: Frame = undefined;
     for ([_]u32{ 0, 0x7f000000, 0x7fffffff, 0xe0000001, 0xffffffff, 0x0a000200, 0x0a0002ff }) |ip| {
         try testing.expectError(error.InvalidAddress, a.begin(ip, 0, &x));
@@ -870,8 +888,10 @@ test "reject non-unicast targets before creating a probe" {
 }
 
 test "UDP checks length, checksum and endpoints before completing an exchange" {
-    var a = client;
-    var b = router;
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack(client);
+    var b_tables: TestTables = .{};
+    var b = b_tables.stack(router);
     var x: Frame = undefined;
     var y: Frame = undefined;
     try testing.expectError(error.InvalidSize, a.beginUdp(b.address, 0, "", 0, &x));
@@ -918,7 +938,8 @@ test "UDP checks length, checksum and endpoints before completing an exchange" {
 }
 
 test "DHCP invalidates stale routes without releasing another caller's slot" {
-    var a = client;
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack(client);
     var x: Frame = undefined;
     a.neighbor = .{ .ip = a.gateway, .mac = router.mac, .learned_us = 0 };
     _ = try a.begin(a.gateway, 0, &x);
@@ -948,8 +969,10 @@ fn peerTcp(out: *Frame, src: *const Stack, dst: *const Stack, local: u16, seq: u
 }
 
 test "TCP checks endpoints, retransmits after ARP and acknowledges duplicate FIN after detach" {
-    var a = client;
-    var b = router;
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack(client);
+    var b_tables: TestTables = .{};
+    var b = b_tables.stack(router);
     var tx: Frame = undefined;
     var rx: Frame = undefined;
     var buffers: tcp.Buffers = undefined;
@@ -994,7 +1017,8 @@ test "TCP checks endpoints, retransmits after ARP and acknowledges duplicate FIN
 }
 
 test "TCP route changes and ARP timeout unblock the connecting caller" {
-    var a = client;
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack(client);
     var tx: Frame = undefined;
     var buffers: tcp.Buffers = undefined;
     var flow = TcpFlow{ .target = .{ .v4 = 0xc0000212 }, .client = .{ .port = 80, .local = 0, .buffers = &buffers } };
@@ -1014,8 +1038,10 @@ test "TCP route changes and ARP timeout unblock the connecting caller" {
 }
 
 test "UDP IP headers survive deferred ARP, cached sends and receive queue wrap" {
-    var a = client;
-    var b = router;
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack(client);
+    var b_tables: TestTables = .{};
+    var b = b_tables.stack(router);
     var x: Frame = undefined;
     var y: Frame = undefined;
     const peer = udp.Address{ .ip = b.address, .port = 8077 };
@@ -1052,8 +1078,10 @@ test "UDP IP headers survive deferred ARP, cached sends and receive queue wrap" 
 }
 
 test "UDP socket ARP, checksum and receive routing coexist with native exchanges" {
-    var a = client;
-    var b = router;
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack(client);
+    var b_tables: TestTables = .{};
+    var b = b_tables.stack(router);
     var x: Frame = undefined;
     var y: Frame = undefined;
     const peer: udp.Address = .{ .ip = b.address, .port = 53 };
@@ -1096,8 +1124,10 @@ test "UDP socket ARP, checksum and receive routing coexist with native exchanges
 }
 
 test "one ARP reply unblocks ICMP and both TCP opens without sharing sequence state" {
-    var a = client;
-    var b = router;
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack(client);
+    var b_tables: TestTables = .{};
+    var b = b_tables.stack(router);
     var tx: Frame = undefined;
     var rx: Frame = undefined;
     var buffers: [2]tcp.Buffers = undefined;
@@ -1129,8 +1159,10 @@ test "one ARP reply unblocks ICMP and both TCP opens without sharing sequence st
 }
 
 test "TCP isolates endpoints, receive windows, retransmissions and timeout cleanup" {
-    var a = client;
-    const b = router;
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack(client);
+    var b_tables: TestTables = .{};
+    const b = b_tables.stack(router);
     var tx: Frame = undefined;
     var rx: Frame = undefined;
     var buffers: [2]tcp.Buffers = undefined;
@@ -1165,8 +1197,8 @@ test "TCP isolates endpoints, receive windows, retransmissions and timeout clean
     _ = a.tickTcp(&x, 1_000_010, &tx);
     try testing.expectEqualStrings("stalled", tx[54..61]);
     var rows: [2]native.EndpointInfo = undefined;
-    try testing.expectEqual(1, a.endpoints(rows[0..1]));
-    try testing.expectEqual(2, a.endpoints(&rows));
+    try testing.expectEqual(1, a.tcpEndpoints(rows[0..1]));
+    try testing.expectEqual(2, a.tcpEndpoints(&rows));
     try testing.expectEqual(.established, rows[0].state);
     try testing.expectEqual(tcp.receive_window, rows[0].rx_bytes);
     try testing.expectEqual(7, rows[0].tx_bytes);
@@ -1194,7 +1226,8 @@ test "TCP isolates endpoints, receive windows, retransmissions and timeout clean
 }
 
 test "TCP table skips occupied and recently closed ports and wraps without collisions" {
-    var a = client;
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack(client);
     var tx: Frame = undefined;
     var buffers: [tcp_capacity + 1]tcp.Buffers = undefined;
     var flows: [tcp_capacity + 1]TcpFlow = undefined;
@@ -1219,15 +1252,16 @@ test "TCP table skips occupied and recently closed ports and wraps without colli
 }
 
 const PassiveTest = struct {
-    stack: Stack = client,
+    tables: TestTables = .{},
+    stack: Stack = undefined,
     flows: [3]TcpFlow = undefined,
     buffers: [3]tcp.Buffers = undefined,
     used: usize = 0,
     tx: Frame = undefined,
 
-    fn allocate(table: *streams.Table, target: streams.Ip, request: tcp.Opening) ?*TcpFlow {
-        const stack: *Stack = @fieldParentPtr("connections", table);
-        const self: *PassiveTest = @fieldParentPtr("stack", stack);
+    fn allocate(table: *streams.Table, _: u32, target: streams.Ip, request: tcp.Opening) ?*TcpFlow {
+        const tables: *TestTables = @fieldParentPtr("connections", table);
+        const self: *PassiveTest = @fieldParentPtr("tables", tables);
         const i = self.used;
         if (i == self.flows.len) return null;
         self.used += 1;
@@ -1241,16 +1275,19 @@ const PassiveTest = struct {
 
     fn send(self: *PassiveTest, remote: u16, flags: u8, next: u32) usize {
         var rx: Frame = undefined;
-        _ = peerTcp(&rx, &router, &self.stack, 2222, if (flags == 2) 10 else 11, next, flags, "");
+        var tables: TestTables = .{};
+        const peer = tables.stack(router);
+        _ = peerTcp(&rx, &peer, &self.stack, 2222, if (flags == 2) 10 else 11, next, flags, "");
         put16(rx[34..], remote);
         put16(rx[50..], 0);
-        const len = router.tcpFrame(self.stack.mac, router.address, self.stack.address, 20, &rx);
+        const len = peer.tcpFrame(self.stack.mac, router.address, self.stack.address, 20, &rx);
         return self.stack.receive(rx[0..len], 1, &self.tx);
     }
 };
 
 test "listener limits half-open and ready peers and accepts in completion order" {
     var sim = PassiveTest{};
+    sim.stack = sim.tables.stack(client);
     sim.stack.connections.allocate = PassiveTest.allocate;
     var server: TcpListener = undefined;
     try sim.stack.bindTcp(&server, .{ .ip = 0, .port = 2222 }, 0);
@@ -1289,6 +1326,7 @@ test "listener limits half-open and ready peers and accepts in completion order"
 
 test "expired passive handshake releases its queue slot and bound ports stay exclusive" {
     var sim = PassiveTest{};
+    sim.stack = sim.tables.stack(client);
     sim.stack.connections.allocate = PassiveTest.allocate;
     var server: TcpListener = undefined;
     var other: TcpListener = undefined;
@@ -1320,8 +1358,10 @@ test "expired passive handshake releases its queue slot and bound ports stay exc
 }
 
 test "nonblocking UDP resolves ARP without queuing or duplicating payload" {
-    var a = client;
-    var b = router;
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack(client);
+    var b_tables: TestTables = .{};
+    var b = b_tables.stack(router);
     var x: Frame = undefined;
     var y: Frame = undefined;
     const peer: udp.Address = .{ .ip = b.address, .port = 53 };
@@ -1343,8 +1383,10 @@ test "nonblocking UDP resolves ARP without queuing or duplicating payload" {
 }
 
 test "UDP errors require an intact ICMP quote and a matching connected datagram" {
-    var a = client;
-    var b = router;
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack(client);
+    var b_tables: TestTables = .{};
+    var b = b_tables.stack(router);
     var tx: Frame = undefined;
     var rx: Frame = undefined;
     const peer = udp.Address{ .ip = b.address, .port = 53535 };
@@ -1381,7 +1423,8 @@ test "UDP errors require an intact ICMP quote and a matching connected datagram"
 }
 
 test "local echo works without a lease and wire ingress cannot impersonate loopback" {
-    var stack = Stack{ .mac = client.mac };
+    var tables: TestTables = .{};
+    var stack = tables.stack(.{ .mac = client.mac });
     var tx: Frame = undefined;
     var scratch: Frame = undefined;
     for ([_]u32{ native.loopback_address, 0x7f010203, 0x7ffffffe }) |alias| {
@@ -1412,7 +1455,8 @@ test "local echo works without a lease and wire ingress cannot impersonate loopb
 }
 
 test "loopback UDP keeps aliases distinct and generates correlated port refusals" {
-    var a = client;
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack(client);
     const first = udp.Address{ .ip = 0x7f020304, .port = 49300 };
     const second = udp.Address{ .ip = 0x7f000001, .port = 49300 };
     const ep = try a.ports.bind(testing.allocator, first, a.address, 0);
@@ -1460,6 +1504,7 @@ test "loopback UDP keeps aliases distinct and generates correlated port refusals
 
 test "local TCP delivers handshake, payload and FIN over a lease change" {
     var sim = PassiveTest{};
+    sim.stack = sim.tables.stack(client);
     const a = &sim.stack;
     a.connections.allocate = PassiveTest.allocate;
     const alias = udp.Address{ .ip = 0x7f000002, .port = 2345 };
@@ -1498,8 +1543,10 @@ test "local TCP delivers handshake, payload and FIN over a lease change" {
 }
 
 test "valid wire checksums cannot import loopback traffic or export a loopback source" {
-    var a = client;
-    var b = router;
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack(client);
+    var b_tables: TestTables = .{};
+    var b = b_tables.stack(router);
     var rx: Frame = undefined;
     var tx: Frame = undefined;
     var ep = udp.Endpoint{ .local = .{ .ip = 0, .port = 3050 } };
@@ -1520,7 +1567,8 @@ test "valid wire checksums cannot import loopback traffic or export a loopback s
 }
 
 test "connected wildcard UDP checks the selected destination and ICMP quote source" {
-    var a = client;
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack(client);
     var ep = udp.Endpoint{ .local = .{ .ip = 0, .port = 3001 } };
     a.ports.slots[0] = &ep;
     const alternate = udp.Address{ .ip = 0x7f000002, .port = 3001 };
@@ -1535,18 +1583,20 @@ test "connected wildcard UDP checks the selected destination and ICMP quote sour
         try testing.expect(a.ports.deliver(a.address, selected.port, peer, metadata, "ours"));
         try testing.expectEqual(1, ep.count);
         ep.pop();
-        a.ports.noteSend(ep.generation, peer, selected, @splat(2));
-        a.ports.refuse(peer, alternate, @splat(2));
+        a.ports.noteSend(1, ep.generation, peer, selected, @splat(2));
+        a.ports.refuse(1, peer, alternate, @splat(2));
         try testing.expect(!ep.takeRefusal());
-        a.ports.refuse(peer, selected, @splat(2));
+        a.ports.refuse(1, peer, selected, @splat(2));
         try testing.expect(ep.takeRefusal());
     }
 }
 
 test "multicast fan-out separates group aliases and queue overflow" {
     const group = udp.Address{ .ip = 0xef010203, .port = 4401 };
-    var a = client;
-    var b = router;
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack(client);
+    var b_tables: TestTables = .{};
+    var b = b_tables.stack(router);
     var tx: Frame = undefined;
     var rx: Frame = undefined;
     var first = udp.Endpoint{ .local = group, .settings = .{ .all = false } };
@@ -1594,8 +1644,10 @@ test "multicast fan-out separates group aliases and queue overflow" {
 }
 
 test "limited and directed broadcast require permission and bypass ARP" {
-    var a = client;
-    var b = router;
+    var a_tables: TestTables = .{};
+    var a = a_tables.stack(client);
+    var b_tables: TestTables = .{};
+    var b = b_tables.stack(router);
     var tx: Frame = undefined;
     var rx: Frame = undefined;
     var sender = udp.Endpoint{ .local = .{ .ip = 0, .port = 2701 } };

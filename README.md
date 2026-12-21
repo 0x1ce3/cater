@@ -35,7 +35,7 @@ zig build test
 # 3. Build kernel ELF, 49 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 196 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 201 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -431,6 +431,36 @@ cat /data/roadmap.txt
 
 The [network tests](docs/vfs-and-drivers.md#network-tests) use two DHCP subnets and local UDP and TCP servers on host loopback port 53535. A second UDP server uses port 53536. QEMU forwards host loopback TCP port 53536 to guest port 2222 and UDP port 53537 to guest port 2223. Run QEMU tests sequentially on the same host. They need no public DNS access.
 
+### Multiple network interfaces
+
+Start `zig build run -Dnet-links=2` for two separate [QEMU networks](docs/vfs-and-drivers.md#multiple-ethernet-links). Use `-Dvirtio-pci=true` for PCI. The normal boot uses one Ethernet device. Up to four can be attached. Loopback remains available with `-Dvirtio-net=false`.
+
+| Name | Index | Guest IPv4 address | Gateway | IPv6 prefix |
+| --- | --- | --- | --- | --- |
+| `eth0` | 1 | `10.0.2.15/24` | `10.0.2.2` | `fec0::/64` |
+| `lo` | 2 | `127.0.0.1/8` | Local | `::1/128` |
+| `eth1` | 3 | `10.42.1.42/16` | `10.42.0.2` | `fec1::/64` |
+| `eth2` | 4 | `10.43.1.43/16` | `10.43.0.2` | `fec2::/64` |
+| `eth3` | 5 | `10.44.1.44/16` | `10.44.0.2` | `fec3::/64` |
+
+In the guest, wait for DHCP and for the IPv6 address to become `preferred`.
+
+```sh
+netinfo -a
+netinfo -6 -i eth1
+ping -I eth1
+ping -6 fe80::2%eth1
+busybox ifconfig -a
+busybox route -n
+busybox route -A inet6 -n
+busybox arp -an
+cat /proc/net/dev
+```
+
+`ping`, `nslookup`, `httpget`, `tcp`, `udp`, `echod`, `udpechod` and `muxd` accept `-I NAME` before their other arguments. Use `-I lo` to restrict a service to loopback. A scoped IPv6 address and an explicit interface must agree. Without a selection, the kernel prefers a matching local address, then the longest matching prefix and finally a gateway. See [socket binding and diagnostics](docs/userspace-and-syscalls.md#network-interfaces).
+
+Run `zig build test-links` and `zig build test-links -Dvirtio-pci=true` separately on the host. Both use temporary disks and host loopback port 53535 for TCP and UDP. The PCI test places the second adapter behind a bridge on the same interrupt as the first.
+
 ### IPv4 loopback
 
 Cater can communicate with itself before DHCP completes. For a session without a NIC, start `zig build run -Dvirtio-net=false`. The following commands run entirely inside the guest. Run each server in the background before its client.
@@ -444,7 +474,7 @@ tcp --bench localhost 2469 65539 4
 netinfo
 ```
 
-The [loopback route](docs/vfs-and-drivers.md#ipv4-loopback) covers `127.0.0.1` through `127.255.255.254` and the current DHCP address. Packet information reports `lo` as interface 2. Each local TCP connection uses two of the 16 stream slots. A wildcard listener also accepts external traffic when Ethernet is present. Bind a specific loopback address in a [socket application](docs/userspace-and-syscalls.md#local-ipv4-addresses) to limit it to this guest.
+The [loopback route](docs/vfs-and-drivers.md#ipv4-loopback) covers `127.0.0.1` through `127.255.255.254` and each assigned DHCP address. Packet information identifies `lo` as interface 2 for `127/8`. A packet to an assigned Ethernet address retains its owning index for replies. Each local TCP connection uses two of the 16 stream slots. A wildcard listener also accepts external traffic when Ethernet is present. Bind a specific loopback address in a [socket application](docs/userspace-and-syscalls.md#local-ipv4-addresses) to limit it to this guest.
 
 ### Broadcast and multicast
 
@@ -477,7 +507,7 @@ udp -6 --send --interface lo --ttl 7 --tos 9 ff02::ca7e 43126 hello
 wait
 ```
 
-The receiver prints the destination, interface, hop limit, traffic class, arrival time and `hello`. Use `%eth0` or `%1` for the Ethernet zone and `%lo` or `%2` for local traffic. With `zig build run -Dvirtio-net=false`, omit the router probe. Both `musl-test --ipv6-race` and `dynamic-test --ipv6-multicast` work offline.
+The receiver prints the destination, interface, hop limit, traffic class, arrival time and `hello`. Use `%eth0` or `%1` for the first Ethernet zone and `%lo` or `%2` for local traffic. With `zig build run -Dvirtio-net=false`, omit the router probe. Both `musl-test --ipv6-race` and `dynamic-test --ipv6-multicast` work offline.
 
 Run `zig build test-ipv6` on the host to verify [discovery and routing](docs/vfs-and-drivers.md#ipv6-discovery-and-routing) on a private Ethernet link. Pass `-Dvirtio-pci=true` to test PCI. [IPv6 sockets](docs/userspace-and-syscalls.md#ipv6-datagram-sockets) have a separate port table. A datagram fits in one frame, up to 1452 payload bytes at MTU 1500.
 

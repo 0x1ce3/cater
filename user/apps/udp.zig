@@ -10,10 +10,10 @@ const native = cater.abi.native;
 
 fn usage() u8 {
     cater.io.eprint(
-        \\usage: udp [-6] [--info] [--ttl N] [--tos N] <host> <port> <message> [timeout-ms]
-        \\       udp [-6] --send [--broadcast] [--interface IF] [--ttl N] [--tos N] [--no-loop] <host> <port> <message>
-        \\       udp [-6] --listen [--interface IF] [--info] <address> <port> [count [timeout-ms]]
-        \\       IF is lo, eth0 or a local IPv4 address. IPv6 also accepts %zone.
+        \\usage: udp [-6] [-I interface] [--info] [--ttl N] [--tos N] <host> <port> <message> [timeout-ms]
+        \\       udp [-6] [-I interface] --send [--broadcast] [--interface IF] [--ttl N] [--tos N] [--no-loop] <host> <port> <message>
+        \\       udp [-6] [-I interface] --listen [--interface IF] [--info] <address> <port> [count [timeout-ms]]
+        \\       IF is lo, eth0 through eth3 or a local IPv4 address. IPv6 also accepts %zone.
         \\
     , .{});
     return 2;
@@ -27,16 +27,15 @@ fn fail(operation: []const u8, code: i64) u8 {
 const Mode = enum { exchange, send, listen };
 
 fn parseInterface(arg: []const u8) ?udp.Interface {
-    if (std.mem.eql(u8, arg, "lo")) return .{ .index = native.loopback_index };
-    if (std.mem.eql(u8, arg, "eth0")) return .{ .index = native.ethernet_index };
+    if (cater.abi.net_link.lookup(arg)) |id| return .{ .index = @intCast(id) };
     return .{ .address = cater.ipv4.parse(arg) orelse return null };
 }
 
 /// Exchange one datagram, send without waiting or receive a bounded count.
 pub fn main(argv: []const [:0]const u8) u8 {
-    var args = argv[1..];
-    const v6 = args.len != 0 and std.mem.eql(u8, args[0], "-6");
-    if (v6) args = args[1..];
+    const opts = cater.LinkOptions.parse(argv[1..]) orelse return usage();
+    var args = opts.args;
+    const v6 = opts.v6;
     var mode: Mode = .exchange;
     var detailed = false;
     var broadcast = false;
@@ -75,9 +74,9 @@ pub fn main(argv: []const [:0]const u8) u8 {
     if (port == 0 or wait == 0) return usage();
     if (v6 or std.mem.indexOfScalar(u8, args[0], ':') != null) {
         if (broadcast) return usage();
-        return run6(mode, args, port, wait, interface, loop, detailed, options);
+        return run6(opts.index, mode, args, port, wait, interface, loop, detailed, options);
     }
-    const ip = cater.ipv4.parse(args[0]) orelse if (mode == .listen) return usage() else cater.native.resolve(args[0]) catch |err| {
+    const ip = cater.ipv4.parse(args[0]) orelse if (mode == .listen) return usage() else cater.native.resolveOn(args[0], opts.index) catch |err| {
         cater.io.eprint("udp: {s}: {s}\n", .{ args[0], @errorName(err) });
         return 1;
     };
@@ -93,6 +92,10 @@ pub fn main(argv: []const [:0]const u8) u8 {
     if (rc < 0) return fail("socket", rc);
     const fd: i32 = @intCast(rc);
     defer _ = api.close(fd);
+    if (opts.index != 0) {
+        const selected = api.bindInterface(fd, opts.index);
+        if (selected < 0) return fail("interface", selected);
+    }
     const dest = p.SockAddrIn.init(ip, port);
     if (mode == .listen) {
         const reuse = udp.reuseAddress(fd, true);
@@ -166,10 +169,10 @@ fn receive(fd: i32, detailed: bool, wait: u32) u8 {
     return 0;
 }
 
-fn run6(mode: Mode, args: []const [:0]const u8, port: u16, wait: u32, interface: ?udp.Interface, loop: bool, detailed: bool, options: udp.SendOptions) u8 {
+fn run6(device: u32, mode: Mode, args: []const [:0]const u8, port: u16, wait: u32, interface: ?udp.Interface, loop: bool, detailed: bool, options: udp.SendOptions) u8 {
     if (mode == .listen and !std.ascii.eqlIgnoreCase(args[0], "localhost") and cater.ipv6.parseScoped(args[0]) == null)
         return usage();
-    const target = cater.native.resolveScoped(args[0]) catch |err| {
+    const target = cater.native.resolveScopedOn(args[0], device) catch |err| {
         if (err == error.InvalidName) return usage();
         cater.io.eprint("udp: {s}: {s}\n", .{ args[0], @errorName(err) });
         return 1;
@@ -190,6 +193,10 @@ fn run6(mode: Mode, args: []const [:0]const u8, port: u16, wait: u32, interface:
     if (rc < 0) return fail("socket", rc);
     const fd: i32 = @intCast(rc);
     defer _ = api.close(fd);
+    if (device != 0) {
+        const selected = api.bindInterface(fd, device);
+        if (selected < 0) return fail("interface", selected);
+    }
     const dest = p.SockAddrIn6.init(target.address, port, index);
     const timeout = api.setReceiveTimeout(fd, @as(u64, wait) * 1000);
     if (timeout < 0) return fail("timeout", timeout);

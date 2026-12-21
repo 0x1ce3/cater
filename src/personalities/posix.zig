@@ -173,6 +173,8 @@ fn sysIoctl(proc: *Process, raw: u64, request: u32, arg: u64) i64 {
     const fd = castFd(raw) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
     defer file.release();
+    if (@import("../subsystems/net/socket.zig").Socket.fromFile(file) != null)
+        return @import("interfaces.zig").ioctl(proc, request, arg);
     if (vfs.devfs.isRtc(file.vnode)) {
         if (request != posix.RTC_RD_TIME) return negErrno(.ENOTTY);
         const ns = @import("../subsystems/rtc.zig").sample() orelse return negErrno(.ENODEV);

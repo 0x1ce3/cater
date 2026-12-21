@@ -83,6 +83,15 @@ pub const Sys = struct {
     pub const tcp6_info: u64 = syscall_base + 0x6C;
     /// Open an IPv6 stream as a native TCP capability.
     pub const tcp_connect6: u64 = syscall_base + 0x6D;
+    /// Read one link by packet-info index, with address and traffic data.
+    pub const link_info: u64 = syscall_base + 0x70;
+    /// Read one link's IPv6 neighbor cache.
+    pub const link_neighbors: u64 = syscall_base + 0x71;
+    /// Send an IPv4 echo through a specific interface.
+    pub const link_ping: u64 = syscall_base + 0x72;
+    /// Send an IPv6 echo through a specific interface.
+    pub const link_ping6: u64 = syscall_base + 0x73;
+    /// Request a diagnostic shutdown.
     pub const debug_poweroff: u64 = syscall_base + 0xFF;
 };
 
@@ -378,9 +387,9 @@ pub const udp_max_payload = 1472;
 /// Default IPv4 source for the local 127/8 route, in host order.
 pub const loopback_address: u32 = 0x7f000001;
 /// Ethernet keeps its original packet-info index.
-pub const ethernet_index: i32 = 1;
+pub const ethernet_index: i32 = @import("net_link.zig").ethernet;
 /// Packet-info index of the software loopback interface.
-pub const loopback_index: i32 = 2;
+pub const loopback_index: i32 = @import("net_link.zig").loopback;
 
 /// Cumulative local IPv4 traffic, counted once per packet without link padding.
 pub const LoopbackInfo = extern struct {
@@ -552,6 +561,17 @@ pub const Ipv6Info = extern struct {
     reserved: u8 = 0,
 };
 
+/// One point-in-time link snapshot. MAC addresses and IPv6 addresses are
+/// byte arrays. IPv4 addresses and counters are in host order.
+pub const LinkInfo = extern struct {
+    index: u32 = 0,
+    irq: u32 = 0,
+    config: NetConfig = .{},
+    ipv6: Ipv6Info = .{},
+    flags: u32 = 0,
+    mtu: u32 = 1500,
+};
+
 /// A copied IPv6 cache entry, with no kernel pointers.
 pub const Neighbor6 = extern struct {
     address: Address6 = .{},
@@ -601,7 +621,8 @@ pub const Tcp6Info = extern struct {
     peak_flight: u16 = 0,
     threshold: u16 = 0,
     sparse: u16 = 0,
-    reserved: u16 = 0,
+    /// Active route or explicit listener binding. Zero is a wildcard.
+    ifindex: u16 = 0,
     retries: u8 = 0,
     state: EndpointState,
 };
@@ -609,6 +630,8 @@ pub const Tcp6Info = extern struct {
 test "IPv6 diagnostic records contain no implicit padding" {
     const t = @import("std").testing;
     try t.expectEqual(248, @sizeOf(Ipv6Info));
+    try t.expectEqual(312, @sizeOf(LinkInfo));
+    try t.expectEqual(56, @offsetOf(LinkInfo, "ipv6"));
     try t.expectEqual(32, @sizeOf(Neighbor6));
     try t.expectEqual(48, @sizeOf(Udp6Info));
     try t.expectEqual(96, @sizeOf(Tcp6Info));

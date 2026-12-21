@@ -8,6 +8,7 @@ const mm_usercopy = @import("../mm/usercopy.zig");
 const posix = @import("../abi/posix.zig");
 const Process = @import("../subsystems/proc/process.zig").Process;
 const Socket = @import("../subsystems/net/socket.zig").Socket;
+const links = @import("../abi/net_link.zig");
 const datagram = @import("../subsystems/net/udp.zig");
 const Address = datagram.Address;
 const Address6 = @import("../subsystems/net/udp6.zig").Address;
@@ -180,6 +181,11 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
         writeAddress(proc, args[1], args[2], address) catch |err| return mapError(err);
         return 0;
     }
+    if (args[1] == posix.SOL_SOCKET and (args[2] == posix.SO_BINDTODEVICE or args[2] == posix.SO_BINDTOIFINDEX)) {
+        if (local != null) return negErrno(.ENOPROTOOPT);
+        deviceOption(proc, nr, args, socket) catch |err| return mapError(err);
+        return 0;
+    }
     if (socket.isIpv6() and !socket.isDatagram() and args[1] == posix.IPPROTO_IPV6) {
         const setting = nr == posix.Sys.setsockopt;
         const value: i32 = switch (args[2]) {
@@ -346,6 +352,42 @@ fn groupOption6(proc: *Process, nr: u64, args: [6]u64, socket: *Socket) !bool {
     const result = (try d.option6(level, name, value)) orelse return false;
     if (!setting) try writeOption(proc, args[3], args[4], mem.asBytes(&result));
     return true;
+}
+
+// The string form includes a terminating NUL on output. Linux requires
+// IFNAMSIZ of output capacity only when there is a current binding.
+fn deviceOption(proc: *Process, nr: u64, args: [6]u64, socket: *Socket) !void {
+    const by_name = args[2] == posix.SO_BINDTODEVICE;
+    const space = proc.image.space;
+    var name: [links.name_size]u8 = @splat(0);
+    if (nr == posix.Sys.setsockopt) {
+        if (args[4] > std.math.maxInt(i32)) return error.InvalidArgument;
+        var index: u32 = 0;
+        if (by_name) {
+            const n = @min(args[4], name.len - 1);
+            if (n != 0) try mm_usercopy.copyFromUser(space, name[0..n], args[3]);
+            if (name[0] != 0) index = links.lookup(mem.sliceTo(&name, 0)) orelse return error.NoDevice;
+        } else {
+            if (args[4] < @sizeOf(i32)) return error.InvalidArgument;
+            const id = try mm_usercopy.readUserValue(i32, space, args[3]);
+            index = std.math.cast(u32, id) orelse return error.InvalidArgument;
+        }
+        _ = try socket.device(index);
+        return;
+    }
+    const id = try socket.device(null);
+    if (!by_name) return writeOption(proc, args[3], args[4], mem.asBytes(&id));
+    const capacity = try mm_usercopy.readUserValue(i32, space, args[4]);
+    if (capacity < 0) return error.InvalidArgument;
+    var len: u32 = 0;
+    if (id != 0) {
+        if (capacity < name.len) return error.InvalidArgument;
+        const text = links.name(id) orelse return error.NoDevice;
+        @memcpy(name[0..text.len], text);
+        len = @intCast(text.len + 1);
+        try mm_usercopy.copyToUser(space, args[3], name[0..len]);
+    }
+    try mm_usercopy.writeUserValue(u32, space, args[4], &len);
 }
 
 fn writeOption(proc: *Process, addr: u64, len: u64, value: []const u8) !void {

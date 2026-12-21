@@ -491,6 +491,28 @@ pub const SO_PASSCRED: u32 = 16;
 pub const SO_PEERCRED: u32 = 17;
 /// Per-socket send deadline as a timeval.
 pub const SO_SNDTIMEO: u32 = 21;
+/// Select an interface using a Linux device name.
+pub const SO_BINDTODEVICE: u32 = 25;
+/// Select an interface by packet-info index.
+pub const SO_BINDTOIFINDEX: u32 = 62;
+/// Look up an interface name by index.
+pub const SIOCGIFNAME: u32 = 0x8910;
+/// Enumerate IPv4 addresses.
+pub const SIOCGIFCONF: u32 = 0x8912;
+/// Read interface flags.
+pub const SIOCGIFFLAGS: u32 = 0x8913;
+/// Read an IPv4 interface address.
+pub const SIOCGIFADDR: u32 = 0x8915;
+/// Read an IPv4 broadcast address.
+pub const SIOCGIFBRDADDR: u32 = 0x8919;
+/// Read the IPv4 network mask.
+pub const SIOCGIFNETMASK: u32 = 0x891b;
+/// Read the link MTU.
+pub const SIOCGIFMTU: u32 = 0x8921;
+/// Read the hardware type and address.
+pub const SIOCGIFHWADDR: u32 = 0x8927;
+/// Look up an interface index by name.
+pub const SIOCGIFINDEX: u32 = 0x8933;
 /// Read the transport protocol number.
 pub const SO_PROTOCOL: u32 = 38;
 /// Read the address family.

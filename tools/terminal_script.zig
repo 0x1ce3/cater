@@ -96,6 +96,32 @@ const ipv6_steps = [_]Step{
     .{ .expect = prompt, .send = "poweroff\n" },
 };
 
+const link_steps = [_]Step{
+    .{ .expect = prompt, .send = "musl-test --links-inventory\n" },
+    .{ .expect = prompt, .send = "dynamic-test --links-inventory\n" },
+    .{ .expect = prompt, .send = "musl-test --links-binding\n" },
+    .{ .expect = prompt, .send = "dynamic-test --links-binding\n" },
+    .{ .expect = prompt, .send = "musl-test --links-routing\n" },
+    .{ .expect = prompt, .send = "dynamic-test --links-routing\n" },
+    .{ .expect = prompt, .send = "musl-test --links-isolation\n" },
+    .{ .expect = prompt, .send = "dynamic-test --links-isolation\n" },
+    .{ .expect = prompt, .send = "musl-test --links-parallel\n" },
+    .{ .expect = prompt, .send = "dynamic-test --links-parallel\n" },
+    .{ .expect = prompt, .send = "musl-test --links-records\n" },
+    .{ .expect = prompt, .send = "dynamic-test --links-records\n" },
+    .{ .expect = prompt, .send = "netinfo -a\n" },
+    .{ .expect = prompt, .send = "ping -I eth0\n" },
+    .{ .expect = prompt, .send = "ping -I eth1\n" },
+    .{ .expect = prompt, .send = "ping -6 -I eth1 fec1::2\n" },
+    .{ .expect = prompt, .send = "udp -I eth1 --info 10.42.0.2 53535 secondary-datagram\n" },
+    .{ .expect = prompt, .send = "busybox ifconfig eth1\n" },
+    .{ .expect = prompt, .send = "busybox route -n\n" },
+    .{ .expect = prompt, .send = "busybox route -A inet6 -n\n" },
+    .{ .expect = prompt, .send = "busybox arp -an\n" },
+    .{ .expect = prompt, .send = "netstat -6t\n" },
+    .{ .expect = prompt, .send = "poweroff\n" },
+};
+
 const group_steps = [_]Step{
     .{ .expect = prompt, .send = "musl-test --group-link\n" },
     .{ .expect = prompt, .send = "dynamic-test --group-link\n" },
@@ -112,6 +138,11 @@ pub const Script = struct {
     // include the complete command spelling, so they still need cursor.
     pending: []const u8 = "",
     echo_at: usize = 0,
+
+    /// Check independent address domains and simultaneous socket traffic.
+    pub fn linksTest() Script {
+        return .{ .plan = &link_steps };
+    }
 
     /// Drive both musl clients on an interactive image with a private link.
     pub fn groupTest() Script {

@@ -18,6 +18,7 @@ const percpu = @import("../../ke/percpu.zig");
 const telemetry = @import("../monitor.zig");
 const monitor = @import("../../abi/monitor.zig");
 const system = @import("system.zig");
+const network = @import("network.zig");
 
 const Vnode = v.Vnode;
 const Error = v.VfsError;
@@ -133,6 +134,7 @@ fn open(node: *Vnode, flags: u32) Error!*Vnode {
         // A processor list may exceed a page on a large machine. Include
         // space for complete 64-bit counters rather than truncating rows.
         const capacity = switch (self.key.kind) {
+            .dev, .route, .arp, .if_inet6, .ipv6_route => network.capacity,
             .system_stat, .cpuinfo, .interrupts => @max(2048, 512 + 144 * percpu.totalCount()),
             else => 2048,
         };
@@ -179,10 +181,17 @@ noinline fn renderSystem(key: Key, w: *Writer) (Error || Writer.Error)!void {
     }
 }
 
+noinline fn renderNetwork(key: Key, w: *Writer) Writer.Error!void {
+    var sample: @import("../net/status.zig").Snapshot = .{};
+    @import("../net/mod.zig").snapshotLinks(&sample);
+    try network.render(key.kind, w, sample.items());
+}
+
 fn render(path: *const Node, w: *Writer) (Error || Writer.Error)!void {
     const key = path.key;
     switch (key.kind) {
         .system_stat, .interrupts, .cpuinfo, .uptime, .meminfo, .loadavg => try renderSystem(key, w),
+        .dev, .route, .arp, .if_inet6, .ipv6_route => try renderNetwork(key, w),
         .version => {
             const kernel = @import("../../ke/identity.zig");
             try w.writeAll(kernel.description ++ " " ++ kernel.release ++ " (" ++ @import("../../hal/hal.zig").machine_name ++ ")\n");
