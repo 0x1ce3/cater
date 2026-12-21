@@ -33,7 +33,7 @@ static const char image[] = "/bin/musl-test";
 int test_signals(void);
 int after_signal_exec(void);
 
-static int startup(void) {
+static int startup(const char *execfn) {
     CHECK(initialized == 0x31415926 && zeroed == 0);
     CHECK(fegetround() == FE_TONEAREST);
     CHECK(getauxval(AT_PAGESZ) == 4096 && getauxval(AT_CLKTCK) == 100);
@@ -45,7 +45,7 @@ static int startup(void) {
         CHECK(getauxval(zero_tags[i]) == 0 && errno == 0);
     }
     const char *path = (const char *)getauxval(AT_EXECFN);
-    CHECK(path && !strcmp(path, image));
+    CHECK(path && !strcmp(path, execfn));
     const Elf64_Phdr *ph = (const Elf64_Phdr *)getauxval(AT_PHDR);
     const size_t count = getauxval(AT_PHNUM);
     const uintptr_t entry = getauxval(AT_ENTRY);
@@ -194,7 +194,8 @@ static int entropy(int after_exec) {
 }
 
 int main(int argc, char **argv) {
-    CHECK(startup() == 0);
+    const char *execfn = argc == 16 && !strcmp(argv[1], "--proc-exec") ? "/proc/self/exe" : image;
+    CHECK(startup(execfn) == 0);
     if (argc == 2 && !strcmp(argv[1], "--thread-exec")) return 51;
     if (argc == 2 && !strcmp(argv[1], "--entropy")) return entropy(0);
     if (argc == 2 && !strcmp(argv[1], "--entropy-exec")) return entropy(1);

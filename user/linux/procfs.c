@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/resource.h>
@@ -282,5 +283,273 @@ int test_proc_fds(void) {
     close(info);
     alarm(0);
     puts("musl procfs descriptor links and snapshots passed");
+    return 0;
+}
+
+static void reap(pid_t pid, int code) {
+    int status = 0;
+    CHECK(waitpid(pid, &status, 0) == pid);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == code);
+}
+
+int proc_exec_client(const char *image, const char *inherited) {
+    char buf[4096];
+    const char *execfn = (const char *)getauxval(AT_EXECFN);
+    CHECK(execfn && !strcmp(execfn, "/proc/self/exe"));
+    int previous = atoi(inherited);
+    CHECK(contents(previous, buf, sizeof buf) > 0);
+    CHECK(!strcmp(buf + strlen(buf) + 1, "--proc-life"));
+    close(previous);
+    link_is(AT_FDCWD, "/proc/self/exe", image);
+    size_t n = load(AT_FDCWD, "/proc/self/cmdline", buf, sizeof buf);
+    static const char prefix[] = "different name\0--proc-exec\0";
+    CHECK(n > 2048 && !memcmp(buf, prefix, sizeof prefix - 1));
+    const char *later = buf + sizeof prefix + strlen(inherited);
+    CHECK(!memcmp(later, "a b\0\0c\nd\0", 9));
+    CHECK(buf[n - 1] == 0 && buf[n - 2] == 'x');
+    return 47;
+}
+
+static void launch(const char *image) {
+    const int previous = open("/proc/self/cmdline", O_RDONLY);
+    CHECK(previous >= 0);
+    char number[24], wide[227];
+    snprintf(number, sizeof number, "%d", previous);
+    memset(wide, 'x', sizeof wide - 1);
+    wide[sizeof wide - 1] = 0;
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (!pid) {
+        FAILS(execl("/missing", "gone", (char *)0), ENOENT);
+        link_is(AT_FDCWD, "/proc/self/exe", image);
+        execl("/proc/self/exe", "different name", "--proc-exec", number, "a b", "", "c\nd",
+              wide, wide, wide, wide, wide, wide, wide, wide, wide, wide, (char *)0);
+        _exit(127);
+    }
+    close(previous);
+    reap(pid, 47);
+}
+
+int test_proc_life(const char *image) {
+    alarm(15);
+    launch(image);
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        CHECK(!chdir("/tmp") && !raise(SIGSTOP));
+        _exit(39);
+    }
+    int status;
+    CHECK(waitpid(child, &status, WUNTRACED) == child && WIFSTOPPED(status));
+    char path[80], buf[2048];
+    snprintf(path, sizeof path, "/proc/%d", child);
+    int dir = directory(path);
+    link_is(dir, "cwd", "/tmp");
+    link_is(dir, "exe", image);
+    int cwd = openat(dir, "cwd", O_DIRECTORY | O_RDONLY);
+    CHECK(cwd >= 0);
+    int live = openat(dir, "status", O_RDONLY);
+    CHECK(live >= 0);
+    CHECK(!kill(child, SIGCONT));
+    siginfo_t event;
+    CHECK(!waitid(P_PID, child, &event, WEXITED | WNOWAIT) && event.si_status == 39);
+    CHECK(load(dir, "status", buf, sizeof buf) && strstr(buf, "State:\tZ (zombie)"));
+    CHECK(!load(dir, "cmdline", buf, sizeof buf));
+    FAILS(readlinkat(dir, "exe", buf, sizeof buf), ENOENT);
+    FAILS(readlinkat(dir, "cwd", buf, sizeof buf), ENOENT);
+    int dead = openat(dir, "stat", O_RDONLY);
+    CHECK(dead >= 0);
+    reap(child, 39);
+    FAILS(open(path, O_DIRECTORY | O_RDONLY), ENOENT);
+    FAILS(openat(dir, "status", O_RDONLY), ENOENT);
+    CHECK(contents(live, buf, sizeof buf) && strstr(buf, "State:\tT (stopped)"));
+    check_field(buf, "Pid", child);
+    CHECK(contents(dead, buf, sizeof buf) && strstr(buf, ") Z ") && atoi(buf) == child);
+    CHECK(atoi(strrchr(buf, ' ') + 1) == (39 << 8));
+    struct stat st, want;
+    CHECK(!fstat(cwd, &st) && !stat("/tmp", &want) && st.st_ino == want.st_ino);
+    close(cwd);
+    close(live);
+    close(dead);
+    close(dir);
+    alarm(0);
+    puts("musl procfs fork, exec, stop and retained exit records passed");
+    return 0;
+}
+
+static const int blocked_signals[] = {SIGUSR1, SIGUSR2, SIGWINCH};
+
+struct task_reader {
+    pthread_barrier_t *gate;
+    pid_t tid;
+    int cpu;
+};
+
+static void synchronize(pthread_barrier_t *gate) {
+    int rc = pthread_barrier_wait(gate);
+    CHECK(!rc || rc == PTHREAD_BARRIER_SERIAL_THREAD);
+}
+
+static void *thread_view(void *arg) {
+    struct task_reader *task = arg;
+    cpu_set_t mask;
+    CPU_ZERO(&mask);
+    CPU_SET(task->cpu, &mask);
+    CHECK(!sched_setaffinity(0, sizeof mask, &mask));
+    sigset_t block;
+    sigemptyset(&block);
+    sigaddset(&block, blocked_signals[task->cpu]);
+    CHECK(!pthread_sigmask(SIG_BLOCK, &block, NULL));
+    task->tid = syscall(SYS_gettid);
+    char path[64];
+    snprintf(path, sizeof path, "%d", getpid());
+    link_is(AT_FDCWD, "/proc/self", path);
+    snprintf(path, sizeof path, "%d/task/%d", getpid(), task->tid);
+    link_is(AT_FDCWD, "/proc/thread-self", path);
+    char buf[1024];
+    CHECK(load(AT_FDCWD, "/proc/thread-self/stat", buf, sizeof buf));
+    CHECK(atoi(buf) == task->tid);
+    synchronize(task->gate);
+    synchronize(task->gate);
+    return arg;
+}
+
+int test_proc_threads(void) {
+    alarm(15);
+    enum { count = 3 };
+    pthread_barrier_t gate;
+    struct task_reader workers[count];
+    pthread_t threads[count];
+    char name[32], path[80], buf[2048];
+    CHECK(!pthread_barrier_init(&gate, NULL, count + 1));
+    for (int i = 0; i < count; ++i) {
+        workers[i] = (struct task_reader){.cpu = i, .gate = &gate};
+        CHECK(!pthread_create(&threads[i], NULL, thread_view, &workers[i]));
+    }
+    synchronize(&gate);
+    CHECK(load(AT_FDCWD, "/proc/self/status", buf, sizeof buf));
+    check_field(buf, "Threads", count + 1);
+    int folder[count], held[count];
+    for (int i = 0; i < count; ++i) {
+        pid_t tid = workers[i].tid;
+        CHECK(tid != getpid());
+        snprintf(name, sizeof name, "%d", tid);
+        CHECK(!has_entry("/proc", name, DT_DIR));
+        CHECK(has_entry("/proc/self/task", name, DT_DIR));
+        snprintf(path, sizeof path, "/proc/self/task/%d", tid);
+        folder[i] = directory(path);
+        snprintf(path, sizeof path, "/proc/%d/status", tid);
+        held[i] = open(path, O_RDONLY);
+        CHECK(held[i] >= 0);
+        CHECK(load(folder[i], "status", buf, sizeof buf));
+        check_field(buf, "Pid", tid);
+        check_field(buf, "Tgid", getpid());
+        check_field(buf, "Threads", count + 1);
+        check_field(buf, "Cpus_allowed_list", i);
+        const char *mask = strstr(buf, "SigBlk:\t");
+        CHECK(mask && (strtoull(mask + 8, NULL, 16) & (1ULL << (blocked_signals[i] - 1))));
+    }
+    synchronize(&gate);
+    for (int i = 0; i < count; ++i) {
+        void *result;
+        CHECK(!pthread_join(threads[i], &result) && result == &workers[i]);
+        CHECK(contents(held[i], buf, sizeof buf));
+        check_field(buf, "Pid", workers[i].tid);
+        check_field(buf, "Threads", count + 1);
+        FAILS(openat(folder[i], "stat", O_RDONLY), ENOENT);
+        snprintf(path, sizeof path, "/proc/%d", workers[i].tid);
+        FAILS(open(path, O_DIRECTORY | O_RDONLY), ENOENT);
+        close(held[i]);
+        close(folder[i]);
+    }
+    CHECK(!pthread_barrier_destroy(&gate));
+    CHECK(load(AT_FDCWD, "/proc/self/status", buf, sizeof buf));
+    check_field(buf, "Threads", 1);
+    alarm(0);
+    puts("musl procfs thread aliases, masks and retirement passed");
+    return 0;
+}
+
+struct fd_swap {
+    int a, b, slot;
+    atomic_int stop;
+    atomic_uint rounds;
+};
+
+static void *replace_file(void *state) {
+    struct fd_swap *swap = state;
+    do {
+        CHECK(dup3(swap->a, swap->slot, O_CLOEXEC) == swap->slot);
+        CHECK(dup3(swap->b, swap->slot, 0) == swap->slot);
+        atomic_fetch_add(&swap->rounds, 1);
+        sched_yield();
+    } while (!atomic_load(&swap->stop));
+    return NULL;
+}
+
+int test_proc_race(void) {
+    alarm(20);
+    static const char a[] = "/etc/motd";
+    static const char b[] = "/tmp/fd-changing";
+    struct fd_swap swap = {
+        .a = open(a, O_RDONLY),
+        .b = open(b, O_CREAT | O_EXCL | O_RDWR, 0600),
+        .slot = 40,
+    };
+    CHECK(swap.a >= 0 && swap.b >= 0);
+    CHECK(lseek(swap.a, 2, SEEK_SET) == 2 && write(swap.b, "Cater", 5) == 5);
+    int dir = directory("/proc/self/fdinfo");
+    int fd = directory("/proc/self/fd");
+    struct stat left, right;
+    CHECK(!fstat(swap.a, &left) && !fstat(swap.b, &right));
+    char first[160], second[160], buf[256];
+    snprintf(first, sizeof first, "pos:\t2\nflags:\t0%07o\nino:\t%llu\n",
+             O_CLOEXEC, (unsigned long long)left.st_ino);
+    snprintf(second, sizeof second, "pos:\t5\nflags:\t0%07o\nino:\t%llu\n",
+             O_RDWR, (unsigned long long)right.st_ino);
+    pthread_t thread;
+    CHECK(!pthread_create(&thread, NULL, replace_file, &swap));
+    while (!atomic_load(&swap.rounds)) sched_yield();
+    unsigned start = atomic_load(&swap.rounds);
+    for (int i = 0; i < 96; ++i) {
+        CHECK(load(dir, "40", buf, sizeof buf));
+        CHECK(!strcmp(buf, first) || !strcmp(buf, second));
+        ssize_t n = readlinkat(fd, "40", buf, sizeof buf - 1);
+        CHECK(n > 0);
+        buf[n] = 0;
+        CHECK(!strcmp(buf, a) || !strcmp(buf, b));
+        if (!(i % 16)) CHECK(has_entry("/proc/self/fd", "40", DT_LNK));
+    }
+    CHECK(atomic_load(&swap.rounds) != start);
+    atomic_store(&swap.stop, 1);
+    CHECK(!pthread_join(thread, NULL));
+    close(swap.slot);
+    close(swap.a);
+    close(swap.b);
+    close(dir);
+    close(fd);
+    CHECK(!unlink(b));
+
+    int retired = -1;
+    for (int i = 0; i < 12; ++i) {
+        pid_t child = fork();
+        CHECK(child >= 0);
+        if (!child) _exit(i);
+        if (retired >= 0) {
+            FAILS(openat(retired, "cmdline", O_RDONLY), ENOENT);
+            close(retired);
+        }
+        snprintf(buf, sizeof buf, "/proc/%d", child);
+        retired = directory(buf);
+        int record = openat(retired, "stat", O_RDONLY);
+        CHECK(record >= 0);
+        reap(child, i);
+        char line[1024];
+        CHECK(contents(record, line, sizeof line) && atoi(line) == child);
+        close(record);
+    }
+    close(retired);
+    alarm(0);
+    puts("musl procfs descriptor replacement and process reuse passed");
     return 0;
 }
