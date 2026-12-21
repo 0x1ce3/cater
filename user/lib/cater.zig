@@ -16,6 +16,12 @@ pub const Thread = @import("thread.zig").Thread;
 pub const pty = @import("pty.zig");
 /// Native capability operations.
 pub const native = @import("native.zig");
+/// Typed IPv4 and IPv6 socket endpoints.
+pub const Endpoint = @import("inet.zig").Endpoint;
+/// DNS transport with independent query and resolver address families.
+pub const resolver = @import("resolver.zig");
+/// Plain HTTP request targets and bracketed addresses.
+pub const http = @import("http.zig");
 /// Dotted-decimal IPv4 parsing and formatting.
 pub const ipv4 = @import("ipv4.zig");
 /// Numeric IPv6 addresses and link zones.

@@ -29,7 +29,7 @@ pub const host_tests = [_][]const u8{
     "user/apps/priority_args.zig",
     "user/apps/recording.zig",
     "user/apps/monitor_args.zig",
-    "user/apps/httpget.zig",
+    "user/lib/http.zig",
     "user/lib/ipv4.zig",
     "user/lib/ipv6.zig",
     "user/lib/dns.zig",
