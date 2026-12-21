@@ -71,4 +71,20 @@ pub fn run() void {
     support.tool(&.{ "/bin/time", "-x" }, 2, "usage: time");
     support.tool(&.{ "/bin/ps", "-t", "-p", "0" }, 0, "CPU(ms)");
     cater.io.writeAll(1, passed(83) ++ "Command timing, process clocks, pipes, signals and status propagation\n");
+
+    probe("--vfork", "musl vfork passed\n");
+    for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path| {
+        support.captureTool(&.{ path, "--vfork-orphan" }, null, 0, "musl vfork orphan passed\n", true);
+        var status: i32 = 0;
+        assert(api.wait4(-1, &status, 0) > 0 and status == 41 << 8, "vfork: adopted survivor");
+        assert(api.wait4(-1, null, p.WNOHANG) == p.negErrno(.ECHILD), "vfork: no leftover child");
+    }
+    cater.io.writeAll(1, passed(84) ++ "Shared process images, vfork, parallel threads, file writeback and parent death\n");
+
+    probe("--spawn", "musl spawn passed\n");
+    for ([_][*:0]const u8{ "/bin/busybox", "/usr/bin/busybox" }) |path| {
+        support.tool(&.{ path, "time", "-p", "busybox", "true" }, 0, "real ");
+        support.tool(&.{ path, "time", "-v", "busybox", "false" }, 1, "Maximum resident set size");
+    }
+    cater.io.writeAll(1, passed(85) ++ "Program launch, posix_spawn actions and attributes, failed exec and BusyBox time\n");
 }
