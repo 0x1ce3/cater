@@ -16,10 +16,7 @@ fn byPid(_: void, left: abi.ProcessInfo, right: abi.ProcessInfo) bool {
 }
 
 fn cpuTime(pid: u32, buf: *[32]u8) []const u8 {
-    const clock = cater.abi.posix.usage.CpuClock.encode(pid, false) catch return "-";
-    var ts: cater.abi.posix.Timespec = undefined;
-    if (api.clockGettime(clock, &ts) != 0) return "-";
-    const us = ts.waitMicros() catch return "-";
+    const us = cater.monitor.processMicros(pid) orelse return "-";
     return std.fmt.bufPrint(buf, "{d}", .{us / 1000}) catch "-";
 }
 
