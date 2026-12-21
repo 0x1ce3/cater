@@ -124,6 +124,15 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Scheduling inheritance",
         "Weighted CPU shares",
         "Scheduling commands",
+        "PTY SDK",
+        "PTY launch",
+        "Linux PTY paths",
+        "PTY sessions",
+        "PTY jobs",
+        "PTY packets",
+        "PTY backpressure",
+        "PTY allocation",
+        "Terminal commands",
     };
     return check(output, &titles);
 }
