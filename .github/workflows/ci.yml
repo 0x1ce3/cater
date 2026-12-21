@@ -70,5 +70,11 @@ jobs:
       - name: Verify broadcast and multicast on a private Ethernet link
         run: zig build test-groups
 
-      - name: Verify IPv6 discovery, routing, UDP and MLD on a private Ethernet link
+      - name: Verify IPv6 discovery, routing, transport, DNS and HTTP on a private Ethernet link
         run: zig build test-ipv6
+
+      - name: Check loopback and multiple Ethernet links over MMIO
+        run: zig build test-links
+
+      - name: Check routing sockets and shared PCI interrupts
+        run: zig build test-links -Dvirtio-pci=true

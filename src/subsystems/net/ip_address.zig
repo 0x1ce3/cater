@@ -13,6 +13,23 @@ pub fn local(ip: u32, address: u32) bool {
     return loopback(ip) or (ip != 0 and ip == address);
 }
 
+/// Recognize a usable external peer, excluding the subnet endpoints and
+/// special ranges handled by the local, multicast and broadcast paths.
+pub fn unicast(ip: u32, address: u32, mask: u32) bool {
+    const first = ip >> 24;
+    if (first == 0 or first == 127 or first >= 224 or ip == address) return false;
+    return (ip ^ address) & mask != 0 or (ip & ~mask != 0 and ip & ~mask != ~mask);
+}
+
+/// Resolve unicast packets and route queries with identical peer validation.
+pub fn nextHop(target: u32, address: u32, mask: u32, gateway: u32) error{InvalidAddress}!u32 {
+    if (local(target, address)) return target;
+    if (address == 0 or !unicast(target, address, mask)) return error.InvalidAddress;
+    const hop = if ((target ^ address) & mask == 0) target else gateway;
+    if (!unicast(hop, address, mask)) return error.InvalidAddress;
+    return hop;
+}
+
 /// Wildcard binds overlap all addresses of the same protocol and port.
 pub fn overlaps(a: u32, b: u32) bool {
     return a == 0 or b == 0 or a == b;

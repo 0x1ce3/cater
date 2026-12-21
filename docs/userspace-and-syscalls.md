@@ -625,7 +625,7 @@ The SDK exposes `local.Address.abstract` and `local.Address.pathname`, `local.so
 
 ### Network interfaces
 
-Cater uses [stable names and indexes](../src/abi/net_link.zig) for [up to four Ethernet adapters and loopback](../README.md#multiple-network-interfaces). The [Linux interface queries](https://man7.org/linux/man-pages/man7/netdevice.7.html) accept a 40-byte `ifreq`. Use `SIOCGIFINDEX` and `SIOCGIFNAME` to convert a name or number. `SIOCGIFFLAGS`, `SIOCGIFMTU`, `SIOCGIFHWADDR`, `SIOCGIFADDR`, `SIOCGIFNETMASK` and `SIOCGIFBRDADDR` return current values. `SIOCGIFCONF` uses a 16-byte `ifconf`. A null buffer asks for the number of bytes needed. A short buffer gets only complete IPv4 records. An unknown interface returns `ENODEV`.
+Cater uses [stable names and indexes](../src/abi/net_link.zig) for [up to four Ethernet adapters and loopback](../README.md#multiple-network-interfaces). The [Linux interface queries](https://man7.org/linux/man-pages/man7/netdevice.7.html) accept a 40-byte `ifreq`. Use `SIOCGIFINDEX` and `SIOCGIFNAME` to convert a name or number. `SIOCGIFFLAGS`, `SIOCGIFMTU`, `SIOCGIFTXQLEN`, `SIOCGIFHWADDR`, `SIOCGIFADDR`, `SIOCGIFNETMASK` and `SIOCGIFBRDADDR` return current values. `SIOCGIFCONF` uses a 16-byte `ifconf`. A null buffer asks for the number of bytes needed. A short buffer gets only complete IPv4 records. An unknown interface returns `ENODEV`.
 
 Use [`SO_BINDTODEVICE`](https://man7.org/linux/man-pages/man7/socket.7.html) with a name or `SO_BINDTOIFINDEX` with a 32-bit index on IPv4 and IPv6 datagram and stream sockets. Set the option before binding, joining a group or opening a connection. An empty name or zero index clears it. Once a port or membership exists the selection is fixed. Aliases refer to the same setting. Reading a name requires space for `IFNAMSIZ` and returns the length including NUL, or zero for automatic placement. [SDK calls](../user/lib/posix.zig) `bindInterface` and `boundInterface` use indexes. A packet selector, scoped destination and explicit device must agree. An invalid combination returns `EINVAL`.
 
@@ -638,6 +638,25 @@ Use [`SO_BINDTODEVICE`](https://man7.org/linux/man-pages/man7/socket.7.html) wit
 | `route` | Direct IPv4 prefixes and default gateways. Destination, next hop and mask use network bytes read as native 32-bit integers. |
 | `ipv6_route` | Loopback, link-local, advertised on-link prefixes and usable default routers. Addresses are 32 hexadecimal digits in network order. |
 | `arp` | Each adapter's unexpired IPv4 next hop, hardware address and device name. |
+
+### Linux route netlink
+
+Use `socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE)` or `SOCK_DGRAM`. The [routing socket](../src/subsystems/net/netlink_socket.zig) supports kernel unicast and read-only discovery. A bind to port zero, a connect or the first send assigns a unique port ID, preferring the process ID. A port belongs to the open socket across `dup` and `fork`. Closing the last reference releases it and any queued replies. The kernel peer has port zero and no groups.
+
+The [shared ABI](../src/abi/netlink.zig) follows the [Linux netlink envelope](https://man7.org/linux/man-pages/man7/netlink.7.html) and [routing messages](https://man7.org/linux/man-pages/man7/rtnetlink.7.html). Integer fields are native-endian except for IP address bytes. Start each message and attribute at a four-byte boundary. Set `NLM_F_REQUEST` and choose a sequence number. Use `NLM_F_DUMP` to enumerate a table. A one-byte family selector also works for dumps. Family zero includes both address families.
+
+| Request | Single query | Returned data |
+| --- | --- | --- |
+| `RTM_GETLINK` | Index or `IFLA_IFNAME` | Hardware type, flags, name, address, broadcast, MTU, carrier, state, transmit queue length and 32/64-bit statistics |
+| `RTM_GETADDR` | Address with optional index | IPv4, link-local IPv6, SLAAC and loopback addresses with masks, state and lifetimes |
+| `RTM_GETROUTE` | Exact `RTA_DST` with optional `RTA_SRC` and `RTA_OIF` | Output device, preferred source, prefix length, table, gateway and metric when present |
+| `RTM_GETNEIGH` | Destination and index | Current ARP peer or IPv6 neighbor state, router flag and MAC when resolved |
+
+For a [multipart reply](https://docs.kernel.org/userspace-api/netlink/intro.html), match both sequence and local port ID and drain `NLM_F_MULTI` records through `NLMSG_DONE`. A command error arrives as `NLMSG_ERROR` with a negative errno and the original request. A successful acknowledged single request has error value zero. Link, address, route and neighbor changes and group subscriptions return `EPERM`. There is no user-to-user delivery, policy routing or asynchronous change feed.
+
+A send accepts up to 1024 bytes of complete messages. Malformed envelopes fail with `EINVAL` and oversized sends with `EMSGSIZE`. Each socket queues four transactions. Each transaction fits 6144 bytes and 32 datagrams. Capacity failure returns `ENOBUFS` without queuing a partial transaction. A 2048-byte receive buffer holds any one datagram. A shorter receive discards its unread tail unless `MSG_PEEK` is set. `MSG_TRUNC` can request the full length. A failed copy leaves the datagram available. Readiness, nonblocking I/O, `SO_RCVTIMEO`, vectors and message batches use the same queue.
+
+[Static and dynamic musl](../user/linux/netlink.c) use this interface for `if_nameindex` and `getifaddrs`. The [Cater SDK](../user/lib/routes.zig) exposes `routes.list(family, index, out)` and `routes.lookup(destination, index)`. Zero selects the automatic interface or all interfaces for a list. The [command examples](../README.md#route-queries) compare `netinfo -r` with BusyBox `ip`.
 
 ### Local IPv4 addresses
 

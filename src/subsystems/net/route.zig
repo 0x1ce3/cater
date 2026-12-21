@@ -16,12 +16,12 @@ pub const Link = struct {
     address: u32,
     mask: u32,
     gateway: u32,
-    config: *const Config,
+    ipv6: *const @import("../../abi/native.zig").Ipv6Info,
 
     fn owns(self: Link, ip: Ip) bool {
         return switch (ip) {
             .v4 => |target| target != 0 and target == self.address,
-            .v6 => |target| !target.isLoopback() and self.config.owns(target),
+            .v6 => |target| !target.isLoopback() and @import("autoconf.zig").ownsAddress(self.ipv6, target),
         };
     }
 
@@ -36,7 +36,7 @@ pub const Link = struct {
                 return @intFromBool(self.gateway != 0);
             },
             .v6 => |ip| {
-                const info = &self.config.info;
+                const info = self.ipv6;
                 if (info.link_state != .preferred) return 0;
                 if (ip.isLinkLocal() or ip.isMulticast()) return 1;
                 if (info.global_state != .preferred and info.global_state != .deprecated) return 0;
@@ -108,8 +108,8 @@ test "route constraints select a source, longest prefix, stable default or loopb
     const source: Ip = .{ .v4 = 0x0a2a0164 };
     const config: Config = .{};
     var candidates = [_]Link{
-        .{ .index = 1, .address = 0x0a00020f, .mask = 0xff000000, .gateway = 0x0a000202, .config = &config },
-        .{ .index = 3, .address = source.v4, .mask = 0xffff0000, .gateway = dest.v4, .config = &config },
+        .{ .index = 1, .address = 0x0a00020f, .mask = 0xff000000, .gateway = 0x0a000202, .ipv6 = &config.info },
+        .{ .index = 3, .address = source.v4, .mask = 0xffff0000, .gateway = dest.v4, .ipv6 = &config.info },
     };
     try t.expectEqual(1, try select(&candidates, 0, zero, off_link));
     try t.expectEqual(3, try select(&candidates, 0, zero, dest));
@@ -137,8 +137,8 @@ test "IPv6 routes follow on-link prefixes, exact ownership and router expiry" {
     b.info.global = second;
     b.info.prefix = second;
     const candidates = [_]Link{
-        .{ .index = 1, .address = 0, .mask = 0, .gateway = 0, .config = &a },
-        .{ .index = 3, .address = 0, .mask = 0, .gateway = 0, .config = &b },
+        .{ .index = 1, .address = 0, .mask = 0, .gateway = 0, .ipv6 = &a.info },
+        .{ .index = 3, .address = 0, .mask = 0, .gateway = 0, .ipv6 = &b.info },
     };
     const remote: Ip = .{ .v6 = .fromWords(.{ 0x2001, 0xdb8, 3, 0, 0, 0, 0, 3 }) };
     var neighbor = second;

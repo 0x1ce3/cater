@@ -1,4 +1,4 @@
-//! Layer 3 Internet and local sockets. A VFS reference pins the
+//! Layer 3 Internet, local and route netlink sockets. A VFS reference pins the
 //! transport across dup, fork and blocking I/O. The rank-3 lock guards TCP
 //! publication and UDP options. The interface mutex serializes UDP binding and I/O.
 
@@ -11,6 +11,7 @@ const udp6 = @import("udp6.zig");
 const streams = @import("tcp_table.zig");
 const ip_options = @import("ip_options.zig");
 const local_transport = @import("local.zig");
+const Routing = @import("netlink_socket.zig").Endpoint;
 const process = @import("../proc/process.zig");
 const vnode = @import("../vfs/vnode.zig");
 const FileObject = @import("../vfs/file_object.zig").FileObject;
@@ -28,7 +29,7 @@ pub const Socket = struct {
     stream_device: u32 = 0,
     binding: ?*net.TcpListener = null,
     stream: ?*net.TcpStream = null,
-    transport: union(enum) { stream, stream6, udp: net.Datagram, udp6: net.Datagram6 } = .stream,
+    transport: union(enum) { stream, stream6, udp: net.Datagram, udp6: net.Datagram6, routing: Routing } = .stream,
     local: ?local_transport.Endpoint = null,
     pass_credentials: std.atomic.Value(bool) = .init(false),
     send_timeout: std.atomic.Value(u64) = .init(0),
@@ -60,6 +61,21 @@ pub const Socket = struct {
         return FileObject.create(allocator, &socket.node, posix.O_RDWR);
     }
 
+    /// Create an unbound NETLINK_ROUTE socket without an Internet port.
+    pub fn createRouting(allocator: std.mem.Allocator, kind: u32, nonblock: bool) !*FileObject {
+        const file = try create(allocator, false, false);
+        const socket = fromFile(file).?;
+        socket.transport = .{ .routing = .{ .allocator = allocator, .kind = kind } };
+        socket.receive_timeout.store(0, .monotonic);
+        socket.nonblocking.store(nonblock, .monotonic);
+        return file;
+    }
+
+    /// Borrow routing state only for the duration of a file reference.
+    pub fn routing(self: *Socket) ?*Routing {
+        return if (self.transport == .routing) &self.transport.routing else null;
+    }
+
     /// Initialize the endpoint in its permanent storage before publishing it.
     pub fn createLocal(allocator: std.mem.Allocator, kind: u32, nonblock: bool) !*FileObject {
         const file = try create(allocator, false, false);
@@ -87,6 +103,7 @@ pub const Socket = struct {
 
     /// Report the socket type independently of the underlying transport.
     pub fn socketType(self: *Socket) u32 {
+        if (self.routing()) |ep| return ep.kind;
         if (self.localEndpoint()) |ep| return ep.kind;
         return if (self.isDatagram()) posix.SOCK_DGRAM else posix.SOCK_STREAM;
     }
@@ -244,6 +261,7 @@ pub const Socket = struct {
 
     fn poll(node: *Vnode, waiter: ?*io_wait.Waiter) u16 {
         const self: *Socket = @fieldParentPtr("node", node);
+        if (self.routing()) |ep| return ep.poll(waiter);
         if (self.localEndpoint()) |ep| return ep.poll(waiter);
         if (self.asDatagram()) |d| return d.poll(waiter);
         if (self.asDatagram6()) |d| return d.poll(waiter);
@@ -396,7 +414,8 @@ pub const Socket = struct {
     }
 
     fn copy(buf: []u8, data: []const u8) error{}!void {
-        @memcpy(buf[0..data.len], data);
+        const n = @min(buf.len, data.len);
+        @memcpy(buf[0..n], data[0..n]);
     }
 
     fn copyPacket(buf: []u8, packet: anytype) error{}!void {
@@ -409,6 +428,10 @@ pub const Socket = struct {
 
     fn read(node: *Vnode, _: u64, buf: []u8) VfsError!usize {
         const self: *Socket = @fieldParentPtr("node", node);
+        if (self.routing()) |ep| {
+            const n = ep.receive(false, self.nonblocking.load(.monotonic), self.receive_timeout.load(.monotonic), buf, copy) catch |err| return ioError(err);
+            return @min(n, buf.len);
+        }
         if (self.localEndpoint()) |ep| {
             const n = ep.receive(buf.len, false, self.nonblocking.load(.monotonic), self.receive_timeout.load(.monotonic), buf, copyLocal) catch |err| return ioError(err);
             return @min(n orelse 0, buf.len);
@@ -426,6 +449,10 @@ pub const Socket = struct {
 
     fn write(node: *Vnode, _: u64, data: []const u8) VfsError!usize {
         const self: *Socket = @fieldParentPtr("node", node);
+        if (self.routing()) |ep| {
+            const pid = if (process.current()) |p| p.pid else 0;
+            return ep.send(pid, .{}, data) catch |err| ioError(err);
+        }
         if (self.localEndpoint()) |ep| {
             const pid = if (process.current()) |p| p.pid else 0;
             return ep.send(data, .{}, .{ .pid = @intCast(pid) }, self.nonblocking.load(.monotonic), self.send_timeout.load(.monotonic), null, null) catch |err| ioError(err);
@@ -464,6 +491,7 @@ pub const Socket = struct {
 
     fn destroy(node: *Vnode) void {
         const self: *Socket = @fieldParentPtr("node", node);
+        if (self.routing()) |ep| ep.release();
         if (self.localEndpoint()) |ep| ep.release();
         if (self.asDatagram()) |d| d.release();
         if (self.asDatagram6()) |d| d.release();

@@ -388,12 +388,18 @@ pub const O_CLOEXEC: u32 = 0o2000000;
 pub const AF_UNIX: u16 = 1;
 /// IPv4 socket address family.
 pub const AF_INET: u16 = 2;
+/// Linux kernel messaging socket family.
+pub const AF_NETLINK: u16 = 16;
+/// Read-only routing and interface queries.
+pub const NETLINK_ROUTE: u32 = 0;
 /// Remove a UDP default peer without binding a new port.
 pub const AF_UNSPEC: u16 = 0;
 /// Reliable byte stream socket type.
 pub const SOCK_STREAM: u32 = 1;
 /// Message-oriented datagram socket type.
 pub const SOCK_DGRAM: u32 = 2;
+/// Raw netlink messages with an explicit header.
+pub const SOCK_RAW: u32 = 3;
 /// Connection-oriented local sockets preserving record boundaries.
 pub const SOCK_SEQPACKET: u32 = 5;
 /// Set the per-descriptor close-on-exec flag at creation.
@@ -513,6 +519,8 @@ pub const SIOCGIFMTU: u32 = 0x8921;
 pub const SIOCGIFHWADDR: u32 = 0x8927;
 /// Look up an interface index by name.
 pub const SIOCGIFINDEX: u32 = 0x8933;
+/// Query the software transmit queue length.
+pub const SIOCGIFTXQLEN: u32 = 0x8942;
 /// Read the transport protocol number.
 pub const SO_PROTOCOL: u32 = 38;
 /// Read the address family.

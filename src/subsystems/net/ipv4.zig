@@ -139,9 +139,7 @@ pub const Stack = struct {
     }
 
     fn unicast(self: *const Stack, ip: u32) bool {
-        const first = ip >> 24;
-        if (first == 0 or first == 127 or first >= 224 or ip == self.address) return false;
-        return !self.onLink(ip) or (ip & ~self.mask != 0 and ip & ~self.mask != ~self.mask);
+        return ip_address.unicast(ip, self.address, self.mask);
     }
 
     fn ethernet(self: *const Stack, dst: Mac, kind: u16, out: *Frame) void {
@@ -410,11 +408,7 @@ pub const Stack = struct {
     }
 
     fn route(self: *const Stack, target: u32) error{InvalidAddress}!u32 {
-        if (self.isLocal(target)) return target;
-        if (self.address == 0 or !self.unicast(target)) return error.InvalidAddress;
-        const hop = if (self.onLink(target)) target else self.gateway;
-        if (!self.unicast(hop)) return error.InvalidAddress;
-        return hop;
+        return ip_address.nextHop(target, self.address, self.mask, self.gateway);
     }
 
     fn tcpFrame(self: *const Stack, mac: Mac, source: u32, target: u32, size: usize, out: *Frame) usize {

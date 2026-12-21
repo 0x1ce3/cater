@@ -15,7 +15,7 @@ const copy = @import("../mm/usercopy.zig");
 pub noinline fn ioctl(proc: *Process, cmd: u32, arg: u64) i64 {
     switch (cmd) {
         posix.SIOCGIFCONF => list(proc, arg) catch |err| return mapError(err),
-        posix.SIOCGIFNAME, posix.SIOCGIFINDEX, posix.SIOCGIFADDR, posix.SIOCGIFNETMASK, posix.SIOCGIFBRDADDR, posix.SIOCGIFMTU, posix.SIOCGIFHWADDR, posix.SIOCGIFFLAGS => query(proc, cmd, arg) catch |err| return mapError(err),
+        posix.SIOCGIFNAME, posix.SIOCGIFINDEX, posix.SIOCGIFADDR, posix.SIOCGIFNETMASK, posix.SIOCGIFBRDADDR, posix.SIOCGIFMTU, posix.SIOCGIFHWADDR, posix.SIOCGIFTXQLEN, posix.SIOCGIFFLAGS => query(proc, cmd, arg) catch |err| return mapError(err),
         else => return posix.negErrno(.ENOTTY),
     }
     return 0;
@@ -41,6 +41,8 @@ fn query(proc: *Process, cmd: u32, arg: u64) !void {
         posix.SIOCGIFNAME, posix.SIOCGIFINDEX => put(&out, u32, index),
         posix.SIOCGIFFLAGS => put(&out, u16, @intCast(info.flags)),
         posix.SIOCGIFMTU => put(&out, u32, info.mtu),
+        // DMA submission is synchronous. No software queue holds frames.
+        posix.SIOCGIFTXQLEN => put(&out, u32, 0),
         posix.SIOCGIFHWADDR => {
             put(&out, u16, if (index == links.loopback) 772 else 1);
             @memcpy(out.data[2..8], &local.mac);

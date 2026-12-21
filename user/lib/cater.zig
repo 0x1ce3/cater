@@ -22,6 +22,8 @@ pub const Endpoint = @import("inet.zig").Endpoint;
 pub const LinkOptions = @import("inet.zig").LinkOptions;
 /// DNS transport with independent query and resolver address families.
 pub const resolver = @import("resolver.zig");
+/// Local, connected and default routes over NETLINK_ROUTE.
+pub const routes = @import("routes.zig");
 /// Plain HTTP request targets and bracketed addresses.
 pub const http = @import("http.zig");
 /// Dotted-decimal IPv4 parsing and formatting.

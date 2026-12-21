@@ -70,7 +70,7 @@ const Network = struct {
                 .address = iface.stack.address,
                 .mask = iface.stack.mask,
                 .gateway = iface.stack.gateway,
-                .config = &iface.stack6.config,
+                .ipv6 = &iface.stack6.config.info,
             };
             count += 1;
         }
@@ -463,8 +463,18 @@ pub fn linkInfo(index: u32) error{NoDevice}!native.LinkInfo {
 /// Capture one generation of addresses, routes, neighbors and counters.
 /// Formatting and copying to userspace happen after releasing the mutex.
 pub fn snapshotLinks(out: *status.Snapshot) void {
+    _ = captureLinks(out, null);
+}
+
+/// Keep neighbor details and address lifetimes in the same generation.
+pub fn snapshotTables(out: *status.Tables) void {
+    out.neighbors.counts = @splat(0);
+    out.now = captureLinks(&out.snapshot, &out.neighbors);
+}
+
+fn captureLinks(out: *status.Snapshot, neighbors: ?*status.Neighbors) u64 {
     out.count = 0;
-    const network = registry.load(.acquire) orelse return;
+    const network = registry.load(.acquire) orelse return 0;
     network.lock.lock();
     defer network.lock.unlock();
     const now = time.uptimeUs();
@@ -484,6 +494,10 @@ pub fn snapshotLinks(out: *status.Snapshot) void {
             .multicast = iface.rx_multicast,
         };
         if (!iface.failed) {
+            if (neighbors) |cache| {
+                const slot = links.slotForIndex(iface.index).?;
+                cache.counts[slot] = iface.stack6.config.cache.snapshot(&cache.entries[slot]);
+            }
             if (iface.stack.activeNeighbor(now)) |peer| {
                 row.arp_ip = peer.ip;
                 row.arp_mac = peer.mac;
@@ -492,6 +506,7 @@ pub fn snapshotLinks(out: *status.Snapshot) void {
         out.count += 1;
     }
     local.tx_bytes = local.rx_bytes;
+    return now;
 }
 
 fn linkInfoLocked(network: *const Network, index: u32) error{NoDevice}!native.LinkInfo {

@@ -35,7 +35,7 @@ zig build test
 # 3. 编译内核 ELF、49 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 201 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 209 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -459,7 +459,26 @@ cat /proc/net/dev
 
 `ping`、`nslookup`、`httpget`、`tcp`、`udp`、`echod`、`udpechod` 和 `muxd` 都可以在其他参数前加 `-I 接口名`。例如 `-I lo` 可以将服务限制在回环接口上。IPv6 地址中的区域编号必须与显式选择的接口一致。未指定接口时，内核依次选择本机地址、最长匹配前缀和默认网关。详见[接口绑定与诊断](docs/userspace-and-syscalls.md#network-interfaces)。
 
-在宿主机依次执行 `zig build test-links` 和 `zig build test-links -Dvirtio-pci=true`。测试使用临时数据盘，宿主机回环地址的 TCP 和 UDP 端口均为 53535。PCI 测试把第二张网卡挂在桥后，与第一张网卡共享中断。
+在宿主机依次执行 `zig build test-links` 和 `zig build test-links -Dvirtio-pci=true`。每项测试都先在无网卡环境下检查回环接口，再挂载两张网卡。测试使用临时数据盘，宿主机回环地址的 TCP 和 UDP 端口均为 53535。PCI 测试把第二张网卡挂在桥后，与第一张网卡共享中断。
+
+### 路由查询
+
+`netinfo -r` 默认列出 IPv4 路由，加 `-6` 查看 IPv6，加 `-a` 同时查看两者。再指定一个数字地址，就能查询内核会选择的路由。查询本身不会发包。以下示例使用[双网卡配置](#多网卡)。
+
+```sh
+netinfo -r -a
+netinfo -r -6 -i eth1
+netinfo -r 10.42.0.2
+netinfo -r -i eth1 192.0.2.1
+netinfo -r fe80::2%eth1
+busybox ip link show dev eth1
+busybox ip addr show dev eth1
+busybox ip route show dev eth1
+busybox ip -6 route get fec1::2
+busybox ip neigh show dev eth1
+```
+
+例如，`netinfo -r -i eth1 192.0.2.1` 会输出 `192.0.2.1 via 10.42.0.2 dev eth1 src 10.42.1.42 metric 1`。只有需要经过网关的目标才会显示 `via`。查询带作用域的 IPv6 地址时，可在 `%` 后写接口名。两个版本的 BusyBox 和 [Cater SDK](user/lib/routes.zig) 共用[只读 Linux 路由套接字](docs/userspace-and-syscalls.md#linux-route-netlink)。没有网卡时，`netinfo -r -a` 仍能显示本地路由。
 
 ### IPv4 回环
 

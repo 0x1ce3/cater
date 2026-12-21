@@ -152,7 +152,7 @@ pub fn build(b: *std.Build) void {
 
     const interactive = if (ktest) buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, false, clock).disk_img else normal_img.disk_img;
     inline for (.{
-        .{ "links", "Verify two Ethernet adapters, routes, socket bindings and concurrent traffic" },
+        .{ "links", "Verify offline routing, two Ethernet adapters, Linux queries and concurrent traffic" },
         .{ "groups", "Verify IPv4 broadcast, multicast and IGMP on an isolated Ethernet link" },
         .{ "ipv6", "Verify IPv6 discovery, routing, UDP and MLD on an isolated Ethernet link" },
     }) |fixture| {
@@ -335,6 +335,7 @@ fn buildInitrd(
         "user/linux/recording.c",    "user/linux/procfs.c",       "user/linux/monitor.c",
         "user/linux/clock.c",        "user/linux/file_times.c",   "user/linux/loopback.c",
         "user/linux/groups.c",       "user/linux/ipv6.c",         "user/linux/links.c",
+        "user/linux/netlink.c",
     };
     probe.root_module.addCSourceFiles(.{ .files = &([_][]const u8{ "user/linux/musl_test.c", "user/linux/signals.c" } ++ shared_probes), .flags = warnings });
     run_mktar.addArg("--file");

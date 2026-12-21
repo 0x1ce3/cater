@@ -35,7 +35,7 @@ zig build test
 # 3. Build kernel ELF, 49 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 201 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 209 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -459,7 +459,26 @@ cat /proc/net/dev
 
 `ping`, `nslookup`, `httpget`, `tcp`, `udp`, `echod`, `udpechod` and `muxd` accept `-I NAME` before their other arguments. Use `-I lo` to restrict a service to loopback. A scoped IPv6 address and an explicit interface must agree. Without a selection, the kernel prefers a matching local address, then the longest matching prefix and finally a gateway. See [socket binding and diagnostics](docs/userspace-and-syscalls.md#network-interfaces).
 
-Run `zig build test-links` and `zig build test-links -Dvirtio-pci=true` separately on the host. Both use temporary disks and host loopback port 53535 for TCP and UDP. The PCI test places the second adapter behind a bridge on the same interrupt as the first.
+Run `zig build test-links` and `zig build test-links -Dvirtio-pci=true` separately on the host. Each starts with a loopback-only boot, then tests two Ethernet links with a temporary disk and host loopback port 53535 for TCP and UDP. The PCI test places the second adapter behind a bridge on the same interrupt as the first.
+
+### Route queries
+
+Use `netinfo -r` to list IPv4 routes, `-6` for IPv6 or `-a` for both. Add a numeric destination to see which route the kernel would use. This lookup sends no packet. These examples use the [two-interface setup](#multiple-network-interfaces).
+
+```sh
+netinfo -r -a
+netinfo -r -6 -i eth1
+netinfo -r 10.42.0.2
+netinfo -r -i eth1 192.0.2.1
+netinfo -r fe80::2%eth1
+busybox ip link show dev eth1
+busybox ip addr show dev eth1
+busybox ip route show dev eth1
+busybox ip -6 route get fec1::2
+busybox ip neigh show dev eth1
+```
+
+For example, `netinfo -r -i eth1 192.0.2.1` prints `192.0.2.1 via 10.42.0.2 dev eth1 src 10.42.1.42 metric 1`. The gateway appears only for a routed destination. A scoped IPv6 destination can name the interface after `%`. Both BusyBox builds use the same [read-only Linux routing sockets](docs/userspace-and-syscalls.md#linux-route-netlink) as the [Cater SDK](user/lib/routes.zig). With no Ethernet, `netinfo -r -a` still lists the local routes.
 
 ### IPv4 loopback
 

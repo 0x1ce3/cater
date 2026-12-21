@@ -9,6 +9,7 @@ const posix = @import("../abi/posix.zig");
 const Process = @import("../subsystems/proc/process.zig").Process;
 const Socket = @import("../subsystems/net/socket.zig").Socket;
 const links = @import("../abi/net_link.zig");
+const nl = @import("../abi/netlink.zig");
 const datagram = @import("../subsystems/net/udp.zig");
 const Address = datagram.Address;
 const Address6 = @import("../subsystems/net/udp6.zig").Address;
@@ -47,9 +48,17 @@ fn socketPair(proc: *Process, args: [6]u64) i64 {
 }
 
 fn sysSocket(proc: *Process, domain: u64, kind: u64, protocol: u64) i64 {
-    if (domain != posix.AF_INET and domain != posix.AF_INET6 and domain != posix.AF_UNIX) return negErrno(.EAFNOSUPPORT);
+    if (domain != posix.AF_INET and domain != posix.AF_INET6 and domain != posix.AF_UNIX and domain != posix.AF_NETLINK) return negErrno(.EAFNOSUPPORT);
     const type_mask: u64 = 0xf;
     if (kind & ~(type_mask | posix.SOCK_CLOEXEC | posix.SOCK_NONBLOCK) != 0) return negErrno(.EINVAL);
+    if (domain == posix.AF_NETLINK) {
+        if (protocol != posix.NETLINK_ROUTE) return negErrno(.EPROTONOSUPPORT);
+        const route_kind: u32 = @intCast(kind & type_mask);
+        if (route_kind != posix.SOCK_RAW and route_kind != posix.SOCK_DGRAM) return negErrno(.ESOCKTNOSUPPORT);
+        const file = Socket.createRouting(mm_slab.allocator(), route_kind, kind & posix.SOCK_NONBLOCK != 0) catch |err| return mapError(err);
+        defer file.release();
+        return proc.fd_table.allocFd(file, 0, kind & posix.SOCK_CLOEXEC != 0) catch |err| mapError(err);
+    }
     if (domain == posix.AF_UNIX) {
         if (protocol != 0) return negErrno(.EPROTONOSUPPORT);
         const local_kind: u32 = @intCast(kind & type_mask);
@@ -77,6 +86,11 @@ fn sysConnect(proc: *Process, fd_raw: u64, address: u64, len: u64) i64 {
     const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
     defer file.release();
     const socket = Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
+    if (socket.routing()) |ep| {
+        const name = readRouting(proc, address, len) catch |err| return mapError(err);
+        ep.connect(name, proc.pid) catch |err| return mapError(err);
+        return 0;
+    }
     if (socket.localEndpoint()) |ep| {
         const name = readLocal(proc, address, len, ep.kind == posix.SOCK_DGRAM) catch |err| return mapError(err);
         const cwd = proc.retainCwd();
@@ -95,6 +109,14 @@ fn sysConnect(proc: *Process, fd_raw: u64, address: u64, len: u64) i64 {
     };
     socket.connect(peer.ip, peer.port) catch |err| return mapError(err);
     return 0;
+}
+
+/// Validate the complete Linux netlink address before reserving a port.
+pub fn readRouting(proc: *Process, address: u64, len: u64) !nl.Address {
+    if (len < @sizeOf(nl.Address) or len > 128) return error.InvalidArgument;
+    const name = try mm_usercopy.readUserValue(nl.Address, proc.image.space, address);
+    if (name.family != posix.AF_NETLINK) return error.AddressFamilyUnsupported;
+    return name;
 }
 
 /// Decode a counted local address. Only a datagram connect may disconnect.
@@ -165,7 +187,13 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
     defer file.release();
     const socket = Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
     const local = socket.localEndpoint();
+    const routing = socket.routing();
     if (nr == posix.Sys.getsockname or nr == posix.Sys.getpeername) {
+        if (routing) |ep| {
+            const name = ep.addressOf(nr == posix.Sys.getpeername);
+            writeName(proc.image.space, args[1], args[2], mem.asBytes(&name)) catch |err| return mapError(err);
+            return 0;
+        }
         if (local) |ep| {
             const name = ep.address(nr == posix.Sys.getpeername) catch |err| return mapError(err);
             writeName(proc.image.space, args[1], args[2], name.bytes()) catch |err| return mapError(err);
@@ -182,7 +210,7 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
         return 0;
     }
     if (args[1] == posix.SOL_SOCKET and (args[2] == posix.SO_BINDTODEVICE or args[2] == posix.SO_BINDTOIFINDEX)) {
-        if (local != null) return negErrno(.ENOPROTOOPT);
+        if (local != null or routing != null) return negErrno(.ENOPROTOOPT);
         deviceOption(proc, nr, args, socket) catch |err| return mapError(err);
         return 0;
     }
@@ -241,8 +269,8 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
         return 0;
     }
     const kind = socket.socketType();
-    const domain: u32 = if (local != null) posix.AF_UNIX else if (socket.isIpv6()) posix.AF_INET6 else posix.AF_INET;
-    const protocol: u32 = if (local != null) 0 else if (socket.isDatagram()) posix.IPPROTO_UDP else posix.IPPROTO_TCP;
+    const domain: u32 = if (routing != null) posix.AF_NETLINK else if (local != null) posix.AF_UNIX else if (socket.isIpv6()) posix.AF_INET6 else posix.AF_INET;
+    const protocol: u32 = if (local != null or routing != null) 0 else if (socket.isDatagram()) posix.IPPROTO_UDP else posix.IPPROTO_TCP;
     const passcred: u32 = @intFromBool(socket.pass_credentials.load(.monotonic));
     const send_timeout = posix.Timeval.fromMicros(socket.send_timeout.load(.monotonic));
     const timeout = posix.Timeval.fromMicros(socket.receive_timeout.load(.monotonic));
@@ -404,6 +432,12 @@ fn sysServer(proc: *Process, nr: u64, args: [6]u64) i64 {
     const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
     defer file.release();
     const socket = Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
+    if (socket.routing()) |ep| {
+        if (nr != posix.Sys.bind) return negErrno(.EOPNOTSUPP);
+        const name = readRouting(proc, args[1], args[2]) catch |err| return mapError(err);
+        ep.bind(name, proc.pid) catch |err| return mapError(err);
+        return 0;
+    }
     if (nr == posix.Sys.bind) {
         if (socket.localEndpoint()) |ep| {
             const name = (readLocal(proc, args[1], args[2], false) catch |err| return mapError(err)).?;
@@ -476,6 +510,7 @@ fn sysShutdown(proc: *Process, fd_raw: u64, how: u64) i64 {
     const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
     defer file.release();
     const socket = Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
+    if (socket.routing() != null) return negErrno(.EOPNOTSUPP);
     socket.shutdown(how) catch |err| return mapError(err);
     return 0;
 }
