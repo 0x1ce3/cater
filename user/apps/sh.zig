@@ -112,10 +112,11 @@ pub fn main(args: []const [:0]const u8, env: cater.command.Environment) u8 {
                     "Jobs:      command &, jobs, fg [%job], bg [%job], wait [%job], kill [-SIGNAL] %job|pid\n" ++
                     "Terminal:  tty [-s|-v|-a], busybox stty -a, Ctrl-C interrupts, Ctrl-Z stops, Ctrl-D ends input\n" ++
                     "Recording: script [-aqef] [-t timing] [-c command] [output] [-- program args...], scriptreplay [--check] timing [output]\n" ++
-                    "Commands:  ls, cat, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, timeout, time, date, prlimit, ps, pfiles, top, free, uptime, vmstat, taskset, nice, renice, chrt, setsid, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
+                    "Commands:  ls, cat, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, timeout, time, date, stat, touch, prlimit, ps, pfiles, top, free, uptime, vmstat, taskset, nice, renice, chrt, setsid, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
                     "UDP:       udp [--info] [--ttl 1-255] [--tos 0-255] host port message [timeout-ms]\n" ++
                     "Events:    events [samples [period-ms]], timeout [--cpu] [-g] [-v] [-k grace] duration command [args...]\n" ++
-                    "Clock:     date [-u] [-I] [--rtc | -d TIME] [+FORMAT], busybox hwclock -ru\n" ++
+                    "Files:     ls [-lduc], cp [-rnp], stat [-L] [-c FORMAT] FILE..., touch [-acmh] [-d TIME | -r REF] FILE...\n" ++
+                    "Clock:     date [-u] [-I] [--rtc | -d TIME | -r FILE] [+FORMAT], busybox hwclock -ru\n" ++
                     "Monitor:   top [-b1m] [-n count] [-d delay] [-p pid] [-l rows], free [-b|-k|-m|-h], uptime [-p], vmstat [delay [count]]\n" ++
                     "Procfs:    pfiles [-v] [pid], cat /proc/self/status, ls /proc/1/task\n" ++
                     "Processes: ps [-t] [-m|-L] [-p pid | -g pgid | -s sid], setsid [-f] [-w] command [args...]\n" ++

@@ -53,7 +53,7 @@ fn ensureDirectory(parent: i32, name: [:0]const u8, forbidden: u64) !i32 {
     return dir.open(parent, name.ptr);
 }
 
-fn transfer(input: i32, output: i32) !void {
+fn transfer(input: i32, output: i32, stamps: Copy.DirectoryState) !void {
     var buf: [4096]u8 = undefined;
     while (true) {
         const n = api.read(input, &buf);
@@ -61,13 +61,33 @@ fn transfer(input: i32, output: i32) !void {
         if (n == 0) break;
         try cater.io.writeFully(output, buf[0..@intCast(n)]);
     }
+    if (stamps) |pair| {
+        if (api.futimens(output, &pair) < 0) return error.SetTimesFailed;
+    }
     if (api.fsync(output) < 0) return error.SyncFailed;
 }
 
 const Copy = struct {
     exclusive: bool = false,
     recursive: bool = false,
+    preserve: bool = false,
     output_ino: u64 = 0,
+
+    /// A pre-read snapshot keeps directory access times stable across traversal.
+    pub const DirectoryState = ?[2]abi.Timespec;
+
+    /// Capture the source directory before the first getdents call.
+    pub fn enter(self: Copy, fd: i32) !DirectoryState {
+        if (!self.preserve) return null;
+        return cater.datetime.fileTimes(try metadata(fd));
+    }
+
+    /// Restore directory times only after the final child has been installed.
+    pub fn leave(_: Copy, output: ?i32, state: DirectoryState) !void {
+        if (state) |pair| {
+            if (api.futimens(output.?, &pair) < 0) return error.SetTimesFailed;
+        }
+    }
 
     fn regular(self: Copy, input: i32, parent: i32, name: [:0]const u8) !void {
         const st = try metadata(input);
@@ -87,7 +107,7 @@ const Copy = struct {
             if (raw < 0) return error.CreateFailed;
             const fd: i32 = @intCast(raw);
             errdefer _ = api.unlinkat(parent, tmp.ptr, 0);
-            const result = transfer(input, fd);
+            const result = transfer(input, fd, if (self.preserve) cater.datetime.fileTimes(st) else null);
             const closed = api.close(fd);
             try result;
             if (closed < 0) return error.CloseFailed;
@@ -161,10 +181,15 @@ pub fn main(args: []const [:0]const u8) u8 {
         const flag = rest[0];
         rest = rest[1..];
         if (std.mem.eql(u8, flag, "--")) break;
+        if (std.mem.eql(u8, flag, "--preserve=timestamps")) {
+            copy.preserve = true;
+            continue;
+        }
         if (flag.len == 1) return usage();
         for (flag[1..]) |c| switch (c) {
             'r', 'R' => copy.recursive = true,
             'n' => copy.exclusive = true,
+            'p' => copy.preserve = true,
             else => return usage(),
         };
     }
@@ -177,6 +202,6 @@ pub fn main(args: []const [:0]const u8) u8 {
 }
 
 fn usage() u8 {
-    cater.io.eprint("usage: cp [-rn] source destination\n", .{});
+    cater.io.eprint("usage: cp [-rnp] [--preserve=timestamps] source destination\n", .{});
     return 2;
 }
