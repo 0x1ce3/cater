@@ -243,6 +243,11 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "IPv6 parallel streams",
         "IPv6 clients and servers",
         "Dual family echo service",
+        "Interface snapshots",
+        "Socket device binding",
+        "Network file snapshots",
+        "Interface diagnostics",
+        "Device-bound dual family service",
     };
     return check(output, &titles);
 }

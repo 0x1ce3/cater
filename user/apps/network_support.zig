@@ -55,6 +55,25 @@ pub fn waitForEndpoint(port: u16, state: native.EndpointState, drops: u16) nativ
     unreachable;
 }
 
+/// Wait for a live IPv6 listener without racing a freshly execed service.
+pub fn waitForEndpoint6(port: u16, datagram: bool) void {
+    for (0..300) |_| {
+        if (datagram) {
+            var rows: [native.udp6_capacity]native.Udp6Info = undefined;
+            const count = cater.native.udp6Info(&rows);
+            assert(count >= 0, "network: datagram snapshot");
+            for (rows[0..@intCast(count)]) |row| if (row.port == port) return;
+        } else {
+            var rows: [native.tcp6_capacity]native.Tcp6Info = undefined;
+            const count = cater.native.tcp6Info(&rows);
+            assert(count >= 0, "network: listener snapshot");
+            for (rows[0..@intCast(count)]) |row| if (row.port == port and row.state == .listen) return;
+        }
+        _ = cater.posix.nanosleep(&.{ .tv_nsec = 10_000_000 });
+    }
+    assert(false, "network: server start");
+}
+
 /// Exercise the same network contract on the static and dynamic musl builds.
 pub fn probe(flag: [*:0]const u8, expected: []const u8) void {
     for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path| {

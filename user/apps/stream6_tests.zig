@@ -68,24 +68,6 @@ fn sdk() void {
     tool(&.{ "/bin/netstat", "-6", "-t" }, 0, "No active IPv6 TCP connections");
 }
 
-fn waitReady(datagram: bool) void {
-    for (0..300) |_| {
-        if (datagram) {
-            var rows: [native.udp6_capacity]native.Udp6Info = undefined;
-            const count = sdk_api.udp6Info(&rows);
-            assert(count >= 0, "tcp6: datagram snapshot");
-            for (rows[0..@intCast(count)]) |row| if (row.port == port) return;
-        } else {
-            var rows: [native.tcp6_capacity]native.Tcp6Info = undefined;
-            const count = sdk_api.tcp6Info(&rows);
-            assert(count >= 0, "tcp6: listener snapshot");
-            for (rows[0..@intCast(count)]) |row| if (row.port == port and row.state == .listen) return;
-        }
-        _ = api.nanosleep(&.{ .tv_nsec = 10_000_000 });
-    }
-    assert(false, "tcp6: server start");
-}
-
 fn commands() void {
     tool(&.{ "/bin/nslookup", "-6", "LOCALHOST." }, 0, "LOCALHOST.  ::1\n");
     tool(&.{ "/bin/nslookup", "localhost" }, 0, "localhost  127.0.0.1\n");
@@ -94,18 +76,18 @@ fn commands() void {
     tool(&.{ "/bin/httpget", "http://[::1]:43127/test" }, 1, "connection refused");
     network.waitForCleanup();
     const loop = network.Listener.start(&.{ "/bin/echod", "-6", "43127", "4" });
-    waitReady(false);
+    network.waitForEndpoint6(port, false);
     tool(&.{ "/bin/netstat", "-6", "-t" }, 0, "[::]:43127");
     tool(&.{ "/bin/tcp", "-6", "--bench", "localhost", "43127", "65539", "4" }, 0, "4 streams, 262156 sent, 262156 verified");
     loop.finish("[::]:43127", "(epoll)\n");
     const fork = network.Listener.start(&.{ "/bin/echod", "-6", "--fork", "43127", "2" });
-    waitReady(false);
+    network.waitForEndpoint6(port, false);
     const binary = "binary\x00\xff\n";
     support.captureTool(&.{ "/bin/tcp", "::1", "43127", "-" }, binary, 0, binary, true);
     tool(&.{ "/bin/tcp", "-6", "localhost", "43127" }, 0, "");
     fork.finish("[::]:43127", "(fork)\n");
     const udp = network.Listener.start(&.{ "/bin/udpechod", "-6", "43127", "2" });
-    waitReady(true);
+    network.waitForEndpoint6(port, true);
     tool(&.{ "/bin/udp", "-6", "--info", "localhost.", "43127", "test" }, 0, "ifindex=2");
     tool(&.{ "/bin/udp", "-6", "::1", "43127", "" }, 0, "");
     udp.finish("udpechod:", "[::]:43127\n");
@@ -116,8 +98,8 @@ fn multiplex() void {
     assert(api.pipe2(&pipe, p.O_CLOEXEC) == 0, "tcp6: control pipe");
     const mux = network.Listener.startWithInput(&.{ "/bin/muxd", "--dual", "43127", "43127" }, pipe[0]);
     _ = api.close(pipe[0]);
-    waitReady(false);
-    waitReady(true);
+    network.waitForEndpoint6(port, false);
+    network.waitForEndpoint6(port, true);
     _ = network.waitForEndpoint(port, .listen, 0);
     _ = network.waitForEndpoint(port, .udp_bound, 0);
     // Keep a client of each family active while both UDP endpoints reply.
