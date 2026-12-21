@@ -5,6 +5,7 @@
 const std = @import("std");
 const mem = std.mem;
 const abi = @import("../../abi/posix.zig");
+const native = @import("../../abi/native.zig");
 const udp = @import("udp.zig");
 const cmsg = abi.cmsg;
 
@@ -104,7 +105,8 @@ pub const Options = struct {
                 },
                 abi.IP_PKTINFO => {
                     const info = try record.value(abi.InPktInfo);
-                    if (info.ipi_ifindex != 0 and info.ipi_ifindex != udp.interface_index) return error.NoDevice;
+                    if (info.ipi_ifindex != 0 and info.ipi_ifindex != native.ethernet_index and info.ipi_ifindex != native.loopback_index) return error.NoDevice;
+                    result.ifindex = info.ipi_ifindex;
                     result.source = mem.bigToNative(u32, info.ipi_spec_dst);
                 },
                 else => return error.InvalidArgument,
@@ -132,7 +134,7 @@ pub const Options = struct {
         }
         if (self.packet_info) {
             const addr = mem.nativeToBig(u32, metadata.destination);
-            const info = abi.InPktInfo{ .ipi_ifindex = udp.interface_index, .ipi_spec_dst = addr, .ipi_addr = addr };
+            const info = abi.InPktInfo{ .ipi_ifindex = metadata.ifindex, .ipi_spec_dst = addr, .ipi_addr = addr };
             out.append(abi.IPPROTO_IP, abi.IP_PKTINFO, mem.asBytes(&info));
         }
         if (self.receive_ttl) {
@@ -162,12 +164,12 @@ test "UDP control overrides are local and require valid send values" {
     try t.expectError(error.InvalidArgument, options.set(.ttl, 256));
     var bytes: [max_send]u8 = undefined;
     var writer = cmsg.Writer{ .bytes = &bytes };
-    const info = abi.InPktInfo{ .ipi_ifindex = udp.interface_index, .ipi_spec_dst = mem.nativeToBig(u32, 0x0a00020f) };
+    const info = abi.InPktInfo{ .ipi_ifindex = native.ethernet_index, .ipi_spec_dst = mem.nativeToBig(u32, 0x0a00020f) };
     const hop: i32 = 3;
     writer.append(0, abi.IP_PKTINFO, mem.asBytes(&info));
     writer.append(0, abi.IP_TTL, mem.asBytes(&hop));
     writer.append(0, abi.IP_TOS, &.{0x80});
-    try t.expectEqual(udp.Transmit{ .ttl = 3, .tos = 128, .source = 0x0a00020f }, try options.transmit(bytes[0..writer.used]));
+    try t.expectEqual(udp.Transmit{ .ttl = 3, .tos = 128, .source = 0x0a00020f, .ifindex = native.ethernet_index }, try options.transmit(bytes[0..writer.used]));
     try t.expectEqual(udp.Transmit{ .ttl = 79, .tos = 32 }, options.tx);
     writer.append(0, abi.IP_TTL, &.{1});
     try t.expectError(error.InvalidArgument, options.transmit(bytes[0..writer.used]));
@@ -191,7 +193,7 @@ test "UDP metadata uses native timestamps and TTL with network order destination
     try t.expectEqual(@as(i32, abi.SCM_TIMESTAMPNS), timestamp.kind);
     try t.expectEqual(abi.Timespec{ .tv_sec = 1_700_000_004, .tv_nsec = 350002000 }, try timestamp.value(abi.Timespec));
     const info = try (try reader.next()).?.value(abi.InPktInfo);
-    try t.expectEqual(udp.interface_index, info.ipi_ifindex);
+    try t.expectEqual(native.ethernet_index, info.ipi_ifindex);
     try t.expectEqualSlices(u8, &.{ 10, 0, 2, 15 }, mem.asBytes(&info.ipi_addr));
     try t.expectEqual(info.ipi_addr, info.ipi_spec_dst);
     try t.expectEqual(233, try (try reader.next()).?.value(i32));

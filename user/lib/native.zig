@@ -150,6 +150,11 @@ pub fn netConfig(config: *native.NetConfig) i64 {
     return posix_wrap.syscall1(native.Sys.net_config, @intFromPtr(config));
 }
 
+/// Read loopback counters, including on systems without Ethernet.
+pub fn loopbackInfo(info: *native.LoopbackInfo) i64 {
+    return posix_wrap.syscall1(native.Sys.loopback_info, @intFromPtr(info));
+}
+
 /// List up to local_page_size endpoints after a socket ID. Start with zero.
 pub fn localSockets(records: []native.LocalSocketInfo, after: u64) i64 {
     return posix_wrap.syscall3(native.Sys.local_sockets, @intFromPtr(records.ptr), records.len, after);
@@ -175,8 +180,10 @@ pub fn udpExchange(address: u32, port: u16, request: []const u8, response: []u8)
     return posix_wrap.syscall6(native.Sys.udp_exchange, address, port, @intFromPtr(request.ptr), request.len, @intFromPtr(response.ptr), response.len);
 }
 
-/// Resolves an IPv4 hostname using the DNS server from the current lease.
+/// Resolve localhost without a lease and use DHCP's DNS server for other names.
 pub fn resolve(host: []const u8) !u32 {
+    const ascii = @import("std").ascii;
+    if (ascii.eqlIgnoreCase(host, "localhost") or ascii.eqlIgnoreCase(host, "localhost.")) return native.loopback_address;
     var config: native.NetConfig = .{};
     if (netConfig(&config) < 0) return error.NoDevice;
     if (config.dns == 0) return error.NoDnsServer;

@@ -15,6 +15,11 @@ const passed = support.passed;
 const assert = support.assert;
 const ro_sentinel = support.ro_sentinel;
 const tool = support.tool;
+const network = @import("network_support.zig");
+const showNetstat = network.showNetstat;
+const runNetstat = network.runNetstat;
+const waitForCleanup = network.waitForCleanup;
+const waitUdp = network.waitForEndpoint;
 
 /// PID 1 `/bin/utest` entry point.
 pub fn main(args: []const [:0]const u8) u8 {
@@ -77,6 +82,8 @@ pub fn main(args: []const [:0]const u8) u8 {
     @import("clock_tests.zig").run();
 
     @import("timestamp_tests.zig").run(first_boot);
+
+    @import("loopback_tests.zig").run();
 
     cater.io.writeAll(1, "[UTEST] === All " ++ std.fmt.comptimePrint("{d}", .{support.count}) ++ " U-Mode Integration Suites Passed ===\n");
     cater.io.writeAll(1, "[KTEST] ALL TESTS PASSED\n");
@@ -969,34 +976,6 @@ fn checkOptions(fd: i32, kind: u32) void {
     expectTimeout(fd, 30000);
 }
 
-fn showNetstat() void {
-    runNetstat(false);
-}
-
-fn runNetstat(details: bool) void {
-    const api = cater.posix;
-    const pid = api.fork();
-    assert(pid >= 0, "suite14: fork netstat");
-    if (pid == 0) {
-        const argv = [_:null]?[*:0]const u8{ "netstat", if (details) "-t" else null, null };
-        const envp = [_:null]?[*:0]const u8{ "PATH=/bin", null };
-        _ = api.execve("/bin/netstat", &argv, &envp);
-        api.exitGroup(127);
-    }
-    var status: i32 = 0;
-    assert(api.wait4(@intCast(pid), &status, 0) == pid and status == 0, "suite14: netstat");
-}
-
-fn waitForCleanup() void {
-    var records: [native.endpoint_capacity]native.EndpointInfo = undefined;
-    for (0..300) |_| {
-        if (cater.native.netEndpoints(&records) == 0) return;
-        _ = cater.posix.nanosleep(&.{ .tv_nsec = 10_000_000 });
-    }
-    showNetstat();
-    assert(false, "TCP: deferred cleanup");
-}
-
 fn finishTagged(fd: i32, tag: u8) void {
     const api = cater.posix;
     const request = [_]u8{ 'S', 'L', 'O', 'T', tag };
@@ -1530,21 +1509,6 @@ fn suite20EventServer() void {
 
 fn udpFixture() posix.SockAddrIn {
     return posix.SockAddrIn.init(tcpFixture().addressValue(), 53536);
-}
-
-fn waitUdp(port: u16, state: native.EndpointState, drops: u16) native.EndpointInfo {
-    var rows: [native.endpoint_capacity]native.EndpointInfo = undefined;
-    for (0..200) |_| {
-        const count = cater.native.netEndpoints(&rows);
-        assert(count >= 0, "UDP: snapshot");
-        for (rows[0..@intCast(count)]) |row| {
-            if (row.local_port == port and row.state == state and row.udp_drops >= drops) return row;
-        }
-        _ = cater.posix.nanosleep(&.{ .tv_nsec = 10_000_000 });
-    }
-    showNetstat();
-    assert(false, "UDP: missing endpoint or drop");
-    unreachable;
 }
 
 fn suite21Peers() void {

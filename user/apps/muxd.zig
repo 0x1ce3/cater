@@ -34,6 +34,8 @@ pub fn main(args: []const [:0]const u8) u8 {
     const udp = bind(p.SOCK_DGRAM, udp_port);
     if (udp < 0) return fail("bind UDP", udp);
     defer _ = api.close(@intCast(udp));
+    const prepared = @import("echo_loop.zig").Datagram.prepare(@intCast(udp));
+    if (prepared < 0) return fail("UDP packet info", prepared);
     const tcp = bind(p.SOCK_STREAM, tcp_port);
     if (tcp < 0) return fail("bind TCP", tcp);
     const rc = api.listen(@intCast(tcp), 8);

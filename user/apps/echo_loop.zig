@@ -1,4 +1,4 @@
-//! Userspace event loop shared by echod and muxd. Each client owns one
+//! Userspace event loop shared by echod, udpechod and muxd. Each client owns one
 //! unsent prefix. The loop only waits for the direction that can progress.
 
 const std = @import("std");
@@ -6,23 +6,32 @@ const cater = @import("cater");
 const api = cater.posix;
 const posix = cater.abi.posix;
 
-const Datagram = struct {
-    source: posix.SockAddrIn = undefined,
+/// Own one reply, including its local address, across a nonblocking retry.
+pub const Datagram = struct {
+    info: cater.udp.Info = .{},
     bytes: [cater.abi.native.udp_max_payload]u8 = undefined,
     pending: ?usize = null,
     replies: usize = 0,
 
-    fn service(self: *Datagram, fd: i32) i64 {
+    /// Enable just the packet-info record needed to reply from the addressed alias.
+    pub fn prepare(fd: i32) i64 {
+        const enabled: i32 = 1;
+        return api.setsockopt(fd, posix.IPPROTO_IP, posix.IP_PKTINFO, std.mem.asBytes(&enabled));
+    }
+
+    /// Process at most one packet, retaining the original controls on EAGAIN.
+    pub fn service(self: *Datagram, fd: i32) i64 {
         if (self.pending == null) {
-            const n = api.recvfrom(fd, &self.bytes, 0, &self.source);
+            const n = cater.udp.receive(fd, &self.bytes, &self.info, 0);
             if (n == posix.negErrno(.EAGAIN)) return 0;
             if (n < 0) return n;
+            if (self.info.flags != 0 or self.info.peer == null or self.info.packet == null) return posix.negErrno(.EIO);
             self.pending = @intCast(n);
         }
         // A zero-byte packet still needs a reply. Keep the original source
         // with its bytes across nonblocking address resolution.
         const count = self.pending.?;
-        const sent = api.sendto(fd, self.bytes[0..count], 0, &self.source);
+        const sent = cater.udp.send(fd, &self.info.peer.?, self.bytes[0..count], .{ .source = self.info.packet }, 0);
         if (sent == posix.negErrno(.EAGAIN)) return 0;
         if (sent < 0) return sent;
         if (sent != count) return posix.negErrno(.EIO);

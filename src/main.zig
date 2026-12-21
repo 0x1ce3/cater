@@ -213,12 +213,9 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
             log.warn(.vfs, "Skipping /data ({s})", .{@errorName(err)});
         };
     }
-    if (nic) |device| {
-        const hart_id: u32 = @intCast(percpu.current().arch_id);
-        subsystems.net.start(device, mm_slab.allocator(), plic.primary.asController(), hart_id) catch |err| {
-            log.warn(.net, "Network unavailable ({s})", .{@errorName(err)});
-        };
-    }
+    subsystems.net.start(nic, mm_slab.allocator(), plic.primary.asController(), @intCast(percpu.current().arch_id)) catch |err| {
+        log.warn(.net, "Network unavailable ({s})", .{@errorName(err)});
+    };
     personalities.init();
 
     if (build_options.ktest) {

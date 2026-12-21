@@ -47,6 +47,7 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
         native.Sys.tcp_stats => copySnapshot(proc, args[0], args[1], native.TcpStats, native.tcp_capacity, net.tcpStats),
         native.Sys.net_info => netInfo(proc, args[0], false),
         native.Sys.net_config => netInfo(proc, args[0], true),
+        native.Sys.loopback_info => loopbackInfo(proc, args[0]),
         native.Sys.udp_exchange => udpExchange(proc, args),
         native.Sys.tcp_connect => tcpConnect(proc, args[0], args[1]),
         native.Sys.tcp_write, native.Sys.tcp_read, native.Sys.tcp_shutdown => tcpIo(proc, nr, args),
@@ -134,6 +135,12 @@ noinline fn copySnapshot(proc: *Process, records_va: u64, capacity: u64, comptim
         mm_usercopy.copyToUser(proc.image.space, records_va, std.mem.sliceAsBytes(records[0..count])) catch |err| return mapNativeError(err);
     }
     return @intCast(count);
+}
+
+fn loopbackInfo(proc: *Process, info_va: u64) i64 {
+    const info = net.loopbackInfo() catch |err| return mapNativeError(err);
+    mm_usercopy.writeUserValue(native.LoopbackInfo, proc.image.space, info_va, &info) catch |err| return mapNativeError(err);
+    return 0;
 }
 
 fn netInfo(proc: *Process, info_va: u64, extended: bool) i64 {

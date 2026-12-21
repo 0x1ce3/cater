@@ -35,7 +35,7 @@ zig build test
 # 3. 编译内核 ELF、49 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 163 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 171 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -420,7 +420,7 @@ nslookup example.com
 ping example.com
 ```
 
-`netinfo` 显示 DHCP 租约、地址、网关、DNS 服务器和收发计数。默认配置通常会分配 `10.0.2.15/24`。`ping` 不带参数时探测虚拟网关。`nslookup`、`ping` 和 `httpget` 通过 [IPv4 UDP 套接字](docs/userspace-and-syscalls.md#ipv4-datagram-sockets)解析域名。外部域名解析和 ICMP 回包取决于宿主机网络环境。
+`netinfo` 显示本机回环流量、DHCP 租约、地址、网关、DNS 服务器和收发计数。默认配置通常会分配 `10.0.2.15/24`。`ping` 不带参数时探测虚拟网关。`nslookup`、`ping` 和 `httpget` 通过 [IPv4 UDP 套接字](docs/userspace-and-syscalls.md#ipv4-datagram-sockets)解析域名。外部域名解析和 ICMP 回包取决于宿主机网络环境。
 
 `httpget` 通过[阻塞式 IPv4 套接字](docs/userspace-and-syscalls.md#ipv4-stream-sockets)发送 HTTP/1.0 请求，输出状态行、响应头和正文。它支持 IPv4 地址和域名，仅支持明文 HTTP。主动发起和被动接收的 TCP 连接共用 16 个槽位。运行 [`netstat`](docs/userspace-and-syscalls.md#network-diagnostics) 可查看监听端口、TCP 连接状态、收发队列大小和已绑定的 UDP 端口。要在本机试用，请在仓库根目录的另一个终端中运行 `python -m http.server 8080 --bind 127.0.0.1 --directory docs`，然后在 Cater 中运行以下命令。
 
@@ -430,6 +430,21 @@ cat /data/roadmap.txt
 ```
 
 [网络自测](docs/vfs-and-drivers.md#network-tests)使用两个不同的 DHCP 子网，在宿主机 `127.0.0.1:53535` 启动 UDP 和 TCP 测试服务，在 53536 端口启动第二个 UDP 服务。QEMU 将宿主机回环地址的 TCP 53536 端口转发到虚拟机的 2222 端口，将 UDP 53537 端口转发到 2223 端口。测试无需访问公网。同一台宿主机上的 QEMU 测试请依次运行。
+
+### IPv4 回环
+
+DHCP 分配地址前就可以进行本机通信。使用 `zig build run -Dvirtio-net=false` 可以不挂载网卡启动。以下命令都在 Cater 内运行，先将服务放到后台，再启动相应的客户端。
+
+```sh
+ping localhost
+udpechod 2468 1 &
+udp --info 127.1.2.3 2468 hello
+echod 2469 4 &
+tcp --bench localhost 2469 65539 4
+netinfo
+```
+
+[回环路由](docs/vfs-and-drivers.md#ipv4-loopback)覆盖 `127.0.0.1` 到 `127.255.255.254`，也包括 DHCP 分给本机的地址。`lo` 的接口编号为 2。每条本机 TCP 连接占用 16 个流槽位中的两个。挂载网卡时，监听通配地址的服务也能接收外部连接。若只允许本机访问，请在[套接字程序](docs/userspace-and-syscalls.md#local-ipv4-addresses)中绑定具体的回环地址。
 
 ### TCP 传输
 

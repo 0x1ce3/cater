@@ -1,4 +1,4 @@
-//! Layer 3 network service. The BSP publishes one permanent interface.
+//! Layer 3 network service. The BSP publishes loopback and optional Ethernet.
 //! The IRQ top half only acknowledges and signals a rank-4 wait queue.
 //! Thread context serializes protocol state and DMA rings under a mutex.
 
@@ -19,6 +19,7 @@ const TcpFlow = @import("ipv4.zig").TcpFlow;
 /// A bound TCP socket. Only the interface mutex may mutate its queues.
 pub const TcpListener = @import("ipv4.zig").TcpListener;
 const udp = @import("udp.zig");
+const ip_address = @import("ip_address.zig");
 const ObjectHeader = @import("../../ob/object.zig").ObjectHeader;
 
 var primary = std.atomic.Value(?*Interface).init(null);
@@ -26,7 +27,7 @@ var primary = std.atomic.Value(?*Interface).init(null);
 pub const timeout_us = 1_000_000;
 
 const Interface = struct {
-    device: net.Device,
+    device: ?net.Device,
     allocator: std.mem.Allocator,
     stack: Stack,
     lock: Mutex = .{},
@@ -81,8 +82,10 @@ const Interface = struct {
     }
 
     fn transmit(self: *Interface, len: usize) net.Error!void {
+        if (self.stack.dispatchLocal(&self.tx, len, &self.rx, time.uptimeUs())) return;
+        const device = self.device orelse return error.IoError;
         errdefer self.fail();
-        try self.device.send(self.tx[0..len]);
+        try device.send(self.tx[0..len]);
         self.sent +%= 1;
     }
 
@@ -93,7 +96,7 @@ const Interface = struct {
         errdefer self.fail();
         // Bound each pass so other CPUs can still query or use the interface.
         for (0..16) |_| {
-            const n = try self.device.receive(&self.rx) orelse return false;
+            const n = try self.device.?.receive(&self.rx) orelse return false;
             self.received +%= 1;
             const len = self.stack.receive(self.rx[0..n], time.uptimeUs(), &self.tx);
             if (len > 0) try self.transmit(len);
@@ -189,7 +192,7 @@ const Interface = struct {
         while (true) {
             self.lock.lock();
             const now = time.uptimeUs();
-            const len = self.stack.tick(now, &self.tx);
+            const len = if (self.device != null) self.stack.tick(now, &self.tx) else 0;
             if (!self.failed and len > 0) self.transmit(len) catch {
                 log.err(.net, "DHCP transmission failed", .{});
             };
@@ -202,9 +205,9 @@ const Interface = struct {
             // A missed initial RX notification can leave a level-triggered
             // device asserted through multiple DHCP retries. Re-arm it and
             // request one ring drain without inflating the IRQ statistics.
-            const check_rx = !self.failed and self.stack.address == 0 and now >= next_check;
+            const check_rx = self.device != null and !self.failed and self.stack.address == 0 and now >= next_check;
             if (check_rx) {
-                self.device.acknowledge();
+                self.device.?.acknowledge();
                 next_check = now + timeout_us;
             }
             self.lock.unlock();
@@ -236,27 +239,37 @@ const Interface = struct {
     }
 };
 
-/// Publish the interface, arm its interrupt and only then start DHCP.
-pub fn start(device: net.Device, allocator: std.mem.Allocator, controller: @import("../../drivers/irq/controller.zig").IrqController, hart_id: u32) !void {
+/// Publish loopback even without a NIC. Only Ethernet needs an IRQ worker
+/// and DHCP. Both configurations use the timer for deferred socket release.
+pub fn start(device: ?net.Device, allocator: std.mem.Allocator, controller: @import("../../drivers/irq/controller.zig").IrqController, hart_id: u32) !void {
     const iface = try allocator.create(Interface);
     errdefer allocator.destroy(iface);
+    const mac: net.Mac = if (device) |nic| nic.mac else @splat(0);
     iface.* = .{
         .device = device,
         .allocator = allocator,
-        .stack = .{ .mac = device.mac, .ports = .{ .notify = io_wait.notify }, .allocate_flow = Interface.incoming, .client_state = .{ .xid = std.mem.readInt(u32, device.mac[2..6], .big) } },
+        .stack = .{ .mac = mac, .ports = .{ .notify = io_wait.notify }, .allocate_flow = Interface.incoming, .client_state = .{ .xid = std.mem.readInt(u32, mac[2..6], .big) } },
     };
-    _ = try scheduler.spawn("net-rx", Interface.worker, @intFromPtr(iface), 0);
-    primary.store(iface, .release);
-    controller.enableIrq(hart_id, device.irq, 1);
-    iface.signal();
-    log.info(.net, "eth0 up, requesting an IPv4 lease", .{});
+    const arg = @intFromPtr(iface);
+    if (device) |nic| {
+        _ = try scheduler.spawn("net-rx", Interface.worker, arg, 0);
+        primary.store(iface, .release);
+        controller.enableIrq(hart_id, nic.irq, 1);
+        iface.signal();
+        log.info(.net, "eth0 up, requesting an IPv4 lease", .{});
+    } else {
+        _ = try scheduler.spawn("net-timer", Interface.protocolTimer, arg, 0);
+        primary.store(iface, .release);
+    }
+    log.info(.net, "lo up, 127.0.0.1/8", .{});
 }
 
 /// Signals the worker once for any number of completions before it runs.
 pub fn handleIrq(irq: u32) bool {
     const iface = primary.load(.acquire) orelse return false;
-    if (irq != iface.device.irq) return false;
-    iface.device.acknowledge();
+    const device = iface.device orelse return false;
+    if (irq != device.irq) return false;
+    device.acknowledge();
     _ = iface.interrupts.fetchAdd(1, .monotonic);
     iface.signal();
     return true;
@@ -268,12 +281,13 @@ pub fn snapshot() error{ NoDevice, IoError }!native.NetConfig {
     iface.lock.lock();
     defer iface.lock.unlock();
     if (iface.failed) return error.IoError;
+    const device = iface.device orelse return error.NoDevice;
     const lease = iface.stack.client_state.lease;
     return .{
         .dns = if (lease) |l| l.dns else 0,
         .lease_seconds = if (lease) |l| @intCast(((l.expires -| time.uptimeUs()) + 999999) / 1_000_000) else 0,
         .info = .{
-            .mac = iface.device.mac,
+            .mac = device.mac,
             .address = iface.stack.address,
             .gateway = iface.stack.gateway,
             .prefix_len = @popCount(iface.stack.mask),
@@ -282,6 +296,14 @@ pub fn snapshot() error{ NoDevice, IoError }!native.NetConfig {
             .interrupts = iface.interrupts.load(.monotonic),
         },
     };
+}
+
+/// Copy loopback counters without requiring a device or a DHCP lease.
+pub fn loopbackInfo() error{NoDevice}!native.LoopbackInfo {
+    const iface = primary.load(.acquire) orelse return error.NoDevice;
+    iface.lock.lock();
+    defer iface.lock.unlock();
+    return iface.stack.loopback;
 }
 
 /// Takes a coherent transport snapshot without exposing a live queue.
@@ -300,7 +322,7 @@ pub fn tcpStats(records: []native.TcpStats) error{NoDevice}!usize {
     return iface.stack.tcpStats(records);
 }
 
-const ExchangeError = error{ NoDevice, IoError, Busy, InvalidAddress, InvalidSize, TimedOut, WouldBlock, Interrupted };
+const ExchangeError = error{ NoDevice, ConnectionRefused, IoError, Busy, InvalidAddress, InvalidSize, TimedOut, WouldBlock, Interrupted };
 
 /// Runs a bounded ARP/ICMP exchange and reports wire time after ARP.
 pub fn ping(target: u32) ExchangeError!u64 {
@@ -320,7 +342,7 @@ fn exchange(target: u32, port: u16, buffer: []u8, size: usize) ExchangeError!u64
     iface.lock.lock();
     defer iface.lock.unlock();
     if (iface.failed) return error.IoError;
-    if (iface.stack.address == 0) return error.WouldBlock;
+    if (iface.stack.address == 0 and !iface.stack.isLocal(target)) return error.WouldBlock;
     const start_us = time.uptimeUs();
     const len = if (port == 0)
         try iface.stack.begin(target, start_us, &iface.tx)
@@ -329,9 +351,9 @@ fn exchange(target: u32, port: u16, buffer: []u8, size: usize) ExchangeError!u64
     defer iface.stack.finish();
     try iface.transmit(len);
     while (true) {
-        try iface.waitUntil(&iface.stack.pending, start_us +| timeout_us);
         if (iface.failed) return error.IoError;
         const probe = iface.stack.pending.?;
+        if (probe.refused) return error.ConnectionRefused;
         if (probe.invalidated) return error.WouldBlock;
         if (probe.rtt_us) |us| {
             if (port == 0) return us;
@@ -340,6 +362,7 @@ fn exchange(target: u32, port: u16, buffer: []u8, size: usize) ExchangeError!u64
             return probe.size;
         }
         if (time.uptimeUs() -| start_us >= timeout_us) return error.TimedOut;
+        try iface.waitUntil(&iface.stack.pending, start_us +| timeout_us);
     }
 }
 
@@ -384,10 +407,10 @@ pub const Datagram = struct {
         defer iface.lock.unlock();
         defer if (self.endpoint) |ep| io_wait.notify(ep);
         if (target) |peer| {
-            if (iface.stack.address == 0) return error.WouldBlock;
+            if (iface.stack.address == 0 and !iface.stack.isLocal(peer.ip)) return error.WouldBlock;
             try iface.stack.validatePeer(peer);
             const ep = try self.bound(iface);
-            if (ep.local.ip != 0 and ep.local.ip != iface.stack.address) return error.AddressNotAvailable;
+            _ = try ip_address.source(ep.local.ip, peer.ip, iface.stack.address);
             try ep.setPeer(peer);
         } else if (self.endpoint) |ep| try ep.setPeer(null);
     }
@@ -449,12 +472,13 @@ pub const Datagram = struct {
             w.watch(self);
             if (self.endpoint) |ep| w.watch(ep) else w.watch(&iface.stack);
         }
-        const ep = self.endpoint orelse return if (iface.stack.address != 0) posix.POLLOUT else 0;
+        const ep = self.endpoint orelse return posix.POLLOUT;
         var ready: u16 = if (ep.peek() != null and !ep.reading) posix.POLLIN else 0;
         if (ep.refused) ready |= posix.POLLERR;
         if (ep.read_closed) ready |= posix.POLLIN | posix.POLLRDHUP;
         if (ep.read_closed and ep.write_closed) ready |= posix.POLLHUP;
-        if (iface.stack.address != 0 and ep.writable(time.uptimeUs())) ready |= posix.POLLOUT;
+        const routed = iface.stack.address != 0 or (if (ep.peer) |peer| iface.stack.isLocal(peer.ip) else true);
+        if (routed and ep.writable(time.uptimeUs())) ready |= posix.POLLOUT;
         return ready;
     }
 
@@ -462,11 +486,11 @@ pub const Datagram = struct {
     pub fn send(self: *Datagram, override: ?udp.Address, bytes: []const u8, options: udp.Transmit, dont_wait: bool) !void {
         const iface = try lockInterface();
         defer iface.lock.unlock();
-        if (iface.stack.address == 0) return error.WouldBlock;
         if (self.endpoint == null and override == null) return error.DestinationRequired;
         const ep = try self.bound(iface);
         if (ep.takeRefusal()) return error.ConnectionRefused;
         const peer = try ep.destination(override);
+        if (iface.stack.address == 0 and !iface.stack.isLocal(peer.ip)) return error.WouldBlock;
         const start_us = time.uptimeUs();
         const resolving = ep.resolving;
         const tx = try iface.stack.beginDatagram(ep, peer, bytes, options, dont_wait, start_us, &iface.tx);
@@ -821,28 +845,24 @@ pub fn tcpConnectBound(target: u32, port: u16, binding: ?*TcpListener, dont_wait
     iface.lock.lock();
     defer iface.lock.unlock();
     if (iface.failed) return error.IoError;
-    if (iface.stack.address == 0) return error.WouldBlock;
+    if (iface.stack.address == 0 and !iface.stack.isLocal(target)) return error.WouldBlock;
     try iface.serviceTcp(time.uptimeUs());
     if (iface.stack.tcpCount() == native.tcp_capacity) return error.NoBufferSpace;
     if (binding) |bound| {
         if (bound.backlog != 0) return error.InvalidArgument;
-        if (bound.local.ip != 0 and bound.local.ip != iface.stack.address) return error.AddressNotAvailable;
-        for (iface.stack.flows) |entry| {
-            const other = entry orelse continue;
-            if (other.client.local == bound.local.port) return error.AddressInUse;
-        }
-        for (iface.stack.recent) |entry| {
-            const old = entry orelse continue;
-            if (old.local == bound.local.port and old.target == target and old.port == port and time.uptimeUs() < old.expires) return error.AddressInUse;
-        }
     }
     const stream = try iface.newStream(target, port, if (binding) |bound| bound.local.port else 0);
     errdefer iface.allocator.destroy(stream);
+    if (binding) |bound| stream.flow.source = bound.local.ip;
     const len = try iface.stack.beginTcp(&stream.flow, time.uptimeUs(), &iface.tx);
     errdefer iface.stack.detachTcp(&stream.flow, time.uptimeUs());
     try iface.transmit(len);
     const deadline = time.uptimeUs() + stream_timeout_us + 2_000_000;
-    while (!dont_wait and !stream.flow.client.connected) try stream.pause(deadline);
+    if (!dont_wait) {
+        // A local RST or a complete handshake can arrive during transmit.
+        try stream.check();
+        while (!stream.flow.client.connected) try stream.pause(deadline);
+    }
     stream.header = ObjectHeader.init(.tcp_stream, &.{ .destroy = TcpStream.destroy });
     return stream;
 }
