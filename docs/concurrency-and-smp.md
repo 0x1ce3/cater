@@ -92,6 +92,15 @@ Each process owns one live image reference and one page-table root reference. Th
 
 A `vfork` caller waits on the parent's child queue under the lifecycle lock. Every wake repeats the PID lookup, including after automatic reaping. No child pointer crosses a sleep. Exec clears the child's pending state after installing its new image. Exit clears it on publication of the zombie. Signals that could run a handler on a borrowed user stack remain pending. A fatal kill, group exit or concurrent exec can end the caller's wait without returning it to the old user context.
 
+### CPU migration
+
+The [scheduler](../src/ke/sched/scheduler.zig) publishes the effective CPU mask under the task's rank-6 queue lock. A remote running target outside that mask receives an IPI. Queued, stopped and sleeping threads keep their membership. A thread can reach the transfer point only on its private stack with interrupts masked and no lock held, after any signal delivery and before resuming user accounting.
+
+1. The old CPU selects an allowed destination and verifies it again under its queue lock. The thread becomes ready but stays off both ready lists. The source selects another thread or its own idle context and switches the page table and stack.
+2. The incoming context records the move, clears `on_cpu` and publishes the new owner with release ordering. The moving thread is still live. Only a thread that published its final exit can be reaped. The source drops its lock before publishing work to the destination, so opposing moves cannot deadlock.
+3. The destination resumes the saved context with its own per-CPU binding, synchronizes the instruction cache and checks the latest mask before returning. An update during transfer may require another move.
+4. Usage readers, wakeups and affinity writers acquire the recorded owner's queue and recheck ownership under the lock. A mismatch retries from the current owner. The process lifecycle lock stabilizes task membership for snapshots. Usercopy follows release of all scheduler and lifecycle locks.
+
 ### CPU accounting
 
 The [scheduler](../src/ke/sched/scheduler.zig) samples a single monotonic timestamp at a switch. The home run queue protects each thread's current interval, accumulated times, resolved page faults and switch counts. The trap hook closes the user interval on entry. Deferred signals finish before user time resumes. Interrupts received in kernel mode continue the kernel interval. A blocked or preempted task accrues no time off CPU.

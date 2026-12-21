@@ -10,7 +10,7 @@ Cater is a 64-bit operating system kernel written in Zig 0.17.1. It runs on RISC
 
 - The **preemptive scheduler** runs across four harts by default. User programs can use a subset of the Linux RISC-V syscall ABI or the native Cater API for capability handles, shared memory and channel IPC.
 - The **virtual filesystem** provides a read-only boot archive at `/`, temporary storage at `/tmp`, devices at `/dev` and a separate FAT32 disk at `/data`.
-- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `truncate`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci`, `threads`, `fdcat`, `events`, `timeout`, `time`, `prlimit`, `ps`, `setsid` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
+- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `truncate`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci`, `threads`, `fdcat`, `events`, `timeout`, `time`, `prlimit`, `taskset`, `ps`, `setsid` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
 - A **buddy allocator** manages physical frames and a slab allocator backs the kernel heap. Each process has its own page tables with copy-on-write support, W^X mappings and user copies that keep `SUM=0`.
 - **Limine** supplies boot information. The kernel discovers the UART, PLIC, PCIe host and VirtIO-MMIO devices through the device tree and uses Flanterm for framebuffer output. The HAL isolates CPU-specific code.
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 34 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 35 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 104 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 110 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -96,6 +96,23 @@ dynamic-test --lifecycle
 [`threads`](user/apps/threads.zig) starts 1–16 workers with the [Cater SDK](user/lib/thread.zig). It prints the process ID, each thread ID, its CPU and its affinity mask. On the default four-hart machine the last line reads `Joined 8 workers on 4 CPUs`.
 
 Both Linux probes accept `--threads`, `--futex` and `--lifecycle`. The last check deliberately faults a child after another thread makes the page read-only. A warning for that child followed by `musl lifecycle passed` is expected. With a writable data disk, `musl-test --thread-mappings` checks concurrent page faults and writeback through a temporary file on `/data`. See [thread and futex support](docs/userspace-and-syscalls.md#threads-and-futexes) for limits.
+
+## CPU affinity
+
+Use [`taskset`](user/apps/taskset.zig) to choose where a command and its workers can run. On the default four-hart guest, the first command reports `0-3`. Hexadecimal mask `2` selects CPU 1. The third command distributes eight workers across CPUs 0 and 2.
+
+```sh
+taskset -pc 0
+taskset 2 threads 4
+taskset -c 0,2 threads 8
+ps -L -t
+musl-test --migrate
+dynamic-test --remote-affinity
+```
+
+`ps -L` shows the thread ID, CPU, effective hexadecimal mask, migration count and state. Add `-t` for CPU milliseconds. To change a live thread, use `taskset -pc 1,3 TID` with the number from `ps -L`. Use `-apc` with a PID for every thread in a process snapshot. The command reports failures per TID and keeps successful changes. Zero selects the command itself.
+
+A blocked thread keeps its current wait and moves before it returns to userspace. The CPU column can temporarily fall outside a new mask. [CPU placement](docs/userspace-and-syscalls.md#cpu-affinity) is per thread. The scheduler has no automatic load balancing or CPU hotplug.
 
 ## Event descriptors
 

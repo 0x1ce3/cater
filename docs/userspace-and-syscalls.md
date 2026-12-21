@@ -73,7 +73,7 @@ High Address (user_stack_top)
 
 ### Static Linux programs
 
-[Try the shell commands](../README.md#static-linux-programs) with the ordinary boot image. Two static Linux executables share the initrd with [two dynamic programs](#dynamic-linux-programs) and 29 Cater programs. Both enter through their own Linux startup code and use the standard Linux syscall numbers.
+[Try the shell commands](../README.md#static-linux-programs) with the ordinary boot image. Two static Linux executables share the initrd with [two dynamic programs](#dynamic-linux-programs) and the [Cater programs](../tools/artifacts.zig). Both enter through their own Linux startup code and use the standard Linux syscall numbers.
 
 | Executable | Source and build | Exercised behavior |
 | --- | --- | --- |
@@ -96,7 +96,7 @@ The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `A
 - musl and `ls` use `ioctl(TIOCGWINSZ)` for terminal detection. The [serial console](#terminal-control) starts at 80 columns and 24 rows. Pipes, other devices and unknown requests return `ENOTTY`. A bad descriptor returns `EBADF`.
 - `cat` and `cp` probed `sendfile` and fell back to `read` and `write` before the syscall was available. Each call can move up to 4096 bytes from a regular file. A supplied signed offset advances independently of the descriptor. With a null offset, duplicates and fork share the input position. Only bytes accepted by the destination advance it. Callers loop on short results. A nonregular source, a self-copy, an append destination or a negative offset returns `EINVAL`. An invalid offset pointer gives `EFAULT` before output.
 
-Suites 36–104 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
+Suites 36–110 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
 
 ### Dynamic Linux programs
 
@@ -127,7 +127,7 @@ Use [the shell checks](../README.md#entropy) for the normal case. The second tes
 
 ### Threads and futexes
 
-A [process](../src/subsystems/proc/process.zig) owns the address space, file mappings, descriptor and capability tables, working directory, creation mask, signal dispositions and child list. Each [task](../src/subsystems/proc/task.zig) has a TID, kernel stack, user register state, signal mask, alternate stack, directed queue, robust-list head and clear-on-exit word. Up to 64 tasks can run or wait in one group. The scheduler assigns them to CPUs in round-robin order. `getcpu` returns that CPU and node zero. `sched_getaffinity` returns a one-bit mask. CPU migration and changing affinity are unsupported.
+A [process](../src/subsystems/proc/process.zig) owns the address space, file mappings, descriptor and capability tables, working directory, creation mask, signal dispositions and child list. Each [task](../src/subsystems/proc/task.zig) has a TID, kernel stack, user register state, signal mask, alternate stack, directed queue, robust-list head and clear-on-exit word. Up to 64 tasks can run or wait in one group. The scheduler assigns new threads in round-robin order across [allowed CPUs](#cpu-affinity). `getcpu` returns the current logical CPU and node zero.
 
 - The [Linux clone interface](https://man7.org/linux/man-pages/man2/clone.2.html) accepts the shared VM, filesystem, descriptor, signal-handler and thread-group flags together. The RISC-V HAL installs the supplied stack and optional TLS pointer. TID stores complete before the new thread enters user mode. Unsupported sharing combinations return `EINVAL`.
 - A fork from a worker creates one child thread with its own PID, the caller's mask and an independent copy-on-write address space. A successful exec stops the other tasks and waits for the [last context switches](concurrency-and-smp.md#thread-lifetime). The surviving thread takes the process ID. Failed image validation leaves the group intact.
@@ -136,6 +136,19 @@ A [process](../src/subsystems/proc/process.zig) owns the address space, file map
 The [futex queues](../src/subsystems/proc/futex.zig) support [compare and wait](https://man7.org/linux/man-pages/man2/FUTEX_WAIT.2const.html), bounded wakes, [bitsets](https://man7.org/linux/man-pages/man2/FUTEX_WAIT_BITSET.2const.html) and [conditional or unconditional requeue](https://man7.org/linux/man-pages/man2/FUTEX_CMP_REQUEUE.2const.html). Ordinary waits use relative time. Bitset waits use absolute deadlines. Both clocks currently count from boot. Check the word again after waking. Mismatches return `EAGAIN`, expiry returns `ETIMEDOUT` and invalid alignment or a zero bitset returns `EINVAL`. The kernel handles non-PI [robust lists](https://man7.org/linux/man-pages/man2/set_robust_list.2.html) on exit and exec, examining at most 2048 links plus the pending entry. Priority inheritance, wake operations with arithmetic and `clone3` remain unsupported.
 
 The [SDK](../user/lib/thread.zig) exposes `cater.Thread.start` and `join` for one owner. Keep the thread object and its argument at stable addresses until join completes. The worker returns a machine word. Its 64 KiB stack has a 4 KiB inaccessible guard. Freestanding workers use explicit arguments. The musl runtime supplies TLS to its own pthreads. Try the [shell commands](../README.md#threads) or inspect the [synchronization](../user/linux/threads.c), [futex](../user/linux/futex.c) and [lifecycle](../user/linux/lifecycle.c) checks.
+
+### CPU affinity
+
+The [Linux affinity calls](https://man7.org/linux/man-pages/man2/sched_setaffinity.2.html) address one live TID. Zero selects the caller. The initial task gets all online CPUs. A pthread, a fork or vfork child and a native spawn inherit the creating thread's effective mask. Exec preserves it. Cater has one user identity and up to 64 logical CPUs. No public TID names a kernel thread.
+
+- `sched_setaffinity` takes a nonempty byte buffer. It zero-extends short masks, reads at most eight bytes and keeps the online subset. An empty effective set returns `EINVAL` and leaves the old mask intact.
+- `sched_getaffinity` needs at least eight bytes and a multiple of eight. The raw call writes one 64-bit word and returns eight. The musl wrapper clears the rest of a larger `cpu_set_t`. Invalid buffers return `EFAULT` and missing tasks return `ESRCH`.
+- A self update takes effect before the next user instruction. A remote update publishes the mask and requests a [handoff](concurrency-and-smp.md#cpu-migration) if necessary. The call can finish before the other thread moves. A blocked task keeps its deadline, wait queue or stopped state.
+- The [SDK](../user/lib/posix.zig) exposes `getAffinity` and `setAffinity`. [`native.threads(pid, records)`](../user/lib/native.zig) takes one thread group snapshot, up to 64 records of 64 bytes. Zero selects the current PID. Each row includes PID, TID, owning CPU, scheduler state, mask, completed moves, user and system microseconds, and voluntary and involuntary switches. A zombie has no live members. A reaped PID returns `ESRCH`.
+
+[`taskset` and `ps -L`](../README.md#cpu-affinity) use the same calls. As in [taskset(1)](https://man7.org/linux/man-pages/man1/taskset.1.html), `-c` enables CPU lists and `-p` operates on an existing task. `-a` visits a snapshot of the PID's threads. Concurrent exits can yield partial success. Kernel scheduling stays per CPU, with no work stealing or hotplug.
+
+Suites 105–110 cover the [SDK and commands](../user/apps/affinity_tests.zig), the static BusyBox applet and both [musl probes](../user/linux/affinity.c). Run `--affinity`, `--migrate`, `--remote-affinity` or `--affinity-race` on a four-hart guest with the full mask. Concurrent tests follow directed CPU timers, floating-point state, TLS, waiting readers and clocks sampled while two controllers update one TID.
 
 ### Process launch
 
@@ -256,7 +269,7 @@ The [shell](../user/apps/shell_jobs.zig) blocks its control signals and watches 
 
 musl resolves the device name through [readlinkat](https://man7.org/linux/man-pages/man2/readlink.2.html) on `/proc/self/fd/N`. The caller can query its own linked files, directories, devices and `/proc/self/cwd`. A retained vnode follows renames. The result is truncated to the output size without a trailing NUL. These are readlink queries only. They do not provide a browsable procfs or general symlink support.
 
-Suites 76–79 run both [Linux terminal probes](../user/linux/terminal.c), both BusyBox builds and a real [serial dialogue](../tools/terminal_script.zig). Each guest must acknowledge the expected sequence, restore the parent group and settings, and leave no waitable child. Try the [interactive examples](../README.md#terminal-and-shell-jobs).
+Suites 76–79 run both [Linux terminal probes](../user/linux/terminal.c), both BusyBox builds and a real [serial dialogue](../tools/terminal_script.zig). The host waits for each shell character echo before sending the next character. Silent and binary inputs use a separate 20 ms spacing. Each guest must acknowledge the expected sequence, restore the parent group and settings, and leave no waitable child. Try the [interactive examples](../README.md#terminal-and-shell-jobs).
 
 ### Signal delivery
 
@@ -314,7 +327,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `getitimer` / `setitimer` | `102` / `103` | Query and replace [interval timers](#interval-and-posix-timers) |
 | `timer_create` / `timer_gettime` / `timer_getoverrun` / `timer_settime` / `timer_delete` | `107`–`111` | Manage [POSIX timers](#interval-and-posix-timers) |
 | `clock_gettime` / `clock_getres` / `clock_nanosleep` | `113`–`115` | Read, query and wait on [elapsed and CPU clocks](#cpu-time-and-resource-usage) |
-| `sched_getaffinity` | `123` | Read the assigned CPU mask |
+| `sched_setaffinity` / `sched_getaffinity` | `122` / `123` | Set or read the [allowed CPUs](#cpu-affinity) of one live task |
 | `sched_yield` | `124` | Voluntarily yield CPU |
 | `kill` / `tkill` / `tgkill` | `129`–`131` | Signal a process, process group or specific thread |
 | `sigaltstack` / `rt_sigsuspend` | `132` / `133` | Manage the alternate stack or wait with a temporary mask |
@@ -607,6 +620,7 @@ A receive writes only the control bytes that fit and reports their length in `ms
 | `process_spawn` | `0xCA7E_0040` | Zero-copy native process spawn from VFS without intermediate `fork` |
 | `processes` | `0xCA7E_0041` | Copy up to 64 process records to the buffer in `a0` (record capacity in `a1`) |
 | `process_memory` | `0xCA7E_0042` | Read the [memory usage](#memory-limits) of PID `a0` into a 40-byte record at `a1` |
+| `threads` | `0xCA7E_0043` | Copy [thread records](#cpu-affinity) for PID `a0` to `a1` up to capacity `a2` and return the count |
 | `net_info` | `0xCA7E_0050` | Copy a 40-byte `NetInfo` snapshot to the user address in `a0` |
 | `net_ping` | `0xCA7E_0051` | Send one ICMP echo to the IPv4 address in `a0` and return the round-trip time in microseconds |
 | `net_config` | `0xCA7E_0052` | Copy a 48-byte `NetConfig` containing the original `NetInfo`, DNS server and remaining lease seconds to `a0` |
