@@ -682,7 +682,7 @@ fn socketChild(original: []const u8) u8 {
 fn checkSocketErrors(fd: i32, peer: *const posix.SockAddrIn) void {
     const api = cater.posix;
     const neg = posix.negErrno;
-    assert(api.socket(10, posix.SOCK_STREAM, 0) == neg(.EAFNOSUPPORT), "suite12: address family");
+    assert(api.socket(999, posix.SOCK_STREAM, 0) == neg(.EAFNOSUPPORT), "suite12: address family");
     assert(api.socket(posix.AF_INET, 3, 0) == neg(.ESOCKTNOSUPPORT), "suite12: raw socket type");
     assert(api.socket(posix.AF_INET, posix.SOCK_STREAM, 17) == neg(.EPROTONOSUPPORT), "suite12: protocol");
     assert(api.socket(posix.AF_INET, posix.SOCK_STREAM | 0x40000000, 0) == neg(.EINVAL), "suite12: unknown flags");

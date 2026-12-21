@@ -7,6 +7,7 @@ const mem = std.mem;
 const abi = @import("../../abi/posix.zig");
 const native = @import("../../abi/native.zig");
 const udp = @import("udp.zig");
+const udp6 = @import("udp6.zig");
 const cmsg = abi.cmsg;
 
 /// Bound the kernel copy of a caller-supplied control list.
@@ -14,9 +15,14 @@ pub const max_send = 256;
 /// Maximum space for every supported receive record, including padding.
 pub const max_receive = cmsg.space(abi.Timespec) + cmsg.space(abi.InPktInfo) + cmsg.space(i32) + cmsg.space(u8) + cmsg.space(abi.SockAddrIn) + cmsg.space(u32);
 
+/// Maximum space for IPv6 records including a full destination address.
+pub const max_receive6 = cmsg.space(abi.Timespec) + cmsg.space(abi.In6PktInfo) + 2 * cmsg.space(i32) + cmsg.space(abi.SockAddrIn6) + cmsg.space(u32);
+
 /// UDP options recognized at the IP and socket levels.
 pub const Option = enum {
     ttl,
+    hops6,
+    traffic6,
     tos,
     packet_info,
     receive_ttl,
@@ -27,6 +33,21 @@ pub const Option = enum {
     timestamp_ns,
     timestamp_new,
     timestamp_ns_new,
+
+    /// Recognize only controls defined for this address family.
+    pub fn lookup6(level: u64, name: u64) ?Option {
+        if (level == abi.SOL_SOCKET) return lookup(level, name);
+        if (level != abi.IPPROTO_IPV6) return null;
+        return switch (name) {
+            abi.IPV6_UNICAST_HOPS => .hops6,
+            abi.IPV6_TCLASS => .traffic6,
+            abi.IPV6_RECVPKTINFO => .packet_info,
+            abi.IPV6_RECVHOPLIMIT => .receive_ttl,
+            abi.IPV6_RECVTCLASS => .receive_tos,
+            abi.IPV6_RECVORIGDSTADDR => .original_address,
+            else => null,
+        };
+    }
 
     /// Match both the option level and its full number before accessing memory.
     pub fn lookup(level: u64, name: u64) ?Option {
@@ -56,6 +77,8 @@ pub const Option = enum {
 /// Settings shared by all descriptors for one open socket.
 pub const Options = struct {
     tx: udp.Transmit = .{},
+    hops6: ?u8 = null,
+    traffic6: u8 = 0,
     packet_info: bool = false,
     receive_ttl: bool = false,
     receive_tos: bool = false,
@@ -66,6 +89,8 @@ pub const Options = struct {
     /// A negative-one TTL resets the route default. Timestamp modes are exclusive.
     pub fn set(self: *Options, option: Option, val: i32) error{InvalidArgument}!void {
         switch (option) {
+            .hops6 => self.hops6 = if (val == -1) null else std.math.cast(u8, val) orelse return error.InvalidArgument,
+            .traffic6 => self.traffic6 = if (val == -1) 0 else std.math.cast(u8, val) orelse return error.InvalidArgument,
             .ttl => self.tx.ttl = if (val == -1) (udp.Transmit{}).ttl else try ttl(val),
             .tos => self.tx.tos = @truncate(@as(u32, @bitCast(val))),
             .packet_info => self.packet_info = val != 0,
@@ -80,6 +105,8 @@ pub const Options = struct {
     /// Read a single integer option from this snapshot.
     pub fn get(self: Options, option: Option) i32 {
         return switch (option) {
+            .hops6 => self.hops6 orelse 64,
+            .traffic6 => self.traffic6,
             .ttl => self.tx.ttl,
             .tos => self.tx.tos,
             .packet_info => @intFromBool(self.packet_info),
@@ -117,21 +144,7 @@ pub const Options = struct {
 
     /// Encode in Linux receive order using the original packet arrival time.
     pub fn receive(self: Options, metadata: udp.Metadata, origin_us: u64, buffer: []u8) cmsg.Writer {
-        var out = cmsg.Writer{ .bytes = buffer };
-        if (self.timestamp) |stamp| {
-            const tv = abi.Timeval.fromMicros(origin_us +| metadata.arrival_us);
-            const ts = abi.Timespec{ .tv_sec = tv.tv_sec, .tv_nsec = tv.tv_usec * 1000 };
-            switch (stamp) {
-                .timestamp => out.append(abi.SOL_SOCKET, abi.SCM_TIMESTAMP, mem.asBytes(&tv)),
-                .timestamp_ns => out.append(abi.SOL_SOCKET, abi.SCM_TIMESTAMPNS, mem.asBytes(&ts)),
-                .timestamp_new => out.append(abi.SOL_SOCKET, abi.SO_TIMESTAMP_NEW, mem.asBytes(&tv)),
-                .timestamp_ns_new => out.append(abi.SOL_SOCKET, abi.SO_TIMESTAMPNS_NEW, mem.asBytes(&ts)),
-                else => unreachable,
-            }
-        }
-        if (self.overflow and metadata.overflows != 0) {
-            out.append(abi.SOL_SOCKET, abi.SO_RXQ_OVFL, mem.asBytes(&metadata.overflows));
-        }
+        var out = self.socketControls(metadata.arrival_us, metadata.overflows, origin_us, buffer);
         if (self.packet_info) {
             const addr = mem.nativeToBig(u32, metadata.destination);
             const info = abi.InPktInfo{ .ipi_ifindex = metadata.ifindex, .ipi_spec_dst = if (metadata.local_ip != 0) mem.nativeToBig(u32, metadata.local_ip) else addr, .ipi_addr = addr };
@@ -145,6 +158,75 @@ pub const Options = struct {
         if (self.original_address) {
             const addr = abi.SockAddrIn.init(metadata.destination, metadata.port);
             out.append(abi.IPPROTO_IP, abi.IP_ORIGDSTADDR, mem.asBytes(&addr));
+        }
+        return out;
+    }
+
+    fn socketControls(self: Options, arrival_us: u64, overflows: u32, origin_us: u64, buffer: []u8) cmsg.Writer {
+        var out = cmsg.Writer{ .bytes = buffer };
+        if (self.timestamp) |stamp| {
+            const tv = abi.Timeval.fromMicros(origin_us +| arrival_us);
+            const ts = abi.Timespec{ .tv_sec = tv.tv_sec, .tv_nsec = tv.tv_usec * 1000 };
+            switch (stamp) {
+                .timestamp => out.append(abi.SOL_SOCKET, abi.SCM_TIMESTAMP, mem.asBytes(&tv)),
+                .timestamp_ns => out.append(abi.SOL_SOCKET, abi.SCM_TIMESTAMPNS, mem.asBytes(&ts)),
+                .timestamp_new => out.append(abi.SOL_SOCKET, abi.SO_TIMESTAMP_NEW, mem.asBytes(&tv)),
+                .timestamp_ns_new => out.append(abi.SOL_SOCKET, abi.SO_TIMESTAMPNS_NEW, mem.asBytes(&ts)),
+                else => unreachable,
+            }
+        }
+        if (self.overflow and overflows != 0) {
+            out.append(abi.SOL_SOCKET, abi.SO_RXQ_OVFL, mem.asBytes(&overflows));
+        }
+        return out;
+    }
+
+    /// Apply RFC 3542 overrides to one datagram. No control pointer escapes.
+    pub fn transmit6(self: Options, bytes: []const u8) !udp6.Transmit {
+        var result = udp6.Transmit{ .traffic = self.traffic6, .unicast_hops = self.hops6 };
+        var reader = cmsg.Reader{ .remaining = bytes };
+        while (try reader.next()) |record| {
+            if (record.level != abi.IPPROTO_IPV6) return error.InvalidArgument;
+            switch (record.kind) {
+                abi.IPV6_HOPLIMIT => {
+                    const value = try record.value(i32);
+                    result.hops = if (value == -1) null else std.math.cast(u8, value) orelse return error.InvalidArgument;
+                },
+                abi.IPV6_TCLASS => {
+                    const value = try record.value(i32);
+                    result.traffic = if (value == -1) 0 else std.math.cast(u8, value) orelse return error.InvalidArgument;
+                },
+                abi.IPV6_PKTINFO => {
+                    const info = try record.value(abi.In6PktInfo);
+                    if (info.ipi6_ifindex > native.loopback_index) return error.NoDevice;
+                    result.index = info.ipi6_ifindex;
+                    result.source = info.ipi6_addr;
+                },
+                else => return error.InvalidArgument,
+            }
+        }
+        return result;
+    }
+
+    /// IPv6 hop limit and traffic class use signed 32-bit records.
+    pub fn receive6(self: Options, metadata: udp6.Metadata, origin_us: u64, buffer: []u8) cmsg.Writer {
+        var out = self.socketControls(metadata.arrival_us, metadata.overflows, origin_us, buffer);
+        if (self.packet_info) {
+            const info = abi.In6PktInfo{ .ipi6_ifindex = @intCast(metadata.ifindex), .ipi6_addr = metadata.destination };
+            out.append(abi.IPPROTO_IPV6, abi.IPV6_PKTINFO, mem.asBytes(&info));
+        }
+        if (self.receive_ttl) {
+            const value: i32 = metadata.hops;
+            out.append(abi.IPPROTO_IPV6, abi.IPV6_HOPLIMIT, mem.asBytes(&value));
+        }
+        if (self.receive_tos) {
+            const value: i32 = metadata.traffic;
+            out.append(abi.IPPROTO_IPV6, abi.IPV6_TCLASS, mem.asBytes(&value));
+        }
+        if (self.original_address) {
+            const zone: u32 = if (!metadata.destination.scoped()) 0 else if (metadata.destination.isLinkLocal()) native.ethernet_index else @intCast(metadata.ifindex);
+            const addr = abi.SockAddrIn6.init(metadata.destination, metadata.port, zone);
+            out.append(abi.IPPROTO_IPV6, abi.IPV6_ORIGDSTADDR, mem.asBytes(&addr));
         }
         return out;
     }

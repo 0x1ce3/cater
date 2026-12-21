@@ -24,7 +24,7 @@ pub const Socket = struct {
     connecting: bool = false,
     binding: ?*net.TcpListener = null,
     stream: ?*net.TcpStream = null,
-    datagram: ?net.Datagram = null,
+    datagram: union(enum) { none, v4: net.Datagram, v6: net.Datagram6 } = .none,
     local: ?local_transport.Endpoint = null,
     pass_credentials: std.atomic.Value(bool) = .init(false),
     send_timeout: std.atomic.Value(u64) = .init(0),
@@ -48,7 +48,7 @@ pub const Socket = struct {
             .node = Vnode.init(.socket, 0o600, &ops),
             .allocator = allocator,
             .receive_timeout = .init(if (is_datagram) net.timeout_us else net.stream_timeout_us),
-            .datagram = if (is_datagram) .{} else null,
+            .datagram = if (is_datagram) .{ .v4 = .{} } else .none,
         };
         defer socket.node.release();
         return FileObject.create(allocator, &socket.node, posix.O_RDWR);
@@ -82,7 +82,7 @@ pub const Socket = struct {
     /// Report the socket type independently of the underlying transport.
     pub fn socketType(self: *Socket) u32 {
         if (self.localEndpoint()) |ep| return ep.kind;
-        return if (self.asDatagram() != null) posix.SOCK_DGRAM else posix.SOCK_STREAM;
+        return if (self.isDatagram()) posix.SOCK_DGRAM else posix.SOCK_STREAM;
     }
 
     /// Borrows the socket for the lifetime of a retained file description.
@@ -91,9 +91,26 @@ pub const Socket = struct {
         return @fieldParentPtr("node", file.vnode);
     }
 
-    /// Borrows UDP state for the lifetime of the retained file.
+    /// The socket is still unpublished while selecting the IP family.
+    pub fn create6(allocator: std.mem.Allocator) !*FileObject {
+        const file = try create(allocator, true);
+        fromFile(file).?.datagram = .{ .v6 = .{} };
+        return file;
+    }
+
+    /// Check for either Internet datagram transport.
+    pub fn isDatagram(self: *const Socket) bool {
+        return self.datagram != .none;
+    }
+
+    /// Borrow IPv6 UDP state with the retained file.
+    pub fn asDatagram6(self: *Socket) ?*net.Datagram6 {
+        return if (self.datagram == .v6) &self.datagram.v6 else null;
+    }
+
+    /// Borrows IPv4 UDP state for the lifetime of the retained file.
     pub fn asDatagram(self: *Socket) ?*net.Datagram {
-        return if (self.datagram) |*d| d else null;
+        return if (self.datagram == .v4) &self.datagram.v4 else null;
     }
 
     /// Capture a consistent set of defaults before entering the transport.
@@ -140,7 +157,7 @@ pub const Socket = struct {
 
     /// An unbound listener automatically selects a wildcard ephemeral port.
     pub fn listen(self: *Socket, backlog: usize) !void {
-        if (self.asDatagram() != null) return error.SocketOperationUnsupported;
+        if (self.isDatagram()) return error.SocketOperationUnsupported;
         const old = try self.beginChange();
         errdefer self.finishChange(old);
         if (old) |binding| {
@@ -173,6 +190,7 @@ pub const Socket = struct {
         const self: *Socket = @fieldParentPtr("node", node);
         if (self.localEndpoint()) |ep| return ep.poll(waiter);
         if (self.asDatagram()) |d| return d.poll(waiter);
+        if (self.asDatagram6()) |d| return d.poll(waiter);
         if (waiter) |w| w.watch(self);
         const guard = self.lock.lock();
         const stream = self.stream;
@@ -187,6 +205,7 @@ pub const Socket = struct {
     /// Consume the pending asynchronous error shared by duplicates.
     pub fn takeError(self: *Socket) ?anyerror {
         if (self.asDatagram()) |d| return d.takeError();
+        if (self.asDatagram6()) |d| return d.takeError();
         const stream = self.connected() catch return null;
         return stream.takeError();
     }
@@ -194,6 +213,7 @@ pub const Socket = struct {
     /// Release a reserved error and preserve it on a failed user copy.
     pub fn finishError(self: *Socket, success: bool) void {
         if (self.asDatagram()) |d| return d.finishError(success);
+        if (self.asDatagram6()) |d| return d.finishError(success);
         if (success) return;
         const stream = self.connected() catch return;
         stream.restoreError();
@@ -201,7 +221,7 @@ pub const Socket = struct {
 
     /// A new file gets the connected stream and inherits the receive timeout.
     pub fn accept(self: *Socket) !*FileObject {
-        if (self.asDatagram() != null) return error.SocketOperationUnsupported;
+        if (self.isDatagram()) return error.SocketOperationUnsupported;
         const listener = self.bound() orelse return error.InvalidArgument;
         const file = try create(self.allocator, false);
         errdefer file.release();
@@ -278,6 +298,7 @@ pub const Socket = struct {
         if (how > posix.SHUT_RDWR) return error.InvalidArgument;
         if (self.localEndpoint()) |ep| return ep.shutdown(how);
         if (self.asDatagram()) |d| return d.shutdown(how);
+        if (self.asDatagram6()) |d| return d.shutdown(how);
         const stream = try self.connected();
         if (how != posix.SHUT_WR) try stream.shutdownRead();
         if (how != posix.SHUT_RD) _ = try stream.writeMode(null, self.nonblocking.load(.monotonic));
@@ -287,7 +308,7 @@ pub const Socket = struct {
         @memcpy(buf[0..data.len], data);
     }
 
-    fn copyPacket(buf: []u8, packet: *const udp.Packet) error{}!void {
+    fn copyPacket(buf: []u8, packet: anytype) error{}!void {
         return copy(buf, packet.data[0..@min(buf.len, packet.len)]);
     }
 
@@ -301,6 +322,10 @@ pub const Socket = struct {
             const n = ep.receive(buf.len, false, self.nonblocking.load(.monotonic), self.receive_timeout.load(.monotonic), buf, copyLocal) catch |err| return ioError(err);
             return @min(n orelse 0, buf.len);
         }
+        if (self.asDatagram6()) |d| {
+            const n = d.receive(false, self.nonblocking.load(.monotonic), self.receive_timeout.load(.monotonic), buf, copyPacket) catch |err| return ioError(err);
+            return @min(n, buf.len);
+        }
         if (self.asDatagram()) |d| {
             const n = d.receive(false, self.nonblocking.load(.monotonic), self.receive_timeout.load(.monotonic), buf, copyPacket) catch |err| return ioError(err);
             return @min(n, buf.len);
@@ -313,6 +338,11 @@ pub const Socket = struct {
         if (self.localEndpoint()) |ep| {
             const pid = if (process.current()) |p| p.pid else 0;
             return ep.send(data, .{}, .{ .pid = @intCast(pid) }, self.nonblocking.load(.monotonic), self.send_timeout.load(.monotonic), null, null) catch |err| ioError(err);
+        }
+        if (self.asDatagram6()) |d| {
+            const tx = self.ipOptions().transmit6("") catch unreachable;
+            d.send(null, data, tx, self.nonblocking.load(.monotonic)) catch |err| return ioError(err);
+            return data.len;
         }
         if (self.asDatagram()) |d| {
             d.send(null, data, self.ipOptions().tx, self.nonblocking.load(.monotonic)) catch |err| return ioError(err);
@@ -345,6 +375,7 @@ pub const Socket = struct {
         const self: *Socket = @fieldParentPtr("node", node);
         if (self.localEndpoint()) |ep| ep.release();
         if (self.asDatagram()) |d| d.release();
+        if (self.asDatagram6()) |d| d.release();
         if (self.binding) |binding| binding.release();
         if (self.stream) |stream| stream.header.release();
         self.allocator.destroy(self);

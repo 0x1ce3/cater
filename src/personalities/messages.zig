@@ -9,6 +9,7 @@ const posix = @import("../abi/posix.zig");
 const Process = @import("../subsystems/proc/process.zig").Process;
 const Socket = @import("../subsystems/net/socket.zig").Socket;
 const datagram = @import("../subsystems/net/udp.zig");
+const datagram6 = @import("../subsystems/net/udp6.zig");
 const ip_options = @import("../subsystems/net/ip_options.zig");
 const common = @import("posix_common.zig");
 const mapError = common.mapError;
@@ -55,6 +56,7 @@ const MessageDestination = struct {
     control_capacity: u64 = 0,
     options: ip_options.Options = .{},
     metadata: ?datagram.Metadata = null,
+    metadata6: ?datagram6.Metadata = null,
     local_controls: ?posix.cmsg.Writer = null,
     passcred: bool = false,
     cloexec: bool = false,
@@ -65,6 +67,12 @@ const MessageDestination = struct {
     fn deliver(self: *MessageDestination, packet: *const datagram.Packet) !void {
         self.metadata = packet.metadata;
         const name = posix.SockAddrIn.init(packet.source.ip, packet.source.port);
+        try self.publish(mem.asBytes(&name), packet.data[0..packet.len]);
+    }
+
+    fn deliver6(self: *MessageDestination, packet: *const datagram6.Packet) !void {
+        self.metadata6 = packet.metadata;
+        const name = packet.source.name();
         try self.publish(mem.asBytes(&name), packet.data[0..packet.len]);
     }
 
@@ -106,10 +114,13 @@ const MessageDestination = struct {
                 if (controls.used != 0) try mm_usercopy.copyToUser(space, self.control, controls.bytes[0..controls.used]);
                 if (controls.truncated) flags |= posix.MSG_CTRUNC;
                 control_len = controls.used;
-            } else if (self.metadata) |metadata| {
-                var bytes_out: [ip_options.max_receive]u8 = undefined;
+            } else if (self.metadata != null or self.metadata6 != null) {
+                var bytes_out: [@max(ip_options.max_receive, ip_options.max_receive6)]u8 = undefined;
                 const capacity = @min(bytes_out.len, self.control_capacity);
-                const controls = self.options.receive(metadata, time.epochUs(), bytes_out[0..capacity]);
+                const controls = if (self.metadata) |metadata|
+                    self.options.receive(metadata, time.epochUs(), bytes_out[0..capacity])
+                else
+                    self.options.receive6(self.metadata6.?, time.epochUs(), bytes_out[0..capacity]);
                 if (controls.used != 0) try mm_usercopy.copyToUser(space, self.control, bytes_out[0..controls.used]);
                 if (controls.truncated) flags |= posix.MSG_CTRUNC;
                 control_len = controls.used;
@@ -126,10 +137,10 @@ const MessageDestination = struct {
     }
 
     fn receive(self: *MessageDestination, socket: *Socket, flags: u64) i64 {
-        const udp = socket.asDatagram();
+        const udp = socket.isDatagram();
         const endpoint = socket.localEndpoint();
         var supported: u64 = posix.MSG_PEEK | posix.MSG_DONTWAIT;
-        if (udp != null or (endpoint != null and endpoint.?.kind != posix.SOCK_STREAM)) supported |= posix.MSG_TRUNC;
+        if (udp or (endpoint != null and endpoint.?.kind != posix.SOCK_STREAM)) supported |= posix.MSG_TRUNC;
         if (endpoint != null and self.message != 0) supported |= posix.MSG_CMSG_CLOEXEC;
         if (flags & ~supported != 0) return negErrno(.EOPNOTSUPP);
         var no_wait = socket.nonblocking.load(.monotonic) or flags & posix.MSG_DONTWAIT != 0;
@@ -152,7 +163,7 @@ const MessageDestination = struct {
             }
             return @intCast(if (self.full_length) n.? else self.copied);
         }
-        if (udp == null) {
+        if (!udp) {
             const capacity = vectorLength(self.vectors);
             const n = socket.receiveStream(capacity, wait, no_wait, flags & posix.MSG_PEEK != 0, self, deliverStream) catch |err| return mapError(err);
             // EOF and zero-length reads have no reserved data to deliver.
@@ -162,10 +173,14 @@ const MessageDestination = struct {
         }
         if (self.message != 0) self.options = socket.ipOptions();
         self.full_length = flags & posix.MSG_TRUNC != 0;
-        const size = udp.?.receive(flags & posix.MSG_PEEK != 0, no_wait, wait, self, deliver) catch |err| return mapError(err);
+        const peek = flags & posix.MSG_PEEK != 0;
+        const size = (if (socket.asDatagram6()) |v6|
+            v6.receive(peek, no_wait, wait, self, deliver6)
+        else
+            socket.asDatagram().?.receive(peek, no_wait, wait, self, deliver)) catch |err| return mapError(err);
         // A drained SHUT_RD socket has no packet to publish. Do not expose
         // stale header fields or count EOF as a zero-length batch member.
-        if (self.metadata == null and self.batch == null)
+        if (self.metadata == null and self.metadata6 == null and self.batch == null)
             self.publish("", "") catch |err| return mapError(err);
         return @intCast(if (self.full_length) size else self.copied);
     }
@@ -188,7 +203,8 @@ const SendTarget = struct {
 // boundaries. Never skip a short suffix to send the next batch element.
 noinline fn sendMessage(proc: *Process, socket: *Socket, vectors: []const posix.IoVec, target: SendTarget, flags: u64, batch: ?*Batch) i64 {
     if (flags & ~@as(u64, posix.MSG_DONTWAIT | posix.MSG_NOSIGNAL) != 0) return negErrno(.EOPNOTSUPP);
-    if (socket.asDatagram() != null) return sendPacket(proc, socket, vectors, target, flags);
+    if (socket.asDatagram6() != null) return sendPacket(true, proc, socket, vectors, target, flags);
+    if (socket.isDatagram()) return sendPacket(false, proc, socket, vectors, target, flags);
     const endpoint = socket.localEndpoint();
     if (endpoint == null and target.control_len != 0) return negErrno(.EOPNOTSUPP);
     if (endpoint) |ep| {
@@ -224,13 +240,17 @@ noinline fn sendLocal(proc: *Process, socket: *Socket, ep: *local.Endpoint, targ
     return ep.send(payload, .{ .files = rights.files[0..rights.count], .ceiling = proc.fd_table.limit.current() }, sender, no_wait, socket.send_timeout.load(.monotonic), peer, cwd);
 }
 
-noinline fn sendPacket(proc: *Process, socket: *Socket, vectors: []const posix.IoVec, target: SendTarget, flags: u64) i64 {
-    const peer = if (target.address == 0) null else readAddress(proc, target.address, target.length) catch |err| return mapError(err);
+noinline fn sendPacket(comptime v6: bool, proc: *Process, socket: *Socket, vectors: []const posix.IoVec, target: SendTarget, flags: u64) i64 {
+    const peer = if (target.address == 0) null else if (v6)
+        sockets.readAddress6(proc, target.address, target.length, false) catch |err| return mapError(err)
+    else
+        readAddress(proc, target.address, target.length) catch |err| return mapError(err);
     var control: [ip_options.max_send]u8 = undefined;
     if (target.control_len > control.len) return negErrno(.EMSGSIZE);
     const bytes = control[0..target.control_len];
     if (bytes.len != 0) mm_usercopy.copyFromUser(proc.image.space, bytes, target.control) catch |err| return mapError(err);
-    const options = socket.ipOptions().transmit(bytes) catch |err| return mapError(err);
+    const defaults = socket.ipOptions();
+    const options = (if (v6) defaults.transmit6(bytes) else defaults.transmit(bytes)) catch |err| return mapError(err);
     // A loopback send can wake its receiver synchronously. Keep the
     // datagram off the guarded stack throughout protocol dispatch.
     const payload = (proc.ioBuffer() catch return negErrno(.ENOMEM))[0..max_payload];
@@ -242,7 +262,8 @@ noinline fn sendPacket(proc: *Process, socket: *Socket, vectors: []const posix.I
         used += vec.iov_len;
     }
     const no_wait = socket.nonblocking.load(.monotonic) or flags & posix.MSG_DONTWAIT != 0;
-    socket.asDatagram().?.send(peer, payload[0..used], options, no_wait) catch |err| return mapError(err);
+    const d = if (v6) socket.asDatagram6().? else socket.asDatagram().?;
+    d.send(peer, payload[0..used], options, no_wait) catch |err| return mapError(err);
     return @intCast(used);
 }
 
@@ -269,7 +290,7 @@ noinline fn sysRead(proc: *Process, file: *vfs.FileObject, buf_va: u64, count: u
     _ = mm_frame.decRef(first_pa);
 
     if (Socket.fromFile(file)) |socket| {
-        if (socket.asDatagram() != null or socket.localEndpoint() != null) {
+        if (socket.isDatagram() or socket.localEndpoint() != null) {
             var dest = MessageDestination{ .proc = proc, .vectors = &.{.{ .iov_base = buf_va, .iov_len = count }} };
             return dest.receive(socket, 0);
         }
@@ -338,7 +359,7 @@ noinline fn sysWrite(proc: *Process, file: *vfs.FileObject, buf_va: u64, count: 
     const vector = [_]posix.IoVec{.{ .iov_base = buf_va, .iov_len = count }};
     if (file.vnode.kind == .file) return writeFile(proc, file, &vector, .{ .position = offset });
     if (Socket.fromFile(file)) |socket| {
-        if (socket.asDatagram() != null or socket.localEndpoint() != null)
+        if (socket.isDatagram() or socket.localEndpoint() != null)
             return sendMessage(proc, socket, &vector, .{}, 0, null);
     }
     if (count == 0) return 0;

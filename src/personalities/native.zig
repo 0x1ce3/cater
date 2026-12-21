@@ -48,6 +48,10 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
         native.Sys.net_info => netInfo(proc, args[0], false),
         native.Sys.net_config => netInfo(proc, args[0], true),
         native.Sys.loopback_info => networkSnapshot(proc, args[0], native.LoopbackInfo, net.loopbackInfo),
+        native.Sys.ipv6_info => networkSnapshot(proc, args[0], native.Ipv6Info, net.ipv6Info),
+        native.Sys.neighbors6 => copySnapshot(proc, args[0], args[1], native.Neighbor6, native.neighbor_capacity, net.neighbors6),
+        native.Sys.udp6_info => copySnapshot(proc, args[0], args[1], native.Udp6Info, native.udp6_capacity, net.udp6Info),
+        native.Sys.ping6 => ping6(proc, args[0], args[1]),
         native.Sys.group_stats => networkSnapshot(proc, args[0], native.GroupStats, net.groupStats),
         native.Sys.udp_groups => copySnapshot(proc, args[0], args[1], native.GroupInfo, native.udp_capacity, net.udpGroups),
         native.Sys.udp_exchange => udpExchange(proc, args),
@@ -81,6 +85,8 @@ fn mapNativeError(err: anyerror) i64 {
         error.AccessDenied, error.WrongObjectType, error.PermissionDenied => negErrno(.EACCES),
         error.OutOfMemory, error.TableFull, error.OutOfVirtualSpace, error.ProcessTableFull => negErrno(.ENOMEM),
         error.NoDevice => negErrno(.ENODEV),
+        error.NetworkUnreachable => negErrno(.ENETUNREACH),
+        error.HostUnreachable => negErrno(.EHOSTUNREACH),
         error.IoError => negErrno(.EIO),
         error.ConnectionRefused => negErrno(.ECONNREFUSED),
         error.ConnectionReset => negErrno(.ECONNRESET),
@@ -143,6 +149,13 @@ fn networkSnapshot(proc: *Process, info_va: u64, comptime Record: type, comptime
     const info = collect() catch |err| return mapNativeError(err);
     mm_usercopy.writeUserValue(Record, proc.image.space, info_va, &info) catch |err| return mapNativeError(err);
     return 0;
+}
+
+fn ping6(proc: *Process, address: u64, scope: u64) i64 {
+    if (scope > std.math.maxInt(u32)) return negErrno(.EINVAL);
+    const dest = mm_usercopy.readUserValue(@import("../abi/ipv6.zig").Address, proc.image.space, address) catch |err| return mapNativeError(err);
+    const elapsed = net.ping6(dest, @intCast(scope)) catch |err| return mapNativeError(err);
+    return @intCast(elapsed);
 }
 
 fn netInfo(proc: *Process, info_va: u64, extended: bool) i64 {
