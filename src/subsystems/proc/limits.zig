@@ -50,6 +50,8 @@ pub const Setting = struct {
 pub const Limits = struct {
     cpu: Setting = .{},
     fsize: Setting = .{},
+    // A process may opt into restoring its initial weight, never a boost.
+    nice: Setting = .{ .soft = .init(0), .hard = 20 },
     tasks: Setting = .{},
     pending: Setting = .{},
     mapped: Setting = .{},
@@ -108,7 +110,7 @@ pub fn checkPendingLocked(owner: *Process) error{WouldBlock}!void {
 // a changed ceiling until the corresponding operation enforces it.
 fn fixed(resource: u32, next: ?p.Rlimit) !p.Rlimit {
     const size: u64 = switch (resource) {
-        p.RLIMIT_CORE, p.RLIMIT_MEMLOCK, p.RLIMIT_LOCKS, p.RLIMIT_MSGQUEUE, p.RLIMIT_NICE, p.RLIMIT_RTPRIO => 0,
+        p.RLIMIT_CORE, p.RLIMIT_MEMLOCK, p.RLIMIT_LOCKS, p.RLIMIT_MSGQUEUE, p.RLIMIT_RTPRIO => 0,
         p.RLIMIT_RSS, p.RLIMIT_RTTIME => infinity,
         else => return error.InvalidArgument,
     };
@@ -136,6 +138,7 @@ pub fn exchange(caller: *Process, pid: i32, resource: u32, next: ?p.Rlimit) !p.R
     if (next != null and target != caller and target.ppid != caller.pid) return error.RaiseLimit;
     if (next != null and (target.state != .running or target.task_count == 0)) return error.NoProcess;
     const field = switch (resource) {
+        p.RLIMIT_NICE => &target.limits.nice,
         p.RLIMIT_AS => &target.limits.mapped,
         p.RLIMIT_DATA => &target.limits.data,
         p.RLIMIT_STACK => &target.limits.stack,

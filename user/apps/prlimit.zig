@@ -13,7 +13,8 @@ const eql = std.mem.eql;
 const usage =
     "usage: prlimit [-p PID] [--resource ...]\n" ++
     "       prlimit [--resource=soft:hard ...] [--] command [args...]\n" ++
-    "Set cpu (seconds), nofile, nproc, sigpending, fsize, as, data or stack.\n" ++
+    "Set cpu (seconds), nofile, nproc, sigpending, fsize, as, data, stack or nice.\n" ++
+    "The nice ceiling is 20 minus the soft value. The hard limit starts at 20.\n" ++
     "File and memory limits are in bytes. Stack changes apply at exec.\n" ++
     "A single number sets both limits. An empty half keeps its old value.\n" ++
     "Use unlimited for an unbounded value. Run without arguments to list limits.\n";

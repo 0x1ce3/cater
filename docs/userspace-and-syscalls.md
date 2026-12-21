@@ -96,7 +96,7 @@ The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `A
 - musl and `ls` use `ioctl(TIOCGWINSZ)` for terminal detection. The [serial console](#terminal-control) starts at 80 columns and 24 rows. Pipes, other devices and unknown requests return `ENOTTY`. A bad descriptor returns `EBADF`.
 - `cat` and `cp` probed `sendfile` and fell back to `read` and `write` before the syscall was available. Each call can move up to 4096 bytes from a regular file. A supplied signed offset advances independently of the descriptor. With a null offset, duplicates and fork share the input position. Only bytes accepted by the destination advance it. Callers loop on short results. A nonregular source, a self-copy, an append destination or a negative offset returns `EINVAL`. An invalid offset pointer gives `EFAULT` before output.
 
-Suites 36–110 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
+Suites 36–116 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
 
 ### Dynamic Linux programs
 
@@ -144,11 +144,23 @@ The [Linux affinity calls](https://man7.org/linux/man-pages/man2/sched_setaffini
 - `sched_setaffinity` takes a nonempty byte buffer. It zero-extends short masks, reads at most eight bytes and keeps the online subset. An empty effective set returns `EINVAL` and leaves the old mask intact.
 - `sched_getaffinity` needs at least eight bytes and a multiple of eight. The raw call writes one 64-bit word and returns eight. The musl wrapper clears the rest of a larger `cpu_set_t`. Invalid buffers return `EFAULT` and missing tasks return `ESRCH`.
 - A self update takes effect before the next user instruction. A remote update publishes the mask and requests a [handoff](concurrency-and-smp.md#cpu-migration) if necessary. The call can finish before the other thread moves. A blocked task keeps its deadline, wait queue or stopped state.
-- The [SDK](../user/lib/posix.zig) exposes `getAffinity` and `setAffinity`. [`native.threads(pid, records)`](../user/lib/native.zig) takes one thread group snapshot, up to 64 records of 64 bytes. Zero selects the current PID. Each row includes PID, TID, owning CPU, scheduler state, mask, completed moves, user and system microseconds, and voluntary and involuntary switches. A zombie has no live members. A reaped PID returns `ESRCH`.
+- The [SDK](../user/lib/posix.zig) exposes `getAffinity` and `setAffinity`. [`native.threads(pid, records)`](../user/lib/native.zig) takes one thread group snapshot, up to 64 records of 64 bytes. Zero selects the current PID. Each row includes PID, TID, owning CPU, scheduler state, policy, nice value, reset flag, mask, completed moves, user and system microseconds, and voluntary and involuntary switches. A zombie has no live members. A reaped PID returns `ESRCH`.
 
 [`taskset` and `ps -L`](../README.md#cpu-affinity) use the same calls. As in [taskset(1)](https://man7.org/linux/man-pages/man1/taskset.1.html), `-c` enables CPU lists and `-p` operates on an existing task. `-a` visits a snapshot of the PID's threads. Concurrent exits can yield partial success. Kernel scheduling stays per CPU, with no work stealing or hotplug.
 
 Suites 105–110 cover the [SDK and commands](../user/apps/affinity_tests.zig), the static BusyBox applet and both [musl probes](../user/linux/affinity.c). Run `--affinity`, `--migrate`, `--remote-affinity` or `--affinity-race` on a four-hart guest with the full mask. Concurrent tests follow directed CPU timers, floating-point state, TLS, waiting readers and clocks sampled while two controllers update one TID.
+
+### Scheduling and priority
+
+The [Linux scheduling interface](https://man7.org/linux/man-pages/man7/sched.7.html) addresses one live TID. Zero means the caller. Cater implements `SCHED_OTHER`, `SCHED_BATCH` and `SCHED_IDLE` with static priority zero. A [per-CPU scheduler](concurrency-and-smp.md#weighted-scheduling) accounts actual service. `sched_rr_get_interval` reports the nominal slice, 10–50 ms. FIFO and round-robin policies report priority ranges of 1–99. Invalid priorities give `EINVAL`. Valid FIFO, RR or deadline admission requests give `EPERM`.
+
+[`getpriority` and `setpriority`](https://man7.org/linux/man-pages/man2/getpriority.2.html) select one thread, a process group or a real UID. Zero selects the caller, its group or its UID. UID 0 is the only user. A group query reports the lowest nice value. A group update changes eligible members and returns `EACCES` if any target denies a boost. The kernel clamps requests to −20 through 19 and returns `20 - nice` on a raw query. The [SDK](../user/lib/posix.zig) converts this back to a signed value through the output parameter of `getPriority`. A missing target gives `ESRCH`.
+
+The [target's limit](#resource-limits) must allow a lower nice value or a move out of idle. Policy calls report `EPERM` on denial. Fork, new threads and native launch inherit policy and nice from the creating thread. The sticky `SCHED_RESET_ON_FORK` flag clears on the child and resets a negative nice value to zero. Exec preserves all settings. The new `policy`, `nice` and `reset_on_fork` fields occupy previously reserved bytes in each 64-byte native thread snapshot.
+
+[`sched_getattr` and `sched_setattr`](https://man7.org/linux/man-pages/man2/sched_setattr.2.html) exchange a 56-byte [record](../src/abi/posix.zig). A 48-byte prefix is supported, including a zero input size for the setter. Larger records up to 4096 bytes require a zero extension on input. An invalid setter size or nonzero extension gives `E2BIG` and writes back 56 if possible. The getter clears the requested extension. Reset on fork, keep policy and keep parameters are supported. Unknown flags give `EINVAL`. Custom time slices give `EOPNOTSUPP`. Utilization clamps, privileged boosts and real-time scheduling remain open.
+
+Suites 111–116 cover [SDK and command behavior](../user/apps/scheduling_tests.zig), BusyBox and [both musl builds](../user/linux/scheduling.c). Run `--sched`, `--sched-attr`, `--sched-life`, `--priority`, `--sched-threads` and `--sched-shares` with default settings. [`--sched-stats`](../README.md#scheduling-and-priority) prints two longer samples using thread CPU clocks. The controller on CPU 0 swaps the nice values of two continuously runnable workers on CPU 2. Neither worker yields or calls into the kernel during measurement.
 
 ### Process launch
 
@@ -199,13 +211,14 @@ A soft limit above the hard limit gives `EINVAL`. Raising the hard limit gives `
 
 | Resource | Enforcement |
 | --- | --- |
+| `NICE` | The soft limit starts at zero and the hard limit at 20. A boost to nice N needs at least `20 - N`. Leaving idle also requires permission for the old nice value. See [scheduling](#scheduling-and-priority). |
 | `NOFILE` | The next descriptor number must be below the soft limit, initially 64. Duplicates, pipe ends, sockets and received descriptors share this rule. A new [local socket](https://man7.org/linux/man-pages/man7/unix.7.html) descriptor transfer fails with `ETOOMANYREFS` if the shared user's outstanding count already exceeds the sender's limit. Peeking leaves the references in flight. |
 | `FSIZE` | Regular file writes, append, positional I/O, `sendfile` and growth by truncation use a byte ceiling. A crossing write can return a short count. Starting at the ceiling or growing beyond it by truncation gives `EFBIG` and `SIGXFSZ`. Shortening a file is allowed. |
 | `CPU` | The 100 Hz timer checks CPU seconds across all threads. The soft limit delivers `SIGXCPU`, repeated once per additional consumed second. The hard limit delivers `SIGKILL` and takes precedence. Child clocks start from zero. |
 | `NPROC` | The shared real UID accounts for live tasks, creations in progress and unreaped leaders. A new process or thread can fail with `EAGAIN`. |
 | `SIGPENDING` | The shared real UID accounts for queued real-time signals and POSIX timer reservations. A pending timer signal consumes its existing reservation. Standard signals coalesce. Exhaustion gives `EAGAIN`. |
 
-The last four limits in this table start unlimited. Three additional [memory limits](#memory-limits) control mapping growth and program launch. Fixed entries report unlimited for `RSS` and `RTTIME` and zero for `CORE`, `MEMLOCK`, `LOCKS`, `MSGQUEUE`, `NICE` and `RTPRIO`. Changing a fixed pair within its ceiling gives `EOPNOTSUPP`. Independent kernel capacities still apply.
+The last four limits in this table start unlimited. Three additional [memory limits](#memory-limits) control mapping growth and program launch. Fixed entries report unlimited for `RSS` and `RTTIME` and zero for `CORE`, `MEMLOCK`, `LOCKS`, `MSGQUEUE` and `RTPRIO`. Changing a fixed pair within its ceiling gives `EOPNOTSUPP`. Independent kernel capacities still apply.
 
 The [vector operations](https://man7.org/linux/man-pages/man2/pwritev2.2.html) take up to 64 entries. Positional I/O leaves the cursor alone. The v2 calls accept an offset of -1 to use the cursor. `pwritev2` accepts `RWF_APPEND` or `RWF_NOAPPEND` to override the open description for one call. A regular file write gathers up to one page before locking the file. Larger requests can interleave between pages. The filesystem selects EOF and checks the ceiling under the same lock for each append.
 
@@ -327,13 +340,16 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `getitimer` / `setitimer` | `102` / `103` | Query and replace [interval timers](#interval-and-posix-timers) |
 | `timer_create` / `timer_gettime` / `timer_getoverrun` / `timer_settime` / `timer_delete` | `107`–`111` | Manage [POSIX timers](#interval-and-posix-timers) |
 | `clock_gettime` / `clock_getres` / `clock_nanosleep` | `113`–`115` | Read, query and wait on [elapsed and CPU clocks](#cpu-time-and-resource-usage) |
+| `sched_setparam` / `sched_setscheduler` / `sched_getscheduler` / `sched_getparam` | `118`–`121` | Manage a task's [scheduling policy and parameters](#scheduling-and-priority) |
 | `sched_setaffinity` / `sched_getaffinity` | `122` / `123` | Set or read the [allowed CPUs](#cpu-affinity) of one live task |
 | `sched_yield` | `124` | Voluntarily yield CPU |
+| `sched_get_priority_max` / `sched_get_priority_min` / `sched_rr_get_interval` | `125`–`127` | Query [priority ranges and nominal slices](#scheduling-and-priority) |
 | `kill` / `tkill` / `tgkill` | `129`–`131` | Signal a process, process group or specific thread |
 | `sigaltstack` / `rt_sigsuspend` | `132` / `133` | Manage the alternate stack or wait with a temporary mask |
 | `rt_sigaction` / `rt_sigprocmask` | `134` / `135` | Query or update a disposition or the blocked set |
 | `rt_sigpending` / `rt_sigtimedwait` | `136` / `137` | Query or consume pending signals |
 | `rt_sigqueueinfo` / `rt_sigreturn` | `138` / `139` | Queue a value or restore a signal frame |
+| `setpriority` / `getpriority` | `140` / `141` | Change or read [nice values](#scheduling-and-priority) |
 | `times` | `153` | Elapsed, process and child ticks |
 | `setpgid` / `getpgid` / `getsid` / `setsid` | `154`–`157` | Manage process groups and sessions |
 | `uname` | `160` | Report `Cater 0.2.0 riscv64` system identification |
@@ -358,6 +374,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `clone` / `execve` / `wait4` | `220` / `221` / `260` | CoW `fork`, `vfork`, threads, ELF replacement and reaping with resource records |
 | `rt_tgsigqueueinfo` | `240` | Queue a signal value for a specified thread of a process |
 | `prlimit64` | `261` | Exchange a process's soft and hard limits |
+| `sched_setattr` / `sched_getattr` | `274` / `275` | Set or read [extended scheduling attributes](#scheduling-and-priority) |
 | `preadv2` / `pwritev2` | `286` / `287` | Use [positional vectors](#resource-limits) with a cursor option and write append flags |
 | `epoll_pwait2` | `441` | Wait with a relative timespec and an optional signal mask |
 

@@ -118,6 +118,12 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Concurrent migrations",
         "Remote affinity",
         "Affinity commands",
+        "Scheduling SDK",
+        "Linux scheduling policies",
+        "Nice ceilings",
+        "Scheduling inheritance",
+        "Weighted CPU shares",
+        "Scheduling commands",
     };
     return check(output, &titles);
 }

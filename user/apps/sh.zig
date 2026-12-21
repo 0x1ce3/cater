@@ -96,10 +96,11 @@ pub fn main(_: []const [:0]const u8) u8 {
                     "           mv [-n] old new, sync path, sysinfo, clear, poweroff, exit\n" ++
                     "Jobs:      command &, jobs, fg [%job], bg [%job], wait [%job], kill [-SIGNAL] %job|pid\n" ++
                     "Terminal:  Ctrl-C interrupts, Ctrl-Z stops, Ctrl-D ends input. Try busybox stty -a\n" ++
-                    "Commands:  ls, cat, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, timeout, time, prlimit, ps, taskset, setsid, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
+                    "Commands:  ls, cat, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, timeout, time, prlimit, ps, taskset, nice, renice, chrt, setsid, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
                     "UDP:       udp [--info] [--ttl 1-255] [--tos 0-255] host port message [timeout-ms]\n" ++
                     "Events:    events [samples [period-ms]], timeout [--cpu] [-g] [-v] [-k grace] duration command [args...]\n" ++
                     "Processes: ps [-t] [-m|-L] [-p pid | -g pgid | -s sid], setsid [-f] [-w] command [args...]\n" ++
+                    "Scheduling: nice [-n N] command, renice N [-p|-g|-u] ID, chrt -p TID, chrt -b 0 command\n" ++
                     "Affinity:  taskset [-c] MASK command [args...], taskset -p [-ac] [MASK] TID\n" ++
                     "Timing:    time [-p|-v] command [args...]\n" ++
                     "Limits:    prlimit [-p PID] [--nofile], prlimit --cpu=soft:hard command [args...]\n" ++

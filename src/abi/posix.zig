@@ -103,11 +103,26 @@ pub const Sys = struct {
     pub const clock_getres: u64 = 114;
     /// Sleep until a relative or absolute clock deadline.
     pub const clock_nanosleep: u64 = 115;
+    /// Set a task's static scheduling priority.
+    pub const sched_setparam: u64 = 118;
+    /// Change a task's scheduling class.
+    pub const sched_setscheduler: u64 = 119;
+    /// Query a task's scheduling class.
+    pub const sched_getscheduler: u64 = 120;
+    /// Read a task's static priority.
+    pub const sched_getparam: u64 = 121;
     /// Set the allowed CPUs for one live task.
     pub const sched_setaffinity: u64 = 122;
     /// Return the CPU mask of a live task.
     pub const sched_getaffinity: u64 = 123;
+    /// Let another runnable thread take a turn.
     pub const sched_yield: u64 = 124;
+    /// Return the highest static priority for a scheduling class.
+    pub const sched_get_priority_max: u64 = 125;
+    /// Return the lowest static priority for a scheduling class.
+    pub const sched_get_priority_min: u64 = 126;
+    /// Read a task's time slice.
+    pub const sched_rr_get_interval: u64 = 127;
     /// Send a signal to a process.
     pub const kill: u64 = 129;
     /// Send a signal to a thread.
@@ -130,6 +145,10 @@ pub const Sys = struct {
     pub const rt_sigqueueinfo: u64 = 138;
     /// Resume the user context saved by the kernel for a handler.
     pub const rt_sigreturn: u64 = 139;
+    /// Change nice values by TID, group or user.
+    pub const setpriority: u64 = 140;
+    /// Return the largest raw priority among selected threads.
+    pub const getpriority: u64 = 141;
     /// Report process and reaped child times in user clock ticks.
     pub const times: u64 = 153;
     /// Assign the caller or one of its children to a process group.
@@ -214,6 +233,10 @@ pub const Sys = struct {
     pub const prlimit64: u64 = 261;
     /// Send several messages and report each byte count.
     pub const sendmmsg: u64 = 269;
+    /// Change extended scheduling parameters.
+    pub const sched_setattr: u64 = 274;
+    /// Query extended scheduling parameters.
+    pub const sched_getattr: u64 = 275;
     /// Rename within a mount, optionally rejecting replacement.
     pub const renameat2: u64 = 276;
     /// Request bytes from the system entropy source.
@@ -913,6 +936,64 @@ test "Linux terminal layout and signal masks include the highest signal" {
     try t.expectEqual(high, try updateSignalMask(high | 1, SIG_UNBLOCK, 1));
     try t.expectEqual(0, try updateSignalMask(high, SIG_SETMASK, 0x40100));
     try t.expectError(error.InvalidArgument, updateSignalMask(0, 3, 0));
+}
+
+/// Linux thread scheduler policies and reset flag.
+pub const SCHED_OTHER: u32 = 0;
+/// First-in first-out real-time class.
+pub const SCHED_FIFO: u32 = 1;
+/// Round-robin real-time class.
+pub const SCHED_RR: u32 = 2;
+/// Noninteractive work without immediate wakeup preemption.
+pub const SCHED_BATCH: u32 = 3;
+/// Background execution with minimal CPU weight.
+pub const SCHED_IDLE: u32 = 5;
+/// Deadline admission policy.
+pub const SCHED_DEADLINE: u32 = 6;
+/// Legacy bit in the policy word for reset on fork.
+pub const SCHED_RESET_ON_FORK: u32 = 0x40000000;
+/// Reset privileged scheduling parameters when creating a task.
+pub const SCHED_FLAG_RESET_ON_FORK: u64 = 1;
+/// Preserve the class when changing parameters.
+pub const SCHED_FLAG_KEEP_POLICY: u64 = 8;
+/// Preserve the parameters when changing flags or class.
+pub const SCHED_FLAG_KEEP_PARAMS: u64 = 16;
+/// Linux priority selector for a thread ID.
+pub const PRIO_PROCESS: u32 = 0;
+/// Linux priority selector for a process group.
+pub const PRIO_PGRP: u32 = 1;
+/// Linux priority selector for a real UID.
+pub const PRIO_USER: u32 = 2;
+
+/// Static priority record exchanged by the original scheduler syscalls.
+pub const SchedParam = extern struct {
+    sched_priority: i32 = 0,
+};
+
+/// Version zero omits the utilization fields.
+pub const sched_attr_min: u32 = 48;
+
+/// Linux extended scheduler parameters. Fields added after version zero
+/// may be absent when reading the original 48-byte record.
+pub const SchedAttr = extern struct {
+    size: u32 = @sizeOf(SchedAttr),
+    sched_policy: u32 = SCHED_OTHER,
+    sched_flags: u64 = 0,
+    sched_nice: i32 = 0,
+    sched_priority: u32 = 0,
+    sched_runtime: u64 = 0,
+    sched_deadline: u64 = 0,
+    sched_period: u64 = 0,
+    sched_util_min: u32 = 0,
+    sched_util_max: u32 = 0,
+};
+
+test "Linux scheduler wire versions share the same prefix" {
+    try std.testing.expectEqual(4, @sizeOf(SchedParam));
+    try std.testing.expectEqual(56, @sizeOf(SchedAttr));
+    try std.testing.expectEqual(16, @offsetOf(SchedAttr, "sched_nice"));
+    try std.testing.expectEqual(24, @offsetOf(SchedAttr, "sched_runtime"));
+    try std.testing.expectEqual(sched_attr_min, @offsetOf(SchedAttr, "sched_util_min"));
 }
 
 /// CPU time in seconds across all process threads.

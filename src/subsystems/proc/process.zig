@@ -54,6 +54,8 @@ pub const groups = @import("groups.zig");
 pub const accounting = @import("usage.zig");
 /// Resource limit exchange and inheritance.
 pub const resources = @import("limits.zig");
+/// Per-thread policy, CPU weights and priority selection.
+pub const scheduling = @import("scheduling.zig");
 /// Process interval timers and POSIX timer notifications.
 pub const timers = @import("timers.zig");
 /// Shared selection and status conversion for wait4 and waitid.
@@ -282,6 +284,9 @@ pub fn threads(caller: *Process, pid: u32, records: []native.ThreadInfo) error{N
                 .waiting_io => .waiting_io,
                 .exited => .exiting,
             },
+            .policy = @intCast(scheduling.number(sample.settings.class)),
+            .nice = sample.settings.nice,
+            .reset_on_fork = @intFromBool(sample.settings.reset_on_fork),
             .allowed = sample.allowed,
             .migrations = sample.migrations,
             .user_us = sample.counters.user_us,

@@ -10,7 +10,7 @@ Cater 是用 Zig 0.17.1 编写的 64 位操作系统内核，目前运行在 QEM
 
 - 内核默认在四个硬件线程上进行**抢占式调度**。用户程序可以使用 Linux RISC-V 系统调用子集，也可以通过 Cater 原生接口使用能力句柄、共享内存和通道 IPC。
 - **根文件系统** `/` 来自只读启动归档，`/tmp` 使用内存，`/dev` 提供控制台等设备，`/data` 挂载独立的 FAT32 数据盘。
-- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci`、`threads`、`fdcat`、`events`、`timeout`、`time`、`prlimit`、`taskset`、`ps`、`setsid` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
+- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci`、`threads`、`fdcat`、`events`、`timeout`、`time`、`prlimit`、`taskset`、`nice`、`renice`、`chrt`、`ps`、`setsid` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
 - **伙伴分配器和 Slab 分配器**分别管理物理页和内核堆。进程拥有独立的页表，支持写时复制、W^X 和保持 `SUM=0` 的用户内存拷贝。
 - **Limine** 提供启动信息。内核通过设备树发现串口、PLIC、PCIe 主桥和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、35 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、38 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 110 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 116 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -97,6 +97,22 @@ dynamic-test --lifecycle
 
 静态和动态 Linux 测试程序都支持 `--threads`、`--futex` 和 `--lifecycle`。生命周期测试会让子进程尝试写入另一线程刚改为只读的页面，预期先看到该子进程的异常警告，然后输出 `musl lifecycle passed`。如果数据盘可写，还可以运行 `musl-test --thread-mappings`。它会在 `/data` 创建临时文件，检查多个线程并发缺页后的数据回写，再删除文件。具体范围见[线程与 futex 说明](docs/userspace-and-syscalls.md#threads-and-futexes)。
 
+## 调度与优先级
+
+用 [`nice`](user/apps/nice.zig) 降低新命令的 CPU 份额，用 [`renice`](user/apps/renice.zig) 为已有线程设置绝对 nice 值，用 [`chrt`](user/apps/chrt.zig) 查看和修改调度策略。可以在默认的四核环境里试试以下命令。
+
+```sh
+nice
+nice -n 5 chrt -p 0
+taskset 2 nice -n 5 chrt -bR 0 ps -L -t -p 0
+prlimit --nice=20: nice -n 8 nice -n -8 nice
+musl-test --sched-stats
+```
+
+第三条命令在 CPU 1 上运行，`ps` 会显示 `BATCH*` 和 `+5`。星号表示已开启派生时重置特权设置。第四条允许子命令将 nice 值恢复到 0。最后一条让两个计算线程在 CPU 2 上竞争，再交换优先级，打印两轮各自得到的 CPU 时间。nice 分别为 0 和 5 时，连续运行几秒后的时间比应接近 3 比 1。
+
+把 `renice 6 -p TID` 或 `chrt -bp 0 TID` 中的 TID 换成已有线程号即可在线修改。用 `chrt -ap PID` 可以查看整个进程的线程。[调度器](docs/userspace-and-syscalls.md#scheduling-and-priority) 支持普通、批处理和空闲策略。提高优先级或退出空闲策略受 nice 限额约束。当前尚未开放实时和截止时间调度。
+
 ## CPU 亲和性
 
 用 [`taskset`](user/apps/taskset.zig) 指定命令及其工作线程能在哪些 CPU 上运行。默认四核环境下，第一条命令会显示 `0-3`。十六进制掩码 `2` 只允许 CPU 1，第三条命令把 8 个工作线程分配到 CPU 0 和 2。
@@ -110,7 +126,7 @@ musl-test --migrate
 dynamic-test --remote-affinity
 ```
 
-`ps -L` 列出线程 ID、所在 CPU、有效掩码、迁移次数和状态。加 `-t` 可查看 CPU 毫秒数。把 `taskset -pc 1,3 TID` 中的 TID 换成实际线程号即可在线改绑。用 `-apc` 加进程号可以逐个修改快照里的全部线程，失败时会报告对应的线程号，已成功的更改会保留。编号 0 表示命令自身。
+`ps -L` 列出线程 ID、所在 CPU、有效掩码、迁移次数、调度策略、nice 值和状态。加 `-t` 可查看 CPU 毫秒数。把 `taskset -pc 1,3 TID` 中的 TID 换成实际线程号即可在线改绑。用 `-apc` 加进程号可以逐个修改快照里的全部线程，失败时会报告对应的线程号，已成功的更改会保留。编号 0 表示命令自身。
 
 阻塞中的线程会保留原来的等待，在回到用户态前完成迁移。因此设置掩码后，CPU 列有时会短暂显示旧值。[CPU 亲和性](docs/userspace-and-syscalls.md#cpu-affinity) 按线程生效。目前尚未实现自动负载均衡和 CPU 热插拔。
 
