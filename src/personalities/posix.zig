@@ -187,12 +187,8 @@ fn sysFcntl(proc: *Process, raw: u64, cmd: u64, arg: u64) i64 {
     }
     const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
     defer file.release();
-    const fixed = file.flags & (posix.O_ACCMODE | posix.O_APPEND | posix.O_DIRECTORY);
+    if (cmd == posix.F_GETFL) return file.statusFlags();
     const mode = file.nonblockingFlag();
-    if (cmd == posix.F_GETFL) {
-        const enabled = if (mode) |bit| bit.load(.monotonic) else file.flags & posix.O_NONBLOCK != 0;
-        return if (enabled) fixed | posix.O_NONBLOCK else fixed;
-    }
     if (cmd != posix.F_SETFL) return negErrno(.EINVAL);
     // musl adds O_LARGEFILE even when only changing O_NONBLOCK on a socket.
     if (arg & ~@as(u64, posix.O_ACCMODE | posix.O_NONBLOCK | posix.O_LARGEFILE) != 0) return negErrno(.EINVAL);
@@ -214,35 +210,21 @@ noinline fn sysGetcwd(proc: *Process, buf_va: u64, size: u64) i64 {
     return @intCast(need);
 }
 
-// Resolve only links owned by the calling process. The reverse walk pins
-// the original file through concurrent close, descriptor reuse and rename.
+// Leave the final link unresolved, including for relative directory walks.
+// Filesystem callbacks retain their target across close and descriptor reuse.
 noinline fn sysReadlinkat(proc: *Process, dirfd_raw: u64, path_va: u64, dst: u64, size: u64) i64 {
     const capacity: i32 = @bitCast(@as(u32, @truncate(size)));
     if (capacity <= 0) return negErrno(.EINVAL);
     var path_buf: [256]u8 = undefined;
     const path = mm_usercopy.copyStringFromUser(proc.image.space, path_va, &path_buf) catch |e| return mapError(e);
-    const prefix = "/proc/self/fd/";
-    const node = blk: {
-        if (mem.eql(u8, path, "/proc/self/cwd")) break :blk proc.retainCwd();
-        if (mem.startsWith(u8, path, prefix)) {
-            const digits = path[prefix.len..];
-            if (digits.len == 0 or (digits.len > 1 and digits[0] == '0')) return negErrno(.ENOENT);
-            for (digits) |digit| if (!std.ascii.isDigit(digit)) return negErrno(.ENOENT);
-            const fd = std.fmt.parseInt(u32, digits, 10) catch return negErrno(.ENOENT);
-            const file = proc.fd_table.getRetained(fd) catch return negErrno(.ENOENT);
-            defer file.release();
-            file.vnode.retain();
-            break :blk file.vnode;
-        }
-        const base = pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
-        defer if (base) |dir| dir.release();
-        const existing = vfs.mount_mod.resolve(base, path) catch |e| return mapError(e);
-        existing.release();
-        return negErrno(.EINVAL);
-    };
-    defer if (node) |n| n.release();
+    const base = pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
+    defer if (base) |dir| dir.release();
+    const link = vfs.mount_mod.resolveFinal(base, path, false) catch |e| return mapError(e);
+    defer link.release();
+    if (link.kind != .symlink) return negErrno(.EINVAL);
+    const get = link.ops.readlink orelse return negErrno(.EINVAL);
     const buf = proc.ioBuffer() catch return negErrno(.ENOMEM);
-    const target = vfs.mount_mod.pathOf(node, buf) catch |e| return mapError(e);
+    const target = get(link, buf) catch |e| return mapError(e);
     const length = @min(@as(usize, @intCast(capacity)), target.len);
     mm_usercopy.copyToUser(proc.image.space, dst, target[0..length]) catch |e| return mapError(e);
     return @intCast(length);
@@ -423,7 +405,8 @@ noinline fn sysGetdents64(proc: *Process, fd_raw: u64, dirp_va: u64, count: u64)
     var cursor = file.dir_cursor;
     while (true) {
         const maybe_ent = read_entry(file.vnode, cursor) catch |e| return mapError(e);
-        const ent = maybe_ent orelse break;
+        var ent = maybe_ent orelse break;
+        vfs.mount_mod.visibleEntry(file.vnode, &ent);
 
         const name_slice = ent.name();
         const raw_len = @sizeOf(posix.Dirent64Header) + name_slice.len + 1;

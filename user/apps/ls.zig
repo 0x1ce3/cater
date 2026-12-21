@@ -24,6 +24,7 @@ pub fn main(args: []const [:0]const u8) u8 {
             posix.DT_CHR => 'c',
             posix.DT_FIFO => 'p',
             posix.DT_SOCK => 's',
+            posix.DT_LNK => 'l',
             posix.DT_REG => '-',
             else => '?',
         };

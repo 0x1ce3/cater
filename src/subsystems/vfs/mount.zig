@@ -75,6 +75,14 @@ fn mountedChild(parent: *Vnode, leaf: []const u8) ?*Vnode {
     return null;
 }
 
+/// The namespace has one inode domain. Replace a covered mountpoint in a
+/// directory listing with the identity that lookup and stat will return.
+pub fn visibleEntry(parent: *Vnode, entry: *vnode_mod.DirEntry) void {
+    const mounted = mountedChild(parent, entry.name()) orelse return;
+    entry.ino = mounted.ino;
+    entry.kind = mounted.kind;
+}
+
 fn ascend(node: *Vnode, entry: ?*vnode_mod.DirEntry) VfsError!*Vnode {
     for (mounts[0..mount_count]) |*m| {
         // A per-open directory snapshot shares its mount root's inode.
@@ -236,6 +244,12 @@ test "component walks cross retained mount parents and never erase missing prefi
     try mount("/", &root);
     try mount("/tmp", &tmp);
     try mount("/tmp/sub", &nested);
+    var overlay = vnode_mod.DirEntry.init(0, .directory, "tmp");
+    visibleEntry(&root, &overlay);
+    try t.expectEqual(tmp.ino, overlay.ino);
+    overlay = vnode_mod.DirEntry.init(7, .file, "untouched");
+    visibleEntry(&root, &overlay);
+    try t.expectEqual(7, overlay.ino);
     const child_dir = try resolve(&tmp, ".//sub/../../tmp/./sub/");
     defer child_dir.release();
     try t.expectEqual(&nested, child_dir);

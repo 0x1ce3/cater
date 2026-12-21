@@ -73,6 +73,8 @@ int test_pty_pool(void);
 int test_pty_jobs(void);
 int test_pty_control(void);
 int test_pty_wait(void);
+int test_procfs(const char *image);
+int test_proc_fds(void);
 int limits_exec(void);
 int test_limits(const char *image);
 int test_fd_limits(void);
@@ -119,6 +121,8 @@ static int run_probe(int argc, char **argv, const char *image, int (*dso_add)(in
     if (argc == 2 && !strcmp(argv[1], "--pty-jobs")) return test_pty_jobs();
     if (argc == 2 && !strcmp(argv[1], "--pty-control")) return test_pty_control();
     if (argc == 2 && !strcmp(argv[1], "--pty-wait")) return test_pty_wait();
+    if (argc == 2 && !strcmp(argv[1], "--procfs")) return test_procfs(image);
+    if (argc == 2 && !strcmp(argv[1], "--proc-fds")) return test_proc_fds();
     if (argc == 2 && !strcmp(argv[1], "--limits-exec")) return limits_exec();
     if (argc == 2 && !strcmp(argv[1], "--limits")) return test_limits(image);
     if (argc == 2 && !strcmp(argv[1], "--fd-limits")) return test_fd_limits();

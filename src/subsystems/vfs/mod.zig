@@ -2,7 +2,7 @@
 //!
 //! Coordinates mounting of the Limine USTAR Initrd (`tarfs` at `/`), writable
 //! heap filesystem (`ramfs` at `/tmp`), persistent FAT32 data at `/data`, and device tree
-//! (`devfs` at `/dev`), exposing unified `FileObject` open/stat/mkdir/unlink
+//! (`devfs` at `/dev`) and process inspection at `/proc`, exposing unified `FileObject` open/stat/mkdir/unlink
 //! and anonymous `pipe` creation to `subsystems/proc` and `personalities/`.
 
 const std = @import("std");
@@ -31,7 +31,7 @@ pub const FileObject = file_object.FileObject;
 
 var vfs_ready: bool = false;
 
-/// Mounts `/`, `/tmp`, and `/dev` from `BootInfo.modules`.
+/// Mounts `/`, `/tmp`, `/dev` and `/proc` from `BootInfo.modules`.
 pub fn initFromBootInfo(info: *const boot_info.BootInfo) VfsError!void {
     const gpa = mm_slab.allocator();
 
@@ -58,8 +58,12 @@ pub fn initFromBootInfo(info: *const boot_info.BootInfo) VfsError!void {
     defer dev_root.release();
     try mount_mod.mount("/dev", dev_root);
 
+    const proc_root = try @import("../procfs/mod.zig").root();
+    defer proc_root.release();
+    try mount_mod.mount("/proc", proc_root);
+
     vfs_ready = true;
-    log.info(.vfs, "Mounted VFS: / (tarfs {s}, {d} bytes), /tmp (ramfs), /dev (devfs)", .{
+    log.info(.vfs, "Mounted VFS: / (tarfs {s}, {d} bytes), /tmp (ramfs), /dev (devfs), /proc (procfs)", .{
         initrd_path,
         initrd_bytes.len,
     });
@@ -112,7 +116,9 @@ pub fn openNode(target: *Vnode, flags: u32) VfsError!*FileObject {
         return error.NotADirectory;
     }
     if (target.kind == .symlink) return error.LinkLoop;
-    if (target.kind == .socket) return error.SocketPath;
+    // Anonymous streams have per-description state. A path lookup may
+    // inspect them but must never synthesize an opposite pipe endpoint.
+    if (target.kind == .socket or target.kind == .fifo or target.kind == .anonymous) return error.SocketPath;
     const acc = flags & posix_abi.O_ACCMODE;
     if (target.kind == .char_dev and acc != posix_abi.O_RDONLY and target.ops.write == null and target.ops.write_stream == null and target.ops.open_instance == null)
         return error.PermissionDenied;
