@@ -21,6 +21,8 @@ const mm_frame = @import("../mm/frame.zig");
 const time = @import("../ke/time.zig");
 const max_payload = @import("../abi/native.zig").udp_max_payload;
 const sockets = @import("sockets.zig");
+const nl = @import("../abi/netlink.zig");
+const max_query = @import("../subsystems/net/rtnetlink.zig").max_request;
 const events = @import("events.zig");
 const local = @import("../subsystems/net/local.zig");
 const controls_local = @import("local_controls.zig");
@@ -87,6 +89,11 @@ const MessageDestination = struct {
         transaction.finish(&self.proc.fd_table, true, self.cloexec);
     }
 
+    fn deliverRouting(self: *MessageDestination, bytes: []const u8) !void {
+        const kernel: nl.Address = .{};
+        try self.publish(mem.asBytes(&kernel), bytes);
+    }
+
     fn deliverStream(self: *MessageDestination, bytes: []const u8) !void {
         try self.publish("", bytes);
     }
@@ -140,7 +147,7 @@ const MessageDestination = struct {
         const udp = socket.isDatagram();
         const endpoint = socket.localEndpoint();
         var supported: u64 = posix.MSG_PEEK | posix.MSG_DONTWAIT;
-        if (udp or (endpoint != null and endpoint.?.kind != posix.SOCK_STREAM)) supported |= posix.MSG_TRUNC;
+        if (udp or socket.routing() != null or (endpoint != null and endpoint.?.kind != posix.SOCK_STREAM)) supported |= posix.MSG_TRUNC;
         if (endpoint != null and self.message != 0) supported |= posix.MSG_CMSG_CLOEXEC;
         if (flags & ~supported != 0) return negErrno(.EOPNOTSUPP);
         var no_wait = socket.nonblocking.load(.monotonic) or flags & posix.MSG_DONTWAIT != 0;
@@ -151,6 +158,11 @@ const MessageDestination = struct {
                 if (remaining == 0) no_wait = true;
                 if (wait == 0 or remaining < wait) wait = remaining;
             }
+        }
+        if (socket.routing()) |ep| {
+            self.full_length = flags & posix.MSG_TRUNC != 0;
+            const n = ep.receive(flags & posix.MSG_PEEK != 0, no_wait, wait, self, deliverRouting) catch |err| return mapError(err);
+            return @intCast(if (self.full_length) n else self.copied);
         }
         if (endpoint) |ep| {
             self.full_length = flags & posix.MSG_TRUNC != 0;
@@ -210,7 +222,9 @@ noinline fn sendMessage(proc: *Process, socket: *Socket, vectors: []const posix.
     if (endpoint) |ep| {
         if (ep.kind != posix.SOCK_STREAM and vectorLength(vectors) > local.max_payload) return negErrno(.EMSGSIZE);
     }
-    if (target.address != 0 and target.length != 0 and (endpoint == null or endpoint.?.kind != posix.SOCK_DGRAM)) return negErrno(.EISCONN);
+    const routing = socket.routing();
+    if (routing != null and vectorLength(vectors) > max_query) return negErrno(.EMSGSIZE);
+    if (target.address != 0 and target.length != 0 and routing == null and (endpoint == null or endpoint.?.kind != posix.SOCK_DGRAM)) return negErrno(.EISCONN);
     const payload = proc.ioBuffer() catch return negErrno(.ENOMEM);
     var used: usize = 0;
     for (vectors) |vec| {
@@ -221,6 +235,13 @@ noinline fn sendMessage(proc: *Process, socket: *Socket, vectors: []const posix.
         if (used == payload.len) break;
     }
     const no_wait = socket.nonblocking.load(.monotonic) or flags & posix.MSG_DONTWAIT != 0;
+    if (routing) |ep| {
+        const name = if (target.address != 0 and target.length != 0)
+            sockets.readRouting(proc, target.address, target.length) catch |err| return mapError(err)
+        else
+            nl.Address{};
+        return @intCast(ep.send(proc.pid, name, payload[0..used]) catch |err| return mapError(err));
+    }
     const count = if (endpoint) |ep|
         sendLocal(proc, socket, ep, target, payload[0..used], no_wait) catch |err| return mapError(err)
     else
@@ -290,7 +311,7 @@ noinline fn sysRead(proc: *Process, file: *vfs.FileObject, buf_va: u64, count: u
     _ = mm_frame.decRef(first_pa);
 
     if (Socket.fromFile(file)) |socket| {
-        if (socket.isDatagram() or socket.localEndpoint() != null) {
+        if (socket.isDatagram() or socket.localEndpoint() != null or socket.routing() != null) {
             var dest = MessageDestination{ .proc = proc, .vectors = &.{.{ .iov_base = buf_va, .iov_len = count }} };
             return dest.receive(socket, 0);
         }
@@ -359,7 +380,7 @@ noinline fn sysWrite(proc: *Process, file: *vfs.FileObject, buf_va: u64, count: 
     const vector = [_]posix.IoVec{.{ .iov_base = buf_va, .iov_len = count }};
     if (file.vnode.kind == .file) return writeFile(proc, file, &vector, .{ .position = offset });
     if (Socket.fromFile(file)) |socket| {
-        if (socket.isDatagram() or socket.localEndpoint() != null)
+        if (socket.isDatagram() or socket.localEndpoint() != null or socket.routing() != null)
             return sendMessage(proc, socket, &vector, .{}, 0, null);
     }
     if (count == 0) return 0;
