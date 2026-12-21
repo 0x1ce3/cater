@@ -3,10 +3,11 @@
 
 /// Freestanding apps installed under /bin.
 pub const user_apps = [_][]const u8{
-    "init",   "sh",       "ls",      "cp",      "cmp",      "find",    "cat",    "mmap",    "truncate",
-    "echo",   "ping",     "netinfo", "netstat", "nslookup", "httpget", "echod",  "muxd",    "tcp",
-    "udp",    "udpechod", "lspci",   "utest",   "threads",  "fdcat",   "events", "timeout", "ps",
-    "setsid", "time",     "prlimit", "taskset", "nice",     "renice",  "chrt",   "tty",
+    "init",         "sh",       "ls",      "cp",      "cmp",      "find",    "cat",    "mmap",    "truncate",
+    "echo",         "ping",     "netinfo", "netstat", "nslookup", "httpget", "echod",  "muxd",    "tcp",
+    "udp",          "udpechod", "lspci",   "utest",   "threads",  "fdcat",   "events", "timeout", "ps",
+    "setsid",       "time",     "prlimit", "taskset", "nice",     "renice",  "chrt",   "tty",     "script",
+    "scriptreplay",
 };
 
 /// Host test roots. Zig caches their executables under a common name.
