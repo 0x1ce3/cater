@@ -281,3 +281,8 @@ pub fn tcpRead(handle: u32, buffer: []u8) i64 {
 pub fn tcpShutdown(handle: u32) i64 {
     return posix_wrap.syscall1(native.Sys.tcp_shutdown, handle);
 }
+
+/// Snapshot the serial console and allocated pseudoterminals without opening them.
+pub fn terminals(rows: []native.TerminalInfo) i64 {
+    return posix_wrap.syscall2(native.Sys.terminals, @intFromPtr(rows.ptr), rows.len);
+}
