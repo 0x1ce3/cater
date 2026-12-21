@@ -248,6 +248,14 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Network file snapshots",
         "Interface diagnostics",
         "Device-bound dual family service",
+        "Linux interface enumeration",
+        "Routing socket lifecycle",
+        "Multipart routing dumps",
+        "Routing error replies",
+        "Concurrent network enumeration",
+        "Linux route queries",
+        "Cater route SDK",
+        "Route diagnostics",
     };
     return check(output, &titles);
 }
