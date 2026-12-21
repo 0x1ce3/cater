@@ -884,3 +884,8 @@ pub fn exitGroup(code: u8) noreturn {
         asm volatile ("unimp");
     }
 }
+
+/// Read Linux uptime in seconds, memory in mem_unit units and the task count.
+pub fn sysinfo(info: *posix.SysInfo) i64 {
+    return syscall1(posix.Sys.sysinfo, @intFromPtr(info));
+}

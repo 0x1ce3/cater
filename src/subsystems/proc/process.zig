@@ -358,6 +358,18 @@ pub fn activeCount() u32 {
     return count;
 }
 
+/// Count live user threads independently of unreaped zombie records.
+pub fn taskCount() u16 {
+    const guard = proc_table_lock.lock();
+    defer proc_table_lock.unlock(guard);
+    var count: usize = 0;
+    for (&proc_table) |slot| {
+        const owner = slot orelse continue;
+        if (owner.state == .running) count += owner.task_count;
+    }
+    return @intCast(count);
+}
+
 /// Resets the PID counter back to 1 when no processes are registered (used before launching PID 1).
 pub fn resetPidCounterIfEmpty() void {
     const guard = proc_table_lock.lock();

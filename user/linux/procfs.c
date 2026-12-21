@@ -19,6 +19,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/sysinfo.h>
 #include <sys/timerfd.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -106,6 +107,17 @@ int test_procfs(const char *image) {
     CHECK(has_entry(dir, "cwd", DT_LNK));
     CHECK(has_entry("/proc/self/task", pid, DT_DIR));
 
+    struct sysinfo info;
+    memset(&info, 0xa5, sizeof info);
+    struct timespec before, after;
+    CHECK(!clock_gettime(CLOCK_MONOTONIC, &before));
+    CHECK(!sysinfo(&info));
+    CHECK(!clock_gettime(CLOCK_MONOTONIC, &after));
+    CHECK(info.uptime >= (unsigned long)before.tv_sec && info.uptime <= (unsigned long)after.tv_sec + 1);
+    CHECK(info.mem_unit == 1 && info.totalram >= info.freeram && info.freeram > 0 && info.procs > 0);
+    CHECK(!info.totalswap && !info.freeswap);
+    CHECK(((unsigned char *)&info)[112] == 0xa5);
+    FAILS(syscall(SYS_sysinfo, (void *)1), EFAULT);
     const int root = directory("/proc");
     link_is(root, "self", pid);
     link_is(root, "thread-self", thread);

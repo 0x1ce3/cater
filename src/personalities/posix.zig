@@ -133,6 +133,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
             break :blk 0;
         },
         posix.Sys.uname => sysUname(proc, args[0]),
+        posix.Sys.sysinfo => sysInfo(proc, args[0]),
         posix.Sys.umask => proc.creation_mask.swap(@intCast(args[0] & 0o777), .monotonic),
         // Cater has one identity. Keep stat, auxv and the direct queries in sync.
         posix.Sys.getuid, posix.Sys.geteuid, posix.Sys.getgid, posix.Sys.getegid => 0,
@@ -537,6 +538,21 @@ fn sysFstatat(proc: *Process, dirfd_raw: u64, path_va: u64, stat_va: u64, flags:
     };
     const st = buildPosixStat(node_st);
     mm_usercopy.writeUserValue(posix.Stat, proc.image.space, stat_va, &st) catch |e| return mapError(e);
+    return 0;
+}
+
+fn sysInfo(proc: *Process, addr: u64) i64 {
+    const frames = mm_frame.globalStats();
+    // Linux rounds uptime up. A recently started process must not appear
+    // older than the machine to clients comparing USER_HZ timestamps.
+    const us = @import("../ke/time.zig").uptimeUs();
+    const info = posix.SysInfo{
+        .uptime = @intCast((us +| 999_999) / 1_000_000),
+        .totalram = frames.managed_usable_frames * mm_frame.page_size,
+        .freeram = frames.free_frames * mm_frame.page_size,
+        .procs = proc_mod.taskCount(),
+    };
+    mm_usercopy.writeUserValue(posix.SysInfo, proc.image.space, addr, &info) catch |e| return mapError(e);
     return 0;
 }
 
