@@ -26,6 +26,7 @@ const ObjectHeader = @import("../../ob/object.zig").ObjectHeader;
 
 const links = @import("../../abi/net_link.zig");
 const routes = @import("route.zig");
+const status = @import("status.zig");
 
 // The boot CPU publishes this immutable inventory only after every worker
 // has a stable home. Protocol state and both families' shared tables are
@@ -124,6 +125,9 @@ pub const Interface = struct {
     tx: net.Frame = undefined,
     received: u64 = 0,
     sent: u64 = 0,
+    received_bytes: u64 = 0,
+    sent_bytes: u64 = 0,
+    rx_multicast: u64 = 0,
     failed: bool = false,
 
     event_lock: IrqSpinLock = IrqSpinLock.init(.ipc_channel),
@@ -183,6 +187,7 @@ pub const Interface = struct {
         try device.send(self.tx[0..len]);
         if (ipv6) self.stack6.config.info.tx +%= 1;
         self.sent +%= 1;
+        self.sent_bytes +%= len;
     }
 
     fn drain(self: *Interface) net.Error!bool {
@@ -194,6 +199,9 @@ pub const Interface = struct {
         for (0..16) |_| {
             const n = try self.device.?.receive(&self.rx) orelse return false;
             self.received +%= 1;
+            self.received_bytes +%= n;
+            if (n >= 6 and self.rx[0] & 1 != 0 and !std.mem.allEqual(u8, self.rx[0..6], 0xff))
+                self.rx_multicast +%= 1;
             const len = if (n >= 14 and std.mem.readInt(u16, self.rx[12..14], .big) == 0x86dd)
                 self.stack6.receive(self.rx[0..n], time.uptimeUs(), &self.tx)
             else
@@ -449,6 +457,44 @@ pub fn linkInfo(index: u32) error{NoDevice}!native.LinkInfo {
     const network = registry.load(.acquire) orelse return error.NoDevice;
     network.lock.lock();
     defer network.lock.unlock();
+    return linkInfoLocked(network, index);
+}
+
+/// Capture one generation of addresses, routes, neighbors and counters.
+/// Formatting and copying to userspace happen after releasing the mutex.
+pub fn snapshotLinks(out: *status.Snapshot) void {
+    out.count = 0;
+    const network = registry.load(.acquire) orelse return;
+    network.lock.lock();
+    defer network.lock.unlock();
+    const now = time.uptimeUs();
+    const local = &out.rows[0];
+    local.* = .{ .info = linkInfoLocked(network, links.loopback) catch unreachable };
+    local.info.config.info.rx_frames +%= local.info.ipv6.local;
+    local.info.config.info.tx_frames +%= local.info.ipv6.local;
+    out.count = 1;
+    for (network.all()) |iface| {
+        local.rx_bytes +%= iface.stack.loopback.bytes +% iface.stack6.local_bytes;
+        if (iface.device == null) continue;
+        const row = &out.rows[out.count];
+        row.* = .{
+            .info = linkInfoLocked(network, iface.index) catch unreachable,
+            .rx_bytes = iface.received_bytes,
+            .tx_bytes = iface.sent_bytes,
+            .multicast = iface.rx_multicast,
+        };
+        if (!iface.failed) {
+            if (iface.stack.activeNeighbor(now)) |peer| {
+                row.arp_ip = peer.ip;
+                row.arp_mac = peer.mac;
+            }
+        }
+        out.count += 1;
+    }
+    local.tx_bytes = local.rx_bytes;
+}
+
+fn linkInfoLocked(network: *const Network, index: u32) error{NoDevice}!native.LinkInfo {
     if (index == links.loopback) {
         var info: native.LinkInfo = .{ .index = index, .flags = 0x49, .mtu = 1500 };
         info.config.info.address = native.loopback_address;

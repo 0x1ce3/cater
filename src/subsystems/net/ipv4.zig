@@ -372,10 +372,16 @@ pub const Stack = struct {
         return .{ .arp = self.arp(hop, null, out) };
     }
 
+    /// Report only entries still eligible for a packet transmission.
+    pub fn activeNeighbor(self: *const Stack, now: u64) ?Neighbor {
+        const peer = self.neighbor orelse return null;
+        return if (now -| peer.learned_us < cache_us) peer else null;
+    }
+
     fn cachedMac(self: *const Stack, hop: u32, now: u64) ?Mac {
         if (self.isLocal(hop)) return self.mac;
-        const peer = self.neighbor orelse return null;
-        return if (peer.ip == hop and now -| peer.learned_us < cache_us) peer.mac else null;
+        const peer = self.activeNeighbor(now) orelse return null;
+        return if (peer.ip == hop) peer.mac else null;
     }
 
     fn beginProbe(self: *Stack, target: u32, port: u16, sender: ?*const udp.Endpoint, data: []const u8, options: udp.Transmit, now: u64, out: *Frame) error{ Busy, InvalidAddress }!usize {
@@ -834,6 +840,8 @@ test "ARP resolution, ICMP echo, correlation, route selection and cache lifetime
     a.finish();
     try testing.expect(a.neighbor == null);
     a.neighbor = .{ .ip = b.address, .mac = b.mac, .learned_us = 5 };
+    try testing.expectEqual(b.address, a.activeNeighbor(4 + cache_us).?.ip);
+    try testing.expect(a.activeNeighbor(5 + cache_us) == null);
     _ = try a.begin(b.address, 5 + cache_us, &x);
     try testing.expectEqual(0x0806, get16(x[12..]));
 }

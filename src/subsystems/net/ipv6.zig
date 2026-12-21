@@ -60,6 +60,7 @@ pub const Stack = struct {
     ports: *udp.Table,
     connections: *streams.Table,
     stats: udp.Statistics = .{},
+    local_bytes: u64 = 0,
     ping: ?Echo = null,
     sequence: u16 = 0,
     error_credit: u64 = 1_000_000,
@@ -370,6 +371,7 @@ pub const Stack = struct {
         if (group) {
             if (ep.settings.loop) {
                 info.local +%= 1;
+                self.local_bytes +%= 48 + bytes.len;
                 self.ports.fanout(peer.port, .{ .ip = route.src, .port = ep.local.port, .scope = if (route.src.scoped()) route.index else 0 }, .{
                     .destination = peer.ip,
                     .ifindex = @intCast(route.index),
@@ -405,6 +407,7 @@ pub const Stack = struct {
             const packet = wire.Packet.parse(current[14..size]) orelse break;
             if (!self.config.owns(packet.dst) or !self.config.owns(packet.src)) break;
             self.config.info.local +%= 1;
+            self.local_bytes +%= size - 14;
             size = self.input(self.config.mac, packet, current[14..size], true, now, reply);
             if (size == 0) return true;
             std.mem.swap(*Frame, &current, &reply);
@@ -601,6 +604,7 @@ test "local ICMPv6 and UDP errors work without a NIC and reject spoofed wire sou
     try t.expect(a.dispatchLocal(&tx, action.packet, &rx, 7));
     try t.expectEqual(6, a.ping.?.elapsed.?);
     try t.expectEqual(2, a.snapshot().local);
+    try t.expectEqual(2 * (action.packet - 14), a.local_bytes);
     try t.expectEqual(1, a.snapshot().echo_replies);
     const dest = udp.Address{ .ip = .loopback, .port = 2222 };
     const ep = try a.ports.bind(t.allocator, .{ .port = 3000 }, &a.config, 0);

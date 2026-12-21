@@ -32,23 +32,30 @@ pub const Kind = enum(u8) {
     interrupts,
     cpuinfo,
     version,
+    net,
+    dev,
+    route,
+    arp,
+    if_inet6,
+    ipv6_route,
 
     /// Supply directory types even when a target disappears later.
     pub fn typeOf(self: Kind) v.NodeKind {
         return switch (self) {
-            .root, .process, .task, .thread, .fd, .fdinfo => .directory,
+            .root, .process, .task, .thread, .fd, .fdinfo, .net => .directory,
             .self_link, .thread_self, .exe, .cwd, .descriptor => .symlink,
             else => .file,
         };
     }
 
-    const details = [_]Kind{ .comm, .cmdline, .stat, .statm, .status, .limits, .exe, .cwd, .fd, .fdinfo };
+    const details = [_]Kind{ .comm, .cmdline, .stat, .statm, .status, .limits, .exe, .cwd, .fd, .fdinfo, .net };
     const process_files = details ++ [_]Kind{.task};
 
     /// Static names precede the dynamic directory snapshot.
     pub fn fixed(self: Kind) []const Kind {
         return switch (self) {
-            .root => &.{ .self_link, .thread_self, .system_stat, .meminfo, .uptime, .loadavg, .interrupts, .cpuinfo, .version },
+            .root => &.{ .self_link, .thread_self, .system_stat, .meminfo, .uptime, .loadavg, .interrupts, .cpuinfo, .version, .net },
+            .net => &.{ .dev, .route, .arp, .if_inet6, .ipv6_route },
             .process => &process_files,
             .thread => &details,
             else => &.{},
@@ -93,6 +100,8 @@ pub const Key = struct {
             .root => null,
             .process, .self_link, .thread_self, .system_stat, .meminfo, .uptime, .loadavg, .interrupts, .cpuinfo, .version => .{},
             .thread => .{ .kind = .task, .pid = self.pid },
+            .net => if (self.pid == 0) .{} else self.child(owner),
+            .dev, .route, .arp, .if_inet6, .ipv6_route => self.child(.net),
             .descriptor => self.child(.fd),
             .descriptor_info => self.child(.fdinfo),
             else => self.child(owner),
@@ -163,7 +172,9 @@ test "procfs directory names round trip without inode collisions" {
     const worker = pid.lookup("task").?.lookup("2").?;
     var seen = std.AutoHashMapUnmanaged(u64, void).empty;
     defer seen.deinit(t.allocator);
-    for ([_]Key{ root, pid, leader, worker }) |dir| {
+    const owners = [_]Key{ root, pid, leader, worker };
+    const networks = [_]Key{ root.child(.net), pid.child(.net), leader.child(.net), worker.child(.net) };
+    for (owners ++ networks) |dir| {
         for (dir.kind.fixed()) |kind| {
             const expected = dir.child(kind);
             const de = expected.entry();

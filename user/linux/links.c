@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <net/if.h>
 #include <poll.h>
 #include <pthread.h>
@@ -197,6 +198,86 @@ int test_links_options(void) {
     options(AF_INET, SOCK_STREAM);
     options(AF_INET6, SOCK_STREAM);
     puts("links options passed");
+    return 0;
+}
+
+static size_t read_report(int fd, char output[2049], size_t start) {
+    size_t used = start;
+    for (;;) {
+        ssize_t amount = read(fd, output + used, 2049 - used);
+        CHECK(amount >= 0);
+        if (!amount) break;
+        used += amount;
+        CHECK(used <= 2048);
+    }
+    output[used] = 0;
+    return used;
+}
+
+static void contains(const char *path, const char *match) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    char text[2049];
+    CHECK(fd >= 0 && read_report(fd, text, 0) && strstr(text, match));
+    CHECK(!close(fd));
+}
+
+static void loop_packet(int family) {
+    int fd = open_socket(family, SOCK_DGRAM);
+    CHECK(!set_index(fd, 2));
+    struct sockaddr_storage local = {0};
+    socklen_t len;
+    if (family == AF_INET) {
+        struct sockaddr_in a = address4("127.0.0.1", 0);
+        len = sizeof a;
+        memcpy(&local, &a, len);
+    } else {
+        struct sockaddr_in6 a = address6("::1", 0, 0);
+        len = sizeof a;
+        memcpy(&local, &a, len);
+    }
+    CHECK(!bind(fd, SA(local), len) && !getsockname(fd, SA(local), &len));
+    CHECK(sendto(fd, "abc", 3, 0, SA(local), len) == 3);
+    char message[4];
+    CHECK(read(fd, message, sizeof message) == 3 && !memcmp(message, "abc", 3));
+    CHECK(!close(fd));
+}
+
+static void loop_counters(char *text, unsigned long long *bytes, unsigned long long *packets) {
+    char *line = strstr(text, "lo:");
+    unsigned long long sent, count;
+    CHECK(line && sscanf(line, "lo: %llu %llu 0 0 0 0 0 0 %llu %llu", bytes, packets, &sent, &count) == 4);
+    CHECK(sent == *bytes && count == *packets);
+}
+
+int test_links_records(void) {
+    char before[2049], after[2049];
+    unsigned long long rx1, rx2, packets1, packets2;
+    int fd = open("/proc/net/dev", O_RDONLY | O_CLOEXEC);
+    CHECK(fd >= 0 && read(fd, before, 7) == 7);
+    loop_packet(AF_INET);
+    loop_packet(AF_INET6);
+    size_t len = read_report(fd, before, 7);
+    CHECK(!memcmp(before, "Inter-|", 7));
+    CHECK(!lseek(fd, 0, SEEK_SET) && read_report(fd, after, 0) == len);
+    CHECK(!memcmp(before, after, len) && !close(fd));
+    fd = open("/proc/self/net/dev", O_RDONLY);
+    CHECK(fd >= 0 && read_report(fd, after, 0) && !close(fd));
+    loop_counters(before, &rx1, &packets1);
+    loop_counters(after, &rx2, &packets2);
+    CHECK(rx2 == rx1 + (28 + 3) + (48 + 3) && packets2 == packets1 + 2);
+    CHECK((strstr(after, "eth0:") != NULL) == (if_nametoindex("eth0") != 0));
+    contains("/proc/thread-self/net/if_inet6", "00000000000000000000000000000001 02 80 10 80");
+    contains("/proc/net/ipv6_route", "00000000000000000000000000000001 80 ");
+    contains("/proc/net/arp", "HW address");
+    contains("/proc/self/net/route", "lo\t0000007F\t00000000\t0001");
+    if (if_nametoindex("eth1")) {
+        contains("/proc/net/dev", "eth1:");
+        contains("/proc/net/route", "eth1\t00002A0A");
+        contains("/proc/net/route", "eth1\t00000000\t02002A0A\t0003");
+        contains("/proc/self/net/if_inet6", "fec1000000000000505400fffeca7e16 03 40 00 00");
+        contains("/proc/net/ipv6_route", "fec10000000000000000000000000000 40 ");
+    }
+    puts("links records passed");
     return 0;
 }
 

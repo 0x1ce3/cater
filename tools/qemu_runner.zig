@@ -725,7 +725,7 @@ fn runLinks(io: Io, arena: mem.Allocator, argv: []const []const u8, timeout_sec:
     if (!result.term.success() or script.missing() != null) return error.LinkTestFailed;
     const log = result.captured.items;
     if (pci and (mem.count(u8, log, "VirtIO Ethernet (PCI, IRQ 33)") != 2 or mem.indexOf(u8, log, "01:00.0 1af4:1041") == null)) return error.SharedInterruptMissing;
-    for ([_][]const u8{ "links inventory passed", "links binding passed", "links routing passed", "links isolation passed", "links parallel passed" }) |marker| {
+    for ([_][]const u8{ "links inventory passed", "links binding passed", "links routing passed", "links isolation passed", "links parallel passed", "links records passed" }) |marker| {
         if (mem.count(u8, log, marker) != 2) {
             std.debug.print("[links] expected both musl clients to report {s}\n", .{marker});
             return error.LinkTestFailed;
@@ -737,7 +737,10 @@ fn runLinks(io: Io, arena: mem.Allocator, argv: []const []const u8, timeout_sec:
         "fe80::5054:ff:feca:7e16%eth1/64  preferred", "address fec1::5054:ff:feca:7e16/64  preferred",
         "Reply from 10.42.0.2",                       "Reply from fec1::2",
         "Reply from 10.0.2.2",                        "ifindex=3 ttl=",
-        "No active IPv6 TCP connections",
+        "No active IPv6 TCP connections",             "Mask:255.255.0.0",
+        "inet6 addr: fec1::5054:ff:feca:7e16/64",     "RX bytes:",
+        "10.42.0.0",                                  "fec1::/64",
+        "(10.42.0.2) at",                             "on eth1",
     }) |marker| {
         if (mem.indexOf(u8, log, marker) == null) {
             std.debug.print("[links] missing marker {s}\n", .{marker});

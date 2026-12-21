@@ -117,6 +117,7 @@ int test_ipv6_flow(void);
 int test_ipv6_parallel(void);
 int test_ipv6_wire(void);
 int test_links_options(void);
+int test_links_records(void);
 int test_links_inventory(void);
 int test_links_binding(void);
 int test_links_routing(void);
@@ -212,6 +213,7 @@ static int run_probe(int argc, char **argv, const char *image, int (*dso_add)(in
     if (argc == 2 && !strcmp(argv[1], "--ipv6-parallel")) return test_ipv6_parallel();
     if (argc == 2 && !strcmp(argv[1], "--ipv6-wire")) return test_ipv6_wire();
     if (argc == 2 && !strcmp(argv[1], "--links-options")) return test_links_options();
+    if (argc == 2 && !strcmp(argv[1], "--links-records")) return test_links_records();
     if (argc == 2 && !strcmp(argv[1], "--links-inventory")) return test_links_inventory();
     if (argc == 2 && !strcmp(argv[1], "--links-binding")) return test_links_binding();
     if (argc == 2 && !strcmp(argv[1], "--links-routing")) return test_links_routing();
