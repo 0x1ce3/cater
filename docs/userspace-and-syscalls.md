@@ -684,18 +684,35 @@ The common [socket options](https://man7.org/linux/man-pages/man7/socket.7.html)
 
 Use `socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP)` to open a UDP socket. Protocol `0` selects UDP as well. See the [SDK wrappers](../user/lib/posix.zig) and [DNS lookup](../user/lib/native.zig) for a working caller. Cater implements a subset of the [Linux UDP interface](https://man7.org/linux/man-pages/man7/udp.7.html).
 
-- `bind` accepts `INADDR_ANY` or a local IPv4 address. A zero port requests an ephemeral port. `getsockname` returns the local address and port, both zero before binding. The first successful `connect`, explicit send or receive can bind an unbound socket. The binding and receive queue survive `dup` and `fork` until the final file reference is released.
+- `bind` accepts `INADDR_ANY`, a local IPv4 address, a multicast group or a recognized broadcast address. A zero port requests an ephemeral port. `getsockname` returns the local address and port, both zero before binding. The first successful `connect`, explicit send or receive can bind an unbound socket. The binding and receive queue survive `dup` and `fork` until the final file reference is released.
 - [`sendto`](https://man7.org/linux/man-pages/man2/sendto.2.html) takes an optional destination `SockAddrIn` and accepts `MSG_DONTWAIT` and `MSG_NOSIGNAL`. A successful call sends one complete datagram of 0 to 1472 bytes. Larger messages return `EMSGSIZE`. A blocking ARP miss may wait up to one second for the next hop. With `O_NONBLOCK` or `MSG_DONTWAIT`, a cold route triggers an ARP request and returns `EAGAIN` without queuing the payload. Wait for `POLLOUT` before retrying. Sending never waits for the peer's application to respond.
 - [`recvfrom`](https://man7.org/linux/man-pages/man2/recvfrom.2.html) returns one packet, including a possible empty packet. A short buffer receives a prefix and discards the tail. `MSG_TRUNC` returns the original packet length. `MSG_PEEK` leaves the packet queued. `MSG_DONTWAIT` or `O_NONBLOCK` returns `EAGAIN` immediately for an empty queue. Otherwise the [receive timeout](#socket-addresses-and-options) applies. A nonempty `read` buffer receives one datagram without source metadata.
 - The raw receive syscall accepts a null source pointer. If supplied, the source address uses the same layout as TCP. Pass its capacity through a 32-bit length pointer. The kernel writes at most that many address bytes and returns the full length of 16 through the pointer. A copy fault leaves the packet available for retry.
 
-The [port table](vfs-and-drivers.md#udp-sockets) rejects conflicting bindings and DHCP port 68 with `EADDRINUSE`, foreign addresses with `EADDRNOTAVAIL` and a full table with `ENOBUFS`. A repeated bind on the same socket returns `EINVAL`. Multicast and broadcast remain unsupported. A send with neither a default peer nor an explicit destination returns `EDESTADDRREQ`.
+The [port table](vfs-and-drivers.md#udp-sockets) rejects conflicting bindings and DHCP port 68 with `EADDRINUSE`, foreign addresses with `EADDRNOTAVAIL` and a full table with `ENOBUFS`. A repeated bind on the same socket returns `EINVAL`. A send with neither a default peer nor an explicit destination returns `EDESTADDRREQ`.
+
+#### Broadcast and multicast
+
+The [Cater SDK](../user/lib/udp.zig) accepts addresses in host order. Linux callers pass IPv4 addresses in network byte order and interface indexes in native order. A port can be shared only when all overlapping sockets enable [`SO_REUSEADDR`](https://man7.org/linux/man-pages/man7/socket.7.html) before the conflicting bind. Use `cater.udp.reuseAddress` to set this flag. Unicast picks one eligible receiver. Broadcast and multicast can reach several independent queues.
+
+| Option | Behavior |
+| --- | --- |
+| `SOL_SOCKET / SO_BROADCAST` | `broadcast(fd, true)` enables sending to `255.255.255.255` or the current subnet broadcast. Both `connect` and send check this flag and return `EACCES` without it. Receiving needs no permission. |
+| `IP_ADD_MEMBERSHIP`, `IP_DROP_MEMBERSHIP` | `join` and `leave` take a group and an interface. Linux accepts an 8-byte `ip_mreq` or 12-byte [`ip_mreqn`](https://man7.org/linux/man-pages/man2/IP_ADD_MEMBERSHIP.2const.html). The address range is `224.0.0.1` through `239.255.255.255`. |
+| `IP_MULTICAST_IF` | `multicastInterface` selects the sending interface. The [Linux option](https://man7.org/linux/man-pages/man2/IP_MULTICAST_IF.2const.html) also accepts a four-byte local address and reads back the selected address. Zero restores automatic selection. |
+| `IP_MULTICAST_TTL` | `multicastTtl` sets a separate 0–255 hop limit. Zero keeps delivery local. The default is 1 and a 32-bit −1 resets it. |
+| `IP_MULTICAST_LOOP` | `multicastLoop` enables or disables local copies of outgoing multicast. Enabled by default. |
+| `IP_MULTICAST_ALL` | `multicastAll(fd, false)` limits this socket to its own subscriptions. The [default](https://man7.org/linux/man-pages/man2/IP_MULTICAST_ALL.2const.html) allows groups joined on the incoming interface by any socket. Local address, port and connected peer filters still apply. |
+
+All `IP_*` options use `IPPROTO_IP`. Interface 1 selects `eth0` and 2 selects `lo`. A local address also selects its interface. Automatic selection uses the bound unicast source when sending, then the leased Ethernet address if available, falling back to loopback. An unknown or inconsistent index returns `ENODEV`. An unavailable address returns `EADDRNOTAVAIL`. Each descriptor alias shares the same outgoing settings and up to eight group/interface pairs. A pre-bind join occupies one UDP table entry but leaves the port at zero. A duplicate join returns `EADDRINUSE`, a missing membership returns `EADDRNOTAVAIL` on leave and a full list returns `ENOBUFS`. Final close releases the subscriptions.
+
+For group traffic `IP_PKTINFO` supplies the receiving unicast address in `ipi_spec_dst` and the actual destination in `ipi_addr`. `IP_RECVORIGDSTADDR` preserves the destination and port. Use [`netstat -g`](../README.md#broadcast-and-multicast) to see these bindings. The native `udpGroups` and `groupStats` calls return independent snapshots. [Packet delivery](vfs-and-drivers.md#ipv4-group-delivery) and [both musl probes](../user/linux/groups.c) cover the error paths and filtering rules.
 
 #### Connected UDP
 
 The [`udp` client](../user/apps/udp.zig) uses `connect` and `sendmsg`, followed by `read` or `recvmsg`. See the [two-way demo](../README.md#udp-client-and-server) for host and guest commands.
 
-1. Use [`connect`](https://man7.org/linux/man-pages/man2/connect.2.html) with a unicast IPv4 address and nonzero port. This operation selects a peer without sending a handshake. A wildcard binding reports the selected source address while connected. `getpeername` returns the selected peer.
+1. Use [`connect`](https://man7.org/linux/man-pages/man2/connect.2.html) with a valid IPv4 destination and nonzero port. This operation selects a peer without sending a handshake. A wildcard binding reports the selected source address while connected. `getpeername` returns the selected peer.
 2. `write`, `writev`, or a send without a destination uses the selected peer. An explicit `sendto` or `sendmsg` destination overrides it for that packet alone. Only incoming datagrams matching both peer address and port enter the receive queue. A valid empty packet is readable and consumes one receive operation.
 3. Call `connect` again to change peers. `disconnect(fd)` passes `AF_UNSPEC` and retains the bound port. A change of peer discards stale queued packets and resets direction and error state. A failed change preserves the old association. A reserved packet or error being copied can temporarily return `EBUSY`. Both `dup` and `fork` share the association.
 4. On a connected endpoint, `SHUT_RD` lets the reader drain existing packets and then returns EOF. `SHUT_WR` prevents further sends with `EPIPE`. `SHUT_RDWR` reports a hangup. `POLLERR` indicates a pending [ICMP port refusal](vfs-and-drivers.md#udp-sockets). `SO_ERROR` or the next transfer consumes it.
@@ -756,6 +773,8 @@ A receive writes only the control bytes that fit and reports their length in `ms
 | `local_sockets` | `0xCA7E_005A` | Read up to eight local endpoints at `a0`, bounded by the capacity in `a1`, with IDs strictly greater than `a2`. |
 | `local_unlink` | `0xCA7E_005B` | Atomically remove the original pathname binding of local socket fd `a0` if its inode still matches. |
 | `loopback_info` | `0xCA7E_005C` | Copy 48 bytes of [loopback counters](#local-ipv4-addresses) to the address in `a0` |
+| `udp_groups` | `0xCA7E_005D` | Copy up to `a1` [UDP group records](#broadcast-and-multicast) of 84 bytes to `a0` and return the count, at most 16 |
+| `group_stats` | `0xCA7E_005E` | Copy 80 bytes of broadcast, multicast, local delivery and IGMP counters to `a0` |
 | `pci_info` | `0xCA7E_0060` | Copy one 16-byte `PciInfo` entry at index `a0` to user address `a1` |
 | `debug_poweroff` | `0xCA7E_00FF` | Controlled QEMU/platform shutdown via SiFive Test Finisher |
 

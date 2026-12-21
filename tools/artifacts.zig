@@ -18,6 +18,7 @@ pub const host_tests = [_][]const u8{
     "tools/layers.zig",
     "tools/suite_report.zig",
     "tools/terminal_script.zig",
+    "tools/group_link.zig",
     "src/host_tests.zig",
     "user/apps/shell_parser.zig",
     "user/apps/shell_pipeline.zig",

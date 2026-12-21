@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const native = @import("../../abi/native.zig");
+const groups = @import("ip_group.zig");
 const ip_address = @import("ip_address.zig");
 const max_payload = native.udp_max_payload;
 
@@ -29,6 +30,7 @@ pub const Transmit = struct {
 /// Data captured at ingress, before the reader can block, peek or retry.
 pub const Metadata = struct {
     destination: u32,
+    local_ip: u32 = 0,
     ifindex: i32 = native.ethernet_index,
     port: u16 = 0,
     overflows: u32 = 0,
@@ -48,6 +50,9 @@ pub const Packet = struct {
 /// A file pins the endpoint, including its reserved head during usercopy.
 pub const Endpoint = struct {
     local: Address,
+    generation: u64 = 0,
+    settings: groups.Settings = .{},
+    memberships: groups.Memberships = .{},
     dropped: std.atomic.Value(bool) = .init(false),
     reading: bool = false,
     copying: bool = false,
@@ -88,7 +93,13 @@ pub const Endpoint = struct {
 
     /// Wildcard binds follow the default route to their connected peer.
     pub fn localAddress(self: *const Endpoint, interface: u32) Address {
-        return .{ .ip = if (self.local.ip == 0 and self.peer != null) ip_address.preferred(self.peer.?.ip, interface) else self.local.ip, .port = self.local.port };
+        if (self.local.ip != 0) return self.local;
+        const peer = self.peer orelse return self.local;
+        const address = if (groups.multicast(peer.ip))
+            (self.settings.output.select(interface, 0) catch return self.local).address
+        else
+            ip_address.preferred(peer.ip, interface);
+        return .{ .ip = address, .port = self.local.port };
     }
 
     /// A destination override applies to one datagram only.
@@ -158,10 +169,11 @@ pub const Endpoint = struct {
     }
 };
 
-/// Exclusive port ownership on one interface. Port 68 belongs to DHCP.
+/// UDP binding and subscription table. DHCP owns port 68.
 pub const Table = struct {
     slots: [native.udp_capacity]?*Endpoint = @splat(null),
     cursor: u16 = 49152,
+    generation: u64 = 0,
     notify: ?*const fn (*const anyopaque) void = null,
 
     fn find(self: *const Table, address: Address) ?*Endpoint {
@@ -182,20 +194,52 @@ pub const Table = struct {
         }
     }
 
-    /// Reaps closed ports before checking for conflicts, allowing immediate reuse.
-    pub fn bind(self: *Table, allocator: std.mem.Allocator, requested: Address, interface: u32, reserved: u16) !*Endpoint {
+    /// Allocate storage for membership changes without choosing a source port.
+    pub fn reserve(self: *Table, allocator: std.mem.Allocator, settings: groups.Settings) !*Endpoint {
         self.reap(allocator);
-        if (requested.ip != 0 and !ip_address.local(requested.ip, interface)) return error.AddressNotAvailable;
-        const port = requested.port;
-        if (port != 0 and (port == 68 or port == reserved or self.find(requested) != null)) return error.AddressInUse;
         for (&self.slots) |*slot| {
             if (slot.* != null) continue;
             const ep = try allocator.create(Endpoint);
-            ep.* = .{ .local = .{ .ip = requested.ip, .port = if (port == 0) self.ephemeral(reserved) else port } };
+            ep.* = .{ .local = .{ .ip = 0, .port = 0 }, .settings = settings };
             slot.* = ep;
             return ep;
         }
         return error.NoBufferSpace;
+    }
+
+    /// Resolve a local address and inspect all overlapping binds before
+    /// publishing the port. A failed bind preserves any earlier joins.
+    pub fn place(self: *Table, ep: *Endpoint, requested: Address, interface: u32, mask: u32, reserved: u16) !void {
+        if (ep.local.port != 0) return error.InvalidArgument;
+        if (requested.ip != 0 and !ip_address.local(requested.ip, interface) and
+            !groups.multicast(requested.ip) and !groups.broadcast(requested.ip, interface, mask))
+            return error.AddressNotAvailable;
+        const port = if (requested.port == 0) self.ephemeral(reserved) else requested.port;
+        if (port == 68 or port == reserved) return error.AddressInUse;
+        for (self.slots) |entry| {
+            const other = entry orelse continue;
+            if (other.local.port != port or other.dropped.load(.acquire) or !ip_address.overlaps(other.local.ip, requested.ip)) continue;
+            if (!ep.settings.reuse or !other.settings.reuse) return error.AddressInUse;
+        }
+        self.generation +%= 1;
+        ep.generation = self.generation;
+        ep.local = .{ .ip = requested.ip, .port = port };
+    }
+
+    /// Bind a fresh socket or rebind an unnumbered membership holder.
+    pub fn bindSocket(self: *Table, allocator: std.mem.Allocator, previous: ?*Endpoint, settings: groups.Settings, requested: Address, interface: u32, mask: u32, reserved: u16) !*Endpoint {
+        const ep = previous orelse try self.reserve(allocator, settings);
+        errdefer if (previous == null) {
+            ep.release();
+            self.reap(allocator);
+        };
+        try self.place(ep, requested, interface, mask, reserved);
+        return ep;
+    }
+
+    /// Bind a new ordinary endpoint without any preconfigured options.
+    pub fn bind(self: *Table, allocator: std.mem.Allocator, requested: Address, interface: u32, reserved: u16) !*Endpoint {
+        return self.bindSocket(allocator, null, .{}, requested, interface, 0, reserved);
     }
 
     /// Reports whether the timer can stop reaping after a device failure.
@@ -215,36 +259,105 @@ pub const Table = struct {
         }
     }
 
-    /// Only the default peer can report a refusal for a connected port.
-    pub fn noteSend(self: *const Table, dest: Address, local: Address, header: [8]u8) void {
-        const ep = self.find(local) orelse return;
-        const peer = ep.peer orelse return;
-        if (peer.eql(dest)) ep.last_tx = .{ .source = local.ip, .header = header };
+    /// Record the actual sender even when several reusable binds share
+    /// a tuple. An identical ICMP quote can describe only the latest send.
+    pub fn noteSend(self: *const Table, generation: u64, dest: Address, local: Address, header: [8]u8) void {
+        for (self.slots) |entry| {
+            const ep = entry orelse continue;
+            if (ep.local.port != local.port or ep.dropped.load(.acquire)) continue;
+            const peer = ep.peer orelse continue;
+            if (!peer.eql(dest)) continue;
+            if (ep.generation == generation) {
+                ep.last_tx = .{ .source = local.ip, .header = header };
+            } else if (ep.last_tx) |other| {
+                if (other.source == local.ip and std.mem.eql(u8, &other.header, &header)) ep.last_tx = null;
+            }
+        }
     }
 
     /// A stale quote after a peer change or a duplicate ICMP error is ignored.
     pub fn refuse(self: *const Table, dest: Address, local: Address, header: [8]u8) void {
-        const ep = self.find(local) orelse return;
-        const peer = ep.peer orelse return;
-        const sent = ep.last_tx orelse return;
-        if (sent.source != local.ip or !dest.eql(peer) or !std.mem.eql(u8, &sent.header, &header)) return;
-        ep.last_tx = null;
-        ep.refused = true;
-        if (self.notify) |wake| wake(ep);
+        for (self.slots) |entry| {
+            const ep = entry orelse continue;
+            if (ep.local.port != local.port or ep.dropped.load(.acquire)) continue;
+            const peer = ep.peer orelse continue;
+            const sent = ep.last_tx orelse continue;
+            if (!peer.eql(dest) or sent.source != local.ip or !std.mem.eql(u8, &sent.header, &header)) continue;
+            ep.last_tx = null;
+            ep.refused = true;
+            if (self.notify) |wake| wake(ep);
+            return;
+        }
     }
 
-    /// Return false for a closed port or an unmatched peer. A full queue
-    /// still belongs to a live socket and must not cause a refusal.
-    pub fn deliver(self: *const Table, interface: u32, port: u16, source: Address, metadata: Metadata, bytes: []const u8) bool {
-        const ep = self.find(.{ .ip = metadata.destination, .port = port }) orelse return false;
-        if (ep.dropped.load(.acquire)) return false;
-        if (ep.peer != null and ep.localAddress(interface).ip != metadata.destination) return false;
+    // Unicast goes to one socket. Prefer the connected peer and the exact
+    // local address, breaking ties by bind order rather than by slot reuse.
+    fn select(self: *const Table, interface: u32, dest: Address, source: Address) ?*Endpoint {
+        var chosen: ?*Endpoint = null;
+        var best: u8 = 0;
+        for (self.slots) |entry| {
+            const ep = entry orelse continue;
+            if (ep.local.port != dest.port or !ip_address.overlaps(ep.local.ip, dest.ip) or ep.dropped.load(.acquire)) continue;
+            if (ep.peer) |peer| {
+                if (!peer.eql(source) or ep.localAddress(interface).ip != dest.ip) continue;
+            }
+            const score: u8 = @as(u8, @intFromBool(ep.peer != null)) * 2 + @as(u8, @intFromBool(ep.local.ip != 0));
+            if (chosen == null or score > best or (score == best and ep.generation > chosen.?.generation)) {
+                chosen = ep;
+                best = score;
+            }
+        }
+        return chosen;
+    }
+
+    fn enqueue(self: *const Table, ep: *Endpoint, source: Address, metadata: Metadata, bytes: []const u8) bool {
         const count = ep.count;
         ep.push(source, metadata, bytes);
-        if (ep.count != count) {
-            if (self.notify) |wake| wake(ep);
+        if (ep.count == count) return false;
+        if (self.notify) |wake| wake(ep);
+        return true;
+    }
+
+    /// Return false for a closed port or unmatched peer. A queue at capacity
+    /// still belongs to a live socket and must not generate a refusal.
+    pub fn deliver(self: *const Table, interface: u32, port: u16, source: Address, metadata: Metadata, bytes: []const u8) bool {
+        const ep = self.select(interface, .{ .ip = metadata.destination, .port = port }, source) orelse {
+            for (self.slots) |entry| {
+                const rejected = entry orelse continue;
+                if (rejected.local.port == port and rejected.peer != null and !rejected.dropped.load(.acquire) and
+                    rejected.localAddress(interface).ip == metadata.destination) rejected.drops +|= 1;
+            }
+            return false;
+        };
+        _ = self.enqueue(ep, source, metadata, bytes);
+        return true;
+    }
+
+    fn joined(self: *const Table, address: u32, index: i32) bool {
+        if (address == groups.all_hosts) return true;
+        for (self.slots) |entry| {
+            const ep = entry orelse continue;
+            if (!ep.dropped.load(.acquire) and ep.memberships.find(address, index) != null) return true;
         }
-        return ep.peer == null or ep.peer.?.eql(source);
+        return false;
+    }
+
+    /// Each subscriber owns an independent ring and overflow counter.
+    /// A full queue cannot prevent delivery to any other matching port.
+    pub fn fanout(self: *const Table, port: u16, source: Address, metadata: Metadata, bytes: []const u8, stats: *native.GroupStats) void {
+        const group = groups.multicast(metadata.destination);
+        if (group and !self.joined(metadata.destination, metadata.ifindex)) return;
+        for (self.slots) |entry| {
+            const ep = entry orelse continue;
+            if (ep.local.port != port or ep.dropped.load(.acquire) or !ip_address.overlaps(ep.local.ip, metadata.destination)) continue;
+            if (group and !ep.settings.all and ep.memberships.find(metadata.destination, metadata.ifindex) == null) continue;
+            if (ep.peer) |peer| {
+                if (!peer.eql(source)) continue;
+            }
+            if (self.enqueue(ep, source, metadata, bytes)) {
+                stats.delivered +%= 1;
+            } else stats.dropped +%= 1;
+        }
     }
 };
 
@@ -394,11 +507,45 @@ test "only accepted UDP packets and matching errors signal the bound endpoint" {
     try std.testing.expectEqual(0, trace.wakes);
     _ = ports.deliver(local.ip, local.port, peer, testMetadata(local.ip), "");
     try std.testing.expectEqual(1, trace.wakes);
-    ports.noteSend(peer, local, @splat(42));
+    ports.noteSend(trace.ep.generation, peer, local, @splat(42));
     ports.refuse(local, local, @splat(42));
     ports.refuse(peer, local, @splat(0));
     try std.testing.expectEqual(1, trace.wakes);
     ports.refuse(peer, local, @splat(42));
     ports.refuse(peer, local, @splat(42));
     try std.testing.expectEqual(2, trace.wakes);
+}
+
+test "reused connected ports route ICMP quotes to the sender, including after slot reuse" {
+    const t = std.testing;
+    const peer = Address{ .ip = 0x7f010203, .port = 9000 };
+    const local = Address{ .ip = 0x7f000001, .port = 43000 };
+    var ports = Table{};
+    const a = try ports.bindSocket(t.allocator, null, .{ .reuse = true }, local, 0, 0, 0);
+    defer {
+        a.release();
+        ports.reap(t.allocator);
+    }
+    const b = try ports.bindSocket(t.allocator, null, .{ .reuse = true }, local, 0, 0, 0);
+    try a.setPeer(peer);
+    try b.setPeer(peer);
+    ports.noteSend(b.generation, peer, local, @splat(1));
+    ports.noteSend(a.generation, peer, local, @splat(2));
+    ports.refuse(peer, local, @splat(2));
+    try t.expect(a.takeRefusal() and !b.takeRefusal());
+    ports.refuse(peer, local, @splat(1));
+    try t.expect(!a.takeRefusal() and b.takeRefusal());
+    ports.noteSend(b.generation, peer, local, @splat(3));
+    ports.noteSend(a.generation, peer, local, @splat(3));
+    ports.refuse(peer, local, @splat(3));
+    ports.refuse(peer, local, @splat(3));
+    try t.expect(a.takeRefusal() and !b.takeRefusal());
+    const stale = b.generation;
+    b.release();
+    const c = try ports.bindSocket(t.allocator, null, .{ .reuse = true }, local, 0, 0, 0);
+    defer c.release();
+    try c.setPeer(peer);
+    ports.noteSend(stale, peer, local, @splat(4));
+    ports.refuse(peer, local, @splat(4));
+    try t.expect(!c.takeRefusal() and !a.takeRefusal());
 }

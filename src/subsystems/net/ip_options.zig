@@ -134,7 +134,7 @@ pub const Options = struct {
         }
         if (self.packet_info) {
             const addr = mem.nativeToBig(u32, metadata.destination);
-            const info = abi.InPktInfo{ .ipi_ifindex = metadata.ifindex, .ipi_spec_dst = addr, .ipi_addr = addr };
+            const info = abi.InPktInfo{ .ipi_ifindex = metadata.ifindex, .ipi_spec_dst = if (metadata.local_ip != 0) mem.nativeToBig(u32, metadata.local_ip) else addr, .ipi_addr = addr };
             out.append(abi.IPPROTO_IP, abi.IP_PKTINFO, mem.asBytes(&info));
         }
         if (self.receive_ttl) {

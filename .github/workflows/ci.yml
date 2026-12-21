@@ -66,3 +66,6 @@ jobs:
 
       - name: Verify PCI storage and direct and bridged VirtIO networking
         run: zig build test-qemu -Dvirtio-pci=true
+
+      - name: Verify broadcast and multicast on a private Ethernet link
+        run: zig build test-groups

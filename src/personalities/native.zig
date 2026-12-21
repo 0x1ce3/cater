@@ -47,7 +47,9 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
         native.Sys.tcp_stats => copySnapshot(proc, args[0], args[1], native.TcpStats, native.tcp_capacity, net.tcpStats),
         native.Sys.net_info => netInfo(proc, args[0], false),
         native.Sys.net_config => netInfo(proc, args[0], true),
-        native.Sys.loopback_info => loopbackInfo(proc, args[0]),
+        native.Sys.loopback_info => networkSnapshot(proc, args[0], native.LoopbackInfo, net.loopbackInfo),
+        native.Sys.group_stats => networkSnapshot(proc, args[0], native.GroupStats, net.groupStats),
+        native.Sys.udp_groups => copySnapshot(proc, args[0], args[1], native.GroupInfo, native.udp_capacity, net.udpGroups),
         native.Sys.udp_exchange => udpExchange(proc, args),
         native.Sys.tcp_connect => tcpConnect(proc, args[0], args[1]),
         native.Sys.tcp_write, native.Sys.tcp_read, native.Sys.tcp_shutdown => tcpIo(proc, nr, args),
@@ -137,9 +139,9 @@ noinline fn copySnapshot(proc: *Process, records_va: u64, capacity: u64, comptim
     return @intCast(count);
 }
 
-fn loopbackInfo(proc: *Process, info_va: u64) i64 {
-    const info = net.loopbackInfo() catch |err| return mapNativeError(err);
-    mm_usercopy.writeUserValue(native.LoopbackInfo, proc.image.space, info_va, &info) catch |err| return mapNativeError(err);
+fn networkSnapshot(proc: *Process, info_va: u64, comptime Record: type, comptime collect: anytype) i64 {
+    const info = collect() catch |err| return mapNativeError(err);
+    mm_usercopy.writeUserValue(Record, proc.image.space, info_va, &info) catch |err| return mapNativeError(err);
     return 0;
 }
 
@@ -157,9 +159,9 @@ noinline fn udpExchange(proc: *Process, args: [6]u64) i64 {
     const target = std.math.cast(u32, args[0]) orelse return negErrno(.EINVAL);
     const port = std.math.cast(u16, args[1]) orelse return negErrno(.EINVAL);
     if (port == 0 or args[3] > native.udp_max_payload) return negErrno(.EINVAL);
-    var data: [native.udp_max_payload]u8 = undefined;
+    const data = (proc.ioBuffer() catch return negErrno(.ENOMEM))[0..native.udp_max_payload];
     if (args[3] != 0) mm_usercopy.copyFromUser(proc.image.space, data[0..args[3]], args[2]) catch |err| return mapNativeError(err);
-    const size = net.udpExchange(target, port, &data, args[3]) catch |err| return mapNativeError(err);
+    const size = net.udpExchange(target, port, data, args[3]) catch |err| return mapNativeError(err);
     if (size > args[5]) return negErrno(.EINVAL);
     if (size != 0) mm_usercopy.copyToUser(proc.image.space, args[4], data[0..size]) catch |err| return mapNativeError(err);
     return @intCast(size);
@@ -201,7 +203,7 @@ noinline fn tcpIo(proc: *Process, nr: u64, args: [6]u64) i64 {
         _ = stream.write(null) catch |err| return mapNativeError(err);
         return 0;
     }
-    var bounce: [4096]u8 = undefined;
+    const bounce = proc.ioBuffer() catch return negErrno(.ENOMEM);
     const data = bounce[0..@min(args[2], bounce.len)];
     if (data.len != 0) mm_usercopy.copyFromUser(proc.image.space, data, args[1]) catch |err| return mapNativeError(err);
     return @intCast(stream.write(data) catch |err| return mapNativeError(err));

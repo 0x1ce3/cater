@@ -417,6 +417,32 @@ pub const IP_ORIGDSTADDR: u32 = 20;
 /// Enable IP_ORIGDSTADDR control records.
 pub const IP_RECVORIGDSTADDR = IP_ORIGDSTADDR;
 
+/// Select the IPv4 multicast egress interface.
+pub const IP_MULTICAST_IF: u32 = 32;
+/// Set the multicast hop limit. Zero keeps a packet on the host.
+pub const IP_MULTICAST_TTL: u32 = 33;
+/// Deliver a local copy to matching receivers.
+pub const IP_MULTICAST_LOOP: u32 = 34;
+/// Join an IPv4 group on one interface.
+pub const IP_ADD_MEMBERSHIP: u32 = 35;
+/// Release a membership held by this open file description.
+pub const IP_DROP_MEMBERSHIP: u32 = 36;
+/// Accept groups joined by other sockets on the same interface.
+pub const IP_MULTICAST_ALL: u32 = 49;
+
+/// Linux ip_mreq. Both IPv4 addresses are in network order.
+pub const IpMreq = extern struct {
+    imr_multiaddr: u32,
+    imr_interface: u32 = 0,
+};
+
+/// Linux ip_mreqn. The interface index is in host order.
+pub const IpMreqn = extern struct {
+    imr_multiaddr: u32 = 0,
+    imr_address: u32 = 0,
+    imr_ifindex: i32 = 0,
+};
+
 /// Linux in_pktinfo. Both IPv4 fields are in network byte order.
 pub const InPktInfo = extern struct {
     ipi_ifindex: i32 = 0,
@@ -474,6 +500,10 @@ pub const Ucred = extern struct {
     uid: u32 = 0,
     gid: u32 = 0,
 };
+/// Permit shared UDP binds when every participant opts in.
+pub const SO_REUSEADDR: u32 = 2;
+/// Authorize UDP sends to a broadcast address.
+pub const SO_BROADCAST: u32 = 6;
 /// Read the underlying socket type.
 pub const SO_TYPE: u32 = 3;
 /// Read and clear a pending asynchronous socket error.
@@ -1549,6 +1579,8 @@ test "unaligned directory records consume one name and reject malformed lengths 
 comptime {
     std.debug.assert(@sizeOf(Timeval) == 16);
     std.debug.assert(@sizeOf(InPktInfo) == 12);
+    std.debug.assert(@sizeOf(IpMreq) == 8);
+    std.debug.assert(@sizeOf(IpMreqn) == 12);
     std.debug.assert(@sizeOf(Ucred) == 12);
     std.debug.assert(@sizeOf(SockAddrUn) == 110);
     std.debug.assert(@offsetOf(SockAddrUn, "sun_path") == 2);

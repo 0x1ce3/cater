@@ -65,6 +65,10 @@ pub const Sys = struct {
     pub const local_unlink: u64 = syscall_base + 0x5B;
     /// Copy local IPv4 delivery counters independently of Ethernet.
     pub const loopback_info: u64 = syscall_base + 0x5C;
+    /// Copy bound UDP ports with their IPv4 memberships.
+    pub const udp_groups: u64 = syscall_base + 0x5D;
+    /// Copy aggregate broadcast, multicast and IGMP counters.
+    pub const group_stats: u64 = syscall_base + 0x5E;
     /// Copies one read-only PCI inventory entry by enumeration index.
     pub const pci_info: u64 = syscall_base + 0x60;
     pub const debug_poweroff: u64 = syscall_base + 0xFF;
@@ -376,6 +380,45 @@ pub const LoopbackInfo = extern struct {
     dropped: u64 = 0,
 };
 
+/// Maximum number of explicit group and interface pairs per UDP socket.
+pub const membership_capacity = 8;
+
+/// One IPv4 group in host order, paired with the ingress interface.
+pub const IpMembership = extern struct {
+    address: u32 = 0,
+    ifindex: i32 = 0,
+};
+
+/// One copied UDP binding and its group settings. A port of zero means
+/// the application has joined at least one group before binding.
+pub const GroupInfo = extern struct {
+    local_address: u32 = 0,
+    local_port: u16 = 0,
+    multicast_ttl: u8 = 1,
+    count: u8 = 0,
+    output_address: u32 = 0,
+    output_index: i32 = 0,
+    broadcast: u8 = 0,
+    reuse: u8 = 0,
+    loop: u8 = 1,
+    all: u8 = 1,
+    memberships: [membership_capacity]IpMembership = @splat(.{}),
+};
+
+/// IPv4 broadcast and multicast counters. Wire and local copies are distinct.
+pub const GroupStats = extern struct {
+    broadcast_tx: u64 = 0,
+    broadcast_rx: u64 = 0,
+    multicast_tx: u64 = 0,
+    multicast_rx: u64 = 0,
+    local: u64 = 0,
+    delivered: u64 = 0,
+    dropped: u64 = 0,
+    queries: u64 = 0,
+    reports: u64 = 0,
+    leaves: u64 = 0,
+};
+
 /// A zero lease indicates that DHCP has not supplied an address yet.
 pub const NetConfig = extern struct {
     info: NetInfo = .{},
@@ -410,6 +453,8 @@ comptime {
     std.debug.assert(@sizeOf(NetInfo) == 40);
     std.debug.assert(@sizeOf(NetConfig) == 48);
     std.debug.assert(@sizeOf(LoopbackInfo) == 48);
+    std.debug.assert(@sizeOf(GroupInfo) == 84);
+    std.debug.assert(@sizeOf(GroupStats) == 80);
     std.debug.assert(@sizeOf(IoStats) == 40);
     std.debug.assert(@sizeOf(SysInfo) == 48);
     std.debug.assert(@sizeOf(ChannelSendMsg) == 32);

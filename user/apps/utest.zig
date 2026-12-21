@@ -85,6 +85,8 @@ pub fn main(args: []const [:0]const u8) u8 {
 
     @import("loopback_tests.zig").run();
 
+    @import("group_tests.zig").run();
+
     cater.io.writeAll(1, "[UTEST] === All " ++ std.fmt.comptimePrint("{d}", .{support.count}) ++ " U-Mode Integration Suites Passed ===\n");
     cater.io.writeAll(1, "[KTEST] ALL TESTS PASSED\n");
     cater.native.debugPoweroff(0);
@@ -1520,7 +1522,7 @@ fn suite21Peers() void {
     var addr: posix.SockAddrIn = undefined;
     var buf: [128]u8 = undefined;
     assert(api.disconnect(fd) == 0 and api.getsockname(fd, &addr) == 0 and addr.sin_port == 0, "suite21: unbound disconnect");
-    assert(api.connect(fd, &posix.SockAddrIn.init(0xffffffff, 5555)) == neg(.EINVAL), "suite21: broadcast");
+    assert(api.connect(fd, &posix.SockAddrIn.init(0xffffffff, 5555)) == neg(.EACCES), "suite21: broadcast");
     assert(api.getsockname(fd, &addr) == 0 and addr.sin_port == 0, "suite21: failed connect auto-bound");
     assert(api.connect(fd, &dns) == 0, "suite21: default peer");
     var info: native.NetInfo = .{};

@@ -103,3 +103,65 @@ pub fn receive(fd: i32, bytes: []u8, info: *Info, flags: u32) i64 {
     info.decode(storage[0..msg.msg_controllen]) catch return p.negErrno(.EIO);
     return n;
 }
+
+/// Enable or revoke broadcast sends on an IPv4 datagram socket.
+pub fn broadcast(fd: i32, enabled: bool) i64 {
+    return setFlag(fd, p.SOL_SOCKET, p.SO_BROADCAST, enabled);
+}
+
+/// Allow UDP address sharing when all overlapping binds opt in.
+pub fn reuseAddress(fd: i32, enabled: bool) i64 {
+    return setFlag(fd, p.SOL_SOCKET, p.SO_REUSEADDR, enabled);
+}
+
+/// Disable this flag to receive only explicitly joined groups.
+pub fn multicastAll(fd: i32, enabled: bool) i64 {
+    return setFlag(fd, p.IPPROTO_IP, p.IP_MULTICAST_ALL, enabled);
+}
+
+/// Toggle delivery of this socket's multicast packets to local subscribers.
+pub fn multicastLoop(fd: i32, enabled: bool) i64 {
+    return setFlag(fd, p.IPPROTO_IP, p.IP_MULTICAST_LOOP, enabled);
+}
+
+fn setFlag(fd: i32, level: u32, option: u32, enabled: bool) i64 {
+    const val: i32 = @intFromBool(enabled);
+    return api.setsockopt(fd, level, option, mem.asBytes(&val));
+}
+
+/// Set the multicast hop limit independently of unicast IP_TTL.
+pub fn multicastTtl(fd: i32, ttl: u8) i64 {
+    return api.setsockopt(fd, p.IPPROTO_IP, p.IP_MULTICAST_TTL, mem.asBytes(&ttl));
+}
+
+/// Interface selectors use host byte order. Zero fields select the default.
+pub const Interface = struct {
+    index: i32 = 0,
+    address: u32 = 0,
+
+    fn request(self: Interface, group: u32) p.IpMreqn {
+        return .{
+            .imr_ifindex = self.index,
+            .imr_address = mem.nativeToBig(u32, self.address),
+            .imr_multiaddr = mem.nativeToBig(u32, group),
+        };
+    }
+};
+
+/// Select an outgoing multicast interface or restore automatic selection.
+pub fn multicastInterface(fd: i32, interface: Interface) i64 {
+    const req = interface.request(0);
+    return api.setsockopt(fd, p.IPPROTO_IP, p.IP_MULTICAST_IF, mem.asBytes(&req));
+}
+
+/// Subscribe to a multicast group specified in host order.
+pub fn join(fd: i32, group: u32, interface: Interface) i64 {
+    const req = interface.request(group);
+    return api.setsockopt(fd, p.IPPROTO_IP, p.IP_ADD_MEMBERSHIP, mem.asBytes(&req));
+}
+
+/// Release one membership across aliases of this file description.
+pub fn leave(fd: i32, group: u32, interface: Interface) i64 {
+    const req = interface.request(group);
+    return api.setsockopt(fd, p.IPPROTO_IP, p.IP_DROP_MEMBERSHIP, mem.asBytes(&req));
+}

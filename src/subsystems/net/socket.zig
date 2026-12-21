@@ -324,6 +324,7 @@ pub const Socket = struct {
     fn ioError(err: anyerror) VfsError {
         return switch (err) {
             error.Interrupted => error.Interrupted,
+            error.PermissionDenied => error.PermissionDenied,
             error.OutOfMemory => error.OutOfMemory,
             error.NotConnected => error.NotConnected,
             error.DestinationRequired => error.DestinationRequired,

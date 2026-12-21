@@ -231,7 +231,9 @@ noinline fn sendPacket(proc: *Process, socket: *Socket, vectors: []const posix.I
     const bytes = control[0..target.control_len];
     if (bytes.len != 0) mm_usercopy.copyFromUser(proc.image.space, bytes, target.control) catch |err| return mapError(err);
     const options = socket.ipOptions().transmit(bytes) catch |err| return mapError(err);
-    var payload: [max_payload]u8 = undefined;
+    // A loopback send can wake its receiver synchronously. Keep the
+    // datagram off the guarded stack throughout protocol dispatch.
+    const payload = (proc.ioBuffer() catch return negErrno(.ENOMEM))[0..max_payload];
     var used: usize = 0;
     for (vectors) |vec| {
         if (vec.iov_len == 0) continue;
