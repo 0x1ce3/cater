@@ -22,6 +22,8 @@ pub const Sys = struct {
     pub const vmo_write: u64 = syscall_base + 0x04;
     /// Read the calling thread's I/O wait counters.
     pub const io_stats: u64 = syscall_base + 0x05;
+    /// Whole-machine totals plus a bounded prefix of per-CPU counters.
+    pub const system_stats: u64 = syscall_base + 0x06;
     pub const channel_create: u64 = syscall_base + 0x10;
     pub const channel_send: u64 = syscall_base + 0x11;
     pub const channel_recv: u64 = syscall_base + 0x12;

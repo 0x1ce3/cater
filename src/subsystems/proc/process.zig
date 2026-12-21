@@ -205,6 +205,8 @@ pub const Process = struct {
 var proc_table_lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.object_handle);
 var proc_table: [max_processes]?*Process = @splat(null);
 var next_pid: std.atomic.Value(u32) = .init(1);
+// Only the lifecycle lock publishes IDs. Failed launches leave no trace.
+var last_published_tid: u32 = 0;
 var retired_tasks: std.DoublyLinkedList = .{};
 var reaper_wait: wait_queue.WaitQueue = .{};
 
@@ -358,16 +360,16 @@ pub fn activeCount() u32 {
     return count;
 }
 
-/// Count live user threads independently of unreaped zombie records.
-pub fn taskCount() u16 {
+/// Count visible process directories and report the last published TID.
+pub fn population() struct { count: u32, last_tid: u32 } {
     const guard = proc_table_lock.lock();
     defer proc_table_lock.unlock(guard);
-    var count: usize = 0;
+    var count: u32 = 0;
     for (&proc_table) |slot| {
         const owner = slot orelse continue;
-        if (owner.state == .running) count += owner.task_count;
+        if (owner.state != .detached) count += 1;
     }
-    return @intCast(count);
+    return .{ .count = count, .last_tid = last_published_tid };
 }
 
 /// Resets the PID counter back to 1 when no processes are registered (used before launching PID 1).
@@ -377,6 +379,7 @@ pub fn resetPidCounterIfEmpty() void {
     for (&proc_table) |slot| {
         if (slot != null) return;
     }
+    last_published_tid = 0;
     next_pid.store(1, .release);
 }
 
@@ -449,6 +452,7 @@ pub fn spawnFromVfs(
 }
 
 fn publishLocked(proc: *Process, task: *Task) void {
+    last_published_tid = @max(last_published_tid, task.tid);
     proc.tasks.append(&task.node);
     proc.task_count += 1;
     signal.refreshLocked(proc);

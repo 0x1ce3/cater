@@ -29,6 +29,12 @@ pub fn ioStats(stats: *native.IoStats) i64 {
     return posix_wrap.syscall1(native.Sys.io_stats, @intFromPtr(stats));
 }
 
+/// Return the number of CPU rows written. An empty slice requests just
+/// the totals. A short slice leaves the aggregate and online count intact.
+pub fn systemStats(info: *native.monitor.System, rows: []native.monitor.Cpu) i64 {
+    return posix_wrap.syscall3(native.Sys.system_stats, @intFromPtr(info), @intFromPtr(rows.ptr), rows.len);
+}
+
 /// Queries live kernel telemetry (`SysInfo`).
 pub fn sysInfo(info: *native.SysInfo) i64 {
     return posix_wrap.syscall1(native.Sys.sys_info, @intFromPtr(info));

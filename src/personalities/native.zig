@@ -52,6 +52,7 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
         native.Sys.tcp_write, native.Sys.tcp_read, native.Sys.tcp_shutdown => tcpIo(proc, nr, args),
         native.Sys.net_ping => netPing(args[0]),
         native.Sys.sys_info => sysInfo(proc, args[0]),
+        native.Sys.system_stats => systemStats(proc, args[0], args[1], args[2]),
         native.Sys.io_stats => ioStats(proc, args[0]),
         native.Sys.vmo_create => sysVmoCreate(proc, args[0]),
         native.Sys.vmo_map => sysVmoMap(proc, args[0], args[1], args[2]),
@@ -234,6 +235,17 @@ fn ioStats(proc: *Process, dest: u64) i64 {
     const counters = @import("../ke/sched/scheduler.zig").currentThread().io_stats;
     mm_usercopy.writeUserValue(native.IoStats, proc.image.space, dest, &counters) catch |err| return mapNativeError(err);
     return 0;
+}
+
+noinline fn systemStats(proc: *Process, info_va: u64, address: u64, capacity: u64) i64 {
+    const alloc = mm_slab.allocator();
+    const rows = alloc.alloc(native.monitor.Cpu, @min(capacity, percpu.max_cpus)) catch return negErrno(.ENOMEM);
+    defer alloc.free(rows);
+    var info: native.monitor.System = undefined;
+    const n = @import("../subsystems/monitor.zig").sample(&info, rows);
+    mm_usercopy.writeUserValue(native.monitor.System, proc.image.space, info_va, &info) catch |err| return mapNativeError(err);
+    if (n != 0) mm_usercopy.copyToUser(proc.image.space, address, mem.sliceAsBytes(rows[0..n])) catch |err| return mapNativeError(err);
+    return @intCast(n);
 }
 
 fn sysInfo(proc: *Process, info_va: u64) i64 {
