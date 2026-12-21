@@ -29,6 +29,27 @@ const Target = struct {
     status: ?u8 = null,
     timed_out: bool = false,
     escalating: bool = false,
+    supervisor: u32 = 0,
+    saved: p.tty.Termios = .{},
+
+    fn giveTerminal(self: *const Target) !void {
+        if (self.supervisor != 0 and api.tcgetpgrp(0) == self.supervisor and api.tcsetpgrp(0, self.pid) != 0)
+            return error.Foreground;
+    }
+
+    fn reclaim(self: *const Target) void {
+        if (self.supervisor != 0 and api.tcgetpgrp(0) == self.pid)
+            _ = api.tcsetpgrp(0, self.supervisor);
+    }
+
+    // A group supervisor is the shell's waitable child. Reflect a stop
+    // from the command group and hand it back the terminal only on fg.
+    fn reflectStop(self: *const Target) !void {
+        self.reclaim();
+        if (api.kill(self.supervisor, p.SIGSTOP) != 0) return error.Stop;
+        try self.giveTerminal();
+        try self.send(p.SIGCONT);
+    }
 
     fn send(self: *const Target, sig: u32) !void {
         if (self.verbose) io.eprint("timeout: sending signal {d} to {s} {d}\n", .{ sig, if (self.group) @as([]const u8, "group") else "pid", self.pid });
@@ -46,10 +67,19 @@ const Target = struct {
     fn completed(self: *Target, preserve: bool) !?u8 {
         if (self.status == null) {
             var status: i32 = 0;
-            const result = api.wait4(@intCast(self.pid), &status, p.WNOHANG);
+            const flags = if (self.supervisor != 0) p.WNOHANG | p.WUNTRACED else p.WNOHANG;
+            const result = api.wait4(@intCast(self.pid), &status, flags);
             if (result == 0 or result == p.negErrno(.EINTR)) return null;
             if (result != self.pid) return error.Wait;
+            if (status & 0xff == 0x7f) {
+                try self.reflectStop();
+                return null;
+            }
             self.status = cater.command.statusCode(status);
+            if (self.supervisor != 0 and status & 127 != 0) {
+                self.reclaim();
+                if (api.tcgetpgrp(0) == self.supervisor) _ = api.tcsetattr(0, p.tty.TCSETS, &self.saved);
+            }
         }
         // A leader can exit on TERM while its workers ignore it. Keep
         // the already armed grace timer until the group drains or expires.
@@ -72,8 +102,9 @@ const Target = struct {
     }
 };
 
-fn monitor(cfg: options.Options, pid: u32, signals: i32, timer: i32) !u8 {
+fn monitor(cfg: options.Options, pid: u32, signals: i32, timer: i32, gate: *cater.JobGate) !u8 {
     var target = Target{ .pid = pid, .group = cfg.group, .verbose = cfg.verbose };
+    defer target.reclaim();
     errdefer {
         target.send(p.SIGKILL) catch {};
         if (target.status == null) {
@@ -81,13 +112,17 @@ fn monitor(cfg: options.Options, pid: u32, signals: i32, timer: i32) !u8 {
             while (api.wait4(@intCast(pid), null, 0) == p.negErrno(.EINTR)) {}
         }
     }
-    // Both sides close the fork/exec race. EACCES means the child has
-    // already entered its image after setting its own group.
     if (cfg.group) {
-        const rc = api.setpgid(pid, pid);
-        if (rc != 0 and rc != p.negErrno(.EACCES) and rc != p.negErrno(.ESRCH)) return error.Group;
+        if (api.setpgid(pid, pid) != 0) return error.Group;
+        const own = api.getpid();
+        if (api.getpgid(0) == own and api.tcgetpgrp(0) > 0) {
+            if (api.tcgetattr(0, &target.saved) != 0) return error.Terminal;
+            target.supervisor = @intCast(own);
+            try target.giveTerminal();
+        }
     }
     try arm(timer, cfg.duration);
+    gate.release();
     const limit: usize = @intCast(@max(signals, timer) + 1);
     while (true) {
         if (try target.completed(cfg.preserve)) |code| return code;
@@ -123,24 +158,31 @@ fn run(cfg: options.Options, args: []const [:0]const u8, env: cater.command.Envi
     if (api.sigprocmask(p.SIG_BLOCK, &mask, &old) != 0) return error.Block;
     // An inherited SIG_IGN for SIGCHLD would cause automatic reaping.
     var previous: p.SigAction = .{};
-    if (api.sigaction(p.SIGCHLD, &.{ .flags = p.SA_NOCLDSTOP }, &previous) != 0) return error.Disposition;
+    if (api.sigaction(p.SIGCHLD, &.{ .flags = if (cfg.group) 0 else p.SA_NOCLDSTOP }, &previous) != 0) return error.Disposition;
     const signals: i32 = @intCast(api.signalfd(-1, &mask, p.O_CLOEXEC | p.O_NONBLOCK));
     if (signals < 0) return error.OpenSignals;
     defer _ = api.close(signals);
     const timer: i32 = @intCast(api.timerfdCreate(p.CLOCK_MONOTONIC, p.O_CLOEXEC | p.O_NONBLOCK));
     if (timer < 0) return error.OpenTimer;
     defer _ = api.close(timer);
+    var gate: cater.JobGate = .{};
+    defer gate.release();
+    if (cfg.group) {
+        const no_stop = p.signalBit(p.SIGTTOU);
+        if (api.sigprocmask(p.SIG_BLOCK, &no_stop, null) != 0) return error.Block;
+        try gate.open();
+    }
     const pid = api.fork();
     if (pid < 0) return error.Fork;
     if (pid == 0) {
-        if (cfg.group and api.setpgid(0, 0) != 0) api.exitGroup(125);
+        if (cfg.group) gate.join(0) catch api.exitGroup(125);
         if (api.sigaction(p.SIGCHLD, &previous, null) != 0 or api.sigprocmask(p.SIG_SETMASK, &old, null) != 0)
             api.exitGroup(125);
         const failure = cater.command.exec(args, env);
         io.eprint("timeout: cannot run {s} ({d})\n", .{ args[0], failure });
         api.exitGroup(if (failure == p.negErrno(.ENOENT)) 127 else 126);
     }
-    return monitor(cfg, @intCast(pid), signals, timer);
+    return monitor(cfg, @intCast(pid), signals, timer, &gate);
 }
 
 /// Run one command with a monotonic deadline and optional kill grace.

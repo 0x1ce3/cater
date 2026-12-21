@@ -1,5 +1,5 @@
 //! Userspace shell grammar for a command, one optional pipe and stdout
-//! redirection. All strings borrow a caller-owned buffer through fork/exec.
+//! redirection and a final background operator. All strings borrow a caller-owned buffer through fork/exec.
 //! Parse the entire input before opening a destination or starting a child.
 
 const std = @import("std");
@@ -30,6 +30,7 @@ pub const Line = struct {
     left: Command = .{},
     right: Command = .{},
     output: ?Output = null,
+    background: bool = false,
 };
 
 /// Splits unquoted operators and whitespace. Either quote style is literal
@@ -46,6 +47,11 @@ pub fn parse(input: []const u8, storage: *[max_line + 1]u8) !Line {
         if (ch == ' ' or ch == '\t') {
             i += 1;
             continue;
+        }
+        if (ch == '&') {
+            if (std.mem.trim(u8, input[i + 1 ..], " \t").len != 0) return error.InvalidSyntax;
+            line.background = true;
+            break;
         }
         if (line.output != null) return error.InvalidSyntax;
         if (ch == '|' or ch == '>') {
@@ -77,7 +83,7 @@ pub fn parse(input: []const u8, storage: *[max_line + 1]u8) !Line {
                     quote = c;
                     continue;
                 },
-                ' ', '\t', '|', '>' => break,
+                ' ', '\t', '|', '>', '&' => break,
                 else => {},
             }
             storage[pos] = c;
@@ -114,6 +120,17 @@ test "quoted operators, empty arguments and adjacent fragments survive a pipelin
     const simple = try parse("mkdir '/data/new folder'", &storage);
     try std.testing.expectEqualStrings("/data/new folder", simple.left.args()[1]);
     try std.testing.expect(simple.output == null);
+}
+
+test "only an unquoted final ampersand backgrounds the whole job" {
+    var storage: [max_line + 1]u8 = undefined;
+    const line = try parse("echo 'a&b'|cat>>'c&d'&  ", &storage);
+    try std.testing.expect(line.background and line.output.?.append);
+    try std.testing.expectEqualStrings("a&b", line.left.args()[1]);
+    try std.testing.expectEqualStrings("c&d", line.output.?.path);
+    try std.testing.expect(!(try parse("echo '&'", &storage)).background);
+    for ([_][]const u8{ "&", "echo&&", "echo& cat", "cat >&", "cat | &", "echo >x & > y" }) |bad|
+        try std.testing.expectError(error.InvalidSyntax, parse(bad, &storage));
 }
 
 test "malformed or truncated lines never produce an executable command" {

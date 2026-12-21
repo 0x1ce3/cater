@@ -22,6 +22,8 @@ pub const local = @import("local.zig");
 pub const udp = @import("udp.zig");
 /// Checked directory iteration and depth-first traversal.
 pub const directory = @import("directory.zig");
+/// Parent and child synchronization for process group launch.
+pub const JobGate = @import("job_gate.zig");
 /// Command lookup and execution with the calling process environment.
 pub const command = @import("command.zig");
 /// Console and file I/O helpers.
