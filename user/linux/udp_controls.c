@@ -189,6 +189,8 @@ int test_udp_controls(const char *gateway) {
     append(&outbound, IP_TTL, &ttl, sizeof ttl);
     append(&outbound, IP_TOS, &tos, sizeof tos);
     invalid(fd, &outbound);
+    struct timespec before, after;
+    CHECK(!clock_gettime(CLOCK_REALTIME, &before));
     CHECK(sendmsg(fd, &outbound, 0) == 8);
     int setting = -1;
     length = sizeof setting;
@@ -201,6 +203,9 @@ int test_udp_controls(const char *gateway) {
         .msg_control = &rx, .msg_controllen = sizeof rx };
     CHECK(recvmsg(fd, &msg, MSG_PEEK) == 8);
     struct timespec arrived = inspect(&msg, &local);
+    CHECK(!clock_gettime(CLOCK_REALTIME, &after));
+    CHECK(arrived.tv_sec > before.tv_sec || (arrived.tv_sec == before.tv_sec && arrived.tv_nsec >= before.tv_nsec));
+    CHECK(arrived.tv_sec < after.tv_sec || (arrived.tv_sec == after.tv_sec && arrived.tv_nsec <= after.tv_nsec));
     CHECK(!memcmp(payload, "controls", 8));
     destination.iov_len = 1;
     msg.msg_controllen = 15;
