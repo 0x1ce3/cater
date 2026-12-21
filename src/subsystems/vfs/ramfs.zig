@@ -125,7 +125,7 @@ fn ramParent(v: *Vnode, entry: ?*DirEntry) VfsError!*Vnode {
     defer tree_lock.unlock(guard);
     const self = RamNode.fromVnode(v);
     const parent = self.parent orelse return error.NotFound;
-    if (entry) |out| out.* = DirEntry.init(v.ino, .directory, self.name);
+    if (entry) |out| out.* = DirEntry.init(v.ino, v.kind, self.name);
     parent.vnode.retain();
     return &parent.vnode;
 }

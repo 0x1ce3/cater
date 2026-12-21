@@ -25,6 +25,7 @@ comptime {
     _ = @import("subsystems/net/ip_options.zig");
     _ = @import("subsystems/proc/signals.zig");
     _ = @import("subsystems/proc/child_wait.zig");
+    _ = @import("subsystems/tty/line.zig");
     _ = @import("subsystems/proc/futex.zig");
     _ = @import("subsystems/vfs/mount.zig");
     _ = @import("subsystems/vfs/fat32_test.zig");

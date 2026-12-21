@@ -228,6 +228,46 @@ pub fn onUserReturn(raw: *anyopaque) void {
     deliver(p, tf);
 }
 
+fn stopLocked(p: *Process, sig: u32) void {
+    if (sig != abi.SIGSTOP and proc.groups.orphanedLocked(p.membership.pgid)) {
+        refreshLocked(p);
+        return;
+    }
+    p.signals.stopped = true;
+    refreshLocked(p);
+    p.child_event = @intCast((sig << 8) | 0x7f);
+    if (proc.findLocked(p.ppid)) |parent| childChangedLocked(parent, p, abi.CLD_STOPPED, @intCast(sig));
+}
+
+/// Preserve a timed syscall's original deadline across a default job stop.
+/// Caught signals, termination and non-stop events still use normal return
+/// delivery. No user memory is needed to restart the in-kernel wait.
+pub fn resumeTimedWait(p: *Process) bool {
+    const task = proc.currentTask();
+    const local = &task.signals;
+    while (true) {
+        const guard = lock().lock();
+        if (p.leavingLocked(task)) {
+            lock().unlock(guard);
+            return false;
+        }
+        if (p.signals.stopped) {
+            p.child_exit_wq.sleepLocked(lock(), guard);
+            continue;
+        }
+        defer lock().unlock(guard);
+        const eligible = local.queue.available() & ~local.mask | p.signals.queue.available() & local.selected;
+        if (eligible == 0) return true;
+        if (eligible & ~signals.stop_mask != 0) return false;
+        var bits = eligible;
+        while (bits != 0) : (bits &= bits - 1) {
+            if (p.signals.actions[@ctz(bits)].handler != abi.SIG_DFL) return false;
+        }
+        const event = p.signals.next(local) orelse return true;
+        stopLocked(p, event.sig);
+    }
+}
+
 fn deliver(p: *Process, tf: *hal.Trap.TrapFrame) void {
     const state = &p.signals;
     const task = proc.currentTask();
@@ -267,15 +307,7 @@ fn deliver(p: *Process, tf: *hal.Trap.TrapFrame) void {
         }
         if (action.handler == abi.SIG_DFL) {
             if (bit(sig) & signals.stop_mask != 0) {
-                if (sig != abi.SIGSTOP and proc.groups.orphanedLocked(p.membership.pgid)) {
-                    refreshLocked(p);
-                    lock().unlock(guard);
-                    continue;
-                }
-                state.stopped = true;
-                refreshLocked(p);
-                p.child_event = @intCast((sig << 8) | 0x7f);
-                if (proc.findLocked(p.ppid)) |parent| childChangedLocked(parent, p, abi.CLD_STOPPED, @intCast(sig));
+                stopLocked(p, sig);
                 lock().unlock(guard);
                 continue;
             }

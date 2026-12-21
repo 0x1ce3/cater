@@ -86,6 +86,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.sendmmsg,
         posix.Sys.recvmmsg,
         => messages.dispatch(proc, nr, args),
+        posix.Sys.readlinkat => sysReadlinkat(proc, args[0], args[1], args[2], args[3]),
         posix.Sys.fstatat => sysFstatat(proc, args[0], args[1], args[2], args[3]),
         posix.Sys.fstat => sysFstat(proc, args[0], args[1]),
         posix.Sys.exit, posix.Sys.exit_group => {
@@ -134,11 +135,8 @@ fn sysIoctl(proc: *Process, raw: u64, request: u64, arg: u64) i64 {
     const fd = castFd(raw) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
     defer file.release();
-    if (request != posix.TIOCGWINSZ or !vfs.devfs.isConsole(file.vnode)) return negErrno(.ENOTTY);
-    // The serial console has no host resize channel.
-    const size = posix.Winsize{ .rows = 24, .cols = 80 };
-    mm_usercopy.writeUserValue(posix.Winsize, proc.address_space, arg, &size) catch |e| return mapError(e);
-    return 0;
+    if (!vfs.devfs.isConsole(file.vnode)) return negErrno(.ENOTTY);
+    return @import("terminal.zig").ioctl(proc, request, arg) catch |err| return mapError(err);
 }
 
 fn sysFcntl(proc: *Process, raw: u64, cmd: u64, arg: u64) i64 {
@@ -178,6 +176,40 @@ noinline fn sysGetcwd(proc: *Process, buf_va: u64, size: u64) i64 {
     buf[buf.len - 1] = 0;
     mm_usercopy.copyToUser(proc.address_space, buf_va, buf[buf.len - need ..]) catch |e| return mapError(e);
     return @intCast(need);
+}
+
+// Resolve only links owned by the calling process. The reverse walk pins
+// the original file through concurrent close, descriptor reuse and rename.
+noinline fn sysReadlinkat(proc: *Process, dirfd_raw: u64, path_va: u64, dst: u64, size: u64) i64 {
+    const capacity: i32 = @bitCast(@as(u32, @truncate(size)));
+    if (capacity <= 0) return negErrno(.EINVAL);
+    var path_buf: [256]u8 = undefined;
+    const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
+    const prefix = "/proc/self/fd/";
+    const node = blk: {
+        if (mem.eql(u8, path, "/proc/self/cwd")) break :blk proc.retainCwd();
+        if (mem.startsWith(u8, path, prefix)) {
+            const digits = path[prefix.len..];
+            if (digits.len == 0 or (digits.len > 1 and digits[0] == '0')) return negErrno(.ENOENT);
+            for (digits) |digit| if (!std.ascii.isDigit(digit)) return negErrno(.ENOENT);
+            const fd = std.fmt.parseInt(u32, digits, 10) catch return negErrno(.ENOENT);
+            const file = proc.fd_table.getRetained(fd) catch return negErrno(.ENOENT);
+            defer file.release();
+            file.vnode.retain();
+            break :blk file.vnode;
+        }
+        const base = pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
+        defer if (base) |dir| dir.release();
+        const existing = vfs.mount_mod.resolve(base, path) catch |e| return mapError(e);
+        existing.release();
+        return negErrno(.EINVAL);
+    };
+    defer if (node) |n| n.release();
+    const buf = proc.ioBuffer() catch return negErrno(.ENOMEM);
+    const target = vfs.mount_mod.pathOf(node, buf) catch |e| return mapError(e);
+    const length = @min(@as(usize, @intCast(capacity)), target.len);
+    mm_usercopy.copyToUser(proc.address_space, dst, target[0..length]) catch |e| return mapError(e);
+    return @intCast(length);
 }
 
 fn sysDup(proc: *Process, old_fd_raw: u64) i64 {
@@ -315,6 +347,10 @@ fn sysOpenat(proc: *Process, dirfd_raw: u64, path_va: u64, flags_raw: u64, mode_
         return mapError(e);
     };
     defer file.release();
+    if (vfs.devfs.isControllingAlias(file.vnode) and !@import("../subsystems/tty/console.zig").associated(proc)) {
+        proc.fd_table.finishReservation(fd, null, false);
+        return negErrno(.ENXIO);
+    }
     proc.fd_table.finishReservation(fd, file, (flags & posix.O_CLOEXEC) != 0);
     return @intCast(fd);
 }

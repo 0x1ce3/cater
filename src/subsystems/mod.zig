@@ -10,6 +10,8 @@ const log = @import("../ke/log.zig");
 const channel = @import("../ipc/channel.zig");
 /// Ethernet and IPv4 service for the primary network device.
 pub const net = @import("net/mod.zig");
+/// Serial input discipline and controlling terminal.
+pub const terminal = @import("tty/console.zig");
 /// Shared entropy source for the loader, device files and syscall ABIs.
 pub const entropy = @import("entropy.zig");
 /// Filesystem and descriptor services.

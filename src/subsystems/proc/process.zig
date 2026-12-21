@@ -21,6 +21,7 @@ const wait_queue = @import("../../ke/sync/wait_queue.zig");
 const scheduler = @import("../../ke/sched/scheduler.zig");
 const posix_abi = @import("../../abi/posix.zig");
 const native = @import("../../abi/native.zig");
+const terminal = @import("../tty/console.zig");
 const vfs = @import("../vfs/mod.zig");
 const fd_table_mod = @import("fd_table.zig");
 const elf_loader = @import("elf_loader.zig");
@@ -69,6 +70,7 @@ pub const Process = struct {
     membership: groups.Membership = undefined,
     executed: bool = false,
     adopted: bool = false,
+    has_terminal: bool = false,
     name_buf: [32]u8 = @splat(0),
     name_len: u8 = 0,
     state: ProcessState = .running,
@@ -370,7 +372,7 @@ pub fn spawnFromVfs(
 
     const initial_frame = hal.Trap.initUserFrame(loaded.entry_pc, loaded.user_sp, 0);
     const pid = proc.pid;
-    try start(proc, initial_frame, if (parent != null) .spawn else .fresh);
+    try start(proc, initial_frame, if (parent != null) .spawn else .initial);
     return pid;
 }
 
@@ -380,7 +382,7 @@ fn publishLocked(proc: *Process, task: *Task) void {
     signal.refreshLocked(proc);
 }
 
-fn start(proc: *Process, frame: hal.Trap.TrapFrame, kind: enum { fresh, spawn, fork }) ProcError!void {
+fn start(proc: *Process, frame: hal.Trap.TrapFrame, kind: enum { fresh, initial, spawn, fork }) ProcError!void {
     const task = try Task.create(proc, proc.pid, frame);
     errdefer task.discard();
     {
@@ -390,12 +392,14 @@ fn start(proc: *Process, frame: hal.Trap.TrapFrame, kind: enum { fresh, spawn, f
         // in one transaction. Group sends must never see a partial process.
         for (&proc_table) |*slot| {
             if (slot.* != null) continue;
-            if (kind == .fresh) {
+            if (kind == .fresh or kind == .initial) {
                 proc.membership = .initial(proc.pid);
+                if (kind == .initial) terminal.initializeLocked(proc);
             } else {
                 const source = currentTask();
                 std.debug.assert(source.process.pid == proc.ppid);
                 proc.membership = source.process.membership;
+                proc.has_terminal = source.process.has_terminal;
                 proc.signals.inherit(&source.process.signals);
                 task.signals.inherit(&source.signals, kind == .fork);
                 if (kind == .spawn) proc.signals.exec();
@@ -681,6 +685,7 @@ fn terminateCurrent(status: i32, group: bool) noreturn {
         const stopped = groups.StoppedGroups.captureLocked();
         proc.wait_status = wstatus;
         proc.state = .zombie;
+        terminal.exitedLocked(proc);
 
         // Reparent any living/zombie children to PID 1 (init) and wake init if any are zombies.
         var init_proc: ?*Process = null;

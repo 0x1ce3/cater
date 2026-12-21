@@ -2,6 +2,7 @@
 //! Devices synchronize their own data and readiness notifications.
 //!
 //! Exposes core pseudo-devices and hardware console endpoints:
+//!   - `/dev/tty` refers to the calling process's controlling terminal
 //!   - `/dev/console`: PLIC interrupt-driven NS16550A RX + dual serial/Flanterm TX
 //!   - `/dev/null`:    Bit-bucket sink (writes succeed, reads return immediate EOF)
 //!   - `/dev/zero`:    Infinite zero byte source
@@ -9,8 +10,7 @@
 
 const std = @import("std");
 const mem = std.mem;
-const ns16550a = @import("../../drivers/serial/ns16550a.zig");
-const log = @import("../../ke/log.zig");
+const terminal = @import("../tty/console.zig");
 const vnode_mod = @import("vnode.zig");
 const entropy = @import("../entropy.zig");
 
@@ -38,6 +38,7 @@ const DevNode = struct {
 };
 
 const dev_vnode_ops = VnodeOps{
+    .parent = devParent,
     .read_stream = devRead,
     .poll = devPoll,
     .write = devWrite,
@@ -48,6 +49,7 @@ const dev_vnode_ops = VnodeOps{
 };
 
 const random_ops = VnodeOps{
+    .parent = devParent,
     .read_stream = devRead,
     .poll = devPoll,
     .stat = devStat,
@@ -56,6 +58,7 @@ const random_ops = VnodeOps{
 
 var root_node: DevNode = undefined;
 var console_node: DevNode = undefined;
+var tty_node: DevNode = undefined;
 var null_node: DevNode = undefined;
 var zero_node: DevNode = undefined;
 var random_node: DevNode = undefined;
@@ -70,6 +73,10 @@ pub fn rootVnode() *Vnode {
             .dev_kind = .root_dir,
         };
         console_node = .{
+            .vnode = Vnode.init(.char_dev, 0o666, &dev_vnode_ops),
+            .dev_kind = .console,
+        };
+        tty_node = .{
             .vnode = Vnode.init(.char_dev, 0o666, &dev_vnode_ops),
             .dev_kind = .console,
         };
@@ -91,16 +98,18 @@ pub fn rootVnode() *Vnode {
 
 /// Identify the shared serial console without casting arbitrary device nodes.
 pub fn isConsole(v: *const Vnode) bool {
-    return v == &console_node.vnode;
+    return v == &console_node.vnode or v == &tty_node.vnode;
+}
+
+/// Opening this alias requires an associated terminal in the caller's session.
+pub fn isControllingAlias(v: *const Vnode) bool {
+    return v == &tty_node.vnode;
 }
 
 fn devPoll(v: *Vnode, waiter: ?*@import("../../ke/sync/io_wait.zig").Waiter) u16 {
     if (DevNode.fromVnode(v).dev_kind == .random) return entropy.poll(waiter);
-    if (waiter) |w| {
-        if (DevNode.fromVnode(v).dev_kind == .console) w.watch(&ns16550a.primary);
-    }
+    if (isConsole(v)) return terminal.poll(waiter);
     const posix = @import("../../abi/posix.zig");
-    if (DevNode.fromVnode(v).dev_kind == .console and !ns16550a.primary.readable()) return posix.POLLOUT;
     return posix.POLLIN | posix.POLLOUT;
 }
 
@@ -119,23 +128,7 @@ fn devRead(v: *Vnode, buf: []u8, nonblocking: bool) VfsError!usize {
             @memset(buf, 0);
             return buf.len;
         },
-        .console => {
-            // Block until at least one RX byte arrives, then greedily drain any queued burst.
-            buf[0] = if (nonblocking)
-                ns16550a.primary.tryReadByte() orelse return error.WouldBlock
-            else
-                try ns16550a.primary.readByteBlocking();
-            var count: usize = 1;
-            while (count < buf.len) {
-                if (ns16550a.primary.tryReadByte()) |b| {
-                    buf[count] = b;
-                    count += 1;
-                } else {
-                    break;
-                }
-            }
-            return count;
-        },
+        .console => terminal.read(buf, nonblocking),
     };
 }
 
@@ -145,46 +138,63 @@ fn devWrite(v: *Vnode, _: u64, data: []const u8) VfsError!usize {
         .root_dir => error.IsADirectory,
         .null_dev, .zero_dev => data.len,
         .random => error.PermissionDenied,
-        .console => {
-            log.writeUserConsole(data);
-            return data.len;
-        },
+        .console => terminal.write(data),
     };
 }
 
-fn devLookup(dir_v: *Vnode, name: []const u8) VfsError!*Vnode {
-    const dev = DevNode.fromVnode(dir_v);
-    if (dev.dev_kind != .root_dir) return error.NotADirectory;
+const Device = struct {
+    name: []const u8,
+    node: *DevNode,
 
-    const target: *DevNode = if (mem.eql(u8, name, "console"))
-        &console_node
-    else if (mem.eql(u8, name, "null"))
-        &null_node
-    else if (mem.eql(u8, name, "zero"))
-        &zero_node
-    else if (mem.eql(u8, name, "random") and entropy.present())
-        &random_node
-    else if (mem.eql(u8, name, "urandom") and entropy.present())
-        &urandom_node
-    else
-        return error.NotFound;
+    fn present(self: Device) bool {
+        return self.node.dev_kind != .random or entropy.present();
+    }
 
-    target.vnode.retain();
-    return &target.vnode;
+    fn entry(self: Device) DirEntry {
+        return DirEntry.init(self.node.vnode.ino, .char_dev, self.name);
+    }
+};
+
+// Lookup, directory enumeration and descriptor links must agree on the
+// name of a vnode even when two devices share their implementation.
+const devices = [_]Device{
+    .{ .name = "console", .node = &console_node },
+    .{ .name = "null", .node = &null_node },
+    .{ .name = "zero", .node = &zero_node },
+    .{ .name = "tty", .node = &tty_node },
+    .{ .name = "random", .node = &random_node },
+    .{ .name = "urandom", .node = &urandom_node },
+};
+
+fn devParent(v: *Vnode, entry: ?*DirEntry) VfsError!*Vnode {
+    for (devices) |dev| {
+        if (&dev.node.vnode != v) continue;
+        if (entry) |out| out.* = dev.entry();
+        root_node.vnode.retain();
+        return &root_node.vnode;
+    }
+    return error.NotFound;
 }
 
-fn devReaddir(dir_v: *Vnode, index: usize) VfsError!?DirEntry {
-    const dev = DevNode.fromVnode(dir_v);
-    if (dev.dev_kind != .root_dir) return error.NotADirectory;
+fn devLookup(dir: *Vnode, name: []const u8) VfsError!*Vnode {
+    if (dir != &root_node.vnode) return error.NotADirectory;
+    for (devices) |dev| {
+        if (!mem.eql(u8, name, dev.name) or !dev.present()) continue;
+        dev.node.vnode.retain();
+        return &dev.node.vnode;
+    }
+    return error.NotFound;
+}
 
-    return switch (index) {
-        0 => DirEntry.init(console_node.vnode.ino, .char_dev, "console"),
-        1 => DirEntry.init(null_node.vnode.ino, .char_dev, "null"),
-        2 => DirEntry.init(zero_node.vnode.ino, .char_dev, "zero"),
-        3 => if (entropy.present()) DirEntry.init(random_node.vnode.ino, .char_dev, "random") else null,
-        4 => if (entropy.present()) DirEntry.init(urandom_node.vnode.ino, .char_dev, "urandom") else null,
-        else => null,
-    };
+fn devReaddir(dir: *Vnode, index: usize) VfsError!?DirEntry {
+    if (dir != &root_node.vnode) return error.NotADirectory;
+    var i = index;
+    for (devices) |dev| {
+        if (!dev.present()) continue;
+        if (i == 0) return dev.entry();
+        i -= 1;
+    }
+    return null;
 }
 
 fn devStat(v: *Vnode) NodeStat {
