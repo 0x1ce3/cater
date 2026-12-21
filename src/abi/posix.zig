@@ -170,6 +170,8 @@ pub const Sys = struct {
     pub const umask: u64 = 166;
     /// Return the running CPU and NUMA node.
     pub const getcpu: u64 = 168;
+    /// Read Unix time with an optional legacy UTC timezone record.
+    pub const gettimeofday: u64 = 169;
     pub const getpid: u64 = 172;
     pub const getppid: u64 = 173;
     /// Real user ID.
@@ -900,6 +902,49 @@ pub fn signalBit(sig: u32) u64 {
 
 /// Signals immune to changes in disposition or the blocked set.
 pub const unmaskable = signalBit(SIGKILL) | signalBit(SIGSTOP);
+
+/// Read a hardware UTC calendar record (Linux _IOR('p', 0x09)).
+pub const RTC_RD_TIME: u32 = 0x80247009;
+
+/// Linux hardware clock layout. Years count from 1900, months from zero.
+pub const RtcTime = extern struct {
+    tm_sec: i32,
+    tm_min: i32,
+    tm_hour: i32,
+    tm_mday: i32,
+    tm_mon: i32,
+    tm_year: i32,
+    tm_wday: i32,
+    tm_yday: i32,
+    tm_isdst: i32 = 0,
+
+    /// Convert an unsigned nanosecond RTC sample. Its range fits the calendar.
+    pub fn fromNs(ns: u64) RtcTime {
+        const d = @import("calendar.zig").Date.fromUnix(@intCast(ns / std.time.ns_per_s)).?;
+        return .{
+            .tm_sec = d.second,
+            .tm_min = d.minute,
+            .tm_hour = d.hour,
+            .tm_mday = d.day,
+            .tm_mon = d.month - 1,
+            .tm_year = @as(i32, d.year) - 1900,
+            .tm_wday = d.weekday().?,
+            .tm_yday = d.ordinal().?,
+        };
+    }
+};
+
+test "RTC read request matches the Linux calendar and one-based ordinal" {
+    const t = std.testing;
+    try t.expectEqual(@sizeOf(RtcTime), (RTC_RD_TIME >> 16) & 0x3fff);
+    const value = RtcTime.fromNs(951_782_400_999_999_999);
+    try t.expectEqual(100, value.tm_year);
+    try t.expectEqual(1, value.tm_mon);
+    try t.expectEqual(29, value.tm_mday);
+    try t.expectEqual(2, value.tm_wday);
+    try t.expectEqual(60, value.tm_yday);
+    try t.expectEqual(0, value.tm_sec);
+}
 
 /// Additional terminal requests, modes and control character indexes.
 pub const tty = @import("terminal.zig");

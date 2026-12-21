@@ -64,7 +64,7 @@ fn create(proc: *Process, nr: u64, initial: u64, flags: u64) !i64 {
     const file = switch (nr) {
         abi.Sys.epoll_create1 => try EventPoll.create(heap.allocator()),
         abi.Sys.eventfd2 => try EventFile.counter(heap.allocator(), @truncate(initial), @intCast(flags)),
-        else => try EventFile.timer(heap.allocator(), @intCast(flags)),
+        else => try EventFile.timer(heap.allocator(), @intCast(flags), initial == abi.CLOCK_REALTIME),
     };
     defer file.release();
     proc.fd_table.finishReservation(fd, file, flags & abi.O_CLOEXEC != 0);

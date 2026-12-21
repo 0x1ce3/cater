@@ -10,6 +10,9 @@
 
 const std = @import("std");
 
+/// UTC calendar conversions shared with filesystem timestamps.
+pub const calendar = @import("calendar.zig");
+
 /// Linux RISC-V 64 POSIX ABI constants and wire structures.
 pub const posix = @import("posix.zig");
 
@@ -17,6 +20,7 @@ pub const posix = @import("posix.zig");
 pub const native = @import("native.zig");
 
 test "ABI namespaces are disjoint and wire layouts match expected sizes" {
+    _ = calendar;
     const testing = std.testing;
 
     try testing.expectEqual(0xCA7E_0005, native.Sys.io_stats);

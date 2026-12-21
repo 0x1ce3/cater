@@ -52,6 +52,7 @@ pub fn main(init: std.process.Init) !void {
     var smp_str: []const u8 = "4";
     var memory_str: []const u8 = "256M";
     var test_mode: bool = false;
+    var clock: @import("suite_report.zig").Clock = .auto;
     var pci = false;
     var rng = true;
     var executable: []const u8 = "qemu-system-riscv64";
@@ -69,6 +70,9 @@ pub fn main(init: std.process.Init) !void {
         if (mem.eql(u8, arg, "--image") and idx + 1 < args.len) {
             idx += 1;
             image_path = args[idx];
+        } else if (mem.eql(u8, arg, "--clock") and idx + 1 < args.len) {
+            idx += 1;
+            clock = std.meta.stringToEnum(@TypeOf(clock), args[idx]) orelse return error.InvalidClock;
         } else if (mem.eql(u8, arg, "--vars-out") and idx + 1 < args.len) {
             idx += 1;
             vars_out_path = args[idx];
@@ -183,6 +187,8 @@ pub fn main(init: std.process.Init) !void {
         try argv.appendSlice(arena, &.{ "-serial", "stdio" });
     }
 
+    // Use a reproducible leap day only on scratch-disk test boots.
+    if (test_mode) try argv.appendSlice(arena, &.{ "-rtc", "base=2024-02-29T12:00:00" });
     const rng_index = argv.items.len + 1;
     if (rng) try argv.appendSlice(arena, &.{ "-device", if (pci) "virtio-rng-pci,disable-legacy=on" else "virtio-rng-device" });
     const netdev_index = argv.items.len + 1;
@@ -240,7 +246,7 @@ pub fn main(init: std.process.Init) !void {
     defer tcp.cancel(io);
 
     if (!pci) try argv.appendSlice(arena, &.{ "-global", "virtio-mmio.force-legacy=true" });
-    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, rng, .first);
+    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, rng, clock, .first);
     const original = try inspect_disk.expect(io, data_path, .clean);
     try recoveryFixture(io, data_path, .stage);
     const projected = try inspect_disk.expect(io, data_path, .replay);
@@ -262,7 +268,7 @@ pub fn main(init: std.process.Init) !void {
     } else argv.items[argv.items.len - 1] = "virtio-mmio.force-legacy=false";
     // Force short completions and waiting for refills on the second boot.
     if (rng) argv.items[rng_index] = try std.fmt.allocPrint(arena, "{s},max-bytes=127,period=10", .{argv.items[rng_index]});
-    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, rng, .second);
+    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, rng, clock, .second);
     try recoveryFixture(io, data_path, .verify);
     const final = try inspect_disk.expect(io, data_path, .clean);
     // Only /check.bin should remain on the scratch disk after reboot.
@@ -643,6 +649,7 @@ fn runTestBoot(
     expect_marker: []const u8,
     pci: bool,
     rng: bool,
+    clock: @import("suite_report.zig").Clock,
     boot: enum { first, second },
 ) !void {
     const storage_marker = if (boot == .first) "FAT32 saved" else "FAT32 restored";
@@ -764,7 +771,9 @@ fn runTestBoot(
         mem.indexOf(u8, captured.items, inventory) != null and mem.indexOf(u8, captured.items, entropy) != null and
         mem.indexOf(u8, captured.items, rng_inventory) != null;
     if (!transport_ok) std.debug.print("Missing {s} disk, NIC, entropy or topology marker\n", .{transport});
-    if (!term.success() or !found_marker or !storage_ok or !network_ok or !transport_ok) {
+    const clock_ok = @import("suite_report.zig").clockMatches(captured.items, clock);
+    if (!clock_ok) std.debug.print("Bad wall clock calibration for {s} policy\n", .{@tagName(clock)});
+    if (!term.success() or !found_marker or !storage_ok or !network_ok or !transport_ok or !clock_ok) {
         std.debug.print(
             "\n[qemu_runner] FAIL: term={f}, marker_found={} (expected \"{s}\"), network_ok={}, storage_ok={} (expected \"{s}\")\n",
             .{ term, found_marker, expect_marker, network_ok, storage_ok, storage_marker },

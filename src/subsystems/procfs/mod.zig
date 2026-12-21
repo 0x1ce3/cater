@@ -167,7 +167,7 @@ noinline fn renderSystem(key: Key, w: *Writer) (Error || Writer.Error)!void {
     var info: monitor.System = undefined;
     const n = telemetry.sample(&info, rows);
     switch (key.kind) {
-        .system_stat => try system.stat(w, &info, rows[0..n]),
+        .system_stat => try system.stat(w, &info, rows[0..n], @import("../../ke/time.zig").epochUs() / 1_000_000),
         .interrupts => try system.interrupts(w, rows[0..n]),
         .meminfo => try system.meminfo(w, &info),
         .loadavg => try system.loadavg(w, &info),

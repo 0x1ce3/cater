@@ -5,6 +5,45 @@
 const std = @import("std");
 const mem = std.mem;
 
+/// Clock policies for boot-time calibration and test source selection.
+pub const Clock = enum { auto, firmware, uptime };
+
+/// Verify the selected source and the Unix origin before accepting a boot.
+/// The UEFI date can differ from the RTC even on the same virtual machine.
+pub fn clockMatches(output: []const u8, policy: Clock) bool {
+    const label = "Wall clock source=";
+    const tail = output[(mem.indexOf(u8, output, label) orelse return false) + label.len ..];
+    const source = switch (policy) {
+        .auto => "rtc",
+        .firmware => "firmware",
+        .uptime => "uptime",
+    };
+    if (!mem.startsWith(u8, tail, source)) return false;
+    const prefix = " epoch_us=";
+    if (!mem.startsWith(u8, tail[source.len..], prefix)) return false;
+    const number = tail[source.len + prefix.len ..];
+    const end = mem.indexOfAny(u8, number, "\r\n\x1b") orelse number.len;
+    const stamp = std.fmt.parseInt(u64, number[0..end], 10) catch return false;
+    return switch (policy) {
+        // Headless boots start at 2024-02-29 12:00:00 UTC before UEFI.
+        .auto => stamp / 1_000_000 >= 1_709_208_000 and stamp / 1_000_000 < 1_709_208_300,
+        .firmware => stamp > 0 and stamp % 1_000_000 == 0,
+        .uptime => stamp == 0,
+    };
+}
+
+test "boot reports distinguish RTC, whole-second firmware and no clock" {
+    const t = std.testing;
+    const sample = "Wall clock source=rtc epoch_us=1709208003123456\r\n";
+    try t.expect(clockMatches(sample, .auto));
+    try t.expect(!clockMatches(sample, .firmware));
+    try t.expect(!clockMatches("Wall clock source=rtc epoch_us=1709208300000000", .auto));
+    try t.expect(clockMatches("Wall clock source=firmware epoch_us=1709208000000000", .firmware));
+    try t.expect(!clockMatches("Wall clock source=firmware epoch_us=0", .firmware));
+    try t.expect(clockMatches("Wall clock source=uptime epoch_us=0", .uptime));
+    try t.expect(!clockMatches("Wall clock source=uptime epoch_us=", .uptime));
+}
+
 /// Return the first incorrect or missing marker, including the final summary.
 pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
     const titles = [_][]const u8{
@@ -157,6 +196,12 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "System tools",
         "Process monitor",
         "BusyBox system tools",
+        "Wall clocks",
+        "Hardware clocks",
+        "Real-time waits",
+        "Real-time timers",
+        "UTC calendar tools",
+        "Clock SDK and BusyBox",
     };
     return check(output, &titles);
 }

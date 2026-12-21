@@ -43,6 +43,7 @@ const Slot = struct {
     id: u32 = 0,
     creating: bool = false,
     clock: ?Clock = null,
+    realtime: bool = false,
     target: Target = .{},
     schedule: Timer = .{},
     overrun: u32 = 0,
@@ -394,6 +395,7 @@ pub fn create(owner: *Process, raw: u32, event: ?abi.SigEvent, context: anytype,
         const slot = try owner.timers.reserve();
         slot.creating = true;
         slot.clock = clock;
+        slot.realtime = raw == abi.CLOCK_REALTIME;
         slot.target = target;
         if (event == null) slot.target.value = slot.id;
         break :blk slot;
@@ -427,7 +429,8 @@ pub fn configure(owner: *Process, id: u32, update: ?abi.ItimerSpec, absolute: bo
         if (update != null) return error.InvalidArgument;
         return .{};
     };
-    const replacement = if (update) |spec| try Timer.arm(spec, absolute, now) else null;
+    const origin = if (slot.realtime) time.epochUs() *| 1000 else 0;
+    const replacement = if (update) |spec| try Timer.armAt(spec, absolute, now, origin) else null;
     slot.expire(owner, now);
     const old = slot.schedule.current(now);
     if (replacement) |next| {

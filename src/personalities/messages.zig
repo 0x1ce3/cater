@@ -109,7 +109,7 @@ const MessageDestination = struct {
             } else if (self.metadata) |metadata| {
                 var bytes_out: [ip_options.max_receive]u8 = undefined;
                 const capacity = @min(bytes_out.len, self.control_capacity);
-                const controls = self.options.receive(metadata, bytes_out[0..capacity]);
+                const controls = self.options.receive(metadata, time.epochUs(), bytes_out[0..capacity]);
                 if (controls.used != 0) try mm_usercopy.copyToUser(space, self.control, bytes_out[0..controls.used]);
                 if (controls.truncated) flags |= posix.MSG_CTRUNC;
                 control_len = controls.used;

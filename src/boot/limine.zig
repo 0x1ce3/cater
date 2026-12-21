@@ -38,6 +38,17 @@ const LimineBootloaderInfoRequest = extern struct {
     response: ?*LimineBootloaderInfoResponse = null,
 };
 
+const LimineDateAtBootResponse = extern struct {
+    revision: u64,
+    timestamp: i64,
+};
+
+const LimineDateAtBootRequest = extern struct {
+    id: [4]u64 = .{ common_magic_0, common_magic_1, 0x502746e184c088aa, 0xfbc5ec83e6327893 },
+    revision: u64 = 0,
+    response: ?*LimineDateAtBootResponse = null,
+};
+
 const LimineHhdmResponse = extern struct {
     revision: u64,
     offset: u64,
@@ -230,6 +241,7 @@ export var limine_base_revision: [3]u64 linksection(".limine_requests") = .{
 };
 
 export var bootloader_info_req: LimineBootloaderInfoRequest linksection(".limine_requests") = .{};
+export var date_at_boot_req: LimineDateAtBootRequest linksection(".limine_requests") = .{};
 export var hhdm_req: LimineHhdmRequest linksection(".limine_requests") = .{};
 export var paging_mode_req: LiminePagingModeRequest linksection(".limine_requests") = .{};
 export var memmap_req: LimineMemmapRequest linksection(".limine_requests") = .{};
@@ -450,6 +462,7 @@ export fn limineBootEntry() callconv(.c) noreturn {
     boot_info_storage = .{
         .bootloader_name = bl_name,
         .bootloader_version = bl_version,
+        .boot_timestamp = if ((@as(*const volatile LimineDateAtBootRequest, &date_at_boot_req)).response) |date| date.timestamp else null,
         .cmdline = cmdline,
         .arch_bsp_id = bsp_hartid,
         .hhdm_offset = hhdm_offset,

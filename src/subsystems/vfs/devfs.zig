@@ -30,6 +30,7 @@ const DevKind = enum {
     null_dev,
     zero_dev,
     random,
+    rtc,
 };
 
 const DevNode = struct {
@@ -69,6 +70,13 @@ fn openMaster(path: *Vnode, _: u32) VfsError!*Vnode {
     return pty.openMaster(path, &pts_node.vnode);
 }
 
+const rtc_ops = VnodeOps{
+    .parent = devParent,
+    .poll = devPoll,
+    .stat = devStat,
+    .destroy = devDestroyNoop,
+};
+
 const random_ops = VnodeOps{
     .parent = devParent,
     .read_stream = devRead,
@@ -86,6 +94,8 @@ var null_node: DevNode = undefined;
 var zero_node: DevNode = undefined;
 var random_node: DevNode = undefined;
 var urandom_node: DevNode = undefined;
+var rtc_node: DevNode = undefined;
+var rtc0_node: DevNode = undefined;
 var devfs_initialized: bool = false;
 
 /// Initializes and returns the singleton `/dev` root directory `Vnode`.
@@ -115,10 +125,17 @@ pub fn rootVnode() *Vnode {
         };
         random_node = .{ .vnode = Vnode.init(.char_dev, 0o444, &random_ops), .dev_kind = .random };
         urandom_node = .{ .vnode = Vnode.init(.char_dev, 0o444, &random_ops), .dev_kind = .random };
+        rtc_node = .{ .vnode = Vnode.init(.char_dev, 0o444, &rtc_ops), .dev_kind = .rtc };
+        rtc0_node = .{ .vnode = Vnode.init(.char_dev, 0o444, &rtc_ops), .dev_kind = .rtc };
         devfs_initialized = true;
     }
     root_node.vnode.retain();
     return &root_node.vnode;
+}
+
+/// Both clock paths refer to the same read-only device.
+pub fn isRtc(v: *const Vnode) bool {
+    return v.ops == &rtc_ops;
 }
 
 /// Identify the shared serial console without casting arbitrary device nodes.
@@ -135,6 +152,7 @@ pub fn terminalHandle(v: *Vnode) ?pty.Handle {
 fn devPoll(v: *Vnode, waiter: ?*@import("../../ke/sync/io_wait.zig").Waiter) u16 {
     if (DevNode.fromVnode(v).dev_kind == .random) return entropy.poll(waiter);
     if (isConsole(v)) return terminal.device().poll(waiter);
+    if (isRtc(v)) return 0;
     const posix = @import("../../abi/posix.zig");
     return posix.POLLIN | posix.POLLOUT;
 }
@@ -145,7 +163,7 @@ fn devRead(v: *Vnode, buf: []u8, nonblocking: bool) VfsError!usize {
 
     return switch (dev.dev_kind) {
         .root_dir, .pts => error.IsADirectory,
-        .ptmx => unreachable,
+        .ptmx, .rtc => unreachable,
         .null_dev => 0,
         .random => entropy.read(buf, if (nonblocking) .nonblocking else .stream) catch |err| switch (err) {
             error.NoDevice => return error.IoError,
@@ -163,7 +181,7 @@ fn devWrite(v: *Vnode, _: u64, data: []const u8) VfsError!usize {
     const dev = DevNode.fromVnode(v);
     return switch (dev.dev_kind) {
         .root_dir, .pts => error.IsADirectory,
-        .ptmx => unreachable,
+        .ptmx, .rtc => unreachable,
         .null_dev, .zero_dev => data.len,
         .random => error.PermissionDenied,
         .console => terminal.write(data),
@@ -175,7 +193,11 @@ const Device = struct {
     node: *DevNode,
 
     fn present(self: Device) bool {
-        return self.node.dev_kind != .random or entropy.present();
+        return switch (self.node.dev_kind) {
+            .random => entropy.present(),
+            .rtc => @import("../rtc.zig").present(),
+            else => true,
+        };
     }
 
     fn entry(self: Device) DirEntry {
@@ -194,6 +216,8 @@ const devices = [_]Device{
     .{ .name = "pts", .node = &pts_node },
     .{ .name = "random", .node = &random_node },
     .{ .name = "urandom", .node = &urandom_node },
+    .{ .name = "rtc", .node = &rtc_node },
+    .{ .name = "rtc0", .node = &rtc0_node },
 };
 
 fn devParent(v: *Vnode, entry: ?*DirEntry) VfsError!*Vnode {

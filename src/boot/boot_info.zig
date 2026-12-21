@@ -76,6 +76,8 @@ pub const BootInfo = struct {
     bootloader_name: []const u8,
     /// Bootloader version string.
     bootloader_version: []const u8,
+    /// Optional Unix time at boot in whole seconds.
+    boot_timestamp: ?i64 = null,
     /// Optional kernel command-line string supplied by bootloader configuration.
     cmdline: []const u8 = "",
     /// Hardware ID of the bootstrap CPU.

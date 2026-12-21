@@ -14,7 +14,8 @@ fn signed(raw: u64) i32 {
 
 fn clock(p: *proc.Process, nr: u64, id: u32, address: u64) !i64 {
     const us = switch (id) {
-        abi.CLOCK_REALTIME, abi.CLOCK_MONOTONIC, abi.CLOCK_BOOTTIME => time.uptimeUs(),
+        abi.CLOCK_REALTIME => time.realtimeUs(),
+        abi.CLOCK_MONOTONIC, abi.CLOCK_BOOTTIME => time.uptimeUs(),
         else => try proc.accounting.cpuMicros(p, try abi.usage.CpuClock.decode(id)),
     };
     const resolution = nr == abi.Sys.clock_getres;
@@ -37,6 +38,11 @@ pub fn dispatch(p: *proc.Process, nr: u64, args: [6]u64) !i64 {
     const pid = signed(args[0]);
     switch (nr) {
         abi.Sys.clock_gettime, abi.Sys.clock_getres => return clock(p, nr, @truncate(args[0]), args[1]),
+        abi.Sys.gettimeofday => {
+            if (args[0] != 0) try copy.writeUserValue(abi.Timeval, p.image.space, args[0], &abi.Timeval.fromMicros(time.realtimeUs()));
+            if (args[1] != 0) try copy.writeUserValue([2]i32, p.image.space, args[1], &.{ 0, 0 });
+            return 0;
+        },
         abi.Sys.getrusage => {
             const usage = try proc.accounting.get(p, pid);
             try copy.writeUserValue(abi.Rusage, p.image.space, args[1], &usage.record());

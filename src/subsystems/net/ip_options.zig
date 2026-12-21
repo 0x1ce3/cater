@@ -114,10 +114,10 @@ pub const Options = struct {
     }
 
     /// Encode in Linux receive order using the original packet arrival time.
-    pub fn receive(self: Options, metadata: udp.Metadata, buffer: []u8) cmsg.Writer {
+    pub fn receive(self: Options, metadata: udp.Metadata, origin_us: u64, buffer: []u8) cmsg.Writer {
         var out = cmsg.Writer{ .bytes = buffer };
         if (self.timestamp) |stamp| {
-            const tv = abi.Timeval.fromMicros(metadata.arrival_us);
+            const tv = abi.Timeval.fromMicros(origin_us +| metadata.arrival_us);
             const ts = abi.Timespec{ .tv_sec = tv.tv_sec, .tv_nsec = tv.tv_usec * 1000 };
             switch (stamp) {
                 .timestamp => out.append(abi.SOL_SOCKET, abi.SCM_TIMESTAMP, mem.asBytes(&tv)),
@@ -183,13 +183,13 @@ test "UDP metadata uses native timestamps and TTL with network order destination
     try options.set(.timestamp, 1);
     try options.set(.timestamp_ns, 1);
     try t.expectEqual(0, options.get(.timestamp));
-    const out = options.receive(metadata, &buffer);
+    const out = options.receive(metadata, 1_700_000_000_000_000, &buffer);
     try t.expectEqual(112, out.used);
     try t.expect(!out.truncated);
     var reader = cmsg.Reader{ .remaining = buffer[0..out.used] };
     const timestamp = (try reader.next()).?;
     try t.expectEqual(@as(i32, abi.SCM_TIMESTAMPNS), timestamp.kind);
-    try t.expectEqual(abi.Timespec{ .tv_sec = 4, .tv_nsec = 350002000 }, try timestamp.value(abi.Timespec));
+    try t.expectEqual(abi.Timespec{ .tv_sec = 1_700_000_004, .tv_nsec = 350002000 }, try timestamp.value(abi.Timespec));
     const info = try (try reader.next()).?.value(abi.InPktInfo);
     try t.expectEqual(udp.interface_index, info.ipi_ifindex);
     try t.expectEqualSlices(u8, &.{ 10, 0, 2, 15 }, mem.asBytes(&info.ipi_addr));
@@ -198,7 +198,7 @@ test "UDP metadata uses native timestamps and TTL with network order destination
     try t.expectEqual(222, try (try reader.next()).?.value(u8));
     try t.expect(try reader.next() == null);
     for (0..max_receive + 1) |capacity| {
-        const short = options.receive(metadata, buffer[0..capacity]);
+        const short = options.receive(metadata, 1_700_000_000_000_000, buffer[0..capacity]);
         try t.expect(short.used <= capacity);
         try t.expectEqual(capacity < 105, short.truncated);
     }
@@ -207,7 +207,7 @@ test "UDP metadata uses native timestamps and TTL with network order destination
     var overflow = metadata;
     overflow.port = 9867;
     overflow.overflows = 51;
-    const full = options.receive(overflow, &buffer);
+    const full = options.receive(overflow, 0, &buffer);
     try t.expectEqual(max_receive, full.used);
     reader = .{ .remaining = &buffer };
     _ = try reader.next();

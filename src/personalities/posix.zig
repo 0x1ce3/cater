@@ -40,7 +40,8 @@ const negErrno = posix.negErrno;
 pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i64 {
     return switch (nr) {
         posix.Sys.fcntl => sysFcntl(proc, args[0], args[1], args[2]),
-        posix.Sys.ioctl => sysIoctl(proc, args[0], args[1], args[2]),
+        // Linux consumes an unsigned int request. Musl can sign-extend bit 31.
+        posix.Sys.ioctl => sysIoctl(proc, args[0], @truncate(args[1]), args[2]),
         posix.Sys.sendfile => sysSendfile(proc, args[0], args[1], args[2], args[3]),
         posix.Sys.kill...posix.Sys.rt_sigreturn, posix.Sys.rt_tgsigqueueinfo => signals.dispatch(proc, frame, nr, args),
         posix.Sys.ppoll, posix.Sys.pselect6 => @import("multiplex.zig").dispatch(proc, nr, args),
@@ -159,6 +160,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.setsid,
         posix.Sys.wait4,
         posix.Sys.waitid,
+        posix.Sys.gettimeofday,
         posix.Sys.clock_gettime,
         posix.Sys.clock_getres,
         posix.Sys.times,
@@ -168,10 +170,17 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
     };
 }
 
-fn sysIoctl(proc: *Process, raw: u64, request: u64, arg: u64) i64 {
+fn sysIoctl(proc: *Process, raw: u64, request: u32, arg: u64) i64 {
     const fd = castFd(raw) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
     defer file.release();
+    if (vfs.devfs.isRtc(file.vnode)) {
+        if (request != posix.RTC_RD_TIME) return negErrno(.ENOTTY);
+        const ns = @import("../subsystems/rtc.zig").sample() orelse return negErrno(.ENODEV);
+        const record = posix.RtcTime.fromNs(ns);
+        mm_usercopy.writeUserValue(posix.RtcTime, proc.image.space, arg, &record) catch |e| return mapError(e);
+        return 0;
+    }
     const handle = vfs.devfs.terminalHandle(file.vnode) orelse return negErrno(.ENOTTY);
     return @import("terminal.zig").ioctl(proc, handle, request, arg) catch |err| return mapError(err);
 }

@@ -18,22 +18,31 @@ fn split(ns: u64) abi.Timespec {
 pub const Timer = struct {
     next_ns: ?u64 = null,
     interval_ns: u64 = 0,
+    origin_ns: u64 = 0,
 
     /// Prepare a complete replacement. An initial zero disarms the timer.
     pub fn arm(spec: abi.ItimerSpec, absolute: bool, now_ns: u64) !Timer {
+        return armAt(spec, absolute, now_ns, 0);
+    }
+
+    /// Preserve the phase of an absolute wall timer even when its first
+    /// expiration predates boot. Relative timers use elapsed time throughout.
+    pub fn armAt(spec: abi.ItimerSpec, absolute: bool, now_ns: u64, origin_ns: u64) !Timer {
         const value = try nanos(spec.value);
         return .{
             .next_ns = if (value == 0) null else if (absolute) value else now_ns +| value,
             .interval_ns = try nanos(spec.interval),
+            .origin_ns = if (absolute) origin_ns else 0,
         };
     }
 
     /// Count missed intervals without iterating over the number of ticks.
     pub fn expired(self: Timer, now_ns: u64) u64 {
         const next = self.next_ns orelse return 0;
-        if (now_ns < next) return 0;
+        const now = self.origin_ns +| now_ns;
+        if (now < next) return 0;
         if (self.interval_ns == 0) return 1;
-        return 1 + (now_ns - next) / self.interval_ns;
+        return 1 + (now - next) / self.interval_ns;
     }
 
     /// Advance by the number of expirations acknowledged by the owner.
@@ -53,13 +62,13 @@ pub const Timer = struct {
         snapshot.consume(self.expired(now_ns));
         return .{
             .interval = split(self.interval_ns),
-            .value = split(if (snapshot.next_ns) |next| next -| now_ns else 0),
+            .value = split(if (snapshot.next_ns) |next| next -| (self.origin_ns +| now_ns) else 0),
         };
     }
 
     /// Round the absolute wake time upward to a scheduler microsecond.
     pub fn deadline(self: Timer) u64 {
-        const next = self.next_ns orelse return std.math.maxInt(u64);
+        const next = (self.next_ns orelse return std.math.maxInt(u64)) -| self.origin_ns;
         return next / 1000 + @as(u64, @intFromBool(next % 1000 != 0));
     }
 };
@@ -103,4 +112,27 @@ test "timer validation and extreme deadlines cannot wrap into the past" {
     try t.expectEqual(null, timer.next_ns);
     timer = try Timer.arm(.{ .value = .{ .tv_nsec = 1 }, .interval = .{ .tv_nsec = 1 } }, true, 0);
     try t.expectEqual(std.math.maxInt(u64), timer.expired(std.math.maxInt(u64)));
+}
+
+test "absolute Unix timers keep missed ticks and sub-microsecond phase across boot" {
+    const t = std.testing;
+    const epoch = 1_700_000_000 * std.time.ns_per_s;
+    var timer = try Timer.armAt(.{
+        .value = .{ .tv_sec = 1_699_999_996, .tv_nsec = 1250 },
+        .interval = .{ .tv_sec = 1 },
+    }, true, 1000, epoch);
+    try t.expectEqual(0, timer.deadline());
+    try t.expectEqual(4, timer.expired(1000));
+    try t.expectEqual(250, timer.current(1000).value.tv_nsec);
+    timer.consume(4);
+    try t.expectEqual(2, timer.deadline());
+    try t.expectEqual(0, timer.expired(1249));
+    try t.expectEqual(1, timer.expired(1250));
+    timer = try Timer.armAt(.{ .value = .{ .tv_nsec = 1 } }, false, 1000, epoch);
+    try t.expectEqual(0, timer.expired(1000));
+    try t.expectEqual(2, timer.deadline());
+    try t.expectEqual(1, timer.expired(1001));
+    timer = try Timer.armAt(.{}, true, 10, epoch);
+    try t.expectEqual(0, timer.expired(10));
+    try t.expectEqual(std.math.maxInt(u64), timer.deadline());
 }

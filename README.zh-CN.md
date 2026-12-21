@@ -10,7 +10,7 @@ Cater 是用 Zig 0.17.1 编写的 64 位操作系统内核，目前运行在 QEM
 
 - 内核默认在四个硬件线程上进行**抢占式调度**。用户程序可以使用 Linux RISC-V 系统调用子集，也可以通过 Cater 原生接口使用能力句柄、共享内存和通道 IPC。
 - **根文件系统** `/` 来自只读启动归档，`/tmp` 使用内存，`/dev` 提供控制台等设备，`/proc` 提供进程和系统统计，`/data` 挂载独立的 FAT32 数据盘。
-- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci`、`threads`、`fdcat`、`events`、`timeout`、`time`、`prlimit`、`taskset`、`nice`、`renice`、`chrt`、`tty`、`script`、`scriptreplay`、`ps`、`pfiles`、`top`、`free`、`uptime`、`vmstat`、`setsid` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
+- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci`、`threads`、`fdcat`、`events`、`timeout`、`time`、`date`、`prlimit`、`taskset`、`nice`、`renice`、`chrt`、`tty`、`script`、`scriptreplay`、`ps`、`pfiles`、`top`、`free`、`uptime`、`vmstat`、`setsid` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
 - **伙伴分配器和 Slab 分配器**分别管理物理页和内核堆。进程拥有独立的页表，支持写时复制、W^X 和保持 `SUM=0` 的用户内存拷贝。
 - **Limine** 提供启动信息。内核通过设备树发现串口、PLIC、PCIe 主桥和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、46 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、47 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 149 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 155 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -213,6 +213,24 @@ dynamic-test --vm-race
 ```
 
 第三条命令会用 128 KiB 的栈启动 `ps`。BusyBox 的三行输出应为 `128`、`4096` 和 `16384`，单位是 KiB。`prlimit` 的内存参数按**字节**填写。`--as` 限制所有已映射的地址范围，包含尚未读入内存的文件页。`--data` 限制堆、线程栈等私有可写数据。`--stack` 决定下一次启动程序时的初始栈大小，默认为 64 KiB，最高 1 MiB。调整上限不会改变当前程序已有的栈。详见[内存限制和启动错误](docs/userspace-and-syscalls.md#memory-limits)。
+
+## 系统时间
+
+```sh
+date
+date -u +%FT%T.%NZ
+date --rtc
+date -d @0 -I
+date -d 2000-02-29 +%s
+busybox hwclock -ru
+busybox grep btime /proc/stat
+```
+
+[`date`](user/apps/date.zig) 默认显示 UTC。用 `-d` 转换带小数的 Unix 秒数，或解析 `2024-02-29T12:00:00Z` 这样的日期。`-I` 只显示日期，`date --help` 列出支持的格式。`--rtc` 直接读取硬件时钟。
+
+[系统时钟](docs/userspace-and-syscalls.md#wall-clock-and-deadlines) 优先从设备树中的 RTC 获取时间。没有 RTC 时使用固件日期，固件提供的日期可能过时。两者都不可用时，Unix 时间从零开始。时钟只读，开机时长、超时和 CPU 计时独立于日期。
+
+用 `zig build run -Dclock=firmware` 跳过硬件，或用 `-Dclock=uptime` 同时跳过硬件和固件。这两种模式下都没有硬件时钟节点。`test-qemu` 两次启动都把虚拟 RTC 设到闰日，交互启动默认采用宿主机的当前日期。
 
 ## 系统监控
 
@@ -465,7 +483,7 @@ udp --info --ttl 48 --tos 16 10.0.2.2 53536 Cater > /tmp/reply
 cat /tmp/reply
 ```
 
-`--ttl` 和 `--tos` 只作用于这次发送，省略时沿用套接字默认值。收到回复后，`--info` 会把本地地址、端口、接口编号、TTL、服务类型、从开机算起的到达时间和接收队列溢出次数写到标准错误。文件中只保留回复正文。
+`--ttl` 和 `--tos` 只作用于这次发送，省略时沿用套接字默认值。收到回复后，`--info` 会把本地地址、端口、接口编号、TTL、服务类型、到达时的 Unix 时间戳和接收队列溢出次数写到标准错误。文件中只保留回复正文。
 
 ### 同时提供 TCP 和 UDP 回显
 

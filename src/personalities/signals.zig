@@ -141,7 +141,12 @@ pub fn sleep(p: *Process, clock: u64, flags: u64, request: u64, remaining: u64) 
         };
         return 0;
     }
-    const deadline = if (flags == 1) duration else time.uptimeUs() +| duration;
+    const deadline = if (flags != 1)
+        time.uptimeUs() +| duration
+    else if (clock == abi.CLOCK_REALTIME)
+        time.deadlineUs(duration)
+    else
+        duration;
     while (time.uptimeUs() < deadline) {
         var key: [1]usize = undefined;
         var waiter = io_wait.Waiter{ .keys = &key };

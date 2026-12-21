@@ -27,6 +27,7 @@ pub const EventFile = struct {
     lock: IrqSpinLock = IrqSpinLock.init(.object_handle),
     nonblocking: std.atomic.Value(bool),
     state: State,
+    realtime: bool,
     reading: bool = false,
     revision: u64 = 0,
 
@@ -44,13 +45,14 @@ pub const EventFile = struct {
         return if (self.state == .counter) "eventfd" else "timerfd";
     }
 
-    fn create(allocator: std.mem.Allocator, initial: State, flags: u32) !*FileObject {
+    fn create(allocator: std.mem.Allocator, initial: State, flags: u32, realtime: bool) !*FileObject {
         const self = try allocator.create(EventFile);
         self.* = .{
             .node = vnode.Vnode.init(.anonymous, 0o600, &ops),
             .allocator = allocator,
             .nonblocking = .init(flags & abi.O_NONBLOCK != 0),
             .state = initial,
+            .realtime = realtime,
         };
         defer self.node.release();
         return FileObject.create(allocator, &self.node, abi.O_RDWR);
@@ -58,12 +60,12 @@ pub const EventFile = struct {
 
     /// Create a counter with the initial 32-bit value and optional semaphore mode.
     pub fn counter(allocator: std.mem.Allocator, initial: u32, flags: u32) !*FileObject {
-        return create(allocator, .{ .counter = .{ .value = initial, .semaphore = flags & abi.EFD_SEMAPHORE != 0 } }, flags);
+        return create(allocator, .{ .counter = .{ .value = initial, .semaphore = flags & abi.EFD_SEMAPHORE != 0 } }, flags, false);
     }
 
-    /// Open a disarmed timer. All supported clocks currently advance with uptime.
-    pub fn timer(allocator: std.mem.Allocator, flags: u32) !*FileObject {
-        return create(allocator, .{ .timer = .{} }, flags);
+    /// Retain the clock selection across dup, fork and rearming.
+    pub fn timer(allocator: std.mem.Allocator, flags: u32, realtime: bool) !*FileObject {
+        return create(allocator, .{ .timer = .{} }, flags, realtime);
     }
 
     /// Borrow an event source for as long as the caller retains its file.
@@ -87,7 +89,8 @@ pub const EventFile = struct {
             defer self.lock.unlock(guard);
             if (self.state != .timer) return error.InvalidArgument;
             const ns = now();
-            const next = try state.Timer.arm(spec, absolute, ns);
+            const origin = if (self.realtime) time.epochUs() *| 1000 else 0;
+            const next = try state.Timer.armAt(spec, absolute, ns, origin);
             const previous = self.state.timer.current(ns);
             self.state = .{ .timer = next };
             self.revision +%= 1;

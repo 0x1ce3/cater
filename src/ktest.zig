@@ -640,7 +640,7 @@ fn exerciseSources(allocator: std.mem.Allocator) !void {
     const signal = try SignalFile.create(allocator, posix_abi.unmaskable, posix_abi.O_NONBLOCK);
     defer signal.release();
     if (SignalFile.fromFile(signal).?.mask.load(.acquire) != 0) return error.UncatchableSignal;
-    const timer = try EventFile.timer(allocator, posix_abi.O_NONBLOCK);
+    const timer = try EventFile.timer(allocator, posix_abi.O_NONBLOCK, false);
     defer timer.release();
     const t = EventFile.fromFile(timer).?;
     _ = try t.setTimer(expired_spec, true);

@@ -13,6 +13,8 @@ pub const Arch = enum {
     riscv64,
 };
 
+const Clock = @import("tools/suite_report.zig").Clock;
+
 /// Register the kernel, userland, host tools and verification steps.
 pub fn build(b: *std.Build) void {
     const arch = b.option(Arch, "arch", "Target CPU architecture (default: riscv64)") orelse .riscv64;
@@ -23,6 +25,7 @@ pub fn build(b: *std.Build) void {
     const echo_port = b.option(u16, "echo-port", "Forward a host loopback TCP port to guest port 2222");
     const virtio_pci = b.option(bool, "virtio-pci", "Use modern PCI VirtIO devices instead of MMIO in QEMU") orelse false;
     const virtio_rng = b.option(bool, "virtio-rng", "Attach a VirtIO entropy source in QEMU") orelse true;
+    const clock = b.option(Clock, "clock", "Bootstrap time from the RTC, firmware only or uptime only") orelse .auto;
     const ktest = b.option(bool, "ktest", "Enable in-kernel QEMU integration self-test suite") orelse false;
     const fw_code = b.option([]const u8, "fw-code", "Override path to EDK2 UEFI code firmware");
     const fw_vars = b.option([]const u8, "fw-vars", "Override path to EDK2 UEFI vars firmware");
@@ -107,7 +110,7 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_initrd.step);
 
     // Build normal kernel image (`zig build` / `zig build run`) and ktest image (`zig build test-qemu`).
-    const normal_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, ktest);
+    const normal_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, ktest, clock);
     const install_img = b.addInstallFile(normal_img.disk_img, "img/cater-riscv64.img");
     b.getInstallStep().dependOn(&install_img.step);
     b.installArtifact(normal_img.kernel_exe);
@@ -118,7 +121,7 @@ pub fn build(b: *std.Build) void {
     run_qemu.addArg("--image");
     run_qemu.addFileArg(normal_img.disk_img);
     run_qemu.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}) });
-    if (ktest) run_qemu.addArg("--test");
+    if (ktest) run_qemu.addArgs(&.{ "--test", "--clock", @tagName(clock) });
     if (udp_port) |port| run_qemu.addArgs(&.{ "--udp-port", b.fmt("{d}", .{port}) });
     if (echo_port) |port| run_qemu.addArgs(&.{ "--echo-port", b.fmt("{d}", .{port}) });
     if (qemu) |path| run_qemu.addArgs(&.{ "--qemu", path });
@@ -129,12 +132,12 @@ pub fn build(b: *std.Build) void {
     run_step.dependOn(&run_qemu.step);
 
     // Headless QEMU self-test step (`-Dktest=true` forced).
-    const ktest_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, true);
+    const ktest_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, true, clock);
     const test_qemu_step = b.step("test-qemu", "Run headless SMP, storage and network tests across two QEMU boots");
     const run_qemu_test = b.addRunArtifact(qemu_runner_exe);
     run_qemu_test.addArg("--image");
     run_qemu_test.addFileArg(ktest_img.disk_img);
-    run_qemu_test.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}), "--test" });
+    run_qemu_test.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}), "--test", "--clock", @tagName(clock) });
     if (qemu) |path| run_qemu_test.addArgs(&.{ "--qemu", path });
     if (virtio_pci) run_qemu_test.addArg("--virtio-pci");
     if (!virtio_rng) run_qemu_test.addArg("--no-rng");
@@ -160,6 +163,7 @@ pub fn build(b: *std.Build) void {
                 .optimize = .debug,
             }),
         });
+        if (std.mem.startsWith(u8, path, "user/")) t.root_module.addImport("cater_abi", abi_mod);
         const tests = b.addRunArtifact(t);
         if (std.mem.eql(u8, path, "tools/layers.zig")) {
             // The import check reads source trees outside its build graph.
@@ -304,6 +308,7 @@ fn buildInitrd(
         "user/linux/timers.c",       "user/linux/limits.c",       "user/linux/memory.c",
         "user/linux/affinity.c",     "user/linux/scheduling.c",   "user/linux/pty.c",
         "user/linux/recording.c",    "user/linux/procfs.c",       "user/linux/monitor.c",
+        "user/linux/clock.c",
     };
     probe.root_module.addCSourceFiles(.{ .files = &([_][]const u8{ "user/linux/musl_test.c", "user/linux/signals.c" } ++ shared_probes), .flags = warnings });
     run_mktar.addArg("--file");
@@ -354,6 +359,7 @@ fn buildKernelAndImage(
     arch: Arch,
     optimize: std.lang.Optimize,
     ktest: bool,
+    clock: Clock,
 ) BuiltKernel {
     const kernel_target = resolveKernelTarget(b, arch);
     const limine_dep = b.dependency("limine", .{});
@@ -362,6 +368,7 @@ fn buildKernelAndImage(
 
     const opts = b.addOptions();
     opts.addOption(bool, "ktest", ktest);
+    opts.addOption(Clock, "clock", clock);
     opts.addOption(Arch, "arch", arch);
 
     const kernel_mod = b.createModule(.{

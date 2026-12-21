@@ -133,7 +133,7 @@ A [process](../src/subsystems/proc/process.zig) owns the address space, file map
 - A fork from a worker creates one child thread with its own PID, the caller's mask and an independent copy-on-write address space. A successful exec stops the other tasks and waits for the [last context switches](concurrency-and-smp.md#thread-lifetime). The surviving thread takes the process ID. Failed image validation leaves the group intact.
 - `exit` leaves the group running until its last thread exits. `exit_group` and unhandled fatal signals interrupt sibling waits. The parent receives one wait status. `set_tid_address` installs a 32-bit word for an exit-time zero store and wake. Exec discards that pointer.
 
-The [futex queues](../src/subsystems/proc/futex.zig) support [compare and wait](https://man7.org/linux/man-pages/man2/FUTEX_WAIT.2const.html), bounded wakes, [bitsets](https://man7.org/linux/man-pages/man2/FUTEX_WAIT_BITSET.2const.html) and [conditional or unconditional requeue](https://man7.org/linux/man-pages/man2/FUTEX_CMP_REQUEUE.2const.html). Ordinary waits use relative time. Bitset waits use absolute deadlines. Both clocks currently count from boot. Check the word again after waking. Mismatches return `EAGAIN`, expiry returns `ETIMEDOUT` and invalid alignment or a zero bitset returns `EINVAL`. The kernel handles non-PI [robust lists](https://man7.org/linux/man-pages/man2/set_robust_list.2.html) on exit and exec, examining at most 2048 links plus the pending entry. Priority inheritance, wake operations with arithmetic and `clone3` remain unsupported.
+The [futex queues](../src/subsystems/proc/futex.zig) support [compare and wait](https://man7.org/linux/man-pages/man2/FUTEX_WAIT.2const.html), bounded wakes, [bitsets](https://man7.org/linux/man-pages/man2/FUTEX_WAIT_BITSET.2const.html) and [conditional or unconditional requeue](https://man7.org/linux/man-pages/man2/FUTEX_CMP_REQUEUE.2const.html). Ordinary waits use relative time. Bitset waits use absolute monotonic deadlines by default. `FUTEX_CLOCK_REALTIME` selects an absolute [Unix deadline](#wall-clock-and-deadlines). Check the word again after waking. Mismatches return `EAGAIN`, expiry returns `ETIMEDOUT` and invalid alignment or a zero bitset returns `EINVAL`. The kernel handles non-PI [robust lists](https://man7.org/linux/man-pages/man2/set_robust_list.2.html) on exit and exec, examining at most 2048 links plus the pending entry. Priority inheritance, wake operations with arithmetic and `clone3` remain unsupported.
 
 The [SDK](../user/lib/thread.zig) exposes `cater.Thread.start` and `join` for one owner. Keep the thread object and its argument at stable addresses until join completes. The worker returns a machine word. Its 64 KiB stack has a 4 KiB inaccessible guard. Freestanding workers use explicit arguments. The musl runtime supplies TLS to its own pthreads. Try the [shell commands](../README.md#threads) or inspect the [synchronization](../user/linux/threads.c), [futex](../user/linux/futex.c) and [lifecycle](../user/linux/lifecycle.c) checks.
 
@@ -168,9 +168,20 @@ Musl implements [`vfork`](https://man7.org/linux/man-pages/man2/vfork.2.html) an
 
 A nonzero stack must be 16-byte aligned with writable space below its top. Use `execve` or `_exit` immediately in a `vfork` child. Code that needs setup should use `posix_spawn`. The [launch checks](../user/linux/launch.c) exercise file actions, a changed directory, process groups, a signal mask, PATH lookup, execution failure, automatic reaping, shared file writeback and termination of the creator. Arbitrary combinations of shared resources and `clone3` remain unsupported.
 
+### Wall clock and deadlines
+
+The boot CPU maps an enabled [Goldfish clock](../src/drivers/system/goldfish_rtc.zig) using the device tree. Reading the low register latches the high word. The [RTC service](../src/subsystems/rtc.zig) serializes these reads. It releases its lock before calendar conversion and usercopy. The low and high words form a single nanosecond count as in [QEMU's device](https://github.com/qemu/qemu/blob/master/hw/rtc/goldfish_rtc.c).
+
+The [clock origin](../src/ke/epoch.zig) subtracts elapsed microseconds from the first usable sample. The fallback is Limine's whole-second boot timestamp, which can be stale. If neither is available the origin is zero. The origin stays constant after bootstrap. `CLOCK_REALTIME`, [`gettimeofday`](https://man7.org/linux/man-pages/man2/gettimeofday.2.html), `/proc/stat` and UDP timestamps use this origin. The optional legacy timezone record is zeroed. `CLOCK_MONOTONIC` and `CLOCK_BOOTTIME` use elapsed time. Cater has no suspend accounting or system clock adjustment.
+
+- Absolute [sleeps](https://man7.org/linux/man-pages/man2/clock_nanosleep.2.html) and futex bitset waits on the Unix clock subtract the origin and treat past dates as due. Relative waits use elapsed time.
+- Absolute [POSIX timers](https://man7.org/linux/man-pages/man2/timer_settime.2.html) and [timer descriptors](https://man7.org/linux/man-pages/man2/timerfd_create.2.html) keep their original nanosecond deadline for overrun counts. Only the wake deadline is translated and rounded up to a scheduler microsecond. A nonzero time before boot can expire immediately. A zero initial value disarms.
+- On hardware-backed boots, `/dev/rtc` and `/dev/rtc0` implement [`RTC_RD_TIME`](https://man7.org/linux/man-pages/man4/rtc.4.html). Request numbers use their low 32 bits. The [record](../src/abi/posix.zig) follows the [Linux RTC calendar](https://github.com/torvalds/linux/blob/master/drivers/rtc/lib.c) with a zero-based month and a one-based day of year. Alarm and write requests are unsupported.
+- [`cater.datetime`](../user/lib/datetime.zig) parses and formats UTC years 1 through 9999, including negative Unix seconds. [`date`](../README.md#wall-clock) uses the system clock by default and samples the hardware with `--rtc`. The [clock probes](../user/linux/clock.c) cover both musl runtimes. Suites 150–155 also exercise the SDK, the installed commands and both BusyBox builds.
+
 ### CPU time and resource usage
 
-The [clock interface](https://man7.org/linux/man-pages/man2/clock_gettime.2.html) reads elapsed or scheduled time at one-microsecond resolution. `CLOCK_MONOTONIC`, `CLOCK_BOOTTIME` and `CLOCK_REALTIME` currently count from boot. `CLOCK_PROCESS_CPUTIME_ID` sums the calling process's live and retired tasks. `CLOCK_THREAD_CPUTIME_ID` measures the caller alone. The negative IDs used by `clock_getcpuclockid` and `pthread_getcpuclockid` select visible process leaders or threads in the caller's group. Dynamic virtual clocks count user time, while profiling and scheduling clocks count both modes. Stale IDs give `EINVAL`. `clock_getres` accepts a null destination.
+The [clock interface](https://man7.org/linux/man-pages/man2/clock_gettime.2.html) reads [Unix and elapsed time](#wall-clock-and-deadlines) and scheduled CPU time at one-microsecond resolution. `CLOCK_PROCESS_CPUTIME_ID` sums the calling process's live and retired tasks. `CLOCK_THREAD_CPUTIME_ID` measures the caller alone. The negative IDs used by `clock_getcpuclockid` and `pthread_getcpuclockid` select visible process leaders or threads in the caller's group. Dynamic virtual clocks count user time, while profiling and scheduling clocks count both modes. Stale IDs give `EINVAL`. `clock_getres` accepts a null destination.
 
 [`getrusage`](https://man7.org/linux/man-pages/man2/getrusage.2.html) accepts `RUSAGE_SELF`, `RUSAGE_THREAD` and `RUSAGE_CHILDREN`. [`times`](https://man7.org/linux/man-pages/man2/times.2.html) returns elapsed ticks since boot and optionally writes process and child ticks. Both `AT_CLKTCK` and the conversion use 100 ticks per second.
 
@@ -257,7 +268,7 @@ The [read-only system records](../src/subsystems/procfs/system.zig) use the same
 | `/proc/interrupts` | Per-CPU counts for timer interrupts, IPIs and external interrupt entries. Several devices can share one entry. |
 | `/proc/cpuinfo` and `/proc/version` | Logical CPU numbers, hardware IDs, machine name, counter frequency and kernel release. The counter frequency is separate from the processor clock speed. |
 
-The system clock still starts at zero. `btime` is zero. IRQ duration, I/O wait, steal and guest times are not separately tracked. The counts for occupied file slots exclude anonymous memory and boot archive payloads. CPU rows are sampled in turn. Two opens can straddle an accounting update, and a task can migrate between CPU reads.
+`btime` is the Unix origin rounded down to whole seconds. IRQ duration, I/O wait, steal and guest times are not separately tracked. The counts for occupied file slots exclude anonymous memory and boot archive payloads. CPU rows are sampled in turn. Two opens can straddle an accounting update, and a task can migrate between CPU reads.
 
 [`top`](../user/apps/top.zig) uses process clock deltas relative to elapsed time. Its `live` state covers sleeping and runnable processes. A multithreaded process can exceed 100% while each CPU row sums to 100% over a nonempty interval. Reports match previous measurements by PID or CPU ID. [`vmstat`](../user/apps/vmstat.zig) uses the measured interval for interrupt and switch rates, including time spent printing. Its first row covers time since boot. Memory reported by [`free`](../user/apps/free.zig) includes cached and slab memory within used bytes.
 
@@ -385,7 +396,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `epoll_create1` / `epoll_ctl` / `epoll_pwait` | `20` / `21` / `22` | Create, change or wait on an interest set |
 | `dup` / `dup3` | `23` / `24` | Duplicate POSIX file descriptors with optional `O_CLOEXEC` |
 | `fcntl` | `25` | Duplicate descriptors, control close-on-exec and change socket or pipe blocking mode |
-| `ioctl` | `29` | Read or change the [terminal session, foreground job, line modes and window](#terminal-control) or manage [pseudoterminals](#pseudoterminals) |
+| `ioctl` | `29` | Read or change the [terminal session, foreground job, line modes and window](#terminal-control) or manage [pseudoterminals](#pseudoterminals), or read the [hardware clock](#wall-clock-and-deadlines) |
 | `mkdirat` / `unlinkat` | `34` / `35` | Create or unlink files and empty directories on writable mounts |
 | `truncate` / `ftruncate` | `45` / `46` | Resize a regular file by path or writable descriptor |
 | `renameat2` | `276` | Move an entry within a writable mount |
@@ -413,7 +424,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `nanosleep` | `101` | Interruptible relative sleep |
 | `getitimer` / `setitimer` | `102` / `103` | Query and replace [interval timers](#interval-and-posix-timers) |
 | `timer_create` / `timer_gettime` / `timer_getoverrun` / `timer_settime` / `timer_delete` | `107`–`111` | Manage [POSIX timers](#interval-and-posix-timers) |
-| `clock_gettime` / `clock_getres` / `clock_nanosleep` | `113`–`115` | Read, query and wait on [elapsed and CPU clocks](#cpu-time-and-resource-usage) |
+| `clock_gettime` / `clock_getres` / `clock_nanosleep` | `113`–`115` | Read, query and wait on [Unix](#wall-clock-and-deadlines), [elapsed and CPU clocks](#cpu-time-and-resource-usage) |
 | `sched_setparam` / `sched_setscheduler` / `sched_getscheduler` / `sched_getparam` | `118`–`121` | Manage a task's [scheduling policy and parameters](#scheduling-and-priority) |
 | `sched_setaffinity` / `sched_getaffinity` | `122` / `123` | Set or read the [allowed CPUs](#cpu-affinity) of one live task |
 | `sched_yield` | `124` | Voluntarily yield CPU |
@@ -431,6 +442,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `getrusage` | `165` | Measure thread, process or collected child resources |
 | `umask` | `166` | Exchange the process creation mask |
 | `getcpu` | `168` | Query the caller's CPU and NUMA node |
+| `gettimeofday` | `169` | Read [Unix time](#wall-clock-and-deadlines) and an optional UTC timezone record |
 | `getuid` / `geteuid` / `getgid` / `getegid` | `174`–`177` | Query the single user and group identity |
 | `getpid` / `getppid` / `gettid` | `172` / `173` / `178` | Process and thread identifiers |
 | `sysinfo` | `179` | Read [uptime, load averages, task count and RAM](#system-monitoring) |
@@ -544,7 +556,7 @@ Suites 63–69 run [musl probes](../user/linux/signal_files.c) for set conversio
 
 - [`eventfd`](https://man7.org/linux/man-pages/man2/eventfd.2.html) initializes a shared 64-bit counter from an unsigned 32-bit value. Write an eight-byte integer to add to it. The all-ones value is invalid. The largest stored value is one less than that. An increment that would exceed the limit waits for credit. Reads take the whole value or one unit with `EFD_SEMAPHORE`. A zero counter blocks a reader.
 - [`timerfdCreate`](https://man7.org/linux/man-pages/man2/timerfd_create.2.html) opens a disarmed timer. Use `timerfdSettime` with an `ItimerSpec` holding the interval followed by the first expiration. Zero value disarms it. Zero interval requests one shot. `TFD_TIMER_ABSTIME` selects absolute deadlines. A read returns the accumulated expiration count. `timerfdGettime` reports the remaining time and interval without consuming ticks.
-- `CLOCK_MONOTONIC`, `CLOCK_BOOTTIME` and `CLOCK_REALTIME` currently share the uptime clock. Cater has no wall clock adjustment or suspend interval. `TFD_TIMER_CANCEL_ON_SET` is accepted but cannot fire. The 100 Hz scheduler can deliver multiple expirations in one wake. The next deadline stays on the original schedule.
+- `CLOCK_REALTIME` uses the [Unix origin](#wall-clock-and-deadlines). `CLOCK_MONOTONIC` and `CLOCK_BOOTTIME` use elapsed time. `TFD_TIMER_CANCEL_ON_SET` is accepted but cannot fire. The 100 Hz scheduler can deliver multiple expirations in one wake. The next deadline stays on the original schedule.
 - Both sources accept `O_NONBLOCK` and `O_CLOEXEC`. The former changes blocked operations to `EAGAIN`. Reads require room for at least eight bytes. A failed output copy preserves the record. Use `cater.events.read` for either kind and `cater.events.signal` to increment a counter. Both return zero on success or a negative errno.
 
 #### Poll sets
@@ -690,7 +702,7 @@ The [SDK](../user/lib/udp.zig) provides `cater.udp.send`, `enableInfo` and `rece
 | `IPPROTO_IP` | `IP_TTL`, `IP_TOS` | Set defaults or override a single send. TTL accepts a 32-bit integer from 1 to 255. A socket setting of −1 restores 64. Per-message type of service accepts an integer or byte from 0 to 255. |
 | `IPPROTO_IP` | `IP_RECVTTL`, `IP_RECVTOS` | Return [TTL](https://man7.org/linux/man-pages/man2/IP_RECVTTL.2const.html) as an integer and type of service as one byte in `IP_TTL` and `IP_TOS` records. |
 | `IPPROTO_IP` | `IP_RECVORIGDSTADDR` | Return the original local address and port as an `IP_ORIGDSTADDR` record containing `SockAddrIn`. |
-| `SOL_SOCKET` | `SO_TIMESTAMP`, `SO_TIMESTAMPNS` | Select a single arrival timestamp format, `Timeval` or `Timespec`. The explicit time64 variants also work. Cater's current realtime clock counts from boot with microsecond resolution. |
+| `SOL_SOCKET` | `SO_TIMESTAMP`, `SO_TIMESTAMPNS` | Select a single arrival timestamp format, `Timeval` or `Timespec`. The explicit time64 variants also work. A queued datagram keeps its original arrival time. Readout uses Unix microseconds even after a peek or copy fault. |
 | `SOL_SOCKET` | `SO_RXQ_OVFL` | Include the cumulative 32-bit queue overflow count at arrival when nonzero. Peer filtering and a change of peer do not increment it. |
 
 A send accepts up to 256 control bytes. An oversized list returns `EMSGSIZE`. Invalid headers, unsupported kinds and out-of-range per-message values return `EINVAL`. A blocking ARP lookup preserves the selected settings. Each batch entry samples its own options.
