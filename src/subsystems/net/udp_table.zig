@@ -327,7 +327,7 @@ pub fn Ports(comptime Family: type) type {
 
             /// Preserve queue pressure separately from a missing binding.
             pub fn deliverResult(self: *const Table, interface: Family.Interface, port: u16, source: Address, metadata: Metadata, bytes: []const u8) enum { closed, queued, dropped } {
-                const link: u32 = if (metadata.link != 0) metadata.link else @intCast(metadata.ifindex);
+                const link: u32 = @intCast(metadata.ifindex);
                 const ep = self.select(link, interface, .{ .ip = metadata.destination, .port = port }, source) orelse {
                     for (self.slots) |entry| {
                         const rejected = entry orelse continue;

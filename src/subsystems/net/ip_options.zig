@@ -225,7 +225,7 @@ pub const Options = struct {
             out.append(abi.IPPROTO_IPV6, abi.IPV6_TCLASS, mem.asBytes(&value));
         }
         if (self.original_address) {
-            const zone: u32 = if (!metadata.destination.scoped()) 0 else if (metadata.destination.isLinkLocal() and metadata.link != 0) metadata.link else @intCast(metadata.ifindex);
+            const zone: u32 = if (metadata.destination.scoped()) @intCast(metadata.ifindex) else 0;
             const addr = abi.SockAddrIn6.init(metadata.destination, metadata.port, zone);
             out.append(abi.IPPROTO_IPV6, abi.IPV6_ORIGDSTADDR, mem.asBytes(&addr));
         }

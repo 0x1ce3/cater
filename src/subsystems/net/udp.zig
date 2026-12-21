@@ -28,7 +28,6 @@ pub const Transmit = struct {
 
 /// Data captured at ingress, before the reader can block, peek or retry.
 pub const Metadata = struct {
-    link: u32 = 0,
     destination: u32,
     local_ip: u32 = 0,
     ifindex: i32 = native.ethernet_index,

@@ -460,7 +460,55 @@ static void group_test(int family) {
     CHECK(!close(tx) && !close(fds[0]) && !close(fds[1]));
 }
 
+/* A local request to a NIC address must carry a usable selector for
+ * sendmsg, including the original scope on link-local IPv6 replies. */
+static void reply_on_link(int family, const char *ip, unsigned index, unsigned scope) {
+    int rx = open_socket(family, SOCK_DGRAM), tx = open_socket(family, SOCK_DGRAM);
+    const int yes = 1;
+    CHECK(!set_index(rx, index) && !set_index(tx, index));
+    if (family == AF_INET) {
+        struct sockaddr_in any = address4("0.0.0.0", 42257), dest = address4(ip, 42257);
+        CHECK(!setsockopt(rx, IPPROTO_IP, IP_PKTINFO, &yes, sizeof yes));
+        CHECK(!bind(rx, SA(any), sizeof any) && !connect(tx, SA(dest), sizeof dest));
+    } else {
+        struct sockaddr_in6 any = address6("::", 42257, 0), dest = address6(ip, 42257, scope);
+        CHECK(!setsockopt(rx, IPPROTO_IPV6, IPV6_RECVPKTINFO, &yes, sizeof yes));
+        CHECK(!bind(rx, SA(any), sizeof any) && !connect(tx, SA(dest), sizeof dest));
+    }
+    CHECK(send(tx, "reply", 5, 0) == 5);
+    union { struct cmsghdr align; char bytes[64]; } control;
+    char data[5];
+    struct iovec vector = { .iov_base = data, .iov_len = sizeof data };
+    struct sockaddr_storage from;
+    struct msghdr msg = {
+        .msg_name = &from, .msg_namelen = sizeof from, .msg_iov = &vector,
+        .msg_iovlen = 1, .msg_control = control.bytes, .msg_controllen = sizeof control,
+    };
+    CHECK(recvmsg(rx, &msg, 0) == 5 && !msg.msg_flags);
+    struct cmsghdr *header = CMSG_FIRSTHDR(&msg);
+    CHECK(header && msg.msg_controllen == CMSG_ALIGN(header->cmsg_len));
+    if (family == AF_INET) {
+        struct in_pktinfo info;
+        CHECK(header->cmsg_type == IP_PKTINFO && header->cmsg_len == CMSG_LEN(sizeof info));
+        memcpy(&info, CMSG_DATA(header), sizeof info);
+        CHECK((unsigned)info.ipi_ifindex == index && info.ipi_spec_dst.s_addr == inet_addr(ip));
+    } else {
+        struct in6_pktinfo info;
+        CHECK(header->cmsg_type == IPV6_PKTINFO && header->cmsg_len == CMSG_LEN(sizeof info));
+        memcpy(&info, CMSG_DATA(header), sizeof info);
+        CHECK(info.ipi6_ifindex == index && ((struct sockaddr_in6 *)&from)->sin6_scope_id == scope);
+    }
+    CHECK(sendmsg(rx, &msg, 0) == 5);
+    memset(data, 0, sizeof data);
+    CHECK(recv(tx, data, sizeof data, 0) == 5 && !memcmp(data, "reply", 5));
+    CHECK(!close(tx) && !close(rx));
+}
+
 int test_links_isolation(void) {
+    reply_on_link(AF_INET, "10.0.2.15", 1, 0);
+    reply_on_link(AF_INET, "10.42.1.42", 3, 0);
+    reply_on_link(AF_INET6, "fec1::5054:ff:feca:7e16", 3, 0);
+    reply_on_link(AF_INET6, "fe80::5054:ff:feca:7e16", 3, 3);
     isolate_udp(0);
     isolate_udp(1);
     isolate_tcp(0);

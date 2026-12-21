@@ -60,7 +60,6 @@ pub const Address = struct {
 
 /// Fields retained with a queued packet, including its actual destination.
 pub const Metadata = struct {
-    link: u32 = 0,
     destination: Ip,
     ifindex: i32,
     port: u16 = 0,

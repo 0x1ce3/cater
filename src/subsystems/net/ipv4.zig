@@ -354,7 +354,7 @@ pub const Stack = struct {
             return self.groupDatagram(ep, peer, data, options, path, now, out);
         if (!ip_address.overlaps(local.ip, options.source)) return error.AddressNotAvailable;
         const source = try ip_address.source(if (options.source != 0) options.source else local.ip, peer.ip, self.address);
-        const ifindex: i32 = if (self.isLocal(peer.ip)) native.loopback_index else @intCast(self.index);
+        const ifindex: i32 = if (ip_address.loopback(peer.ip)) native.loopback_index else @intCast(self.index);
         if (options.ifindex != 0 and options.ifindex != ifindex) return error.NoDevice;
         const hop = try self.route(peer.ip);
         if (self.cachedMac(hop, now)) |mac| {
@@ -726,8 +726,9 @@ pub const Stack = struct {
         if (to != self.nativePort()) {
             const matched = self.ports.deliver(self.address, to, .{ .ip = sender, .port = port }, .{
                 .destination = dest,
-                .ifindex = if (internal) native.loopback_index else @intCast(self.index),
-                .link = if (ip_address.loopback(dest)) native.loopback_index else self.index,
+                // Retain the address owner so a local service can reuse
+                // packet info for a reply through its bound interface.
+                .ifindex = if (ip_address.loopback(dest)) native.loopback_index else @intCast(self.index),
                 .arrival_us = now,
                 .ttl = ip[8],
                 .tos = ip[1],
@@ -1070,7 +1071,7 @@ test "UDP IP headers survive deferred ARP, cached sends and receive queue wrap" 
         const now = i * 10 + 3;
         _ = b.receive(x[0..60], now, &y);
         const packet = rx.peek().?;
-        try testing.expectEqual(udp.Metadata{ .link = b.index, .destination = b.address, .port = peer.port, .ttl = options.ttl, .tos = options.tos, .arrival_us = now }, packet.metadata);
+        try testing.expectEqual(udp.Metadata{ .destination = b.address, .port = peer.port, .ttl = options.ttl, .tos = options.tos, .arrival_us = now }, packet.metadata);
         try testing.expectEqualStrings("udp", packet.data[0..packet.len]);
         rx.pop();
     }

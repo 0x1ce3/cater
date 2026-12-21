@@ -461,8 +461,8 @@ pub const Stack = struct {
         const source = udp.Address{ .ip = packet.src, .port = get16(body), .scope = if (packet.src.scoped()) self.config.index else 0 };
         const metadata = udp.Metadata{
             .destination = packet.dst,
-            .ifindex = if (local) lo else @intCast(self.config.index),
-            .link = if (packet.dst.isLoopback()) lo else self.config.index,
+            // An internally delivered link-local request keeps its zone.
+            .ifindex = if (packet.dst.isLoopback()) lo else @intCast(self.config.index),
             .arrival_us = now,
             .hops = packet.hops,
             .traffic = packet.traffic,
