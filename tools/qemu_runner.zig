@@ -52,6 +52,7 @@ pub fn main(init: std.process.Init) !void {
     var smp_str: []const u8 = "4";
     var memory_str: []const u8 = "256M";
     var test_mode: bool = false;
+    var group_mode = false;
     var clock: @import("suite_report.zig").Clock = .auto;
     var pci = false;
     var rng = true;
@@ -112,6 +113,9 @@ pub fn main(init: std.process.Init) !void {
             ethernet = false;
         } else if (mem.eql(u8, arg, "--no-rng")) {
             rng = false;
+        } else if (mem.eql(u8, arg, "--groups")) {
+            group_mode = true;
+            headless = true;
         } else if (mem.eql(u8, arg, "--test")) {
             test_mode = true;
             headless = true;
@@ -124,6 +128,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (!ethernet and (test_mode or udp_port != null or echo_port != null)) return error.InvalidArguments;
+    if (group_mode and (test_mode or !ethernet or udp_port != null or echo_port != null)) return error.InvalidArguments;
     const img = image_path orelse {
         std.debug.print("qemu_runner: missing required --image <path>\n", .{});
         return error.MissingImage;
@@ -139,7 +144,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Test boots share only their own scratch disk. Interactive data lives
     // outside the build cache so installing a new kernel preserves user files.
-    const data_path = if (test_mode) blk: {
+    const data_path = if (test_mode or group_mode) blk: {
         var nonce: u64 = undefined;
         io.random(mem.asBytes(&nonce));
         const path = try std.fmt.allocPrint(arena, "zig-out/img/ktest-{x}.img", .{nonce});
@@ -150,7 +155,7 @@ pub fn main(init: std.process.Init) !void {
         if (!fileExists(io, path)) try mkimage.createDataDisk(io, arena, path);
         break :blk path;
     };
-    defer if (test_mode) Io.Dir.cwd().deleteFile(io, data_path) catch {};
+    defer if (test_mode or group_mode) Io.Dir.cwd().deleteFile(io, data_path) catch {};
 
     const pflash0 = try std.fmt.allocPrint(arena, "if=pflash,format=raw,unit=0,readonly=on,file={s}", .{fw_code});
     const pflash1 = try std.fmt.allocPrint(arena, "if=pflash,format=raw,unit=1,file={s}", .{vars_out_path});
@@ -195,6 +200,33 @@ pub fn main(init: std.process.Init) !void {
     if (test_mode) try argv.appendSlice(arena, &.{ "-rtc", "base=2024-02-29T12:00:00" });
     const rng_index = argv.items.len + 1;
     if (rng) try argv.appendSlice(arena, &.{ "-device", if (pci) "virtio-rng-pci,disable-legacy=on" else "virtio-rng-device" });
+    const mmio_net = "virtio-net-device,netdev=net0,mac=52:54:00:ca:7e:15";
+    const pci_net = "virtio-net-pci,disable-legacy=on,netdev=net0,mac=52:54:00:ca:7e:15";
+    if (group_mode) {
+        const link = @import("group_link.zig");
+        const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+        const socket = try address.bind(io, .{ .mode = .dgram, .protocol = .udp });
+        defer socket.close(io);
+        const backend = try std.fmt.allocPrint(arena, "socket,id=net0,udp=127.0.0.1:{d},localaddr=127.0.0.1:0", .{socket.address.getPort()});
+        try argv.appendSlice(arena, &.{ "-netdev", backend, "-device", if (pci) pci_net else mmio_net });
+        var script = @import("terminal_script.zig").Script.groupTest();
+        var peer: link.Peer = .{};
+        var active = try io.concurrent(link.Peer.serve, .{ &peer, io, socket });
+        const result = captureBoot(io, arena, argv.items, timeout_sec, "groups", &script) catch |err| {
+            active.cancel(io);
+            return err;
+        };
+        active.cancel(io);
+        try peer.verify();
+        if (!result.term.success() or script.missing() != null or
+            mem.count(u8, result.captured.items, "group link passed") != 2 or
+            mem.indexOf(u8, result.captured.items, "Broadcast TX 4 RX 6  Multicast TX 2 RX 4") == null or
+            mem.indexOf(u8, result.captured.items, "Local copies 6  Delivered 16  Drops 0  IGMP queries 2 reports ") == null or
+            mem.indexOf(u8, result.captured.items, " leaves 2") == null)
+            return error.GroupTestFailed;
+        std.debug.print("[qemu_runner] PASS: isolated DHCP, broadcast, multicast and IGMP with both musl runtimes\n", .{});
+        return;
+    }
     const netdev_index = argv.items.len + 1;
     // Test and opt-in interactive listeners are visible on host loopback only.
     const forward = if (test_mode) @as(?u16, 53536) else echo_port;
@@ -205,8 +237,6 @@ pub fn main(init: std.process.Init) !void {
     const udp_forward = if (test_mode) @as(?u16, 53537) else udp_port;
     if (udp_forward) |port| network = try std.fmt.allocPrint(arena, "{s},hostfwd=udp:127.0.0.1:{d}-10.0.2.15:2223", .{ network, port });
     if (ethernet) try argv.appendSlice(arena, &.{ "-netdev", network }) else try argv.appendSlice(arena, &.{ "-nic", "none" });
-    const mmio_net = "virtio-net-device,netdev=net0,mac=52:54:00:ca:7e:15";
-    const pci_net = "virtio-net-pci,disable-legacy=on,netdev=net0,mac=52:54:00:ca:7e:15";
     const common_len = argv.items.len;
     if (ethernet) try argv.appendSlice(arena, &.{ "-device", if (pci) pci_net else mmio_net });
     if (!test_mode) {
@@ -645,20 +675,14 @@ fn completeSuites(output: []const u8, first: bool, rng: bool) bool {
     return true;
 }
 
-fn runTestBoot(
+fn captureBoot(
     io: Io,
     arena: mem.Allocator,
     argv: []const []const u8,
     timeout_sec: u64,
-    expect_marker: []const u8,
-    pci: bool,
-    rng: bool,
-    clock: @import("suite_report.zig").Clock,
-    boot: enum { first, second },
-) !void {
-    const storage_marker = if (boot == .first) "FAT32 saved" else "FAT32 restored";
-    const lease_marker = if (boot == .first) "lease 10.0.2.15/24" else "lease 10.42.1.42/16";
-    const transport = if (pci) "PCI" else if (boot == .first) "MMIO v1" else "MMIO v2";
+    label: []const u8,
+    script: *@import("terminal_script.zig").Script,
+) !struct { term: std.process.Child.Term, captured: std.ArrayList(u8) } {
     var child = try std.process.spawn(io, .{
         .argv = argv,
         .stdin = .pipe,
@@ -669,7 +693,6 @@ fn runTestBoot(
     errdefer child.kill(io);
     const input = child.stdin.?;
     const output = child.stdout.?;
-    var script: @import("terminal_script.zig").Script = .{};
 
     // Spawn a watchdog thread that terminates QEMU if the kernel hangs.
     const WatchdogCtx = struct {
@@ -746,7 +769,28 @@ fn runTestBoot(
         return error.QemuTimeout;
     }
     const term = try child.wait(io);
-    std.debug.print("[qemu_runner] {s} boot completed in {d} ms\n", .{ @tagName(boot), watchdog.elapsedMs() });
+    std.debug.print("[qemu_runner] {s} boot completed in {d} ms\n", .{ label, watchdog.elapsedMs() });
+    return .{ .term = term, .captured = captured };
+}
+
+fn runTestBoot(
+    io: Io,
+    arena: mem.Allocator,
+    argv: []const []const u8,
+    timeout_sec: u64,
+    expect_marker: []const u8,
+    pci: bool,
+    rng: bool,
+    clock: @import("suite_report.zig").Clock,
+    boot: enum { first, second },
+) !void {
+    const storage_marker = if (boot == .first) "FAT32 saved" else "FAT32 restored";
+    const lease_marker = if (boot == .first) "lease 10.0.2.15/24" else "lease 10.42.1.42/16";
+    const transport = if (pci) "PCI" else if (boot == .first) "MMIO v1" else "MMIO v2";
+    var script: @import("terminal_script.zig").Script = .{};
+    const result = try captureBoot(io, arena, argv, timeout_sec, @tagName(boot), &script);
+    const term = result.term;
+    const captured = result.captured;
     const found_marker = script.missing() == null and completeSuites(captured.items, boot == .first, rng) and mem.indexOf(u8, captured.items, expect_marker) != null;
     const recovered = mem.indexOf(u8, captured.items, "FAT32 recovery completed (replay)") != null;
     const storage_ok = recovered == (boot == .second) and mem.indexOf(u8, captured.items, storage_marker) != null;

@@ -80,14 +80,27 @@ const steps = [_]Step{
     .{ .expect = prompt, .send = "\x04" },
 };
 
+const group_steps = [_]Step{
+    .{ .expect = prompt, .send = "musl-test --group-link\n" },
+    .{ .expect = prompt, .send = "dynamic-test --group-link\n" },
+    .{ .expect = prompt, .send = "netstat -g\n" },
+    .{ .expect = prompt, .send = "poweroff\n" },
+};
+
 /// Each run owns one cursor into its accumulated boot transcript.
 pub const Script = struct {
+    plan: []const Step = &steps,
     index: usize = 0,
     cursor: usize = 0,
     // Keep a second cursor for command echoes. Some subsequent checks
     // include the complete command spelling, so they still need cursor.
     pending: []const u8 = "",
     echo_at: usize = 0,
+
+    /// Drive both musl clients on an interactive image with a private link.
+    pub fn groupTest() Script {
+        return .{ .plan = &group_steps };
+    }
 
     fn sendOne(self: *Script, len: usize) []const u8 {
         self.echo_at = len;
@@ -106,8 +119,8 @@ pub const Script = struct {
             self.pending = self.pending[1..];
             return self.sendOne(output.len);
         }
-        while (self.index < steps.len) {
-            const step = steps[self.index];
+        while (self.index < self.plan.len) {
+            const step = self.plan[self.index];
             const found = std.mem.indexOf(u8, output[self.cursor..], step.expect) orelse {
                 self.cursor = @max(self.cursor, output.len -| (step.expect.len - 1));
                 return null;
@@ -126,7 +139,7 @@ pub const Script = struct {
     /// Report the first missing prompt if a test boot stalls or exits.
     pub fn missing(self: *const Script) ?[]const u8 {
         if (self.pending.len != 0) return self.pending[0..1];
-        return if (self.index < steps.len) steps[self.index].expect else null;
+        return if (self.index < self.plan.len) self.plan[self.index].expect else null;
     }
 };
 

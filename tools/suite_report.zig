@@ -218,6 +218,14 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Concurrent loopback",
         "Local UDP echo",
         "Local TCP echo",
+        "UDP memberships",
+        "Multicast options",
+        "Shared UDP ports",
+        "Membership lifetime",
+        "Broadcast permission",
+        "Multicast concurrency",
+        "Group interfaces",
+        "UDP group commands",
     };
     return check(output, &titles);
 }

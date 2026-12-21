@@ -13,12 +13,7 @@ const tool = support.tool;
 const passed = support.passed;
 const alias: u32 = 0x7f010203;
 
-fn probe(flag: [*:0]const u8, expected: []const u8) void {
-    for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path| {
-        support.captureTool(&.{ path, flag }, null, 0, expected, true);
-        network.waitForCleanup();
-    }
-}
+const probe = network.probe;
 
 fn counters() native.LoopbackInfo {
     var info: native.LoopbackInfo = .{};

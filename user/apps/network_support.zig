@@ -51,3 +51,11 @@ pub fn waitForEndpoint(port: u16, state: native.EndpointState, drops: u16) nativ
     assert(false, "network: missing endpoint or drop");
     unreachable;
 }
+
+/// Exercise the same network contract on the static and dynamic musl builds.
+pub fn probe(flag: [*:0]const u8, expected: []const u8) void {
+    for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path| {
+        @import("test_support.zig").captureTool(&.{ path, flag }, null, 0, expected, true);
+        waitForCleanup();
+    }
+}

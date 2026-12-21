@@ -147,6 +147,18 @@ pub fn build(b: *std.Build) void {
     if (fw_vars) |p| run_qemu_test.addArgs(&.{ "--fw-vars", p });
     test_qemu_step.dependOn(&run_qemu_test.step);
 
+    const group_step = b.step("test-groups", "Verify IPv4 broadcast, multicast and IGMP on an isolated Ethernet link");
+    const group_runner = b.addRunArtifact(qemu_runner_exe);
+    group_runner.addArg("--image");
+    group_runner.addFileArg(if (ktest) buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, false, clock).disk_img else normal_img.disk_img);
+    group_runner.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}), "--groups" });
+    if (qemu) |path| group_runner.addArgs(&.{ "--qemu", path });
+    if (virtio_pci) group_runner.addArg("--virtio-pci");
+    if (!virtio_rng) group_runner.addArg("--no-rng");
+    if (fw_code) |p| group_runner.addArgs(&.{ "--fw-code", p });
+    if (fw_vars) |p| group_runner.addArgs(&.{ "--fw-vars", p });
+    group_step.dependOn(&group_runner.step);
+
     // Host-side unit tests covering pure libraries, memory algorithms, handles, and build tools.
     const test_step = b.step("test", "Run host-side unit tests");
     // Exercise the installed command's JSON and error-exit path in host CI.
@@ -312,6 +324,7 @@ fn buildInitrd(
         "user/linux/affinity.c",     "user/linux/scheduling.c",   "user/linux/pty.c",
         "user/linux/recording.c",    "user/linux/procfs.c",       "user/linux/monitor.c",
         "user/linux/clock.c",        "user/linux/file_times.c",   "user/linux/loopback.c",
+        "user/linux/groups.c",
     };
     probe.root_module.addCSourceFiles(.{ .files = &([_][]const u8{ "user/linux/musl_test.c", "user/linux/signals.c" } ++ shared_probes), .flags = warnings });
     run_mktar.addArg("--file");
