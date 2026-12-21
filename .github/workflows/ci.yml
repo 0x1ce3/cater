@@ -44,9 +44,15 @@ jobs:
 
       - name: Install QEMU RISC-V and EDK2 firmware
         run: |
-          sudo apt-get update
+          # All three packages are in Ubuntu. Third-party feeds on the hosted
+          # runner can fail independently of the distribution archive.
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          if [[ ! -s "$sources" ]]; then sources=/etc/apt/sources.list; fi
+          test -s "$sources"
+          apt_options=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o Acquire::Retries=3)
+          sudo apt-get "${apt_options[@]}" update
           # QEMU loads the Bochs display ROM even with headless serial output.
-          sudo apt-get install -y qemu-system-riscv qemu-efi-riscv64 seabios
+          sudo apt-get "${apt_options[@]}" install -y qemu-system-riscv qemu-efi-riscv64 seabios
           qemu-system-riscv64 --version
 
       - name: Check Zig formatting
