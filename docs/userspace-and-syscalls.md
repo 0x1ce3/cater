@@ -414,8 +414,9 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `pselect6` / `ppoll` | `72` / `73` | Wait on descriptor sets or a poll array with a temporary signal mask |
 | `signalfd4` | `74` | Open or update a [signal descriptor](#signal-descriptors) |
 | `readlinkat` | `78` | Inspect a [procfs link](#process-inspection) relative to a directory descriptor or by absolute path |
-| `fstatat` / `fstat` | `79` / `80` | Populate 128-byte Linux generic `Stat` |
+| `fstatat` / `fstat` | `79` / `80` | Populate the 128-byte Linux [file record](#file-timestamps) |
 | `timerfd_create` / `timerfd_settime` / `timerfd_gettime` | `85` / `86` / `87` | Open, arm, disarm or query a pollable timer |
+| `utimensat` | `88` | [Set file times](#file-timestamps) by path or open descriptor |
 | `exit` / `exit_group` | `93` / `94` | Terminate one task or the entire thread group |
 | `waitid` | `95` | Inspect or consume [child transitions](#process-groups-and-child-waits) |
 | `set_tid_address` | `96` | Register the exit-clear address and return the Linux thread ID |
@@ -463,7 +464,16 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `prlimit64` | `261` | Exchange a process's soft and hard limits |
 | `sched_setattr` / `sched_getattr` | `274` / `275` | Set or read [extended scheduling attributes](#scheduling-and-priority) |
 | `preadv2` / `pwritev2` | `286` / `287` | Use [positional vectors](#resource-limits) with a cursor option and write append flags |
+| `statx` | `291` | Read [extended metadata](#file-timestamps) and optional birth time |
 | `epoll_pwait2` | `441` | Wait with a relative timespec and an optional signal mask |
+
+### File timestamps
+
+The [metadata personality](../src/personalities/file_metadata.zig) shares one retained target between lookup and the filesystem operation. `stat`, `fstat` and `fstatat` return signed seconds and normalized nanoseconds. [`statx`](https://man7.org/linux/man-pages/man2/statx.2.html) returns a 256-byte record. It reports `STATX_BASIC_STATS` and adds `STATX_BTIME` only for a known birth date. Unsupported extension fields are zero. The reserved request bit and simultaneous force-sync and cache-only flags return `EINVAL`. Local metadata is already in memory. Neither flag forces data writeback.
+
+[`utimensat`](https://man7.org/linux/man-pages/man2/utimensat.2.html) copies and validates both times before mutation. A null pair selects the current instant for both fields. `UTIME_NOW` selects that sample for one field. `UTIME_OMIT` preserves a field. Two omissions succeed without lookup. Other nanosecond values must be in 0…999999999. A null path and zero flags implement `futimens` on an open file. An empty string and `AT_EMPTY_PATH` also select the descriptor. `AT_SYMLINK_NOFOLLOW` selects the link itself. Read-only trees reject updates with `EROFS`. Cater uses a single user identity.
+
+The [SDK](../user/lib/posix.zig) exposes all three entry points. [`stat` and `touch`](../README.md#file-timestamps) can exchange values with BusyBox. [Suites 156–163](../user/apps/timestamp_tests.zig) check both [musl builds](../user/linux/file_times.c), failed requests, racing updates, mapped writes, recursive copies and a [FAT32 remount](vfs-and-drivers.md#file-times).
 
 ### Directory descriptors
 
