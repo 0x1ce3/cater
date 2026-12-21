@@ -13,7 +13,7 @@ pub const Arch = enum {
     riscv64,
 };
 
-const Clock = enum { auto, firmware, uptime };
+const Clock = @import("tools/suite_report.zig").Clock;
 
 /// Register the kernel, userland, host tools and verification steps.
 pub fn build(b: *std.Build) void {
@@ -121,7 +121,7 @@ pub fn build(b: *std.Build) void {
     run_qemu.addArg("--image");
     run_qemu.addFileArg(normal_img.disk_img);
     run_qemu.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}) });
-    if (ktest) run_qemu.addArg("--test");
+    if (ktest) run_qemu.addArgs(&.{ "--test", "--clock", @tagName(clock) });
     if (udp_port) |port| run_qemu.addArgs(&.{ "--udp-port", b.fmt("{d}", .{port}) });
     if (echo_port) |port| run_qemu.addArgs(&.{ "--echo-port", b.fmt("{d}", .{port}) });
     if (qemu) |path| run_qemu.addArgs(&.{ "--qemu", path });
@@ -137,7 +137,7 @@ pub fn build(b: *std.Build) void {
     const run_qemu_test = b.addRunArtifact(qemu_runner_exe);
     run_qemu_test.addArg("--image");
     run_qemu_test.addFileArg(ktest_img.disk_img);
-    run_qemu_test.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}), "--test" });
+    run_qemu_test.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}), "--test", "--clock", @tagName(clock) });
     if (qemu) |path| run_qemu_test.addArgs(&.{ "--qemu", path });
     if (virtio_pci) run_qemu_test.addArg("--virtio-pci");
     if (!virtio_rng) run_qemu_test.addArg("--no-rng");
@@ -308,6 +308,7 @@ fn buildInitrd(
         "user/linux/timers.c",       "user/linux/limits.c",       "user/linux/memory.c",
         "user/linux/affinity.c",     "user/linux/scheduling.c",   "user/linux/pty.c",
         "user/linux/recording.c",    "user/linux/procfs.c",       "user/linux/monitor.c",
+        "user/linux/clock.c",
     };
     probe.root_module.addCSourceFiles(.{ .files = &([_][]const u8{ "user/linux/musl_test.c", "user/linux/signals.c" } ++ shared_probes), .flags = warnings });
     run_mktar.addArg("--file");
