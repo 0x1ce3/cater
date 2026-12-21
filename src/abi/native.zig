@@ -63,6 +63,8 @@ pub const Sys = struct {
     pub const local_sockets: u64 = syscall_base + 0x5A;
     /// Remove a pathname only while it belongs to its original bound socket.
     pub const local_unlink: u64 = syscall_base + 0x5B;
+    /// Copy local IPv4 delivery counters independently of Ethernet.
+    pub const loopback_info: u64 = syscall_base + 0x5C;
     /// Copies one read-only PCI inventory entry by enumeration index.
     pub const pci_info: u64 = syscall_base + 0x60;
     pub const debug_poweroff: u64 = syscall_base + 0xFF;
@@ -357,6 +359,23 @@ pub const TcpStats = extern struct {
 /// Maximum unfragmented UDP payload on an Ethernet link with MTU 1500.
 pub const udp_max_payload = 1472;
 
+/// Default IPv4 source for the local 127/8 route, in host order.
+pub const loopback_address: u32 = 0x7f000001;
+/// Ethernet keeps its original packet-info index.
+pub const ethernet_index: i32 = 1;
+/// Packet-info index of the software loopback interface.
+pub const loopback_index: i32 = 2;
+
+/// Cumulative local IPv4 traffic, counted once per packet without link padding.
+pub const LoopbackInfo = extern struct {
+    packets: u64 = 0,
+    bytes: u64 = 0,
+    icmp: u64 = 0,
+    udp: u64 = 0,
+    tcp: u64 = 0,
+    dropped: u64 = 0,
+};
+
 /// A zero lease indicates that DHCP has not supplied an address yet.
 pub const NetConfig = extern struct {
     info: NetInfo = .{},
@@ -390,6 +409,7 @@ comptime {
     std.debug.assert(@offsetOf(LocalSocketInfo, "name") == 30);
     std.debug.assert(@sizeOf(NetInfo) == 40);
     std.debug.assert(@sizeOf(NetConfig) == 48);
+    std.debug.assert(@sizeOf(LoopbackInfo) == 48);
     std.debug.assert(@sizeOf(IoStats) == 40);
     std.debug.assert(@sizeOf(SysInfo) == 48);
     std.debug.assert(@sizeOf(ChannelSendMsg) == 32);

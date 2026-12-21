@@ -103,6 +103,7 @@ fn header(out: []u8, local: u16, port: u16, seq: u32, next: u32, flags: u8, wind
 
 /// Retain just enough state to acknowledge a retransmitted FIN after close.
 pub const TimeWait = struct {
+    source: u32,
     target: u32,
     port: u16,
     local: u16,
@@ -204,8 +205,9 @@ pub const Client = struct {
     }
 
     /// Save final acknowledgment state before reclaiming the stream buffers.
-    pub fn timeWait(self: *const Client, now: u64) TimeWait {
+    pub fn timeWait(self: *const Client, source: u32, now: u64) TimeWait {
         return .{
+            .source = source,
             .target = self.target,
             .port = self.port,
             .local = self.local,
