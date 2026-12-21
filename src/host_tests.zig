@@ -15,6 +15,7 @@ comptime {
     _ = @import("drivers/bus/pci_layout.zig");
     _ = @import("drivers/entropy/virtio_rng.zig");
     _ = @import("ke/sched/runtime.zig");
+    _ = @import("ke/epoch.zig");
     _ = @import("ke/sched/meter.zig");
     _ = @import("ke/sched/cpu_set.zig");
     _ = @import("ke/sched/fair.zig");

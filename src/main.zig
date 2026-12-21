@@ -127,6 +127,13 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
         log.err(.fdt, "Failed to map platform MMIO devices: {s}", .{@errorName(e)});
     };
 
+    const rtc_ns = if (build_options.clock == .auto and device_tree != null) blk: {
+        const clock = @import("drivers/system/goldfish_rtc.zig").probe(device_tree.?) orelse break :blk null;
+        break :blk @import("subsystems/rtc.zig").start(clock);
+    } else null;
+    const source = time.initWall(rtc_ns, if (build_options.clock == .uptime) null else info.boot_timestamp);
+    log.info(.boot, "Wall clock source={s} epoch_us={d}", .{ @tagName(source), time.epochUs() });
+
     var data_disk: ?block.Device = null;
     var nic: ?ethernet.Device = null;
     var entropy: ?rng.Device = null;

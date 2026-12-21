@@ -13,6 +13,8 @@ pub const Arch = enum {
     riscv64,
 };
 
+const Clock = enum { auto, firmware, uptime };
+
 /// Register the kernel, userland, host tools and verification steps.
 pub fn build(b: *std.Build) void {
     const arch = b.option(Arch, "arch", "Target CPU architecture (default: riscv64)") orelse .riscv64;
@@ -23,6 +25,7 @@ pub fn build(b: *std.Build) void {
     const echo_port = b.option(u16, "echo-port", "Forward a host loopback TCP port to guest port 2222");
     const virtio_pci = b.option(bool, "virtio-pci", "Use modern PCI VirtIO devices instead of MMIO in QEMU") orelse false;
     const virtio_rng = b.option(bool, "virtio-rng", "Attach a VirtIO entropy source in QEMU") orelse true;
+    const clock = b.option(Clock, "clock", "Bootstrap time from the RTC, firmware only or uptime only") orelse .auto;
     const ktest = b.option(bool, "ktest", "Enable in-kernel QEMU integration self-test suite") orelse false;
     const fw_code = b.option([]const u8, "fw-code", "Override path to EDK2 UEFI code firmware");
     const fw_vars = b.option([]const u8, "fw-vars", "Override path to EDK2 UEFI vars firmware");
@@ -107,7 +110,7 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_initrd.step);
 
     // Build normal kernel image (`zig build` / `zig build run`) and ktest image (`zig build test-qemu`).
-    const normal_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, ktest);
+    const normal_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, ktest, clock);
     const install_img = b.addInstallFile(normal_img.disk_img, "img/cater-riscv64.img");
     b.getInstallStep().dependOn(&install_img.step);
     b.installArtifact(normal_img.kernel_exe);
@@ -129,7 +132,7 @@ pub fn build(b: *std.Build) void {
     run_step.dependOn(&run_qemu.step);
 
     // Headless QEMU self-test step (`-Dktest=true` forced).
-    const ktest_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, true);
+    const ktest_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, true, clock);
     const test_qemu_step = b.step("test-qemu", "Run headless SMP, storage and network tests across two QEMU boots");
     const run_qemu_test = b.addRunArtifact(qemu_runner_exe);
     run_qemu_test.addArg("--image");
@@ -354,6 +357,7 @@ fn buildKernelAndImage(
     arch: Arch,
     optimize: std.lang.Optimize,
     ktest: bool,
+    clock: Clock,
 ) BuiltKernel {
     const kernel_target = resolveKernelTarget(b, arch);
     const limine_dep = b.dependency("limine", .{});
@@ -362,6 +366,7 @@ fn buildKernelAndImage(
 
     const opts = b.addOptions();
     opts.addOption(bool, "ktest", ktest);
+    opts.addOption(Clock, "clock", clock);
     opts.addOption(Arch, "arch", arch);
 
     const kernel_mod = b.createModule(.{
