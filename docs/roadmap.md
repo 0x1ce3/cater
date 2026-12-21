@@ -6,8 +6,8 @@ Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M
 | --- | --- | --- |
 | Complete | The milestone passed the required local checks. | M1–M60 |
 | Implemented, awaiting verification | Code exists and a named acceptance check remains open. | None |
-| In progress | Part of a larger feature works. The remaining scope is listed below. | PCI |
-| Planned | Work has yet to start. Unnumbered items have no committed order. | M61 PCI memory resources, [backlog](#open-work) |
+| In progress | Part of a larger feature works. The remaining scope is listed below. | M61 PCI memory resources, PCI |
+| Planned | Work has yet to start. Unnumbered items have no committed order. | [Backlog](#open-work) |
 
 ## Milestone map
 
@@ -61,7 +61,7 @@ flowchart LR
     ipv6 --> tcp6["✓ M58<br/>IPv6 streams and clients"]
     tcp6 --> links["✓ M59<br/>Multiple Ethernet links"]
     links --> rtnl["✓ M60<br/>Linux route netlink"]
-    rtnl -.-> bars["Planned M61<br/>PCI memory resources"]
+    rtnl -.-> bars["In progress M61<br/>PCI memory resources"]
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
     classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
     class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals,entropy,linking,threads,control,local,named,eventfds,signal_io,groups,terminal,usage,timers,limits,memory_limits,affinity,policy,ptys,recording,processes,monitoring,clocks,timestamps,loopback,groups_ip,ipv6,tcp6,links,rtnl complete
@@ -219,7 +219,7 @@ flowchart LR
 
 ## Open work
 
-The next module covers PCI resource ownership and device initialization.
+The current module covers PCI resource ownership and device initialization.
 
 - [ ] **M61 — PCI memory resources.** Preserve valid firmware assignments, place unassigned 32-bit and 64-bit memory BARs and extend bridge windows on configured buses. Verify conflicts, exhaustion, rollback, `lspci` diagnostics and QEMU boots with missing assignments on direct and bridged devices.
 - [ ] **Userspace compatibility.** Track the remaining [Linux ABI gaps](userspace-and-syscalls.md#system-calls-used-by-the-fixtures). Priority-inheritance futexes and additional C runtimes remain open.
@@ -417,3 +417,5 @@ Update this file with every completed task as required by [AGENTS.md](../AGENTS.
 **M60 sockets and clients.** Implemented [read-only routing sockets](userspace-and-syscalls.md#linux-route-netlink), bounded queues, poll and epoll, address and neighbor discovery, libc enumeration and [route commands](../README.md#route-queries). Both musl runtimes passed without a NIC and on four PCI devices. The complete four-link dump contained 35 routes. Broadcast and multicast lookups share the packet path and report no gateway. A two-boot MMIO run passed 8 kernel and 209 user suites per boot. The first combined link script expected an interface name that BusyBox suppresses in filtered output. The revised check reads the unfiltered neighbor table and checks the device and address together.
 
 **M60 local acceptance.** Formatting, 291 tests across 23 host roots, both 49-program images and Linux compilation of the three host tools passed. Debug and release-safe builds each passed `test-links`, `test-ipv6` and `test-groups` over MMIO and PCI, including four loopback-only boots and four dual-link boots. Six `test-qemu` configurations included two without an entropy device. All 12 regular four-hart boots passed 8 kernel and 209 user suites and all 18 offline storage checks passed. Cleanup removed 610 cached files (1,784,253,008 bytes) and preserved the interactive disk checksum. The combined hosted run for M59 and M60 follows the module merge.
+
+**M61 resource planning.** Host tests cover unassigned and paired BARs, ROM reservations, nested memory windows, non-identity address translation, conflicts, exhaustion and register readback failure with rollback. Formatting, native tests and the normal image build passed. Connecting the planner to live ECAM discovery, the resource inventory, commands and missing-resource boot tests remains open.
