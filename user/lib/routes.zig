@@ -41,7 +41,7 @@ pub const Route = struct {
     index: u32 = 0,
     table: u32,
     metric: u32 = 0,
-    local: bool,
+    kind: nl.Route.RouteKind,
     gateway: ?Address = null,
     source: ?Address = null,
 
@@ -54,7 +54,7 @@ pub const Route = struct {
             .destination = if (v6) .{ .v6 = .any } else .{ .v4 = 0 },
             .bits = r.bits,
             .table = r.table,
-            .local = r.kind == 2,
+            .kind = r.kind,
         };
         var has_destination = false;
         var it = try message.attributes(nl.Route);

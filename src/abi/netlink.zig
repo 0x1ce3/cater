@@ -86,8 +86,11 @@ pub const Route = extern struct {
     table: u8 = 0,
     protocol: u8 = 0,
     scope: u8 = 0,
-    kind: u8 = 0,
+    kind: RouteKind = .unspecified,
     flags: u32 = 0,
+
+    /// Linux RTN values used by route lookups and dumps.
+    pub const RouteKind = enum(u8) { unspecified = 0, unicast = 1, local = 2, broadcast = 3, multicast = 5, _ };
 
     /// Supported RTA attributes.
     pub const Attr = enum(u16) { destination = 1, source = 2, input = 3, output = 4, gateway = 5, metric = 6, preferred_source = 7, table = 15, _ };

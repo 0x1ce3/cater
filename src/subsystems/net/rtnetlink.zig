@@ -13,6 +13,7 @@ const Config = @import("autoconf.zig").Config;
 const Address6 = @import("../../abi/ipv6.zig").Address;
 const status = @import("status.zig");
 const ip4 = @import("ip_address.zig");
+const groups = @import("ip_group.zig");
 const Reply = @import("link_messages.zig").Reply;
 const Message = nl.Record(nl.Header);
 const Row = status.Row;
@@ -98,7 +99,9 @@ const Query = struct {
                         else => {},
                     }
                 }
-                if (!dump and q.dst == null) return error.InvalidArgument;
+                if (dump and (q.dst != null or q.src != null or h.bits != 0 or h.source_bits != 0)) return error.Unsupported;
+                if (!dump and (q.dst == null or (h.bits != 0 and h.bits != bits) or
+                    (h.source_bits != 0 and (q.src == null or h.source_bits != bits)))) return error.InvalidArgument;
             },
             .get_neighbor => {
                 const h = try body(req, nl.Neighbor, dump);
@@ -177,23 +180,23 @@ const Query = struct {
             if (if (lo) local else main) {
                 for (0..2) |i| {
                     const item = row.route4(i) orelse continue;
-                    try reply.route4(row, item, address, lo);
+                    try reply.route4(row, item, address, if (lo) .local else .unicast);
                 }
             }
-            if (local and address != 0) try reply.route4(row, .{ .destination = address, .bits = 32 }, address, true);
+            if (local and address != 0) try reply.route4(row, .{ .destination = address, .bits = 32 }, address, .local);
         }
         if (self.supports(p.AF_INET6)) {
             if (main and !lo) {
                 for (0..3) |i| {
                     const item = row.route6(i) orelse continue;
                     const ip = &row.info.ipv6;
-                    try reply.route6(row, item, if (i == 0) ip.link else ip.global, false);
+                    try reply.route6(row, item, if (i == 0) ip.link else ip.global, .unicast);
                 }
             }
             if (local) {
                 for (0..2) |i| {
                     const item = row.address6(i) orelse continue;
-                    if (item.flags & 0x48 == 0) try reply.route6(row, .{ .destination = item.ip, .bits = 128 }, item.ip, true);
+                    if (item.flags & 0x48 == 0) try reply.route6(row, .{ .destination = item.ip, .bits = 128 }, item.ip, .local);
                 }
             }
         }
@@ -225,28 +228,32 @@ const Query = struct {
             n += 1;
         }
         const selected = try policy.select(candidates[0..n], self.index, src, dest);
-        const index = if (policy.loopback(dest)) links.loopback else selected;
+        const group = if (dest == .v4) groups.multicast(dest.v4) else dest.v6.isMulticast();
+        const local_group = group and (self.index == links.loopback or
+            (dest == .v4 and self.index == 0 and (n == 0 or ip4.loopback(src.v4))));
+        const index = if (policy.loopback(dest) or local_group) links.loopback else selected;
         const row = for (rows) |*r| {
             if (r.info.index == index) break r;
         } else return error.NetworkUnreachable;
         if (dest == .v4) {
             const address = &row.info.config.info;
-            const local = ip4.local(dest.v4, address.address);
-            const source = try ip4.source(src.v4, dest.v4, address.address);
-            if (source == 0) return error.NetworkUnreachable;
+            const prefix: status.Route4 = .{ .bits = address.prefix_len };
             var route: status.Route4 = .{ .destination = dest.v4, .bits = 32 };
-            const direct = row.route4(0);
-            if (!local and (direct == null or (dest.v4 & direct.?.mask()) != direct.?.destination)) {
-                if (address.gateway == 0) return error.NetworkUnreachable;
-                route.gateway = address.gateway;
+            // A route query has no sending socket. Broadcast permission
+            // governs sending only and cannot change the next hop.
+            if (try groups.route(index, if (index == links.loopback) 0 else address.address, prefix.mask(), .{ .broadcast_allowed = true }, src.v4, dest.v4, .{ .index = @intCast(index) }, 1)) |path| {
+                return reply.route4(row, route, path.source.address, if (path.group) .multicast else .broadcast);
             }
-            try reply.route4(row, route, source, local);
+            const source = try ip4.source(src.v4, dest.v4, address.address);
+            const hop = ip4.nextHop(dest.v4, address.address, prefix.mask(), address.gateway) catch return error.NetworkUnreachable;
+            if (hop != dest.v4) route.gateway = hop;
+            try reply.route4(row, route, source, if (ip4.local(dest.v4, address.address)) .local else .unicast);
         } else {
             const config: Config = .{ .info = row.info.ipv6, .index = if (index == links.loopback) links.ethernet else index };
             const local = config.owns(dest.v6);
             const source = try config.source(src.v6, dest.v6, self.index);
             const hop = if (local) dest.v6 else try config.nextHop(dest.v6);
-            try reply.route6(row, .{ .destination = dest.v6, .bits = 128, .gateway = if (hop.eql(dest.v6)) .any else hop }, source, local);
+            try reply.route6(row, .{ .destination = dest.v6, .bits = 128, .gateway = if (hop.eql(dest.v6)) .any else hop }, source, if (local) .local else if (group) .multicast else .unicast);
         }
     }
 
@@ -276,7 +283,7 @@ fn errno(err: anyerror) p.Errno {
         error.ReadOnly => .EPERM,
         error.NoDevice => .ENODEV,
         error.NotFound => .ENOENT,
-        error.NetworkUnreachable => .ENETUNREACH,
+        error.NetworkUnreachable, error.WouldBlock => .ENETUNREACH,
         error.AddressNotAvailable => .EADDRNOTAVAIL,
         else => .EINVAL,
     };
@@ -299,6 +306,7 @@ pub fn process(bytes: []const u8, tables: *const status.Tables, reply: *Reply) !
     while (try input.next()) |req| {
         if (req.header.flags & nl.Header.request == 0) return error.InvalidArgument;
         reply.sequence = req.header.seq;
+        reply.multi = false;
         if (req.header.kind == .noop) {
             if (req.header.flags & nl.Header.ack != 0) try reply.failure(req, null);
         } else {
@@ -414,4 +422,72 @@ test "routing socket reports command errors separately from malformed envelopes"
     try t.expectError(error.InvalidArgument, process(mem.asBytes(&req)[0..16], &tables, &response));
     req.header.len = 0;
     try t.expectError(error.InvalidArgument, process(mem.asBytes(&req), &tables, &response));
+}
+
+test "a silent no-op after a dump cannot inherit its completion flag" {
+    const tables = fixture();
+    var commands = [_]Request{ .{}, .{}, .{} };
+    commands[1].header = .{ .kind = .noop, .len = 17, .seq = 48, .flags = nl.Header.request };
+    commands[2].header = .{ .kind = .noop, .len = 17, .seq = 49, .flags = nl.Header.request | nl.Header.ack };
+    var reply: Reply = .{ .port = 12 };
+    try process(mem.asBytes(&commands), &tables, &reply);
+    var done: usize = 0;
+    var ack: usize = 0;
+    while (reply.next < reply.count) : (reply.next += 1) {
+        var it = nl.Messages{ .rest = reply.current() };
+        while (try it.next()) |msg| {
+            switch (msg.header.kind) {
+                .new_link => try t.expectEqual(47, msg.header.seq),
+                .done => {
+                    try t.expectEqual(47, msg.header.seq);
+                    done += 1;
+                },
+                .failure => {
+                    try t.expectEqual(49, msg.header.seq);
+                    try t.expectEqual(0, try msg.value(i32));
+                    ack += 1;
+                },
+                else => return error.UnexpectedReply,
+            }
+        }
+    }
+    try t.expectEqual(1, done);
+    try t.expectEqual(1, ack);
+}
+
+test "IPv4 lookups keep groups on the selected link and reject invalid peers" {
+    const tables = fixture();
+    const cases = [_]struct { target: u32, kind: nl.Route.RouteKind, gateway: bool = false }{
+        .{ .target = 0x0a03020f, .kind = .local },
+        .{ .target = 0x0a03020e, .kind = .unicast },
+        .{ .target = 0xc0000201, .kind = .unicast, .gateway = true },
+        .{ .target = 0xffffffff, .kind = .broadcast },
+        .{ .target = 0x0a03ffff, .kind = .broadcast },
+        .{ .target = 0xef010203, .kind = .multicast },
+    };
+    for (cases) |case| {
+        const ip = mem.nativeToBig(u32, case.target);
+        const q: Query = .{ .family = p.AF_INET, .index = 3, .dst = mem.asBytes(&ip) };
+        var reply: Reply = .{ .port = 85 };
+        try q.lookup(&reply, tables.snapshot.items());
+        try reply.complete();
+        var it = nl.Messages{ .rest = reply.current() };
+        const msg = (try it.next()).?;
+        try t.expectEqual(case.kind, (try msg.value(nl.Route)).kind);
+        var attrs = try msg.attributes(nl.Route);
+        var gateway = false;
+        while (try attrs.next()) |a| {
+            if (a.header.kind == @backingInt(nl.Route.Attr.gateway)) {
+                try t.expectEqual(0x0a030002, mem.bigToNative(u32, try a.value(u32)));
+                gateway = true;
+            }
+        }
+        try t.expectEqual(case.gateway, gateway);
+    }
+    for ([_]u32{ 0, 0x0a030000, 0x7f000000, 0xf0000000 }) |target| {
+        const ip = mem.nativeToBig(u32, target);
+        const q: Query = .{ .family = p.AF_INET, .index = 3, .dst = mem.asBytes(&ip) };
+        var reply: Reply = .{ .port = 86 };
+        try t.expectError(error.NetworkUnreachable, q.lookup(&reply, tables.snapshot.items()));
+    }
 }

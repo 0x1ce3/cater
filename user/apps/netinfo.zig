@@ -90,7 +90,10 @@ fn printRoute(route: routes.Route) void {
     var address: [39]u8 = undefined;
     var line: [208]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&line);
-    if (route.local) writer.writeAll("local ") catch unreachable;
+    switch (route.kind) {
+        .local, .broadcast, .multicast => writer.print("{s} ", .{@tagName(route.kind)}) catch unreachable,
+        else => {},
+    }
     if (route.bits == 0) {
         writer.writeAll("default") catch unreachable;
     } else {

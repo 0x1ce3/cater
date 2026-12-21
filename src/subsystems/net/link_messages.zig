@@ -196,7 +196,8 @@ pub const Reply = struct {
         try self.finish();
     }
 
-    fn route(self: *Reply, row: *const Row, family: u8, bits: u8, dest: []const u8, gateway: ?[]const u8, source: []const u8, local: bool) Error!void {
+    fn route(self: *Reply, row: *const Row, family: u8, bits: u8, dest: []const u8, gateway: ?[]const u8, source: []const u8, kind: nl.Route.RouteKind) Error!void {
+        const local = kind == .local;
         const A = nl.Route.Attr;
         const table: u8 = if (local) 255 else 254;
         try self.begin(.new_route, nl.Route{
@@ -205,7 +206,7 @@ pub const Reply = struct {
             .table = table,
             .protocol = if (gateway == null) 2 else if (family == p.AF_INET6) 9 else 16,
             .scope = if (local) 254 else if (gateway == null and family == p.AF_INET) 253 else 0,
-            .kind = if (local) 2 else 1,
+            .kind = kind,
         });
         if (bits != 0) try self.attr(A, .destination, dest);
         if (gateway) |next| try self.attr(A, .gateway, next);
@@ -217,16 +218,16 @@ pub const Reply = struct {
     }
 
     /// Encode an IPv4 connected, local or default route.
-    pub fn route4(self: *Reply, row: *const Row, item: status.Route4, src: u32, local: bool) Error!void {
+    pub fn route4(self: *Reply, row: *const Row, item: status.Route4, src: u32, kind: nl.Route.RouteKind) Error!void {
         const dest = mem.nativeToBig(u32, item.destination);
         const gateway = mem.nativeToBig(u32, item.gateway);
         const source = mem.nativeToBig(u32, src);
-        try self.route(row, p.AF_INET, item.bits, mem.asBytes(&dest), if (gateway == 0) null else mem.asBytes(&gateway), mem.asBytes(&source), local);
+        try self.route(row, p.AF_INET, item.bits, mem.asBytes(&dest), if (gateway == 0) null else mem.asBytes(&gateway), mem.asBytes(&source), kind);
     }
 
     /// Encode IPv6 routes with an optional router and scoped output.
-    pub fn route6(self: *Reply, row: *const Row, item: status.Route6, src: Address6, local: bool) Error!void {
-        try self.route(row, p.AF_INET6, item.bits, &item.destination.bytes, if (item.gateway.isAny()) null else &item.gateway.bytes, if (src.isAny()) "" else &src.bytes, local);
+    pub fn route6(self: *Reply, row: *const Row, item: status.Route6, src: Address6, kind: nl.Route.RouteKind) Error!void {
+        try self.route(row, p.AF_INET6, item.bits, &item.destination.bytes, if (item.gateway.isAny()) null else &item.gateway.bytes, if (src.isAny()) "" else &src.bytes, kind);
     }
 
     /// Emit a reachable ARP entry or one NUD record. An incomplete
