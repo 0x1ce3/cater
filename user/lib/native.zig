@@ -309,3 +309,23 @@ pub fn tcpShutdown(handle: u32) i64 {
 pub fn terminals(rows: []native.TerminalInfo) i64 {
     return posix_wrap.syscall2(native.Sys.terminals, @intFromPtr(rows.ptr), rows.len);
 }
+
+/// Snapshot IPv6 addresses, lifetimes, router and protocol counters.
+pub fn ipv6Info(info: *native.Ipv6Info) i64 {
+    return posix_wrap.syscall1(native.Sys.ipv6_info, @intFromPtr(info));
+}
+
+/// Copy the IPv6 neighbor cache into a bounded array.
+pub fn neighbors6(records: []native.Neighbor6) i64 {
+    return posix_wrap.syscall2(native.Sys.neighbors6, @intFromPtr(records.ptr), records.len);
+}
+
+/// Copy active IPv6 UDP bindings and subscriptions.
+pub fn udp6Info(records: []native.Udp6Info) i64 {
+    return posix_wrap.syscall2(native.Sys.udp6_info, @intFromPtr(records.ptr), records.len);
+}
+
+/// Return ICMPv6 round-trip microseconds after neighbor discovery.
+pub fn ping6(address: abi.ipv6.Address, scope: u32) i64 {
+    return posix_wrap.syscall2(native.Sys.ping6, @intFromPtr(&address), scope);
+}

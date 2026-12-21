@@ -138,9 +138,10 @@ fn groups() u8 {
 pub fn main(args: []const [:0]const u8) u8 {
     if (args.len == 2 and std.mem.eql(u8, args[1], "-t")) return transport();
     if (args.len == 2 and std.mem.eql(u8, args[1], "-x")) return localSockets();
+    if (args.len == 2 and std.mem.eql(u8, args[1], "-6")) return ipv6();
     if (args.len == 2 and std.mem.eql(u8, args[1], "-g")) return groups();
     if (args.len != 1) {
-        cater.io.eprint("usage: netstat [-t|-x|-g]\n", .{});
+        cater.io.eprint("usage: netstat [-t|-x|-g|-6]\n", .{});
         return 2;
     }
     var records: [native.endpoint_capacity]native.EndpointInfo = undefined;
@@ -161,5 +162,31 @@ pub fn main(args: []const [:0]const u8) u8 {
         });
     }
     if (n == 0) cater.io.writeAll(1, "No active sockets\n");
+    return 0;
+}
+
+fn endpoint6(buf: *[64]u8, address: cater.abi.ipv6.Address, scope: u32, port: u16) []const u8 {
+    var literal: [39]u8 = undefined;
+    const text = cater.ipv6.format(address, &literal);
+    if (scope != 0) return std.fmt.bufPrint(buf, "[{s}%{s}]:{d}", .{ text, interfaceName(@intCast(scope)), port }) catch unreachable;
+    return std.fmt.bufPrint(buf, "[{s}]:{d}", .{ text, port }) catch unreachable;
+}
+
+fn ipv6() u8 {
+    var rows: [native.udp6_capacity]native.Udp6Info = undefined;
+    const count = cater.native.udp6Info(&rows);
+    if (count < 0) {
+        cater.io.eprint("netstat: cannot read IPv6 endpoints ({d})\n", .{count});
+        return 1;
+    }
+    cater.io.writeAll(1, "Proto Packets Drops Groups Local address    Remote address\n");
+    for (rows[0..@intCast(count)]) |row| {
+        var local: [64]u8 = undefined;
+        var peer: [64]u8 = undefined;
+        cater.io.print("udp6  {d:>7} {d:>5} {d:>6} {s}  {s}\n", .{
+            row.queued,                                        row.drops,                                                                                    row.memberships,
+            endpoint6(&local, row.local, row.scope, row.port), if (row.peer_port == 0) "*:*" else endpoint6(&peer, row.peer, row.peer_scope, row.peer_port),
+        });
+    }
     return 0;
 }
