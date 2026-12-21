@@ -629,8 +629,8 @@ pub const Volume = struct {
         var c = self.clusterAt(record, offset);
         var done: usize = 0;
         while (done < n) {
-            var sector: Sector = undefined;
-            try self.disk.read(self.data_start + c - 2, &sector);
+            const sector = &self.log.scratch;
+            try self.disk.read(self.data_start + c - 2, sector);
             const start = (offset + done) % sector_size;
             const chunk = @min(n - done, sector_size - start);
             @memcpy(dst[done..][0..chunk], sector[start..][0..chunk]);
@@ -666,14 +666,15 @@ pub const Volume = struct {
             const base = pos - pos % sector_size;
             const stop = @min(end, base + sector_size);
             const lba = self.data_start + c - 2;
-            var sector: Sector = @splat(0);
-            if (base < old_size and (pos > base or stop < @min(base + sector_size, old_size))) try self.disk.read(lba, &sector);
+            const sector = &self.log.scratch;
+            @memset(sector, 0);
+            if (base < old_size and (pos > base or stop < @min(base + sector_size, old_size))) try self.disk.read(lba, sector);
             const payload = @min(stop, @max(pos, offset));
             @memset(sector[pos - base .. payload - base], 0);
             if (payload < stop) @memcpy(sector[payload - base .. stop - base], src[payload - offset .. stop - offset]);
             if (base < old_size) {
-                try self.log.stage(self.disk, lba, &sector);
-            } else try self.disk.write(lba, &sector);
+                try self.log.stage(self.disk, lba, sector);
+            } else try self.disk.write(lba, sector);
             c = self.next(c);
             pos = stop;
         }

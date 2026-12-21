@@ -11,6 +11,7 @@ pub const Options = struct {
     signal: u32 = 15,
     preserve: bool = false,
     group: bool = false,
+    cpu: bool = false,
     verbose: bool = false,
     command: usize,
 };
@@ -51,6 +52,8 @@ pub fn parse(args: []const [:0]const u8) !Options {
             result.verbose = true;
         } else if (mem.eql(u8, arg, "-g") or mem.eql(u8, arg, "--group")) {
             result.group = true;
+        } else if (mem.eql(u8, arg, "--cpu")) {
+            result.cpu = true;
         } else if (mem.eql(u8, arg, "--preserve-status")) {
             result.preserve = true;
         } else if (mem.eql(u8, arg, "-k") or mem.eql(u8, arg, "--kill-after")) {
@@ -94,6 +97,16 @@ test "timeout preserves the child's arguments and accepts signal names" {
     try t.expect((try parse(&.{ "timeout", "--group", "1", "app" })).group);
     try t.expectEqual(9, try signal("KILL"));
     try t.expectEqual(64, try signal("64"));
+}
+
+test "a CPU budget keeps an elapsed grace period and respects the argument boundary" {
+    const t = std.testing;
+    const options = try parse(&.{ "timeout", "--cpu", "-g", "-k", "30ms", ".5", "workers" });
+    try t.expect(options.cpu and options.group);
+    try t.expectEqual(30_000_000, options.grace);
+    try t.expectEqual(500_000_000, options.duration);
+    try t.expect(!(try parse(&.{ "timeout", "1", "workers", "--cpu" })).cpu);
+    try t.expectError(error.MissingArgument, parse(&.{ "timeout", "--cpu", "1" }));
 }
 
 test "reject malformed durations, unknown signals and missing operands" {

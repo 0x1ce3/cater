@@ -96,7 +96,7 @@ The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `A
 - musl and `ls` use `ioctl(TIOCGWINSZ)` for terminal detection. The [serial console](#terminal-control) starts at 80 columns and 24 rows. Pipes, other devices and unknown requests return `ENOTTY`. A bad descriptor returns `EBADF`.
 - `cat` and `cp` probed `sendfile` and fell back to `read` and `write` before the syscall was available. Each call can move up to 4096 bytes from a regular file. A supplied signed offset advances independently of the descriptor. With a null offset, duplicates and fork share the input position. Only bytes accepted by the destination advance it. Callers loop on short results. A nonregular source, a self-copy, an append destination or a negative offset returns `EINVAL`. An invalid offset pointer gives `EFAULT` before output.
 
-Suites 36–85 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
+Suites 36–91 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
 
 ### Dynamic Linux programs
 
@@ -159,6 +159,24 @@ The [clock interface](https://man7.org/linux/man-pages/man2/clock_gettime.2.html
 Other fields are zero. The fourth argument of `wait4` and fifth argument of the raw `waitid` syscall accept the [Linux record](../src/abi/usage.zig). Stop, resume and `WNOWAIT` can return a snapshot. A `WNOHANG` miss leaves the usage buffer alone. Only the winning final wait charges the parent. The result includes descendants the child collected. `SIGCHLD` carries the child's own user and kernel ticks in signal and descriptor records.
 
 Suites 80–85 cover both [musl runtimes](../user/linux/usage.c), SDK waits, concurrent collection, memory peaks through exec, [command timing](../README.md#cpu-time-and-resource-usage) and launch behavior. Suite 35 distinguishes disk misses from alias hits over two boots.
+
+### Interval and POSIX timers
+
+The [interval calls](https://man7.org/linux/man-pages/man2/setitimer.2.html) exchange a pair of timevals. A zero initial value or a null replacement disarms the timer. The SDK's `alarm` shares the real timer and rounds the previous remainder up to seconds.
+
+| Selector | Clock | Signal |
+| --- | --- | --- |
+| `ITIMER_REAL` | Elapsed time | `SIGALRM` |
+| `ITIMER_VIRTUAL` | User time across all threads | `SIGVTALRM` |
+| `ITIMER_PROF` | User and kernel time across all threads | `SIGPROF` |
+
+Each process can [create](https://man7.org/linux/man-pages/man2/timer_create.2.html) 16 POSIX timers. An exhausted table returns `EAGAIN`. Timers support the elapsed and CPU clocks above, including dynamic IDs. A fixed thread clock binds to the creator. A default event requests `SIGALRM` with the timer ID as its value. `SIGEV_NONE` allows queries without notification, `SIGEV_SIGNAL` targets the group and `SIGEV_THREAD_ID` targets one live member. Musl implements `SIGEV_THREAD` callbacks using a helper thread. A departing thread disables timers bound to its clock or TID. They remain deletable.
+
+`timer_settime` accepts a relative or `TIMER_ABSTIME` initial value and a relative period. A past absolute deadline is serviced immediately. Scheduled notifications use a 100 Hz tick. Phase is preserved across missed periods. Standard signals coalesce. A pending `SI_TIMER` record carries a value, timer ID and [overrun count](https://man7.org/linux/man-pages/man2/timer_getoverrun.2.html) capped at `INT_MAX`. A handler, signal wait or successful `signalfd` read updates `timer_getoverrun`. Deletion withdraws pending records for that ID. Fork starts with no timers. Successful exec keeps the interval timers and removes POSIX timers and their queued notifications.
+
+[CPU sleeps](https://man7.org/linux/man-pages/man2/clock_nanosleep.2.html) can wait for another thread or a process. A thread cannot sleep on its own thread clock (`EINVAL`). A process sleep needs other running threads to advance its clock. An interrupted relative wait reports remaining CPU time. See [timed commands](../README.md#timed-commands) for CPU budgets.
+
+Suites 86–91 exercise [the SDK and commands](../user/apps/timer_tests.zig) and [both Linux probes](../user/linux/timers.c). Use `--itimer`, `--timers`, `--cpu-timers`, `--timer-life` and `--cpu-sleep` to repeat the libc checks.
 
 ### Process groups and child waits
 
@@ -253,7 +271,10 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `set_tid_address` | `96` | Register the exit-clear address and return the Linux thread ID |
 | `futex` | `98` | Compare, wait, wake and requeue aligned words |
 | `set_robust_list` / `get_robust_list` | `99` / `100` | Register or inspect a thread's robust mutex list within its group |
-| `nanosleep` / `clock_gettime` / `clock_getres` / `clock_nanosleep` | `101` / `113` / `114` / `115` | Interruptible sleeps and [elapsed and CPU clocks](#cpu-time-and-resource-usage) |
+| `nanosleep` | `101` | Interruptible relative sleep |
+| `getitimer` / `setitimer` | `102` / `103` | Query and replace [interval timers](#interval-and-posix-timers) |
+| `timer_create` / `timer_gettime` / `timer_getoverrun` / `timer_settime` / `timer_delete` | `107`–`111` | Manage [POSIX timers](#interval-and-posix-timers) |
+| `clock_gettime` / `clock_getres` / `clock_nanosleep` | `113`–`115` | Read, query and wait on [elapsed and CPU clocks](#cpu-time-and-resource-usage) |
 | `sched_getaffinity` | `123` | Read the assigned CPU mask |
 | `sched_yield` | `124` | Voluntarily yield CPU |
 | `kill` / `tkill` / `tgkill` | `129`–`131` | Signal a process, process group or specific thread |
@@ -364,7 +385,7 @@ Block the required signals in each relevant thread before creating a [`signalfd`
 - Each read checks the current thread's pending queue, then the shared process queue. A duplicate, an inherited descriptor and a descriptor received through `SCM_RIGHTS` all use the reader's queues. An inherited epoll registration stays scoped to the process that added it. Register the descriptor in a new set in the child.
 - [`queueSignal`](../user/lib/posix.zig) uses `rt_sigqueueinfo` or [`rt_tgsigqueueinfo`](https://man7.org/linux/man-pages/man2/rt_sigqueueinfo.2.html) for a process or a particular TID. Cater accepts `SI_QUEUE` and supplies the sender PID. Records expose the integer and pointer representations of the value, or the status for child transitions. Standard signals coalesce. Each queue holds 32 real-time records.
 
-[Timed commands](../README.md#timed-commands) combine a blocked `SIGCHLD`, a signal descriptor, a monotonic timer and `pselect`. The supervisor checks child status before waiting and again before processing an expired timer. The child restores the caller's signal mask and `SIGCHLD` disposition before [PATH lookup and exec](../user/lib/command.zig). A Cater app can receive the initial environment as an optional second argument to `main`.
+[Timed commands](../README.md#timed-commands) combine a blocked `SIGCHLD`, a signal descriptor, a monotonic timer and `pselect`. With `--cpu`, the parent binds a POSIX timer to the child's process clock before releasing its exec gate. The grace period still uses a monotonic deadline. The supervisor checks child status before waiting and again before processing an expired timer. The child restores the caller's signal mask and `SIGCHLD` disposition before [PATH lookup and exec](../user/lib/command.zig). A Cater app can receive the initial environment as an optional second argument to `main`.
 
 Suites 63–69 run [musl probes](../user/linux/signal_files.c) for set conversion, record delivery, competing readers, lifetime, thread selection and signal forwarding. They also exercise SDK descriptor transfer, command output, timeout escalation and exit codes. Run `musl-test` or `dynamic-test` with `--pselect`, `--signalfd`, `--signalfd-life`, `--signalfd-threads` or `--timeout` to repeat individual Linux checks.
 

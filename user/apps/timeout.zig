@@ -9,17 +9,32 @@ const io = cater.io;
 const p = cater.abi.posix;
 const options = @import("timeout_args.zig");
 
-const usage = "usage: timeout [-g] [-v] [-k grace] [-s signal] [--preserve-status] duration command [args...]\n" ++
+const usage = "usage: timeout [--cpu] [-g] [-v] [-k grace] [-s signal] [--preserve-status] duration command [args...]\n" ++
     "Durations accept ms, s, m or h. The default unit is seconds. Zero disables the deadline.\n" ++
     "The default signal is TERM. Surviving targets receive KILL after the grace period (default 1s).\n" ++
+    "Use --cpu for the direct child's CPU time across threads. The grace period always uses elapsed time.\n" ++
     "Use -g or --group to supervise a new process group. The default target is the direct child.\n";
 
-fn arm(fd: i32, ns: u64) !void {
-    const spec = p.ItimerSpec{ .value = .{
+fn schedule(ns: u64) p.ItimerSpec {
+    return .{ .value = .{
         .tv_sec = @intCast(ns / std.time.ns_per_s),
         .tv_nsec = @intCast(ns % std.time.ns_per_s),
     } };
-    if (api.timerfdSettime(fd, 0, &spec, null) != 0) return error.Timer;
+}
+
+fn arm(fd: i32, ns: u64) !void {
+    if (api.timerfdSettime(fd, 0, &schedule(ns), null) != 0) return error.Timer;
+}
+
+// The supervisor owns the timer, so replacing the command's image does
+// not discard its CPU limit. Only the direct child's clock is measured.
+fn cpuTimer(pid: u32, ns: u64) !u32 {
+    const clock = try p.usage.CpuClock.encode(pid, false);
+    var id: u32 = undefined;
+    if (api.timerCreate(clock, &.{ .signo = p.SIGRTMAX }, &id) != 0) return error.CpuClock;
+    errdefer _ = api.timerDelete(id);
+    if (api.timerSettime(id, 0, &schedule(ns), null) != 0) return error.CpuTimer;
+    return id;
 }
 
 const Target = struct {
@@ -121,7 +136,11 @@ fn monitor(cfg: options.Options, pid: u32, signals: i32, timer: i32, gate: *cate
             try target.giveTerminal();
         }
     }
-    try arm(timer, cfg.duration);
+    const cpu = if (cfg.cpu) try cpuTimer(pid, cfg.duration) else null;
+    defer if (cpu) |id| {
+        _ = api.timerDelete(id);
+    };
+    if (!cfg.cpu) try arm(timer, cfg.duration);
     gate.release();
     const limit: usize = @intCast(@max(signals, timer) + 1);
     while (true) {
@@ -141,7 +160,10 @@ fn monitor(cfg: options.Options, pid: u32, signals: i32, timer: i32, gate: *cate
             if (count < 0 and count != p.negErrno(.EAGAIN)) return error.ReadSignal;
             if (count > 0) {
                 for (records[0..@intCast(count)]) |r| {
-                    if (r.signo != p.SIGCHLD) try target.send(r.signo);
+                    if (r.signo == p.SIGRTMAX and r.code == p.SI_TIMER and cpu == r.tid) {
+                        if (cfg.verbose) io.eprint("timeout: CPU budget exhausted for pid {d}\n", .{pid});
+                        try target.expire(cfg, timer);
+                    } else if (r.signo != p.SIGCHLD) try target.send(r.signo);
                 }
             }
         }
@@ -153,7 +175,8 @@ fn monitor(cfg: options.Options, pid: u32, signals: i32, timer: i32, gate: *cate
 }
 
 fn run(cfg: options.Options, args: []const [:0]const u8, env: cater.command.Environment) !u8 {
-    const mask = p.signalBit(p.SIGCHLD) | p.signalBit(p.SIGHUP) | p.signalBit(p.SIGINT) | p.signalBit(p.SIGTERM);
+    var mask = p.signalBit(p.SIGCHLD) | p.signalBit(p.SIGHUP) | p.signalBit(p.SIGINT) | p.signalBit(p.SIGTERM);
+    if (cfg.cpu) mask |= p.signalBit(p.SIGRTMAX);
     var old: u64 = 0;
     if (api.sigprocmask(p.SIG_BLOCK, &mask, &old) != 0) return error.Block;
     // An inherited SIG_IGN for SIGCHLD would cause automatic reaping.
@@ -170,12 +193,12 @@ fn run(cfg: options.Options, args: []const [:0]const u8, env: cater.command.Envi
     if (cfg.group) {
         const no_stop = p.signalBit(p.SIGTTOU);
         if (api.sigprocmask(p.SIG_BLOCK, &no_stop, null) != 0) return error.Block;
-        try gate.open();
     }
+    if (cfg.group or cfg.cpu) try gate.open();
     const pid = api.fork();
     if (pid < 0) return error.Fork;
     if (pid == 0) {
-        if (cfg.group) gate.join(0) catch api.exitGroup(125);
+        if (cfg.group or cfg.cpu) gate.join(if (cfg.group) 0 else null) catch api.exitGroup(125);
         if (api.sigaction(p.SIGCHLD, &previous, null) != 0 or api.sigprocmask(p.SIG_SETMASK, &old, null) != 0)
             api.exitGroup(125);
         const failure = cater.command.exec(args, env);
@@ -185,7 +208,7 @@ fn run(cfg: options.Options, args: []const [:0]const u8, env: cater.command.Envi
     return monitor(cfg, @intCast(pid), signals, timer, &gate);
 }
 
-/// Run one command with a monotonic deadline and optional kill grace.
+/// Run one command with an elapsed or CPU deadline and an elapsed grace.
 pub fn main(args: []const [:0]const u8, env: cater.command.Environment) u8 {
     if (args.len == 2 and std.mem.eql(u8, args[1], "--help")) {
         io.writeAll(1, usage);

@@ -1,5 +1,5 @@
-//! Userspace fork barrier for a process group. The parent releases all
-//! children by closing the last writer after assigning the foreground.
+//! Userspace fork barrier. The parent closes the last writer after
+//! assigning the foreground or installing a child CPU deadline.
 //! Children hold no writers while blocked and never inherit the gate on exec.
 
 const api = @import("posix.zig");
@@ -23,11 +23,11 @@ pub fn release(self: *Gate) void {
 }
 
 /// In a child, join the group before waiting for the parent to finish
-/// its matching setpgid calls. Zero creates a new group with this PID.
-pub fn join(self: *const Gate, pgid: u32) !void {
+/// setup. Zero creates a new group. Null keeps the inherited group.
+pub fn join(self: *const Gate, pgid: ?u32) !void {
     if (api.close(self.fds[1]) != 0) return error.Gate;
     defer _ = api.close(self.fds[0]);
-    if (api.setpgid(0, pgid) != 0) return error.Group;
+    if (pgid) |group| if (api.setpgid(0, group) != 0) return error.Group;
     var byte: [1]u8 = undefined;
     while (true) {
         const rc = api.read(self.fds[0], &byte);

@@ -33,7 +33,7 @@ const Cache = struct {
 
     fn find(self: *Cache, offset: u64) ?Slot {
         const base = std.mem.alignBackward(u64, offset, mm.page_size);
-        for (self.slots) |slot| {
+        for (&self.slots) |slot| {
             if (slot) |page| if (page.offset == base) return page;
         }
         return null;
@@ -77,7 +77,7 @@ const Cache = struct {
         if (fs.volume.failed or offset >= self.record.size()) return null;
         if (self.find(offset)) |page| return .{ .phys = page.phys };
         var phys: ?vm.PhysAddr = null;
-        for (self.slots) |slot| {
+        for (&self.slots) |slot| {
             if (slot == null) {
                 phys = frame.allocZeroedPage();
                 break;
@@ -101,7 +101,7 @@ const Cache = struct {
     // Faults cannot reinsert pages until the volume lock is released.
     // Refuse a racing usercopy before modifying either the FAT or cache.
     fn prepareResize(self: *Cache, boundary: u64) Error!void {
-        for (self.slots) |slot| {
+        for (&self.slots) |slot| {
             const page = slot orelse continue;
             if (page.offset + mm.page_size <= boundary) continue;
             self.pages.pager.revoke(page.offset);
@@ -126,7 +126,7 @@ const Cache = struct {
     }
 
     fn overlay(self: *Cache, offset: u64, src: []const u8) void {
-        for (self.slots) |slot| {
+        for (&self.slots) |slot| {
             const page = slot orelse continue;
             const start = @max(offset, page.offset);
             const end = @min(offset + src.len, page.offset + mm.page_size);
@@ -146,7 +146,7 @@ const Cache = struct {
         fs.mappings.remove(&cache.link);
         fs.lock.unlock();
         pages.pager.deinit();
-        for (cache.slots) |slot| {
+        for (&cache.slots) |slot| {
             if (slot) |page| _ = frame.decRef(page.phys);
         }
         fs.volume.allocator.destroy(cache);
@@ -303,7 +303,7 @@ const Node = struct {
         defer fs.lock.unlock();
         if (self.record) |record| {
             if (fs.find(record)) |cache| {
-                for (cache.slots) |slot| {
+                for (&cache.slots) |slot| {
                     if (slot) |page| try cache.flushPage(page, offset, offset +| length);
                 }
             }

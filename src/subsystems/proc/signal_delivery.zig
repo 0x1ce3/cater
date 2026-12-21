@@ -128,6 +128,15 @@ pub fn sendThread(pid: ?u32, tid: u32, event: signals.Event) SendError!void {
     try sendLocked(task.process, task, event);
 }
 
+/// Publish a validated timer expiration under the lifecycle lock. Preserve
+/// a full real-time queue so the caller can retry the original deadline.
+pub fn timerLocked(p: *Process, target: ?*proc.Task, event: signals.Event) error{WouldBlock}!void {
+    sendLocked(p, target, event) catch |err| switch (err) {
+        error.WouldBlock => return error.WouldBlock,
+        error.NoProcess, error.PermissionDenied => {},
+    };
+}
+
 fn sendLocked(target: *Process, task: ?*proc.Task, event: signals.Event) SendError!void {
     if (event.sig == 0 or target.state == .zombie) return;
     if (target.pid == 1 and target.signals.actions[event.sig - 1].handler == abi.SIG_DFL and
@@ -191,7 +200,10 @@ pub fn takeTimed(p: *Process, set: u64, deadline: u64) error{ Interrupted, Would
         const guard = lock().lock();
         const eligible = set & ~abi.unmaskable;
         const event = proc.currentTask().signals.queue.take(eligible) orelse p.signals.queue.take(eligible);
-        if (event != null) refreshLocked(p);
+        if (event) |record| {
+            p.timers.delivered(record);
+            refreshLocked(p);
+        }
         const interrupted = scheduler.currentThread().io_interrupted.load(.acquire);
         lock().unlock(guard);
         if (event) |e| return e;
@@ -267,6 +279,7 @@ pub fn resumeTimedWait(p: *Process) bool {
             if (p.signals.actions[@ctz(bits)].handler != abi.SIG_DFL) return false;
         }
         const event = p.signals.next(local) orelse return true;
+        p.timers.delivered(event);
         stopLocked(p, event.sig);
     }
 }
@@ -301,6 +314,7 @@ fn deliver(p: *Process, tf: *hal.Trap.TrapFrame) void {
             return;
         };
         task.fault_signal = null;
+        p.timers.delivered(event);
         const sig = event.sig;
         const action = state.actions[sig - 1];
         if (state.ignores(sig)) {

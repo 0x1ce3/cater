@@ -159,9 +159,10 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
 
     // 7. Wire scheduler, IPI, timer, and panic stop hooks, then enable interrupts on BSP.
     scheduler.initCurrentCpu() catch @panic("BSP scheduler init failed");
-    time.setSchedulerTickHook(scheduler.onTimerTick);
+    time.setSchedulerTickHook(handleTick);
     panic_mod.setStopPeersHook(scheduler.broadcastStopPeers);
     hal.Trap.setHooks(.{
+        .irq_stack_top = scheduler.irqStackTop,
         .on_timer_irq = time.onTimerIrq,
         .on_software_ipi = scheduler.onSoftwareIpi,
         .on_external_irq = handleExternalIrq,
@@ -304,6 +305,12 @@ fn activatePlatformMmioDevices() !void {
         sifive_test.primary.activateMmio(va);
         log.info(.fdt, "Activated MMIO SiFive Test Finisher at virt=0x{x:0>16}", .{va.value});
     }
+}
+
+fn handleTick() void {
+    scheduler.onTimerTick();
+    // A single hart advances shared timers after releasing its run queue.
+    if (percpu.currentCpuId() == 0) subsystems.proc.process.timers.onTick();
 }
 
 fn returnToUser(frame: *anyopaque) void {

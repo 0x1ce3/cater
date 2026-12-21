@@ -79,7 +79,7 @@ const Disk = struct {
     fn read(ctx: *anyopaque, lba: u64, dst: *block.Sector) block.Error!void {
         const self: *Disk = @ptrCast(@alignCast(ctx));
         try self.request(.read, lba, null);
-        dst.* = self.queue.payload.data;
+        @memcpy(dst, &self.queue.payload.data);
     }
 
     fn write(ctx: *anyopaque, lba: u64, src: *const block.Sector) block.Error!void {
@@ -97,7 +97,7 @@ const Disk = struct {
         // A late DMA completion must never race a new request after timeout.
         errdefer self.failed = true;
         const q = self.queue;
-        if (src) |data| q.payload.data = data.*;
+        if (src) |data| @memcpy(&q.payload.data, data);
         q.payload.header = .{ .op = @backingInt(op), .sector = lba };
         q.payload.status = 0xff;
         q.desc[0] = .{

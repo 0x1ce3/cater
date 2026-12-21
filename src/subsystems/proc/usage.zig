@@ -96,6 +96,12 @@ pub fn cpuMicros(caller: *Process, clock: p.usage.CpuClock) error{InvalidArgumen
     const lock = proc.lifecycleLock();
     const guard = lock.lock();
     defer lock.unlock(guard);
+    return cpuMicrosLocked(caller, clock);
+}
+
+/// Read a bound clock under a stable process and task membership snapshot.
+/// Interrupt code must bind a thread clock to its TID before arming it.
+pub fn cpuMicrosLocked(caller: *Process, clock: p.usage.CpuClock) error{InvalidArgument}!u64 {
     const counters = if (clock.thread) blk: {
         const task = if (clock.id == 0) proc.currentTask() else caller.findTaskLocked(clock.id) orelse return error.InvalidArgument;
         break :blk scheduler.usage(task.thread);

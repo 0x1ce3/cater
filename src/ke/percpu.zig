@@ -8,6 +8,7 @@
 const std = @import("std");
 const hal = @import("../hal/hal.zig");
 const boot_info = @import("../boot/boot_info.zig");
+const VirtAddr = @import("../mm/addr.zig").VirtAddr;
 
 /// Maximum logical CPUs supported in static Per-CPU storage.
 pub const max_cpus: usize = 64;
@@ -28,6 +29,8 @@ pub const PerCpu = struct {
     online: std.atomic.Value(bool) = .init(false),
     /// Set by timer ticks or cross-CPU wakeups when preemption is requested on trap exit.
     need_resched: std.atomic.Value(bool) = .init(false),
+    /// Set once before enabling interrupts. Only hard IRQ work uses it.
+    irq_stack_base: VirtAddr = .fromInt(0),
     /// Per-CPU monotonic timer tick counter.
     ticks: std.atomic.Value(u64) = .init(0),
     /// Per-CPU count of received Inter-Processor Interrupts.
