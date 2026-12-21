@@ -159,6 +159,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.setsid,
         posix.Sys.wait4,
         posix.Sys.waitid,
+        posix.Sys.gettimeofday,
         posix.Sys.clock_gettime,
         posix.Sys.clock_getres,
         posix.Sys.times,

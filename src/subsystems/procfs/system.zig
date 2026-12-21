@@ -59,12 +59,12 @@ fn cpuLine(w: *Writer, row: *const Cpu, aggregate: bool) !void {
 
 /// Preserve all ten Linux CPU columns. The existing real-time clock has
 /// the same epoch as uptime and no separate I/O wait accounting.
-pub fn stat(w: *Writer, value: *const System, cpus: []const Cpu) !void {
+pub fn stat(w: *Writer, value: *const System, cpus: []const Cpu, boot_seconds: u64) !void {
     const cpu = &value.cpu;
     try cpuLine(w, cpu, true);
     for (cpus) |*row| try cpuLine(w, row, false);
-    try w.print("intr {d}\nctxt {d}\nbtime 0\nprocesses {d}\n", .{
-        cpu.ticks +| cpu.ipis +| cpu.external, cpu.switches, value.created,
+    try w.print("intr {d}\nctxt {d}\nbtime {d}\nprocesses {d}\n", .{
+        cpu.ticks +| cpu.ipis +| cpu.external, cpu.switches, boot_seconds, value.created,
     });
     try w.print("procs_running {d}\nprocs_blocked 0\n", .{cpu.runnable});
 }
@@ -115,17 +115,17 @@ test "machine stat preserves sparse CPU identities, interrupt totals and clock t
     };
     var sys = System{ .created = 6 };
     for (cpus) |row| sys.cpu.add(row);
-    try stat(&w, &sys, &cpus);
+    try stat(&w, &sys, &cpus, 1_700_000_000);
     try t.expectEqualStrings(
         "cpu  1 2 3 4 0 0 0 0 0 0\ncpu0 0 2 0 0 0 0 0 0 0 0\ncpu6 0 0 3 4 0 0 0 0 0 0\n" ++
-            "intr 20\nctxt 2\nbtime 0\nprocesses 6\nprocs_running 0\nprocs_blocked 0\n",
+            "intr 20\nctxt 2\nbtime 1700000000\nprocesses 6\nprocs_running 0\nprocs_blocked 0\n",
         w.buffered(),
     );
     w = .fixed(&buf);
     try interrupts(&w, &cpus);
     try t.expect(std.mem.indexOf(u8, w.buffered(), "CPU6") != null);
     w = .fixed(buf[0..10]);
-    try t.expectError(error.WriteFailed, stat(&w, &sys, &cpus));
+    try t.expectError(error.WriteFailed, stat(&w, &sys, &cpus, 1_700_000_000));
 }
 
 test "memory units are KiB and mapped pages are not free" {

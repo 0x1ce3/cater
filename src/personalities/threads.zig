@@ -26,8 +26,8 @@ pub fn operate(p: *proc.Process, args: [6]u64) !i64 {
             const deadline = if (args[3] == 0) std.math.maxInt(u64) else blk: {
                 const ts = try copy.readUserValue(abi.Timespec, space, args[3]);
                 const us = try ts.waitMicros();
-                // Both supported clocks currently start at boot.
-                break :blk if (cmd == F.wait) time.uptimeUs() +| us else us;
+                if (cmd == F.wait) break :blk time.uptimeUs() +| us;
+                break :blk if (op & F.clock_realtime != 0) time.deadlineUs(us) else us;
             };
             try futex.wait(space, args[0], private, value, bits, deadline);
             return 0;

@@ -170,6 +170,8 @@ pub const Sys = struct {
     pub const umask: u64 = 166;
     /// Return the running CPU and NUMA node.
     pub const getcpu: u64 = 168;
+    /// Read Unix time with an optional legacy UTC timezone record.
+    pub const gettimeofday: u64 = 169;
     pub const getpid: u64 = 172;
     pub const getppid: u64 = 173;
     /// Real user ID.
