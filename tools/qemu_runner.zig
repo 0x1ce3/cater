@@ -225,6 +225,14 @@ pub fn main(init: std.process.Init) !void {
             inline else => |mode| runLink(mode, io, arena, argv.items, socket, timeout_sec),
         };
     }
+    if (links_test) {
+        // Reuse the test disk and firmware but boot without any implicit
+        // QEMU NIC before attaching the two independent user networks.
+        const base = argv.items.len;
+        try argv.appendSlice(arena, &.{ "-nic", "none" });
+        try runOffline(io, arena, argv.items, timeout_sec);
+        argv.shrinkRetainingCapacity(base);
+    }
     const netdev_index = argv.items.len + 1;
     // Test and opt-in interactive listeners are visible on host loopback only.
     const forward = if (test_mode) @as(?u16, 53536) else echo_port;
@@ -710,6 +718,44 @@ fn extraLinks(arena: mem.Allocator, argv: *std.ArrayList([]const u8), pci: bool,
     }
 }
 
+fn verifyRouting(log: []const u8, markers: []const []const u8) !void {
+    for ([_][]const u8{
+        "netlink interfaces passed", "netlink socket passed",     "netlink dump passed",
+        "netlink errors passed",     "netlink concurrent passed", "netlink routes passed",
+    }) |marker| {
+        if (mem.count(u8, log, marker) != 2) {
+            std.debug.print("[links] expected both musl clients to report {s}\n", .{marker});
+            return error.LinkTestFailed;
+        }
+    }
+    for (markers) |marker| {
+        if (mem.indexOf(u8, log, marker) == null) {
+            std.debug.print("[links] missing route output {s}\n", .{marker});
+            return error.LinkTestFailed;
+        }
+    }
+    for ([_][]const u8{ "netlink line ", "\nip: ", "[FAIL" }) |failure|
+        if (mem.indexOf(u8, log, failure) != null) return error.LinkTestFailed;
+}
+
+fn runOffline(io: Io, arena: mem.Allocator, argv: []const []const u8, timeout_sec: u64) !void {
+    var script = @import("terminal_script.zig").Script.offlineTest();
+    const result = try captureBoot(io, arena, argv, timeout_sec, "offline", &script);
+    if (!result.term.success() or script.missing() != null) return error.LinkTestFailed;
+    const log = result.captured.items;
+    if (mem.indexOf(u8, log, "VirtIO Ethernet (") != null or mem.indexOf(u8, log, " dev eth") != null) return error.LinkTestFailed;
+    try verifyRouting(log, &.{
+        "local 127.0.0.0/8 dev lo src 127.0.0.1",
+        "local ::1 dev lo src ::1",
+        "netinfo: route query failed (network unreachable)",
+        "multicast 224.0.0.1 dev lo src 127.0.0.1",
+        "inet 127.0.0.1/8 scope host lo",
+        "inet6 ::1/128 scope host",
+        "local ::1 dev lo table local scope host",
+    });
+    std.debug.print("[qemu_runner] PASS: loopback-only route queries and Linux interface enumeration\n", .{});
+}
+
 fn runLinks(io: Io, arena: mem.Allocator, argv: []const []const u8, timeout_sec: u64, pci: bool) !void {
     const address: Io.net.IpAddress = .{ .ip4 = .loopback(53535) };
     const echo = try address.bind(io, .{ .mode = .dgram, .protocol = .udp });
@@ -724,6 +770,20 @@ fn runLinks(io: Io, arena: mem.Allocator, argv: []const []const u8, timeout_sec:
     const result = try captureBoot(io, arena, argv, timeout_sec, "links", &script);
     if (!result.term.success() or script.missing() != null) return error.LinkTestFailed;
     const log = result.captured.items;
+    try verifyRouting(log, &.{
+        "192.0.2.1 via 10.42.0.2 dev eth1 src 10.42.1.42 metric 1",
+        "fe80::2 dev eth1 src fe80::5054:ff:feca:7e16 metric 1",
+        "broadcast 10.42.255.255 dev eth1 src 10.42.1.42 metric 1",
+        "multicast ff02::1 dev eth1 src fe80::5054:ff:feca:7e16 metric 1",
+        "3: eth1: <",
+        "mtu 1500 state UP",
+        "inet 10.42.1.42/16 brd 10.42.255.255 scope global dynamic eth1",
+        "inet6 fec1::5054:ff:feca:7e16/64 scope global dynamic",
+        "default via 10.42.0.2 dev eth1  src 10.42.1.42  metric 1",
+        "fec1::2 dev eth1  src fec1::5054:ff:feca:7e16  metric 1",
+        "10.42.0.2 dev eth1 lladdr ",
+        "fe80::2 dev eth1 lladdr ",
+    });
     if (pci and (mem.count(u8, log, "VirtIO Ethernet (PCI, IRQ 33)") != 2 or mem.indexOf(u8, log, "01:00.0 1af4:1041") == null)) return error.SharedInterruptMissing;
     for ([_][]const u8{ "links inventory passed", "links binding passed", "links routing passed", "links isolation passed", "links parallel passed", "links records passed" }) |marker| {
         if (mem.count(u8, log, marker) != 2) {

@@ -152,7 +152,7 @@ pub fn build(b: *std.Build) void {
 
     const interactive = if (ktest) buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, false, clock).disk_img else normal_img.disk_img;
     inline for (.{
-        .{ "links", "Verify two Ethernet adapters, routes, socket bindings and concurrent traffic" },
+        .{ "links", "Verify offline routing, two Ethernet adapters, Linux queries and concurrent traffic" },
         .{ "groups", "Verify IPv4 broadcast, multicast and IGMP on an isolated Ethernet link" },
         .{ "ipv6", "Verify IPv6 discovery, routing, UDP and MLD on an isolated Ethernet link" },
     }) |fixture| {

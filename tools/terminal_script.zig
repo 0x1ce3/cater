@@ -96,6 +96,31 @@ const ipv6_steps = [_]Step{
     .{ .expect = prompt, .send = "poweroff\n" },
 };
 
+const routing_steps = [_]Step{
+    .{ .expect = prompt, .send = "musl-test --netlink-interfaces\n" },
+    .{ .expect = prompt, .send = "dynamic-test --netlink-interfaces\n" },
+    .{ .expect = prompt, .send = "musl-test --netlink-socket\n" },
+    .{ .expect = prompt, .send = "dynamic-test --netlink-socket\n" },
+    .{ .expect = prompt, .send = "musl-test --netlink-dump\n" },
+    .{ .expect = prompt, .send = "dynamic-test --netlink-dump\n" },
+    .{ .expect = prompt, .send = "musl-test --netlink-errors\n" },
+    .{ .expect = prompt, .send = "dynamic-test --netlink-errors\n" },
+    .{ .expect = prompt, .send = "musl-test --netlink-concurrent\n" },
+    .{ .expect = prompt, .send = "dynamic-test --netlink-concurrent\n" },
+    .{ .expect = prompt, .send = "musl-test --netlink-routes\n" },
+    .{ .expect = prompt, .send = "dynamic-test --netlink-routes\n" },
+};
+
+const offline_steps = routing_steps ++ [_]Step{
+    .{ .expect = prompt, .send = "netinfo -a\n" },
+    .{ .expect = prompt, .send = "netinfo -a -r\n" },
+    .{ .expect = prompt, .send = "netinfo -r 192.0.2.1\n" },
+    .{ .expect = prompt, .send = "netinfo -r 224.0.0.1\n" },
+    .{ .expect = prompt, .send = "busybox ip addr show dev lo\n" },
+    .{ .expect = prompt, .send = "/usr/bin/busybox ip -6 route show table all\n" },
+    .{ .expect = prompt, .send = "poweroff\n" },
+};
+
 const link_steps = [_]Step{
     .{ .expect = prompt, .send = "musl-test --links-inventory\n" },
     .{ .expect = prompt, .send = "dynamic-test --links-inventory\n" },
@@ -109,6 +134,7 @@ const link_steps = [_]Step{
     .{ .expect = prompt, .send = "dynamic-test --links-parallel\n" },
     .{ .expect = prompt, .send = "musl-test --links-records\n" },
     .{ .expect = prompt, .send = "dynamic-test --links-records\n" },
+} ++ routing_steps ++ [_]Step{
     .{ .expect = prompt, .send = "netinfo -a\n" },
     .{ .expect = prompt, .send = "ping -I eth0\n" },
     .{ .expect = prompt, .send = "ping -I eth1\n" },
@@ -118,6 +144,15 @@ const link_steps = [_]Step{
     .{ .expect = prompt, .send = "busybox route -n\n" },
     .{ .expect = prompt, .send = "busybox route -A inet6 -n\n" },
     .{ .expect = prompt, .send = "busybox arp -an\n" },
+    .{ .expect = prompt, .send = "netinfo -r -i eth1 192.0.2.1\n" },
+    .{ .expect = prompt, .send = "netinfo -r fe80::2%eth1\n" },
+    .{ .expect = prompt, .send = "netinfo -r 10.42.255.255\n" },
+    .{ .expect = prompt, .send = "netinfo -r ff02::1%eth1\n" },
+    .{ .expect = prompt, .send = "busybox ip link show dev eth1\n" },
+    .{ .expect = prompt, .send = "busybox ip addr show dev eth1\n" },
+    .{ .expect = prompt, .send = "/usr/bin/busybox ip route show dev eth1\n" },
+    .{ .expect = prompt, .send = "busybox ip -6 route get fec1::2\n" },
+    .{ .expect = prompt, .send = "busybox ip neigh\n" },
     .{ .expect = prompt, .send = "netstat -6t\n" },
     .{ .expect = prompt, .send = "poweroff\n" },
 };
@@ -138,6 +173,11 @@ pub const Script = struct {
     // include the complete command spelling, so they still need cursor.
     pending: []const u8 = "",
     echo_at: usize = 0,
+
+    /// Verify routing and interface enumeration with no Ethernet device.
+    pub fn offlineTest() Script {
+        return .{ .plan = &offline_steps };
+    }
 
     /// Check independent address domains and simultaneous socket traffic.
     pub fn linksTest() Script {
