@@ -1,4 +1,4 @@
-/* Linux UDPv6 acceptance. Each case owns its ports and descriptors. The
+/* Linux IPv6 socket acceptance. Each case owns its ports and descriptors. The
  * ordinary suites use only local routes and work without Ethernet. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -522,5 +522,341 @@ int test_ipv6_link(void) {
     empty(fd);
     CHECK(!close(fd));
     puts("ipv6 link passed");
+    return 0;
+}
+
+
+/* IPv6 listeners, accepted descriptions and stream shutdown. */
+static int stream6(int flags) {
+    int fd = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC | flags, IPPROTO_TCP);
+    CHECK(fd >= 0);
+    struct timeval wait = { .tv_sec=3 };
+    CHECK(!setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait));
+    return fd;
+}
+
+static void same6(struct sockaddr_in6 a, struct sockaddr_in6 b) {
+    CHECK(!memcmp(&a, &b, sizeof a));
+}
+
+static void ready6(int fd, short events) {
+    struct pollfd watch = { .fd=fd, .events=events };
+    CHECK(poll(&watch, 1, 3000) == 1 && (watch.revents & events) == events);
+}
+
+static void handshake6(int tx, struct sockaddr_in6 peer) {
+    FAILS(connect(tx, SA(peer), sizeof peer), EINPROGRESS);
+    ready6(tx, POLLOUT);
+    CHECK(!get(tx, SOL_SOCKET, SO_ERROR));
+    same6(endpoint(tx, 1), peer);
+}
+
+int test_ipv6_streams(void) {
+    int server = stream6(0);
+    CHECK(get(server, SOL_SOCKET, SO_DOMAIN) == AF_INET6);
+    CHECK(get(server, SOL_SOCKET, SO_TYPE) == SOCK_STREAM);
+    CHECK(get(server, SOL_SOCKET, SO_PROTOCOL) == IPPROTO_TCP);
+    set(server, IPPROTO_IPV6, IPV6_V6ONLY, 1);
+    struct sockaddr_in6 name = assign(server, address("::", 0, 0));
+    struct sockaddr_in6 target = address("::1", ntohs(name.sin6_port), 0);
+    CHECK(!listen(server, 3) && get(server, SOL_SOCKET, SO_ACCEPTCONN) == 1);
+    int tx = stream6(SOCK_NONBLOCK);
+    struct sockaddr_in6 local = assign(tx, address("::1", 0, 0));
+    handshake6(tx, target);
+    same6(endpoint(tx, 0), local);
+    CHECK(get(tx, IPPROTO_IPV6, IPV6_MTU) == 1500);
+    ready6(server, POLLIN);
+    struct sockaddr_in6 remote;
+    socklen_t n = sizeof remote;
+    int rx = accept4(server, SA(remote), &n, SOCK_CLOEXEC | SOCK_NONBLOCK);
+    CHECK(rx >= 0 && n == sizeof remote && (fcntl(rx, F_GETFD) & FD_CLOEXEC));
+    CHECK((fcntl(rx, F_GETFL) & O_NONBLOCK) && get(rx, SOL_SOCKET, SO_DOMAIN) == AF_INET6);
+    same6(remote, local);
+    same6(endpoint(rx, 0), target);
+    same6(endpoint(rx, 1), local);
+    CHECK(!close(server));
+    int copy = dup(rx);
+    CHECK(copy >= 0 && !close(rx));
+    char data[16];
+    FAILS(read(copy, data, sizeof data), EAGAIN);
+    struct iovec piece[] = {{"abc",3}, {"def",3}};
+    struct msghdr msg = { .msg_iov=piece, .msg_iovlen=2 };
+    CHECK(sendmsg(tx, &msg, MSG_NOSIGNAL) == 6);
+    CHECK(!shutdown(tx, SHUT_WR));
+    ready6(copy, POLLRDHUP | POLLIN);
+    CHECK(recv(copy, data, 6, MSG_PEEK) == 6 && !memcmp(data, "abcdef", 6));
+    FAILS(recv(copy, (void *)(uintptr_t)1, 6, 0), EFAULT);
+    CHECK(recv(copy, data, 6, 0) == 6 && !memcmp(data, "abcdef", 6));
+    CHECK(!read(copy, data, 1) && send(copy, "tail", 4, 0) == 4);
+    CHECK(!shutdown(copy, SHUT_WR));
+    CHECK(read(tx, data, sizeof data) == 4 && !memcmp(data, "tail", 4));
+    CHECK(!read(tx, data, 1));
+    FAILS(send(tx, "end", 3, MSG_NOSIGNAL), EPIPE);
+    CHECK(!close(tx) && !close(copy));
+    puts("ipv6 streams passed");
+    return 0;
+}
+
+
+int test_ipv6_dual(void) {
+    struct sockaddr_in v4 = {
+        .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK), .sin_port = htons(42310),
+    };
+    struct sockaddr_in6 v6 = address("::1", 42310, 0);
+    int s4 = socket(AF_INET, SOCK_STREAM, 0), s6 = stream6(0);
+    CHECK(s4 >= 0 && !bind(s4, SA(v4), sizeof v4) && !listen(s4, 2));
+    assign(s6, v6);
+    CHECK(!listen(s6, 2));
+    int c4 = socket(AF_INET, SOCK_STREAM, 0), c6 = stream6(0);
+    CHECK(c4 >= 0 && !connect(c6, SA(v6), sizeof v6));
+    struct pollfd watch[] = {{s4,POLLIN,0}, {s6,POLLIN,0}};
+    CHECK(poll(watch, 2, 0) == 1 && !watch[0].revents && watch[1].revents == POLLIN);
+    CHECK(!connect(c4, SA(v4), sizeof v4) && poll(watch, 2, 10) == 2);
+    int a6 = accept(s6, NULL, NULL);
+    int a4 = accept(s4, NULL, NULL);
+    CHECK(a4 >= 0 && a6 >= 0);
+    CHECK(get(a4, SOL_SOCKET, SO_DOMAIN) == AF_INET && get(a6, SOL_SOCKET, SO_DOMAIN) == AF_INET6);
+    /* Reuse the same numeric port on all four independent transports. */
+    int d4 = socket(AF_INET, SOCK_DGRAM, 0), d6 = open6();
+    CHECK(d4 >= 0 && !bind(d4, SA(v4), sizeof v4));
+    assign(d6, v6);
+    CHECK(sendto(d4, "a", 1, 0, SA(v4), sizeof v4) == 1);
+    transmit(d6, v6, "b", 1);
+    CHECK(write(c4, "c", 1) == 1 && write(c6, "d", 1) == 1);
+    int all[] = { d4, d6, a4, a6 };
+    char byte;
+    for (unsigned i = 0; i < 4; ++i) {
+        ready6(all[i], POLLIN);
+        CHECK(read(all[i], &byte, 1) == 1 && byte == (char)('a'+i));
+        CHECK(!close(all[i]));
+    }
+    CHECK(!close(c4) && !close(c6) && !close(s4) && !close(s6));
+    puts("ipv6 dual passed");
+    return 0;
+}
+
+int test_ipv6_stream_errors(void) {
+    struct sockaddr_in6 mapped = address("::ffff:127.0.0.1", 42312, 0);
+    struct sockaddr_in6 group = address("ff02::3", 42312, 2);
+    struct sockaddr_in6 target = address("::1", 42312, 0);
+    struct sockaddr_in6 link = address("fe80::abcd", 42312, 0);
+    int server = stream6(0), one = 1, zero = 0;
+    FAILS(setsockopt(server, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof zero), EINVAL);
+    FAILS(bind(server, SA(group), sizeof group), EINVAL);
+    FAILS(bind(server, SA(mapped), sizeof mapped), EAFNOSUPPORT);
+    FAILS(bind(server, SA(target), 23), EINVAL);
+    FAILS(bind(server, SA(link), sizeof link), EINVAL);
+    link.sin6_scope_id = 88;
+    FAILS(bind(server, SA(link), sizeof link), ENODEV);
+    assign(server, target);
+    FAILS(setsockopt(server, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one), EINVAL);
+    CHECK(!listen(server, 2));
+    int fd = stream6(0);
+    FAILS(bind(fd, SA(target), sizeof target), EADDRINUSE);
+    FAILS(connect(fd, SA(mapped), sizeof mapped), EAFNOSUPPORT);
+    FAILS(connect(fd, SA(group), sizeof group), EINVAL);
+    CHECK(!connect(fd, SA(target), 24));
+    socklen_t short_len = 4;
+    struct sockaddr_in6 remote;
+    memset(&remote, 0xcc, sizeof remote);
+    int rx = accept(server, SA(remote), &short_len);
+    CHECK(rx >= 0 && short_len == sizeof remote && remote.sin6_family == AF_INET6);
+    CHECK(remote.sin6_port == endpoint(fd, 0).sin6_port && remote.sin6_flowinfo == 0xccccccccu);
+    CHECK(write(fd, "pending", 7) == 7 && !close(rx));
+    ready6(fd, POLLERR);
+    socklen_t length = sizeof one;
+    FAILS(getsockopt(fd, SOL_SOCKET, SO_ERROR, (void *)(uintptr_t)1, &length), EFAULT);
+    CHECK(get(fd, SOL_SOCKET, SO_ERROR) == ECONNRESET && !get(fd, SOL_SOCKET, SO_ERROR));
+    CHECK(!close(fd) && !close(server));
+    fd = stream6(SOCK_NONBLOCK);
+    FAILS(connect(fd, SA(target), sizeof target), EINPROGRESS);
+    ready6(fd, POLLERR | POLLOUT);
+    CHECK(get(fd, SOL_SOCKET, SO_ERROR) == ECONNREFUSED);
+    CHECK(!get(fd, SOL_SOCKET, SO_ERROR));
+    CHECK(!close(fd));
+    puts("ipv6 stream-errors passed");
+    return 0;
+}
+
+
+int test_ipv6_flow(void) {
+    int listener = stream6(0);
+    struct sockaddr_in6 dest = assign(listener, address("::1", 0, 0));
+    CHECK(!listen(listener, 1));
+    int tx = stream6(SOCK_NONBLOCK), queued = stream6(SOCK_NONBLOCK);
+    handshake6(tx, dest);
+    FAILS(connect(queued, SA(dest), sizeof dest), EINPROGRESS);
+    struct pollfd watch = { queued, POLLOUT, 0 };
+    CHECK(!poll(&watch, 1, 0));
+    int rx = accept(listener, NULL, NULL);
+    CHECK(rx >= 0);
+    same6(endpoint(rx, 1), endpoint(tx, 0));
+    int events = epoll_create1(EPOLL_CLOEXEC);
+    struct epoll_event ev = { .events=EPOLLOUT, .data.fd=queued };
+    CHECK(events >= 0 && !epoll_ctl(events, EPOLL_CTL_ADD, queued, &ev));
+    CHECK(epoll_wait(events, &ev, 1, 3000) == 1 && ev.data.fd == queued && (ev.events & EPOLLOUT));
+    CHECK(!get(queued, SOL_SOCKET, SO_ERROR));
+    CHECK(!epoll_ctl(events, EPOLL_CTL_DEL, queued, NULL));
+    CHECK(!close(listener));
+    ready6(queued, POLLERR);
+    CHECK(get(queued, SOL_SOCKET, SO_ERROR) == ECONNRESET);
+    CHECK(!close(queued));
+
+    unsigned char block[2048];
+    size_t total = 0;
+    for (;;) {
+        for (size_t i = 0; i < sizeof block; ++i) block[i] = (unsigned char)((i + total) * 19);
+        ssize_t n = write(tx, block, sizeof block);
+        if (n < 0) {
+            CHECK(errno == EAGAIN);
+            break;
+        }
+        CHECK(n > 0 && total < 1024 * 1024);
+        total += n;
+    }
+    CHECK(total >= 8192);
+    ev = (struct epoll_event){ .events=EPOLLOUT, .data.fd=tx };
+    CHECK(!epoll_ctl(events, EPOLL_CTL_ADD, tx, &ev));
+    CHECK(!epoll_wait(events, &ev, 1, 0));
+    size_t count = 0;
+    for (;;) {
+        ssize_t got = read(rx, block, sizeof block);
+        CHECK(got >= 0);
+        if (!got) break;
+        for (ssize_t i = 0; i < got; ++i) CHECK(block[i] == (unsigned char)((i + count) * 19));
+        if (!count) {
+            CHECK(epoll_wait(events, &ev, 1, 1000) == 1 && ev.data.fd == tx && (ev.events & EPOLLOUT));
+            CHECK(!shutdown(tx, SHUT_WR));
+        }
+        count += got;
+    }
+    CHECK(count == total);
+    CHECK(!shutdown(rx, SHUT_WR) && !close(rx) && !close(tx) && !close(events));
+    puts("ipv6 flow passed");
+    return 0;
+}
+
+struct stream_job {
+    int fd;
+    unsigned id;
+};
+
+static void transfer6(int fd, unsigned id, int send_bytes) {
+    unsigned char data[3827];
+    const size_t length = 65539 + id * 173;
+    size_t count = 0;
+    while (count < length) {
+        size_t size = length - count;
+        if (size > sizeof data) size = sizeof data;
+        if (send_bytes) {
+            for (size_t i = 0; i < size; ++i) data[i] = (unsigned char)(id * 37 + (count + i) * 17);
+        }
+        ssize_t n = send_bytes ? write(fd, data, size) : read(fd, data, size);
+        CHECK(n > 0 && n <= (ssize_t)size);
+        if (!send_bytes) {
+            for (ssize_t i = 0; i < n; ++i) CHECK(data[i] == (unsigned char)(id * 37 + (count + i) * 17));
+        }
+        count += n;
+    }
+    if (send_bytes) CHECK(!shutdown(fd, SHUT_WR));
+    else CHECK(!read(fd, data, 1));
+}
+
+static void *transfer_worker6(void *opaque) {
+    const struct stream_job *job = opaque;
+    transfer6(job->fd, job->id, 1);
+    transfer6(job->fd, job->id + workers, 0);
+    CHECK(!close(job->fd));
+    return NULL;
+}
+
+int test_ipv6_parallel(void) {
+    int server = stream6(0);
+    struct sockaddr_in6 dest = assign(server, address("::1", 0, 0));
+    CHECK(!listen(server, workers));
+    int accepted[workers];
+    pthread_t threads[workers];
+    struct stream_job jobs[workers];
+    for (unsigned i = 0; i < workers; ++i) {
+        jobs[i] = (struct stream_job){stream6(0), i};
+        CHECK(!connect(jobs[i].fd, SA(dest), sizeof dest));
+        accepted[i] = accept(server, NULL, NULL);
+        CHECK(accepted[i] >= 0);
+        same6(endpoint(accepted[i], 1), endpoint(jobs[i].fd, 0));
+        CHECK(!pthread_create(threads + i, NULL, transfer_worker6, jobs + i));
+    }
+    CHECK(!close(server));
+    for (unsigned j = 0; j < workers; ++j) {
+        const unsigned i = workers - 1 - j;
+        transfer6(accepted[i], i, 0);
+        transfer6(accepted[i], i + workers, 1);
+        CHECK(!pthread_join(threads[i], NULL));
+        CHECK(!close(accepted[i]));
+    }
+    puts("ipv6 parallel passed");
+    return 0;
+}
+
+
+/* A private router answers the active open and then starts a connection
+ * in the opposite direction. This probe needs the test-ipv6 peer. */
+int test_ipv6_wire(void) {
+    struct sockaddr_in6 remote = address("2001:db8:aa::42", 42401, 0);
+    struct sockaddr_in6 local = address("2001:db8:ca7e:1:5054:ff:feca:7e15", 42402, 0);
+    int fd = stream6(SOCK_NONBLOCK);
+    handshake6(fd, remote);
+    CHECK(get(fd, IPPROTO_IPV6, IPV6_MTU) == 1400);
+    struct sockaddr_in6 name = endpoint(fd, 0);
+    CHECK(name.sin6_port && !memcmp(&local.sin6_addr, &name.sin6_addr, 16));
+    CHECK(!fcntl(fd, F_SETFL, 0));
+    unsigned char sent[4333], seen[sizeof sent];
+    for (size_t i = 0; i < sizeof sent; ++i) sent[i] = (unsigned char)(31 * i + 3);
+    size_t bytes = 0;
+    while (bytes < sizeof sent) {
+        ssize_t n = write(fd, sent + bytes, sizeof sent - bytes);
+        CHECK(n > 0);
+        bytes += n;
+    }
+    CHECK(!shutdown(fd, SHUT_WR));
+    bytes = 0;
+    while (bytes < sizeof seen) {
+        ssize_t n = read(fd, seen + bytes, sizeof seen - bytes);
+        CHECK(n > 0);
+        bytes += n;
+    }
+    CHECK(!memcmp(sent, seen, sizeof seen) && !read(fd, seen, 1));
+    CHECK(!close(fd));
+
+    int listener = stream6(0);
+    same6(assign(listener, local), local);
+    CHECK(!listen(listener, 2));
+    int udp = open6();
+    struct sockaddr_in6 control = address("2001:db8:aa::42", 42405, 0);
+    transmit(udp, control, "listen", 6);
+    struct sockaddr_in6 peer;
+    socklen_t len = sizeof peer;
+    int child = accept4(listener, SA(peer), &len, SOCK_CLOEXEC);
+    CHECK(child >= 0 && len == sizeof peer);
+    same6(peer, address("2001:db8:aa::42", 42403, 0));
+    same6(endpoint(child, 0), local);
+    CHECK(!close(listener));
+    CHECK(get(child, IPPROTO_IPV6, IPV6_MTU) == 1400);
+    CHECK(read(child, seen, sizeof seen) == 9 && !memcmp(seen, "in\0bound!", 9));
+    CHECK(!read(child, seen, 1));
+    CHECK(write(child, "back\0link", 9) == 9);
+    CHECK(!shutdown(child, SHUT_WR) && !close(child));
+    /* A second inbound SYN is for a closed port. The peer confirms
+     * receipt of a correctly sequenced reset on the control socket. */
+    transmit(udp, control, "closed", 6);
+    CHECK(read(udp, seen, sizeof seen) == 7 && !memcmp(seen, "refused", 7));
+    CHECK(!close(udp));
+
+    int missing = stream6(SOCK_NONBLOCK);
+    struct sockaddr_in6 absent = address("2001:db8:ca7e:1::dead", 42401, 0);
+    FAILS(connect(missing, SA(absent), sizeof absent), EINPROGRESS);
+    ready6(missing, POLLOUT);
+    CHECK(get(missing, SOL_SOCKET, SO_ERROR) == EHOSTUNREACH);
+    CHECK(!close(missing));
+    puts("ipv6 wire passed");
     return 0;
 }

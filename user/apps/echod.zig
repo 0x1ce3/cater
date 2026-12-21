@@ -1,4 +1,4 @@
-//! Userspace IPv4 echo server. One ppoll loop owns all descriptors by default.
+//! Userspace TCP echo server. One epoll loop owns all descriptors by default.
 //! Optional fork mode bounds and reaps children, each owning one connection.
 
 const std = @import("std");
@@ -7,7 +7,7 @@ const api = cater.posix;
 const posix = cater.abi.posix;
 
 fn usage() u8 {
-    cater.io.eprint("usage: echod [--fork] [port [connections]]\n", .{});
+    cater.io.eprint("usage: echod [-6] [--fork] [port [connections]]\n", .{});
     return 2;
 }
 
@@ -85,7 +85,9 @@ fn serveForked(server: i32, limit: u32) u8 {
 }
 
 /// Serves in the foreground until the optional connection count is reached.
-pub fn main(args: []const [:0]const u8) u8 {
+pub fn main(argv: []const [:0]const u8) u8 {
+    const v6 = argv.len > 1 and std.mem.eql(u8, argv[1], "-6");
+    const args = if (v6) argv[1..] else argv;
     const forked = args.len > 1 and std.mem.eql(u8, args[1], "--fork");
     const params = args[if (forked) @as(usize, 2) else 1..];
     if (params.len > 2) return usage();
@@ -93,14 +95,19 @@ pub fn main(args: []const [:0]const u8) u8 {
     const limit = if (params.len > 1) std.fmt.parseInt(u32, params[1], 10) catch return usage() else 0;
     if (port == 0 or (params.len > 1 and limit == 0)) return usage();
     const flags = posix.SOCK_CLOEXEC | (if (forked) 0 else posix.SOCK_NONBLOCK);
-    const rc = api.socket(posix.AF_INET, posix.SOCK_STREAM | flags, 0);
+    const local = cater.Endpoint.wildcard(v6, port);
+    const rc = api.socket(local.family(), posix.SOCK_STREAM | flags, 0);
     if (rc < 0) return fail("socket", rc);
     const server: i32 = @intCast(rc);
-    const bound = api.bind(server, &posix.SockAddrIn.init(0, port));
+    const bound = local.bind(server);
     if (bound < 0) return fail("bind", bound);
     const listening = api.listen(server, 8);
     if (listening < 0) return fail("listen", listening);
     if (forked and api.setReceiveTimeout(server, 500_000) < 0) return 1;
-    cater.io.print("echod: listening on 0.0.0.0:{d} ({s})\n", .{ port, if (forked) "fork" else "ppoll" });
-    return if (forked) serveForked(server, limit) else @import("echo_loop.zig").serve(server, limit, null);
+    cater.io.print("echod: listening on {s}:{d} ({s})\n", .{ if (v6) "[::]" else "0.0.0.0", port, if (forked) "fork" else "epoll" });
+    if (forked) return serveForked(server, limit);
+    const loop = @import("echo_loop.zig");
+    var services = [_]loop.Service{.{ .server = server }};
+    defer services[0].deinit();
+    return loop.serve(&services, limit);
 }

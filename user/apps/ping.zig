@@ -12,10 +12,11 @@ fn ping6(args: []const [:0]const u8) u8 {
         if (rc < 0) return failure(rc);
         if (info.router.isAny()) return failure(posix.negErrno(.ENETUNREACH));
         break :blk .{ .address = info.router, .scope = cater.abi.native.ethernet_index };
-    } else if (@import("std").ascii.eqlIgnoreCase(args[0], "localhost"))
-        .{ .address = .loopback }
-    else
-        cater.ipv6.parseScoped(args[0]) orelse return usage();
+    } else cater.native.resolveScoped(args[0]) catch |err| {
+        if (err == error.InvalidName) return usage();
+        cater.io.eprint("ping: {s}: {s}\n", .{ args[0], @errorName(err) });
+        return 1;
+    };
     const rtt = cater.native.ping6(target.address, target.scope);
     if (rtt < 0) return failure(rtt);
     var buf: [39]u8 = undefined;
@@ -49,7 +50,7 @@ pub fn main(args: []const [:0]const u8) u8 {
 }
 
 fn usage() u8 {
-    cater.io.eprint("usage: ping [address or hostname]\n       ping -6 [IPv6-address[%zone]|localhost]\n", .{});
+    cater.io.eprint("usage: ping [address or hostname]\n       ping -6 [IPv6-address[%zone]|hostname]\n", .{});
     return 2;
 }
 

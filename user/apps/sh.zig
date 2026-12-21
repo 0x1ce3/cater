@@ -114,7 +114,8 @@ pub fn main(args: []const [:0]const u8, env: cater.command.Environment) u8 {
                     "Recording: script [-aqef] [-t timing] [-c command] [output] [-- program args...], scriptreplay [--check] timing [output]\n" ++
                     "Commands:  ls, cat, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, timeout, time, date, stat, touch, prlimit, ps, pfiles, top, free, uptime, vmstat, taskset, nice, renice, chrt, setsid, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
                     "UDP:       udp [-6] [--info] [--ttl hops] [--tos class] host port message [timeout-ms]\n" ++
-                    "IPv6:      netinfo -6, netstat -6, ping -6 ::1, udp -6 --listen --info ff02::123%lo 4000\n" ++
+                    "IPv6:      netinfo -6, netstat -6t, ping -6 ::1, nslookup -6 host, udp -6 --listen --info ff02::123%lo 4000\n" ++
+                    "Streams:   tcp [-6] [--bench] host port ..., httpget http://[::1]:8080/, echod [-6] [--fork], udpechod [-6], muxd [-6|--dual]\n" ++
                     "Events:    events [samples [period-ms]], timeout [--cpu] [-g] [-v] [-k grace] duration command [args...]\n" ++
                     "Files:     ls [-lduc], cp [-rnp], stat [-L] [-c FORMAT] FILE..., touch [-acmh] [-d TIME | -r REF] FILE...\n" ++
                     "Clock:     date [-u] [-I] [--rtc | -d TIME | -r FILE] [+FORMAT], busybox hwclock -ru\n" ++

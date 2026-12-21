@@ -35,7 +35,7 @@ zig build test
 # 3. 编译内核 ELF、49 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 188 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 196 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -420,9 +420,9 @@ nslookup example.com
 ping example.com
 ```
 
-`netinfo` 显示本机回环流量、DHCP 租约、地址、网关、DNS 服务器和收发计数。默认配置通常会分配 `10.0.2.15/24`。`ping` 不带参数时探测虚拟网关。`nslookup`、`ping` 和 `httpget` 通过 [IPv4 UDP 套接字](docs/userspace-and-syscalls.md#ipv4-datagram-sockets)解析域名。外部域名解析和 ICMP 回包取决于宿主机网络环境。
+`netinfo` 显示本机回环流量、DHCP 租约、地址、网关、DNS 服务器和收发计数。默认配置通常会分配 `10.0.2.15/24`。`ping` 不带参数时探测虚拟网关。域名解析默认查询 A 记录，使用 [`-6`](#ipv6-流连接与-dns) 查询 AAAA 记录。外部域名解析和 ICMP 回包取决于宿主机网络环境。
 
-`httpget` 通过[阻塞式 IPv4 套接字](docs/userspace-and-syscalls.md#ipv4-stream-sockets)发送 HTTP/1.0 请求，输出状态行、响应头和正文。它支持 IPv4 地址和域名，仅支持明文 HTTP。主动发起和被动接收的 TCP 连接共用 16 个槽位。运行 [`netstat`](docs/userspace-and-syscalls.md#network-diagnostics) 可查看监听端口、TCP 连接状态、收发队列大小和已绑定的 UDP 端口。要在本机试用，请在仓库根目录的另一个终端中运行 `python -m http.server 8080 --bind 127.0.0.1 --directory docs`，然后在 Cater 中运行以下命令。
+`httpget` 通过[阻塞式流套接字](docs/userspace-and-syscalls.md#ipv4-stream-sockets)发送 HTTP/1.0 请求，输出状态行、响应头和正文。支持域名、IPv4 地址和带方括号的 IPv6 地址，仅支持明文 HTTP。每个地址族各有 16 个 TCP 槽位，供主动发起和被动接收的连接共用。运行 [`netstat`](docs/userspace-and-syscalls.md#network-diagnostics) 可查看监听端口、TCP 连接状态、收发队列大小和已绑定的 UDP 端口。要在本机试用，请在仓库根目录的另一个终端中运行 `python -m http.server 8080 --bind 127.0.0.1 --directory docs`，然后在 Cater 中运行以下命令。
 
 ```sh
 httpget http://10.0.2.2:8080/roadmap.md > /data/roadmap.txt
@@ -481,6 +481,28 @@ wait
 
 在宿主机运行 `zig build test-ipv6`，通过隔离以太网对端验证[邻居发现与路由](docs/vfs-and-drivers.md#ipv6-discovery-and-routing)。添加 `-Dvirtio-pci=true` 可覆盖 PCI 网卡。[IPv6 套接字](docs/userspace-and-syscalls.md#ipv6-datagram-sockets)使用独立端口表。每个数据报须装入一帧，MTU 为 1500 时最多可发 1452 字节载荷。
 
+### IPv6 流连接与 DNS
+
+在 `nslookup`、`ping`、`udp`、`tcp` 和 `httpget` 中使用 `-6` 可以查询 [AAAA 记录](https://www.rfc-editor.org/rfc/rfc3596.html)。即使没有网卡，`localhost` 也能解析为 `::1`。在 Cater 终端中运行以下命令，每次等服务端打印监听地址后再发送数据。
+
+```text
+nslookup -6 localhost
+echod -6 43127 3 &
+netstat -6t
+tcp -6 --bench localhost 43127 20577 3
+wait
+udpechod -6 43127 1 &
+udp -6 --info ::1 43127 echo
+wait
+netstat -6t
+```
+
+基准测试会校验 61,731 字节。每条回环连接占用两个槽位。`echod -6 --fork` 为每个客户端创建进程。`muxd -6` 同时提供 TCP 和 UDP 服务，`muxd --dual` 为 IPv4 和 IPv6 分别建立[监听套接字](docs/userspace-and-syscalls.md#ipv6-stream-sockets)。按 `q` 后停止接收新连接，等已有客户端完成传输再退出。
+
+`nslookup [-6] 域名 [服务器地址 [端口]]` 可指定 IPv4 或 IPv6 服务器地址。未指定时，查询 AAAA 优先使用路由通告中的 DNS 服务器，查询 A 优先使用 DHCP 提供的地址。缺少首选配置时使用另一项。若匹配的 UDP 响应带有截断标志，解析器会向同一服务器和端口发起 TCP 重试。
+
+可以用 `httpget -6 http://example.com/` 按域名访问，或用 `httpget http://[2001:db8::7]:8080/docs` 按 [IPv6 地址](https://www.rfc-editor.org/rfc/rfc3986.html#section-3.2.2)访问。请将示例地址换成实际可达的服务器。宿主机运行 `zig build test-ipv6` 可在隔离链路上验证 DNS、HTTP、入站连接、校验和错误、重传和半关闭，无需访问公网。
+
 ### TCP 传输
 
 在宿主机的一个终端运行 `zig build tcp-echo`，启动监听 `127.0.0.1:53538` 的并发回显服务。在另一个终端运行 `zig build run` 启动 Cater，然后在虚拟机内用 [`tcp`](user/apps/tcp.zig) 试用管道、文件传输和四连接并发测试。
@@ -524,7 +546,7 @@ python -c "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); 
 python -c "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(('127.0.0.1', 53536)); data, peer = s.recvfrom(1472); s.sendto(data, peer); s.close()"
 ```
 
-在 Cater 中运行 `udp 10.0.2.2 53536 Cater 2000`。客户端接受 IPv4 地址或域名、端口、消息和可选的接收超时（毫秒），将回复原样写入标准输出。两个命令均支持最长 1472 字节的报文。`netstat` 可查看已连接的 UDP 对端和丢包数。
+在 Cater 中运行 `udp 10.0.2.2 53536 Cater 2000`。客户端接受 IP 地址或域名、端口、消息和可选的接收超时（毫秒），将回复原样写入标准输出。MTU 为 1500 时，两个命令在 IPv4 上最多可传输 1472 字节，在 IPv6 上最多可传输 1452 字节。`netstat` 可查看已连接的 UDP 对端和丢包数。
 
 要查看[数据包信息](docs/userspace-and-syscalls.md#udp-control-messages)，重新启动上面的一次性回显服务，然后在 Cater 中运行下面两条命令。
 

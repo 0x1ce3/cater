@@ -89,6 +89,8 @@ pub fn main(args: []const [:0]const u8) u8 {
 
     @import("ipv6_tests.zig").run();
 
+    @import("stream6_tests.zig").run();
+
     cater.io.writeAll(1, "[UTEST] === All " ++ std.fmt.comptimePrint("{d}", .{support.count}) ++ " U-Mode Integration Suites Passed ===\n");
     cater.io.writeAll(1, "[KTEST] ALL TESTS PASSED\n");
     cater.native.debugPoweroff(0);
@@ -605,6 +607,11 @@ fn suite10Dns() void {
         cater.native.debugPoweroff(1);
     };
     assert(answer == 0xc0000211, "suite10: wrong A record");
+    const ip6 = cater.native.lookup6("cater.test", .init4(gateway, 53535)) catch |err| {
+        cater.io.eprint("suite10: AAAA lookup failed ({s})\n", .{@errorName(err)});
+        cater.native.debugPoweroff(1);
+    };
+    assert(ip6.eql(cater.ipv6.parse("2001:db8::11").?), "suite10: AAAA record over IPv4");
     var addr: [15]u8 = undefined;
     cater.io.print(passed(10) ++ "DHCP, UDP and DNS (lease {s}/{d}, cater.test = 192.0.2.17)\n", .{
         cater.ipv4.format(config.info.address, &addr), config.info.prefix_len,
@@ -1648,6 +1655,11 @@ fn suite24Resolver() void {
         cater.native.debugPoweroff(1);
     };
     assert(answer == 0xc0000211, "suite24: TCP DNS answer");
+    const ip6 = cater.native.lookup6("large.test", .init4(gateway, 53535)) catch |err| {
+        cater.io.eprint("suite24: AAAA lookup failed ({s})\n", .{@errorName(err)});
+        cater.native.debugPoweroff(1);
+    };
+    assert(ip6.eql(cater.ipv6.parse("2001:db8::11").?), "suite24: AAAA record over IPv4");
     waitForCleanup();
     var fds: [2]i32 = undefined;
     assert(api.pipe2(&fds, 0) == 0, "suite24: pipe");

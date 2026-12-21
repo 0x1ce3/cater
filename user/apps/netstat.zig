@@ -1,4 +1,4 @@
-//! Userspace IPv4 and local socket diagnostics. Formatting uses a private
+//! Userspace Internet and local socket diagnostics. Formatting uses a private
 //! snapshot per page so concurrent opens and closes cannot change its rows.
 
 const std = @import("std");
@@ -44,18 +44,23 @@ fn transport() u8 {
             endpoint(&peer, row.remote_address, row.remote_port),
             stateName(row.state),
         });
-        cater.io.print("  MSS={d} cwnd={d} ssthresh={d} peer={d} local={d} flight={d} peak={d}\n", .{
-            stat.peer_mss, stat.cwnd, stat.threshold, row.peer_window, stat.receive_window, row.tx_bytes, stat.peak_flight,
-        });
-        cater.io.print("  acked={d} received={d} ready={d} sparse={d} reordered={d}\n", .{
-            stat.acked, stat.received, row.rx_bytes, stat.sparse, stat.reordered,
-        });
-        cater.io.print("  srtt={d}us rto={d}us retransmits={d} probes={d}\n", .{
-            stat.srtt_us, stat.rto_us, stat.retransmits, stat.probes,
-        });
+        metrics(stat);
     }
     if (n == 0) cater.io.writeAll(1, "No active TCP connections\n");
     return 0;
+}
+
+fn metrics(stat: anytype) void {
+    const row = if (@TypeOf(stat) == native.TcpStats) stat.endpoint else stat;
+    cater.io.print("  MSS={d} cwnd={d} ssthresh={d} peer={d} local={d} flight={d} peak={d}\n", .{
+        stat.peer_mss, stat.cwnd, stat.threshold, row.peer_window, stat.receive_window, row.tx_bytes, stat.peak_flight,
+    });
+    cater.io.print("  acked={d} received={d} ready={d} sparse={d} reordered={d}\n", .{
+        stat.acked, stat.received, row.rx_bytes, stat.sparse, stat.reordered,
+    });
+    cater.io.print("  srtt={d}us rto={d}us retransmits={d} probes={d}\n", .{
+        stat.srtt_us, stat.rto_us, stat.retransmits, stat.probes,
+    });
 }
 
 fn localSockets() u8 {
@@ -138,10 +143,17 @@ fn groups() u8 {
 pub fn main(args: []const [:0]const u8) u8 {
     if (args.len == 2 and std.mem.eql(u8, args[1], "-t")) return transport();
     if (args.len == 2 and std.mem.eql(u8, args[1], "-x")) return localSockets();
-    if (args.len == 2 and std.mem.eql(u8, args[1], "-6")) return ipv6();
+    if (args.len == 2 and std.mem.eql(u8, args[1], "-6")) {
+        const streams = tcp6(false);
+        if (streams != 0) return streams;
+        return ipv6();
+    }
+    if ((args.len == 2 and (std.mem.eql(u8, args[1], "-6t") or std.mem.eql(u8, args[1], "-t6"))) or
+        (args.len == 3 and ((std.mem.eql(u8, args[1], "-6") and std.mem.eql(u8, args[2], "-t")) or
+            (std.mem.eql(u8, args[1], "-t") and std.mem.eql(u8, args[2], "-6"))))) return tcp6(true);
     if (args.len == 2 and std.mem.eql(u8, args[1], "-g")) return groups();
     if (args.len != 1) {
-        cater.io.eprint("usage: netstat [-t|-x|-g|-6]\n", .{});
+        cater.io.eprint("usage: netstat [-t|-x|-g|-6 [-t]]\n", .{});
         return 2;
     }
     var records: [native.endpoint_capacity]native.EndpointInfo = undefined;
@@ -170,6 +182,35 @@ fn endpoint6(buf: *[64]u8, address: cater.abi.ipv6.Address, scope: u32, port: u1
     const text = cater.ipv6.format(address, &literal);
     if (scope != 0) return std.fmt.bufPrint(buf, "[{s}%{s}]:{d}", .{ text, interfaceName(@intCast(scope)), port }) catch unreachable;
     return std.fmt.bufPrint(buf, "[{s}]:{d}", .{ text, port }) catch unreachable;
+}
+
+fn tcp6(details: bool) u8 {
+    var rows: [native.tcp6_capacity]native.Tcp6Info = undefined;
+    const count = cater.native.tcp6Info(&rows);
+    if (count < 0) {
+        cater.io.eprint("netstat: cannot read IPv6 streams ({d})\n", .{count});
+        return 1;
+    }
+    if (count == 0) {
+        if (details) cater.io.writeAll(1, "No active IPv6 TCP connections\n");
+        return 0;
+    }
+    cater.io.writeAll(1, "Proto Recv-Q Send-Q State        Local address    Remote address\n");
+    for (rows[0..@intCast(count)]) |row| {
+        var local: [64]u8 = undefined;
+        var peer: [64]u8 = undefined;
+        const src = endpoint6(&local, row.local, if (row.local.isLinkLocal()) native.ethernet_index else 0, row.port);
+        const dst = if (row.state == .listen) "*:*" else endpoint6(&peer, row.peer, if (row.peer.isLinkLocal()) native.ethernet_index else 0, row.peer_port);
+        const state = if (row.state == .resolving) "NDP" else stateName(row.state);
+        cater.io.print("tcp6  {d:>6} {d:>6} {s:<12} {s}  {s}\n", .{ row.rx_bytes, row.tx_bytes, state, src, dst });
+        if (!details) continue;
+        if (row.state == .listen) {
+            cater.io.print("  pending={d} ready={d} backlog={d}\n", .{ row.pending, row.rx_bytes, row.tx_bytes });
+            continue;
+        }
+        metrics(row);
+    }
+    return 0;
 }
 
 fn ipv6() u8 {

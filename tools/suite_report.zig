@@ -235,6 +235,14 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "IPv6 message batches",
         "IPv6 concurrent clients",
         "IPv6 commands",
+        "IPv6 native streams",
+        "IPv6 TCP handshake",
+        "Dual family socket isolation",
+        "IPv6 stream errors",
+        "IPv6 flow control",
+        "IPv6 parallel streams",
+        "IPv6 clients and servers",
+        "Dual family echo service",
     };
     return check(output, &titles);
 }

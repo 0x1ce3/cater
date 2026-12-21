@@ -64,11 +64,7 @@ fn sysSocket(proc: *Process, domain: u64, kind: u64, protocol: u64) i64 {
         else => return negErrno(.ESOCKTNOSUPPORT),
     };
     if (protocol != 0 and protocol != expected) return negErrno(.EPROTONOSUPPORT);
-    if (domain == posix.AF_INET6 and expected != posix.IPPROTO_UDP) return negErrno(.EPROTONOSUPPORT);
-    const file = (if (domain == posix.AF_INET6)
-        Socket.create6(mm_slab.allocator())
-    else
-        Socket.create(mm_slab.allocator(), expected == posix.IPPROTO_UDP)) catch |err| return mapError(err);
+    const file = Socket.create(mm_slab.allocator(), expected == posix.IPPROTO_UDP, domain == posix.AF_INET6) catch |err| return mapError(err);
     defer file.release();
     Socket.fromFile(file).?.nonblocking.store(kind & posix.SOCK_NONBLOCK != 0, .monotonic);
     const fd = proc.fd_table.allocFd(file, 0, kind & posix.SOCK_CLOEXEC != 0) catch |err| return mapError(err);
@@ -87,9 +83,9 @@ fn sysConnect(proc: *Process, fd_raw: u64, address: u64, len: u64) i64 {
         ep.connect(name, cwd, .{ .pid = @intCast(proc.pid) }) catch |err| return mapError(err);
         return 0;
     }
-    if (socket.asDatagram6()) |d| {
-        const peer = readAddress6(proc, address, len, true) catch |err| return mapError(err);
-        d.connect(peer) catch |err| return mapError(err);
+    if (socket.isIpv6()) {
+        const peer = readAddress6(proc, address, len, socket.isDatagram()) catch |err| return mapError(err);
+        socket.connect6(peer) catch |err| return mapError(err);
         return 0;
     }
     const peer = (readPeer(proc, address, len, socket.asDatagram() != null) catch |err| return mapError(err)) orelse {
@@ -174,8 +170,8 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
             writeName(proc.image.space, args[1], args[2], name.bytes()) catch |err| return mapError(err);
             return 0;
         }
-        if (socket.asDatagram6()) |d| {
-            const endpoint = (if (nr == posix.Sys.getpeername) d.peerAddress() else d.localAddress()) catch |err| return mapError(err);
+        if (socket.isIpv6()) {
+            const endpoint = socket.endpoint6(nr == posix.Sys.getpeername) catch |err| return mapError(err);
             const name = endpoint.name();
             writeName(proc.image.space, args[1], args[2], mem.asBytes(&name)) catch |err| return mapError(err);
             return 0;
@@ -184,8 +180,25 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
         writeAddress(proc, args[1], args[2], address) catch |err| return mapError(err);
         return 0;
     }
+    if (socket.isIpv6() and !socket.isDatagram() and args[1] == posix.IPPROTO_IPV6) {
+        const setting = nr == posix.Sys.setsockopt;
+        const value: i32 = switch (args[2]) {
+            posix.IPV6_V6ONLY => blk: {
+                if (setting) {
+                    if (args[4] < @sizeOf(i32) or args[4] > std.math.maxInt(i32)) return negErrno(.EINVAL);
+                    const flag = mm_usercopy.readUserValue(i32, proc.image.space, args[3]) catch |err| return mapError(err);
+                    socket.setStreamV6Only(flag) catch |err| return mapError(err);
+                }
+                break :blk 1;
+            },
+            posix.IPV6_MTU => if (setting) return negErrno(.EINVAL) else socket.streamMtu6() catch |err| return mapError(err),
+            else => return negErrno(.ENOPROTOOPT),
+        };
+        if (!setting) writeOption(proc, args[3], args[4], mem.asBytes(&value)) catch |err| return mapError(err);
+        return 0;
+    }
     if (socket.isDatagram()) {
-        const v6 = socket.asDatagram6() != null;
+        const v6 = socket.isIpv6();
         const handled = if (v6) groupOption6(proc, nr, args, socket) else groupOption(proc, nr, args, socket);
         if (handled catch |err| return mapError(err)) return 0;
         const lookup = if (v6) ip_options.Option.lookup6(args[1], args[2]) else ip_options.Option.lookup(args[1], args[2]);
@@ -222,7 +235,7 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
         return 0;
     }
     const kind = socket.socketType();
-    const domain: u32 = if (local != null) posix.AF_UNIX else if (socket.asDatagram6() != null) posix.AF_INET6 else posix.AF_INET;
+    const domain: u32 = if (local != null) posix.AF_UNIX else if (socket.isIpv6()) posix.AF_INET6 else posix.AF_INET;
     const protocol: u32 = if (local != null) 0 else if (socket.isDatagram()) posix.IPPROTO_UDP else posix.IPPROTO_TCP;
     const passcred: u32 = @intFromBool(socket.pass_credentials.load(.monotonic));
     const send_timeout = posix.Timeval.fromMicros(socket.send_timeout.load(.monotonic));
@@ -357,9 +370,9 @@ fn sysServer(proc: *Process, nr: u64, args: [6]u64) i64 {
             ep.bind(name, cwd, 0o777 & ~proc.creation_mask.load(.monotonic)) catch |err| return mapError(err);
             return 0;
         }
-        if (socket.asDatagram6()) |d| {
+        if (socket.isIpv6()) {
             const name = (readAddress6(proc, args[1], args[2], false) catch |err| return mapError(err)).?;
-            d.bind(name) catch |err| return mapError(err);
+            socket.bind6(name) catch |err| return mapError(err);
             return 0;
         }
         const local = readAddress(proc, args[1], args[2]) catch |err| return mapError(err);
@@ -405,8 +418,11 @@ fn acceptSocket(proc: *Process, socket: *Socket, address: u64, length: u64, flag
         try socket.accept();
     defer child.release();
     if (address != 0 and endpoint == null) {
-        const peer = try Socket.fromFile(child).?.endpoint(true);
-        try writeAddress(proc, address, length, peer);
+        const accepted = Socket.fromFile(child).?;
+        if (accepted.isIpv6()) {
+            const name = (try accepted.endpoint6(true)).name();
+            try writeName(proc.image.space, address, length, mem.asBytes(&name));
+        } else try writeAddress(proc, address, length, try accepted.endpoint(true));
     }
     Socket.fromFile(child).?.nonblocking.store(flags & posix.SOCK_NONBLOCK != 0, .monotonic);
     proc.fd_table.finishReservation(fd, child, flags & posix.SOCK_CLOEXEC != 0);

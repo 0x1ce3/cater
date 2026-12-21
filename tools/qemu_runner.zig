@@ -483,17 +483,31 @@ fn testUdpService(io: Io) !void {
 const dns_large = "\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05large\x04test\x00\x00\x01\x00\x01";
 const dns_answer = "\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\xc0\x00\x02\x11";
 
-fn replyDnsTcp(io: Io, stream: Io.net.Stream, request: []const u8) !void {
-    // Put a large NULL record before the A record so success requires
+const dns_answer6 = "\xc0\x0c\x00\x1c\x00\x01\x00\x00\x00\x3c\x00\x10\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x11";
+
+fn dnsAnswer(question: []const u8, expected: []const u8) ?[]const u8 {
+    if (question.len != expected.len) return null;
+    const kind = question.len - 4;
+    if (!mem.eql(u8, question[0..kind], expected[0..kind]) or !mem.eql(u8, question[kind + 2 ..], expected[kind + 2 ..])) return null;
+    return switch (mem.readInt(u16, question[kind..][0..2], .big)) {
+        1 => dns_answer,
+        28 => dns_answer6,
+        else => null,
+    };
+}
+
+fn replyDnsTcp(io: Io, stream: Io.net.Stream, request: []const u8, answer: []const u8) !void {
+    // Put a large NULL record before the address record so success requires
     // reading across TCP segments. Split the length field across writes.
-    var response: [2 + 28 + 12 + 1600 + dns_answer.len]u8 = @splat(0);
-    mem.writeInt(u16, response[0..2], response.len - 2, .big);
+    var buffer: [2 + 28 + 12 + 1600 + dns_answer6.len]u8 = @splat(0);
+    const response = buffer[0 .. 1642 + answer.len];
+    mem.writeInt(u16, response[0..2], @intCast(response.len - 2), .big);
     @memcpy(response[2..30], request);
     response[4] = 0x81;
     response[5] = 0x80;
     response[9] = 2;
     @memcpy(response[30..42], "\xc0\x0c\x00\x0a\x00\x01\x00\x00\x00\x3c\x06\x40");
-    @memcpy(response[1642..], dns_answer);
+    @memcpy(response[1642..], answer);
     try sendAll(io, stream, response[0..1]);
     try sendAll(io, stream, response[1..]);
     try stream.shutdown(io, .send);
@@ -526,8 +540,9 @@ fn replyTcp(io: Io, stream: Io.net.Stream) !void {
         if (count >= 4 and (mem.eql(u8, request[0..4], "CTCP") or mem.eql(u8, request[0..4], "\x00\x11\x22\x33"))) {
             return echoTcp(io, stream, request[0..count]);
         }
-        if (count == 30 and mem.readInt(u16, request[0..2], .big) == 28 and mem.eql(u8, request[4..count], dns_large))
-            return replyDnsTcp(io, stream, request[2..count]);
+        if (count == 30 and mem.readInt(u16, request[0..2], .big) == 28) {
+            if (dnsAnswer(request[4..count], dns_large)) |answer| return replyDnsTcp(io, stream, request[2..count], answer);
+        }
         if (count == 4 and mem.eql(u8, request[0..4], "FILL")) {
             // Send more than one guest window while other clients run.
             const block: [1024]u8 = @splat(0x6b);
@@ -616,7 +631,6 @@ fn replyTcp(io: Io, stream: Io.net.Stream) !void {
 
 fn serveDns(io: Io, socket: Io.net.Socket) void {
     const question = "\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05cater\x04test\x00\x00\x01\x00\x01";
-    const answer = dns_answer;
     var buffer: [1472]u8 = undefined;
     while (true) {
         const msg = socket.receive(io, &buffer) catch |err| {
@@ -628,13 +642,14 @@ fn serveDns(io: Io, socket: Io.net.Socket) void {
             socket.send(io, &msg.from, msg.data) catch return;
             continue;
         }
-        if (msg.data.len == dns_large.len + 2 and mem.eql(u8, msg.data[2..], dns_large)) {
+        if (msg.data.len == dns_large.len + 2 and dnsAnswer(msg.data[2..], dns_large) != null) {
             buffer[2] = 0x83;
             buffer[3] = 0x80;
             socket.send(io, &msg.from, msg.data) catch return;
             continue;
         }
-        if (msg.data.len != question.len + 2 or !mem.eql(u8, msg.data[2..], question)) continue;
+        if (msg.data.len < 2) continue;
+        const answer = dnsAnswer(msg.data[2..], question) orelse continue;
         buffer[2] = 0x81;
         buffer[3] = 0x80;
         buffer[7] = 1;
@@ -691,8 +706,10 @@ fn runLink(comptime mode: Link, io: Io, arena: mem.Allocator, argv: []const []co
             std.debug.print("[qemu_runner] PASS: isolated DHCP, broadcast, multicast and IGMP with both musl runtimes\n", .{});
         },
         .ipv6 => {
-            if (mem.count(u8, log, "ipv6 link passed") != 2) return error.Ipv6TestFailed;
+            if (mem.count(u8, log, "ipv6 link passed") != 2 or mem.count(u8, log, "ipv6 wire passed") != 2 or
+                mem.count(u8, log, "IPv6 web OK") != 2) return error.Ipv6TestFailed;
             for ([_][]const u8{
+                "v6.test  192.0.2.17",        "v6.test  2001:db8:aa::42",                                "No active IPv6 TCP connections",
                 "ipv6 neighbor resolved",     "Reply from fe80::1%1",                                    "Reply from 2001:db8:ca7e:1::123",
                 "ifindex=1 mtu=1400 hops=63", "address 2001:db8:ca7e:1:5054:ff:feca:7e15/64  preferred", "on-link 2001:db8:ca7e:1::/64",
                 "router fe80::1%eth0",        "DNS 2001:db8:ca7e:1::123",                                "Echo sent 2 replies 2",
@@ -703,7 +720,7 @@ fn runLink(comptime mode: Link, io: Io, arena: mem.Allocator, argv: []const []co
                     return error.Ipv6TestFailed;
                 }
             }
-            std.debug.print("[qemu_runner] PASS: isolated IPv6 discovery, routing, UDP and MLD with both musl runtimes\n", .{});
+            std.debug.print("[qemu_runner] PASS: isolated IPv6 discovery, routing, MLD, UDP, TCP, DNS and HTTP with both musl runtimes\n", .{});
         },
     }
 }
@@ -836,7 +853,7 @@ fn runTestBoot(
         multipleSegments(captured.items) and
         mem.indexOf(u8, captured.items, "CONNECTED") != null and
         mem.indexOf(u8, captured.items, "udpechod: listening on 0.0.0.0:2223") != null and
-        mem.indexOf(u8, captured.items, "(ppoll)") != null and
+        mem.indexOf(u8, captured.items, "echod: listening on 0.0.0.0:2222 (epoll)") != null and
         mem.indexOf(u8, captured.items, "(fork)") != null and
         mem.indexOf(u8, captured.items, "LISTEN") != null and
         mem.indexOf(u8, captured.items, lease_marker) != null;

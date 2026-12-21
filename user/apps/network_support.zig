@@ -30,7 +30,9 @@ pub fn waitForCleanup() void {
     var records: [native.endpoint_capacity]native.EndpointInfo = undefined;
     for (0..300) |_| {
         var udp6: [1]native.Udp6Info = undefined;
-        if (cater.native.netEndpoints(&records) == 0 and cater.native.udp6Info(&udp6) == 0) return;
+        var tcp6: [1]native.Tcp6Info = undefined;
+        if (cater.native.netEndpoints(&records) == 0 and cater.native.udp6Info(&udp6) == 0 and
+            cater.native.tcp6Info(&tcp6) == 0) return;
         _ = cater.posix.nanosleep(&.{ .tv_nsec = 10_000_000 });
     }
     showNetstat();
@@ -69,12 +71,20 @@ pub const Listener = struct {
 
     /// Redirect both streams so that diagnostics survive a failed command.
     pub fn start(argv: [:null]const ?[*:0]const u8) Listener {
+        return startWithInput(argv, null);
+    }
+
+    /// Borrow a close-on-exec pipe so the parent can request a drain.
+    pub fn startWithInput(argv: [:null]const ?[*:0]const u8, input: ?i32) Listener {
         const api = cater.posix;
         var pipe: [2]i32 = undefined;
         assert(api.pipe2(&pipe, cater.abi.posix.O_CLOEXEC) == 0, "network: listener pipe");
         const pid = api.fork();
         assert(pid >= 0, "network: fork listener");
         if (pid == 0) {
+            if (input) |fd| {
+                if (api.dup3(fd, 0, 0) != 0) api.exitGroup(126);
+            }
             if (api.dup3(pipe[1], 1, 0) != 1 or api.dup3(pipe[1], 2, 0) != 2) api.exitGroup(126);
             const envp = [_:null]?[*:0]const u8{"PATH=/bin"};
             _ = api.execve(argv[0].?, argv.ptr, &envp);

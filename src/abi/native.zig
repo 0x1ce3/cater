@@ -79,6 +79,10 @@ pub const Sys = struct {
     pub const ping6: u64 = syscall_base + 0x6A;
     /// Copy IPv6 datagram endpoints with their ports and queue lengths.
     pub const udp6_info: u64 = syscall_base + 0x6B;
+    /// Copy current IPv6 stream tuples and listener queue counts.
+    pub const tcp6_info: u64 = syscall_base + 0x6C;
+    /// Open an IPv6 stream as a native TCP capability.
+    pub const tcp_connect6: u64 = syscall_base + 0x6D;
     pub const debug_poweroff: u64 = syscall_base + 0xFF;
 };
 
@@ -570,9 +574,42 @@ pub const Udp6Info = extern struct {
     drops: u16 = 0,
 };
 
+/// IPv6 flows and listeners have a separate, fixed-size namespace.
+pub const tcp6_capacity = tcp_capacity + listener_capacity;
+
+/// Ordered IPv6 transport counters. LISTEN rows report ready, backlog
+/// and all pending children in rx_bytes, tx_bytes and pending respectively.
+pub const Tcp6Info = extern struct {
+    local: Address6 = .{},
+    peer: Address6 = .{},
+    acked: u64 = 0,
+    received: u64 = 0,
+    srtt_us: u32 = 0,
+    rto_us: u32 = 0,
+    retransmits: u32 = 0,
+    reordered: u32 = 0,
+    probes: u32 = 0,
+    port: u16 = 0,
+    peer_port: u16 = 0,
+    rx_bytes: u16 = 0,
+    tx_bytes: u16 = 0,
+    pending: u16 = 0,
+    peer_window: u16 = 0,
+    cwnd: u16 = 0,
+    peer_mss: u16 = 0,
+    receive_window: u16 = 0,
+    peak_flight: u16 = 0,
+    threshold: u16 = 0,
+    sparse: u16 = 0,
+    reserved: u16 = 0,
+    retries: u8 = 0,
+    state: EndpointState,
+};
+
 test "IPv6 diagnostic records contain no implicit padding" {
     const t = @import("std").testing;
     try t.expectEqual(248, @sizeOf(Ipv6Info));
     try t.expectEqual(32, @sizeOf(Neighbor6));
     try t.expectEqual(48, @sizeOf(Udp6Info));
+    try t.expectEqual(96, @sizeOf(Tcp6Info));
 }

@@ -190,93 +190,83 @@ pub fn udpExchange(address: u32, port: u16, request: []const u8, response: []u8)
     return posix_wrap.syscall6(native.Sys.udp_exchange, address, port, @intFromPtr(request.ptr), request.len, @intFromPtr(response.ptr), response.len);
 }
 
-/// Resolve localhost without a lease and use DHCP's DNS server for other names.
-pub fn resolve(host: []const u8) !u32 {
+const Endpoint = @import("inet.zig").Endpoint;
+const Address6 = abi.ipv6.Address;
+const resolver = @import("resolver.zig");
+
+fn localhost(host: []const u8) bool {
     const ascii = @import("std").ascii;
-    if (ascii.eqlIgnoreCase(host, "localhost") or ascii.eqlIgnoreCase(host, "localhost.")) return native.loopback_address;
+    return ascii.eqlIgnoreCase(host, "localhost") or ascii.eqlIgnoreCase(host, "localhost.");
+}
+
+fn serverFor(prefer_v6: bool) !Endpoint {
     var config: native.NetConfig = .{};
-    if (netConfig(&config) < 0) return error.NoDevice;
-    if (config.dns == 0) return error.NoDnsServer;
-    return lookup(host, config.dns, 53);
+    if (!prefer_v6 and netConfig(&config) == 0 and config.dns != 0) return .init4(config.dns, 53);
+    var info: native.Ipv6Info = .{};
+    if (ipv6Info(&info) == 0 and !info.dns.isAny() and info.link_state == .preferred and
+        (info.dns.isLinkLocal() or info.global_state == .preferred or info.global_state == .deprecated))
+        return .init6(info.dns, 53, if (info.dns.isLinkLocal()) native.ethernet_index else 0);
+    if (prefer_v6 and netConfig(&config) == 0 and config.dns != 0) return .init4(config.dns, 53);
+    return error.NoDnsServer;
 }
 
-/// A connected UDP socket filters senders. Retry a matching truncated reply over TCP.
+/// Resolve a hostname to an IPv4 address, preferring a DHCP resolver.
+pub fn resolve(host: []const u8) !u32 {
+    if (localhost(host)) return native.loopback_address;
+    return resolver.lookup(u32, host, try serverFor(false));
+}
+
+/// Resolve an AAAA record, preferring an advertised IPv6 resolver.
+pub fn resolve6(host: []const u8) !Address6 {
+    if (localhost(host)) return .loopback;
+    return resolver.lookup(Address6, host, try serverFor(true));
+}
+
+/// Decode a scoped literal locally or ask for an AAAA record.
+pub fn resolveScoped(host: []const u8) !@import("ipv6.zig").Scoped {
+    if (@import("ipv6.zig").parseScoped(host)) |ip| {
+        if (ip.address.mapped() != null) return error.InvalidName;
+        return ip;
+    }
+    if (@import("std").mem.indexOfAny(u8, host, ":%") != null or @import("ipv4.zig").parse(host) != null)
+        return error.InvalidName;
+    return .{ .address = try resolve6(host) };
+}
+
+/// Accept a numeric literal or resolve the requested address family.
+pub fn resolveEndpoint(host: []const u8, port: u16, v6: bool) !Endpoint {
+    if (Endpoint.parse(host, port)) |numeric| {
+        if (v6 and numeric != .v6) return error.InvalidName;
+        return numeric;
+    }
+    if (@import("std").mem.indexOfScalar(u8, host, ':') != null) return error.InvalidName;
+    if (v6) return .init6(try resolve6(host), port, 0);
+    return .init4(try resolve(host), port);
+}
+
+/// Query a specific IPv4 resolver for an A record.
 pub fn lookup(host: []const u8, server: u32, port: u16) !u32 {
-    const dns = @import("dns.zig");
-    var clock: abi.posix.Timespec = .{};
-    if (posix_wrap.clockGettime(abi.posix.CLOCK_MONOTONIC, &clock) < 0) return error.ClockUnavailable;
-    const id: u16 = @truncate(@as(u64, @bitCast(clock.tv_nsec ^ clock.tv_sec)));
-    var request: [512]u8 = undefined;
-    var reply: [native.udp_max_payload]u8 = undefined;
-    const packet = try dns.query(host, id, &request);
-    const p = abi.posix;
-    const rc = posix_wrap.socket(p.AF_INET, p.SOCK_DGRAM | p.SOCK_CLOEXEC, p.IPPROTO_UDP);
-    if (rc < 0) return error.NetworkUnavailable;
-    const fd: i32 = @intCast(rc);
-    defer _ = posix_wrap.close(fd);
-    const peer = p.SockAddrIn.init(server, port);
-    if (posix_wrap.connect(fd, &peer) < 0) return error.NetworkUnavailable;
-    const sent = posix_wrap.write(fd, packet);
-    if (sent == p.negErrno(.ETIMEDOUT)) return error.TimedOut;
-    if (sent == p.negErrno(.EBUSY)) return error.Busy;
-    if (sent != packet.len) return error.NetworkUnavailable;
-    for (0..4) |_| {
-        const n = posix_wrap.read(fd, &reply);
-        if (n == p.negErrno(.EAGAIN)) return error.TimedOut;
-        if (n < 0) return error.NetworkUnavailable;
-        if (n < 2 or reply[0] != packet[0] or reply[1] != packet[1]) continue;
-        return dns.answer(packet, reply[0..@intCast(n)]) catch |err| switch (err) {
-            error.Truncated => lookupTcp(&peer, packet),
-            else => err,
-        };
-    }
-    return error.TimedOut;
+    return resolver.lookup(u32, host, .init4(server, port));
 }
 
-fn readExact(fd: i32, buffer: []u8) !void {
-    var used: usize = 0;
-    while (used < buffer.len) {
-        const n = posix_wrap.read(fd, buffer[used..]);
-        if (n == abi.posix.negErrno(.EAGAIN)) return error.TimedOut;
-        if (n < 0) return error.NetworkUnavailable;
-        if (n == 0) return error.Malformed;
-        used += @intCast(n);
-    }
-}
-
-// DNS over TCP uses a two-byte network-order length. Bound stack use and
-// consume exactly one response even when the prefix crosses segment boundaries.
-noinline fn lookupTcp(peer: *const abi.posix.SockAddrIn, query: []const u8) !u32 {
-    const mem = @import("std").mem;
-    const p = abi.posix;
-    const rc = posix_wrap.socket(p.AF_INET, p.SOCK_STREAM | p.SOCK_CLOEXEC, 0);
-    if (rc < 0) return error.NetworkUnavailable;
-    const fd: i32 = @intCast(rc);
-    defer _ = posix_wrap.close(fd);
-    if (posix_wrap.connect(fd, peer) != 0) return error.NetworkUnavailable;
-    if (posix_wrap.setReceiveTimeout(fd, 2_000_000) < 0) return error.NetworkUnavailable;
-    var request: [514]u8 = undefined;
-    mem.writeInt(u16, request[0..2], @intCast(query.len), .big);
-    @memcpy(request[2..][0..query.len], query);
-    var sent: usize = 0;
-    while (sent < query.len + 2) {
-        const n = posix_wrap.write(fd, request[sent .. query.len + 2]);
-        if (n <= 0) return error.NetworkUnavailable;
-        sent += @intCast(n);
-    }
-    var prefix: [2]u8 = undefined;
-    try readExact(fd, &prefix);
-    const len = mem.readInt(u16, &prefix, .big);
-    var response: [4096]u8 = undefined;
-    if (len < 12) return error.Malformed;
-    if (len > response.len) return error.ResponseTooLarge;
-    try readExact(fd, response[0..len]);
-    return @import("dns.zig").answer(query, response[0..len]);
+/// Query a specific IPv4 or IPv6 resolver for an AAAA record.
+pub fn lookup6(host: []const u8, server: Endpoint) !Address6 {
+    return resolver.lookup(Address6, host, server);
 }
 
 /// Connects to a remote IPv4 TCP endpoint. Release the handle with handleClose.
 pub fn tcpConnect(address: u32, port: u16) i64 {
     return posix_wrap.syscall2(native.Sys.tcp_connect, address, port);
+}
+
+/// Open a native TCP stream with a network-order IPv6 address and zone.
+pub fn tcpConnect6(address: abi.ipv6.Address, port: u16, scope: u32) i64 {
+    return posix_wrap.syscall3(native.Sys.tcp_connect6, @intFromPtr(&address), port, scope);
+}
+
+/// Snapshot IPv6 TCP streams and listener queues.
+pub fn tcp6Info(records: []native.Tcp6Info) i64 {
+    return posix_wrap.syscall2(native.Sys.tcp6_info, @intFromPtr(records.ptr), records.len);
 }
 
 /// Returns the acknowledged prefix length or a negative errno.

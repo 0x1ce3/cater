@@ -85,6 +85,13 @@ const ipv6_steps = [_]Step{
     .{ .expect = prompt, .send = "dynamic-test --ipv6-link\n" },
     .{ .expect = prompt, .send = "ping -6\n" },
     .{ .expect = prompt, .send = "ping -6 2001:db8:ca7e:1::123\n" },
+    .{ .expect = prompt, .send = "nslookup v6.test 2001:db8:ca7e:1::123\n" },
+    .{ .expect = prompt, .send = "nslookup -6 v6.test\n" },
+    .{ .expect = prompt, .send = "httpget -6 http://v6.test:8080/check\n" },
+    .{ .expect = prompt, .send = "httpget http://[2001:db8:aa::42]:8080/check\n" },
+    .{ .expect = prompt, .send = "musl-test --ipv6-wire\n" },
+    .{ .expect = prompt, .send = "dynamic-test --ipv6-wire\n" },
+    .{ .expect = prompt, .send = "netstat -6t\n" },
     .{ .expect = prompt, .send = "netinfo -6\n" },
     .{ .expect = prompt, .send = "poweroff\n" },
 };

@@ -10,6 +10,7 @@ const Mac = device.Mac;
 const Frame = device.Frame;
 const autoconf = @import("autoconf.zig");
 const neighbor = @import("neighbor.zig");
+const streams = @import("tcp_table.zig");
 const udp = @import("udp6.zig");
 const wire = @import("ipv6_wire.zig");
 const get16 = wire.get16;
@@ -58,6 +59,7 @@ pub const Stack = struct {
     config: autoconf.Config = .{},
     memberships: @import("mld.zig").Host = .{},
     ports: udp.Table = .{},
+    connections: streams.Table = .{},
     stats: udp.Statistics = .{},
     ping: ?Echo = null,
     sequence: u16 = 0,
@@ -82,6 +84,7 @@ pub const Stack = struct {
     pub fn wakeAll(self: *const Stack) void {
         self.changed(self);
         self.changed(&self.ping);
+        self.connections.wakeAll();
         for (self.ports.slots) |slot| {
             if (slot) |ep| self.changed(ep);
         }
@@ -121,6 +124,143 @@ pub const Stack = struct {
             count += 1;
         }
         return count;
+    }
+
+    /// Capture live flows and passive queues without borrowing any buffers.
+    pub fn tcpInfo(self: *const Stack, records: []native.Tcp6Info) usize {
+        var used: usize = 0;
+        for (self.connections.flows) |entry| {
+            const flow = entry orelse continue;
+            if (!flow.visible()) continue;
+            if (used == records.len) return used;
+            const c = &flow.client;
+            records[used] = .{
+                .local = flow.source.v6,
+                .peer = flow.target.v6,
+                .port = c.local,
+                .peer_port = c.port,
+                .rx_bytes = @intCast(c.buffered),
+                .tx_bytes = flow.unacked(),
+                .retries = c.retries,
+                .peer_window = c.peer_window,
+                .state = flow.state(),
+                .acked = c.acked,
+                .received = c.received,
+                .srtt_us = @intCast(c.srtt),
+                .rto_us = @intCast(c.rto),
+                .cwnd = @intCast(c.cwnd),
+                .peak_flight = @intCast(c.peak_flight),
+                .threshold = @intCast(c.threshold),
+                .sparse = @intCast(c.sparse),
+                .retransmits = c.retransmits,
+                .reordered = c.reordered,
+                .probes = c.probes,
+                .peer_mss = c.peer_mss,
+                .receive_window = @intCast(tcp.receive_window - c.buffered),
+            };
+            used += 1;
+        }
+        for (self.connections.bindings) |entry| {
+            const listener = entry orelse continue;
+            if (listener.backlog == 0 or listener.dropped.load(.acquire)) continue;
+            if (used == records.len) break;
+            records[used] = .{
+                .local = listener.local.ip.v6,
+                .port = listener.local.port,
+                .state = .listen,
+                .rx_bytes = @intCast(listener.count),
+                .tx_bytes = @intCast(listener.backlog),
+                .pending = @intCast(listener.pending),
+            };
+            used += 1;
+        }
+        return used;
+    }
+
+    fn tcpFrame(self: *const Stack, mac: Mac, src: Address, dst: Address, size: usize, out: *Frame) usize {
+        if (size == 0) return 0;
+        const segment = out[start..][0..size];
+        put16(segment[16..], wire.checksum(src, dst, 6, segment));
+        return wire.header(out, self.config.mac, mac, src, dst, 6, self.config.info.hops, 0, size);
+    }
+
+    /// Wrap a segment in the addresses pinned by the immutable stream tuple.
+    pub fn wrapTcp(self: *const Stack, flow: *const streams.Flow, size: usize, out: *Frame) usize {
+        if (size == 0 or !self.config.owns(flow.source.v6)) return 0;
+        return self.tcpFrame(flow.mac.?, flow.source.v6, flow.target.v6, size, out);
+    }
+
+    fn mss(self: *const Stack, local: bool) u16 {
+        return if (local) 1440 else self.config.info.mtu - 60;
+    }
+
+    /// A new socket can bind a wildcard, loopback or an assigned unicast.
+    pub fn bindTcp(self: *Stack, listener: *streams.Listener, address: streams.Address, now: u64) !void {
+        if (!address.ip.v6.isAny() and !self.config.owns(address.ip.v6)) return error.AddressNotAvailable;
+        try self.connections.bind(listener, address, now);
+    }
+
+    /// Publish the active open before a SYN can return through loopback.
+    /// An unresolved route waits on the same cache as other transports.
+    pub fn beginTcp(self: *Stack, flow: *streams.Flow, now: u64, out: *Frame) !usize {
+        const target = flow.target.v6;
+        if (target.isMulticast() or target.isAny() or flow.client.port == 0) return error.InvalidAddress;
+        const route = try self.path(flow.source.v6, target, 0);
+        flow.source = .{ .v6 = route.src };
+        flow.hop = .{ .v6 = route.next };
+        flow.client.setMss(self.mss(route.local), 1220);
+        try self.connections.attach(flow, route.local, now);
+        errdefer self.connections.detach(flow, now);
+        flow.mac = try self.macFor(route, now);
+        if (flow.mac != null) return self.wrapTcp(flow, flow.start(now, out), out);
+        flow.client.deadline = now +| 4_000_000;
+        return 0;
+    }
+
+    /// A failed or expired source must not send again. Never let a new
+    /// advertisement increase an already negotiated send segment size.
+    fn refreshTcp(self: *Stack) void {
+        for (self.connections.flows) |entry| {
+            const flow = entry orelse continue;
+            if (flow.client.failed != null) continue;
+            if (!self.config.owns(flow.source.v6)) {
+                flow.client.failed = error.AddressNotAvailable;
+                self.changed(flow);
+            } else {
+                const limit = self.mss(self.config.owns(flow.target.v6));
+                if (limit < flow.client.local_mss) flow.client.setMss(limit, 1220);
+            }
+        }
+    }
+
+    /// Service delayed SYNs and retransmission deadlines under the NIC lock.
+    pub fn tickTcp(self: *Stack, flow: *streams.Flow, now: u64, out: *Frame) usize {
+        const stream = &flow.client;
+        if (stream.failed != null) return 0;
+        defer if (stream.failed != null) self.changed(flow);
+        if (flow.mac == null) {
+            if (now >= stream.deadline) {
+                stream.failed = error.TimedOut;
+                return 0;
+            }
+            const next = self.config.nextHop(flow.target.v6) catch {
+                stream.failed = error.NetworkUnreachable;
+                return 0;
+            };
+            flow.hop = .{ .v6 = next };
+            flow.mac = self.config.cache.resolve(next, now) catch {
+                stream.failed = error.HostUnreachable;
+                return 0;
+            } orelse return 0;
+            return self.wrapTcp(flow, flow.start(now, out), out);
+        }
+        return self.wrapTcp(flow, stream.tick(now, flow.segment(out)), out);
+    }
+
+    noinline fn tcpPacket(self: *Stack, mac: Mac, packet: wire.Packet, local: bool, now: u64, out: *Frame) usize {
+        if (packet.dst.isMulticast() or packet.body.len < 20) return self.drop();
+        const n = self.connections.receive(mac, .{ .v6 = packet.src }, .{ .v6 = packet.dst }, packet.body, now, out[start..], self.mss(local));
+        return self.tcpFrame(mac, packet.dst, packet.src, n, out);
     }
 
     fn completeLookups(self: *Stack) void {
@@ -164,7 +304,10 @@ pub const Stack = struct {
         const global_state = info.global_state;
         const router = info.router;
         const action = self.config.tick(now);
-        if (link_state != info.link_state or global_state != info.global_state or !info.router.eql(router)) self.wakeAll();
+        if (link_state != info.link_state or global_state != info.global_state or !info.router.eql(router)) {
+            self.refreshTcp();
+            self.wakeAll();
+        }
         self.completeLookups();
         switch (action orelse return self.memberships.tick(&self.config, &self.ports, now, out)) {
             .detect => |target| return self.solicit(target, null, true, out),
@@ -323,6 +466,7 @@ pub const Stack = struct {
         if (packet.body.len < 8 or wire.checksum(packet.src, packet.dst, packet.proto, packet.body) != 0) return self.drop();
         return switch (packet.proto) {
             icmp => self.control(mac, packet, local, now, out),
+            6 => self.tcpPacket(mac, packet, local, now, out),
             17 => self.datagram(mac, packet, ip, local, now, out),
             else => self.drop(),
         };
@@ -412,6 +556,7 @@ pub const Stack = struct {
         if (body[0] == 134) {
             if (dst.isMulticast() and !dst.eql(.all_nodes)) return self.drop();
             config.advertise(src, body, now) catch return self.drop();
+            self.refreshTcp();
             self.resolved();
             self.wakeAll();
             return 0;
@@ -585,4 +730,86 @@ test "ICMPv6 wire errors are bounded by time and quote no more than the minimum 
     try t.expectEqual(0, b.receive(x[0..n], 1_125_009, &y));
     try t.expectEqual(14 + 1280, b.receive(x[0..n], 1_125_010, &y));
     try t.expectEqual(0, b.receive(x[0..n], 1_125_011, &y));
+}
+
+const tcp = @import("tcp.zig");
+const PassivePeer = struct {
+    stack: Stack = .{},
+    child: streams.Flow = undefined,
+    buffers: tcp.Buffers = undefined,
+
+    fn allocate(table: *streams.Table, target: streams.Ip, request: tcp.Opening) ?*streams.Flow {
+        const stack: *Stack = @fieldParentPtr("connections", table);
+        const self: *PassivePeer = @fieldParentPtr("stack", stack);
+        self.child = .{ .target = target, .client = .{ .port = request.remote, .local = request.local, .buffers = &self.buffers } };
+        return &self.child;
+    }
+};
+
+test "IPv6 TCP waits for NDP, checks SYN headers and respects both MTUs" {
+    var a = Stack{};
+    var b = PassivePeer{};
+    var x: Frame = undefined;
+    var y: Frame = undefined;
+    startTest(&a, first_mac, &x);
+    startTest(&b.stack, second_mac, &y);
+    a.config.info.mtu = 1280;
+    b.stack.config.info.mtu = 1400;
+    b.stack.connections.allocate = PassivePeer.allocate;
+    const dest = streams.Ip{ .v6 = b.stack.config.info.link };
+    var listener: streams.Listener = undefined;
+    try b.stack.bindTcp(&listener, .{ .ip = dest, .port = 5050 }, 1_000_000);
+    listener.listen(1);
+    var buffers: tcp.Buffers = undefined;
+    var flow = streams.Flow{ .source = dest.any(), .target = dest, .client = .{ .local = 0, .port = 5050, .buffers = &buffers } };
+    const now = 1_100_000;
+    try t.expectEqual(0, try a.beginTcp(&flow, now, &x));
+    try t.expectEqual(.resolving, flow.state());
+    const ns = a.tick(now + 1, &x);
+    const na = b.stack.receive(x[0..ns], now + 2, &y);
+    _ = a.receive(y[0..na], now + 3, &x);
+    const syn = a.tickTcp(&flow, now + 4, &x);
+    try t.expectEqual(start + 24, syn);
+    try t.expectEqual(1220, get16(x[start + 22 ..]));
+    x[start + 5] ^= 1;
+    try t.expectEqual(0, b.stack.receive(x[0..syn], now + 5, &y));
+    try t.expectEqual(0, listener.pending);
+    x[start + 5] ^= 1;
+    const reply = b.stack.receive(x[0..syn], now + 6, &y);
+    try t.expectEqual(start + 24, reply);
+    try t.expectEqual(1340, get16(y[start + 22 ..]));
+    const ack = a.receive(y[0..reply], now + 7, &x);
+    try t.expectEqual(start + 20, ack);
+    _ = b.stack.receive(x[0..ack], now + 8, &y);
+    try t.expectEqual(1, listener.count);
+    listener.unlink(&b.child);
+    try t.expectEqual(1220, b.child.client.peer_mss);
+    try t.expectEqual(1220, flow.client.peer_mss);
+    const payload: [1220]u8 = @splat(0x6a);
+    const n = a.wrapTcp(&flow, flow.client.write(&payload, now + 9, flow.segment(&x)), &x);
+    try t.expectEqual(14 + 1280, n);
+    const response = b.stack.receive(x[0..n], now + 10, &y);
+    try t.expectEqualSlices(u8, &payload, b.child.client.readable());
+    _ = a.receive(y[0..response], now + 11, &x);
+    var rows: [2]native.Tcp6Info = undefined;
+    try t.expectEqual(1, a.tcpInfo(&rows));
+    try t.expectEqual(1220, rows[0].acked);
+    try t.expectEqual(.established, rows[0].state);
+    try t.expectEqual(2, b.stack.tcpInfo(&rows));
+    try t.expectEqual(.listen, rows[1].state);
+    try t.expectEqual(1220, rows[0].rx_bytes);
+    a.config.info.link_state = .duplicate;
+    a.refreshTcp();
+    try t.expectEqual(error.AddressNotAvailable, flow.client.failed.?);
+    try t.expectEqual(1, a.tcpInfo(&rows));
+    try t.expectEqual(.failed, rows[0].state);
+    flow.dropped.store(true, .release);
+    try t.expectEqual(0, a.tcpInfo(&rows));
+    try t.expectEqual(1, a.connections.count());
+    b.child.dropped.store(true, .release);
+    try t.expectEqual(2, b.stack.tcpInfo(&rows));
+    b.child.client.sent_fin = true;
+    b.child.client.peer_fin = true;
+    try t.expectEqual(1, b.stack.tcpInfo(&rows));
+    try t.expectEqual(.listen, rows[0].state);
 }

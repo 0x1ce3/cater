@@ -167,10 +167,13 @@ fn receive(fd: i32, detailed: bool, wait: u32) u8 {
 }
 
 fn run6(mode: Mode, args: []const [:0]const u8, port: u16, wait: u32, interface: ?udp.Interface, loop: bool, detailed: bool, options: udp.SendOptions) u8 {
-    const target: cater.ipv6.Scoped = if (std.ascii.eqlIgnoreCase(args[0], "localhost"))
-        .{ .address = .loopback }
-    else
-        cater.ipv6.parseScoped(args[0]) orelse return usage();
+    if (mode == .listen and !std.ascii.eqlIgnoreCase(args[0], "localhost") and cater.ipv6.parseScoped(args[0]) == null)
+        return usage();
+    const target = cater.native.resolveScoped(args[0]) catch |err| {
+        if (err == error.InvalidName) return usage();
+        cater.io.eprint("udp: {s}: {s}\n", .{ args[0], @errorName(err) });
+        return 1;
+    };
     const group = target.address.isMulticast();
     const index: u32 = if (interface) |requested| blk: {
         if (requested.address != 0 or !target.address.scoped()) return usage();
