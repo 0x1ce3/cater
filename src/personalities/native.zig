@@ -39,6 +39,7 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
         native.Sys.local_sockets => localSockets(proc, args[0], args[1], args[2]),
         native.Sys.local_unlink => localUnlink(proc, args[0]),
         native.Sys.pci_info => pciInfo(proc, args[0], args[1]),
+        native.Sys.process_memory => processMemory(proc, args[0], args[1]),
         native.Sys.processes => copySnapshot(proc, args[0], args[1], native.ProcessInfo, native.process_capacity, proc_mod.snapshot),
         native.Sys.net_endpoints => copySnapshot(proc, args[0], args[1], native.EndpointInfo, native.endpoint_capacity, net.endpoints),
         native.Sys.tcp_stats => copySnapshot(proc, args[0], args[1], native.TcpStats, native.tcp_capacity, net.tcpStats),
@@ -83,6 +84,7 @@ fn mapNativeError(err: anyerror) i64 {
         error.WouldBlock => negErrno(.EAGAIN),
         error.PeerClosed => negErrno(.EPIPE),
         error.NotFound => negErrno(.ENOENT),
+        error.StackOverflow, error.TooManyArguments => negErrno(.E2BIG),
         error.InvalidSize,
         error.OutOfBounds,
         error.MessageTooLarge,
@@ -201,6 +203,13 @@ fn netPing(target: u64) i64 {
     return @intCast(rtt);
 }
 
+fn processMemory(proc: *Process, pid: u64, dest: u64) i64 {
+    if (pid > std.math.maxInt(u32)) return negErrno(.ESRCH);
+    const sample = proc_mod.accounting.memory(proc, @intCast(pid)) catch return negErrno(.ESRCH);
+    mm_usercopy.writeUserValue(native.ProcessMemory, proc.image.space, dest, &sample) catch |err| return mapNativeError(err);
+    return 0;
+}
+
 fn ioStats(proc: *Process, dest: u64) i64 {
     const counters = @import("../ke/sched/scheduler.zig").currentThread().io_stats;
     mm_usercopy.writeUserValue(native.IoStats, proc.image.space, dest, &counters) catch |err| return mapNativeError(err);
@@ -253,7 +262,7 @@ fn sysVmoMap(proc: *Process, handle_raw: u64, length_raw: u64, prot_raw: u64) i6
     defer hdr.release();
 
     const vmo = mm_vmo.VmObject.fromHeader(hdr) orelse return negErrno(.EBADF);
-    const va = proc.image.space.mapVmo(vmo, @intCast(length_raw), is_r, is_w, is_x, true) catch |e|
+    const va = proc.image.space.mapVmo(vmo, @intCast(length_raw), .{ .read = is_r or is_w, .write = is_w, .execute = is_x }, proc.limits.memory()) catch |e|
         return mapNativeError(e);
     return @intCast(va);
 }

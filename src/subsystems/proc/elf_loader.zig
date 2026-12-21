@@ -156,7 +156,7 @@ fn containsTable(load: *const Elf64Phdr, table: *const Elf64Phdr) bool {
         table.p_filesz <= load.p_filesz - delta;
 }
 
-fn mapImage(target_as: *mm_as.AddressSpace, elf_bytes: []const u8, is_interpreter: bool) ElfLoadError!Image {
+fn mapImage(target_as: *mm_as.AddressSpace, elf_bytes: []const u8, is_interpreter: bool, budget: mm_as.Budget) ElfLoadError!Image {
     if (elf_bytes.len < @sizeOf(Elf64Ehdr)) return error.InvalidElf;
     const ehdr = mem.bytesToValue(Elf64Ehdr, elf_bytes[0..@sizeOf(Elf64Ehdr)]);
 
@@ -214,7 +214,7 @@ fn mapImage(target_as: *mm_as.AddressSpace, elf_bytes: []const u8, is_interprete
         }
 
         if ((!is_r and !is_x) or (is_w and !is_r)) return error.InvalidElf;
-        target_as.mapSegmentZeroed(page_start, page_end - page_start, is_r, is_w, is_x) catch |err| switch (err) {
+        target_as.mapSegmentZeroed(page_start, page_end - page_start, .{ .read = is_r, .write = is_w, .execute = is_x }, false, budget) catch |err| switch (err) {
             error.AlreadyMapped => return error.InvalidElf,
             else => return err,
         };
@@ -258,25 +258,27 @@ pub fn loadIntoAddressSpace(
     path: []const u8,
     argv: []const []const u8,
     envp: []const []const u8,
+    budget: mm_as.Budget,
 ) ElfLoadError!LoadResult {
-    const program = try mapImage(target_as, elf_bytes, false);
+    const stack_bytes = try budget.stackBytes();
+    const program = try mapImage(target_as, elf_bytes, false, budget);
     var entry_pc = program.entry;
     if (program.interpreter) |name| {
         const bytes = try vfs.readFileAlloc(target_as.allocator, null, name);
         defer target_as.allocator.free(bytes);
-        const loader = try mapImage(target_as, bytes, true);
+        const loader = try mapImage(target_as, bytes, true, budget);
         entry_pc = loader.entry;
     }
-    try target_as.mapSegmentZeroed(signal_trampoline, page_size, true, false, true);
+    try target_as.mapSegmentZeroed(signal_trampoline, page_size, .{ .read = true, .write = false, .execute = true }, false, budget);
     try target_as.writeInitialImageBytes(signal_trampoline, hal.Trap.Signal.trampoline);
     hal.Cpu.syncInstructionCache();
 
     const brk_base = program.end;
     target_as.initBrk(brk_base);
 
-    // Map the 64 KiB user stack (leaving an unmapped guard region below `stack_base`).
-    const stack_base = mm_as.user_stack_top - mm_as.user_stack_size;
-    try target_as.mapSegmentZeroed(stack_base, mm_as.user_stack_size, true, true, false);
+    // The initial stack is a separate charge from private writable data.
+    const stack_base = mm_as.user_stack_top - stack_bytes;
+    try target_as.mapSegmentZeroed(stack_base, stack_bytes, .{ .read = true, .write = true, .execute = false }, true, budget);
 
     const user_sp = try populatePsAbiStack(
         target_as,

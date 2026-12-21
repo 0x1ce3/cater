@@ -336,6 +336,36 @@ fn testObjectsAndChannelIpc() void {
 // Suite 5: Per-Process CoW AddressSpace & Permanent SUM=0 UserCopy
 // ---------------------------------------------------------------------------
 
+fn refuseTablePage() ?mm_as.PhysAddr {
+    return null;
+}
+
+// Neither root has been published to a task. Inject failure after VMA
+// capacity has been reserved and check the original CoW leaves in place.
+noinline fn testMappingRollback(space: *mm_as.AddressSpace, base: u64) void {
+    const page = mm_frame.page_size;
+    const before = space.memory();
+    if (before.usage.mapped != 3 * page or before.usage.data != 2 * page or before.resident != 3 * page)
+        @panic("ktest[5]: fork mapping totals");
+    space.pt_root.prepare4k(mm_as.VirtAddr.fromInt(base), refuseTablePage) catch @panic("ktest[5]: prepared branch allocated again");
+    if (space.pt_root.prepare4k(mm_as.VirtAddr.fromInt(mm_as.user_mmap_base), refuseTablePage)) |_| {
+        @panic("ktest[5]: expected missing branch");
+    } else |err| if (err != error.OutOfMemory) @panic("ktest[5]: branch allocation error");
+
+    const saved = space.allocator;
+    space.vmas.ensureUnusedCapacity(saved, 2) catch @panic("ktest[5]: reserve VMA split");
+    space.allocator = .failing;
+    defer space.allocator = saved;
+    if (space.mapAnonymous(page, .{
+        .access = .{ .read = true, .write = true, .execute = false },
+        .budget = .{},
+        .placement = .{ .replace = base },
+    })) |_| {
+        @panic("ktest[5]: staged mapping unexpectedly succeeded");
+    } else |err| if (err != error.OutOfMemory) @panic("ktest[5]: staging error");
+    if (!std.meta.eql(space.memory(), before)) @panic("ktest[5]: failed replacement changed totals");
+}
+
 fn testUserAddressSpaceCowAndUsercopy() void {
     const gpa = mm_slab.allocator();
     const before_free = mm_frame.globalStats().free_frames;
@@ -343,9 +373,9 @@ fn testUserAddressSpaceCowAndUsercopy() void {
     const parent_as = mm_as.AddressSpace.create(gpa) catch @panic("ktest[5]: AddressSpace.create failed");
     const rw_va: u64 = 0x0000_0000_0040_0000;
     const ro_va: u64 = 0x0000_0000_0050_0000;
-    parent_as.mapSegmentZeroed(rw_va, 2 * mm_frame.page_size, true, true, false) catch
+    parent_as.mapSegmentZeroed(rw_va, 2 * mm_frame.page_size, .{ .read = true, .write = true, .execute = false }, false, .{}) catch
         @panic("ktest[5]: mapSegmentZeroed rw failed");
-    parent_as.mapSegmentZeroed(ro_va, mm_frame.page_size, true, false, false) catch
+    parent_as.mapSegmentZeroed(ro_va, mm_frame.page_size, .{ .read = true, .write = false, .execute = false }, false, .{}) catch
         @panic("ktest[5]: mapSegmentZeroed ro failed");
 
     // 1. Cross-page SUM=0 usercopy write + read round-trip.
@@ -370,6 +400,7 @@ fn testUserAddressSpaceCowAndUsercopy() void {
 
     // 3. CoW clone: parent & child initially share physical frames with ref_count == 2.
     const child_as = parent_as.cloneCow() catch @panic("ktest[5]: cloneCow failed");
+    testMappingRollback(child_as, rw_va);
     const parent_leaf_before = parent_as.pt_root.queryLeaf4k(mm_as.VirtAddr.fromInt(rw_va)) orelse
         @panic("ktest[5]: parent leaf missing");
     const child_leaf_before = child_as.pt_root.queryLeaf4k(mm_as.VirtAddr.fromInt(rw_va)) orelse

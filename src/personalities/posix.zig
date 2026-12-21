@@ -126,7 +126,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.getpid => proc.pid,
         posix.Sys.gettid => proc_mod.currentTask().tid,
         posix.Sys.getppid => @intCast(proc_mod.parentId(proc)),
-        posix.Sys.brk => @intCast(proc.image.space.sysBrk(args[0])),
+        posix.Sys.brk => @intCast(proc.image.space.sysBrk(args[0], proc.limits.memory())),
         posix.Sys.mincore => sysMincore(proc, args[0], args[1], args[2]),
         posix.Sys.msync => sysMsync(proc, args[0], args[1], args[2]),
         posix.Sys.munmap => sysMunmap(proc, args[0], args[1]),
@@ -600,7 +600,7 @@ fn sysMprotect(proc: *Process, address: u64, length: u64, prot: u64) i64 {
     if (address % mm_as.page_size != 0) return negErrno(.EINVAL);
     if (length == 0) return 0;
     const end = mappings.endOf(address, length) catch return negErrno(.ENOMEM);
-    proc.image.space.protect(address, end, access) catch |err| switch (err) {
+    proc.image.space.protect(address, end, access, proc.limits.memory()) catch |err| switch (err) {
         error.NotMapped => return negErrno(.ENOMEM),
         else => return mapError(err),
     };
@@ -630,8 +630,14 @@ fn sysMmap(
         const end = mappings.endOf(base, length) catch |e| return mapError(e);
         if (proc.image.files.overlaps(base, end)) return negErrno(.EBUSY);
     }
+    const request = mm_as.Mapping{
+        .access = access,
+        .shared = shared,
+        .budget = proc.limits.memory(),
+        .placement = if (fixed) |base| .{ .replace = base } else .automatic,
+    };
     if (flags & posix.MAP_ANONYMOUS != 0) {
-        const va = proc.image.space.mapAnonymous(fixed, length, access, shared) catch |e| return mapError(e);
+        const va = proc.image.space.mapAnonymous(length, request) catch |e| return mapError(e);
         return @intCast(va);
     }
 
@@ -645,12 +651,13 @@ fn sysMmap(
     if (shared) {
         if (fixed != null or prot == posix.PROT_NONE) return negErrno(.EINVAL);
         if (access.execute or (access.write and mode != posix.O_RDWR)) return negErrno(.EACCES);
-        const va = proc.image.files.map(proc.image.space, file.vnode, offset, length, access.write) catch |e| return mapError(e);
+        const va = proc.image.files.map(proc.image.space, file.vnode, offset, length, access.write, request.budget) catch |e| return mapError(e);
         return @intCast(va);
     }
+    proc.image.space.checkSnapshot(length, request) catch |e| return mapError(e);
     const vmo = file.snapshot(offset, mem.alignForward(u64, length, mm_as.page_size)) catch |e| return mapError(e);
     defer if (vmo) |object| object.release();
-    const va = proc.image.space.mapSnapshot(vmo, fixed, length, access) catch |e| return mapError(e);
+    const va = proc.image.space.mapSnapshot(vmo, length, request) catch |e| return mapError(e);
     return @intCast(va);
 }
 

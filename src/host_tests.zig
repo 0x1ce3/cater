@@ -20,6 +20,7 @@ comptime {
     _ = @import("lib/ring_buffer.zig");
     _ = @import("mm/addr.zig");
     _ = @import("mm/frame.zig");
+    _ = @import("mm/footprint.zig");
     _ = @import("mm/slab.zig");
     _ = @import("ob/handle.zig");
     _ = @import("subsystems/entropy.zig");

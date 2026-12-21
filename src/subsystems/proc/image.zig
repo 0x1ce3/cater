@@ -36,13 +36,19 @@ pub const Image = struct {
         return image;
     }
 
+    /// Pin the root for an observer while the lifecycle lock still
+    /// protects the owner's reference. Observers never delay writeback.
+    pub fn retainRoot(self: *Image) *Image {
+        _ = self.roots.fetchAdd(1, .monotonic);
+        return self;
+    }
+
     /// The caller still owns a live process. Enable remote shootdowns
     /// before publishing the first thread in a second process.
     pub fn share(self: *Image) *Image {
         self.space.shareRoot();
-        _ = self.roots.fetchAdd(1, .monotonic);
         _ = self.live.fetchAdd(1, .monotonic);
-        return self;
+        return self.retainRoot();
     }
 
     /// Roll back an unpublished process or failed exec without writeback.
