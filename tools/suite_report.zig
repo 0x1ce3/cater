@@ -83,6 +83,10 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Process snapshots",
         "Session commands",
         "Group deadlines",
+        "Terminal modes",
+        "Terminal groups",
+        "Serial input",
+        "Shell jobs",
     };
     return check(output, &titles);
 }

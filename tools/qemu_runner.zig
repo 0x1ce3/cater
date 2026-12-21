@@ -648,10 +648,15 @@ fn runTestBoot(
     const transport = if (pci) "PCI" else if (boot == .first) "MMIO v1" else "MMIO v2";
     var child = try std.process.spawn(io, .{
         .argv = argv,
-        .stdin = .ignore,
+        .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .inherit,
     });
+
+    errdefer child.kill(io);
+    const input = child.stdin.?;
+    const output = child.stdout.?;
+    var script: @import("terminal_script.zig").Script = .{};
 
     // Spawn a watchdog thread that terminates QEMU if the kernel hangs.
     const WatchdogCtx = struct {
@@ -680,38 +685,48 @@ fn runTestBoot(
         .io = io,
         .timeout_sec = timeout_sec,
     };
-    const wd_thread = try std.Thread.spawn(.{}, WatchdogCtx.run, .{&watchdog});
-    defer {
-        watchdog.done.store(true, .release);
-        wd_thread.join();
-    }
-
     var captured: std.ArrayList(u8) = .empty;
-    var read_buf: [1024]u8 = undefined;
-    var stdout_file_buf: [1024]u8 = undefined;
-    var stdout_writer: Io.File.Writer = .init(.stdout(), io, &stdout_file_buf);
-
-    if (child.stdout) |pipe_file| {
-        var pipe_reader = pipe_file.reader(io, &read_buf);
-        var chunk: [512]u8 = undefined;
+    {
+        const wd_thread = try std.Thread.spawn(.{}, WatchdogCtx.run, .{&watchdog});
+        defer {
+            watchdog.done.store(true, .release);
+            wd_thread.join();
+        }
+        var stdout_file_buf: [1024]u8 = undefined;
+        var stdout_writer: Io.File.Writer = .init(.stdout(), io, &stdout_file_buf);
+        var chunk: [4096]u8 = undefined;
         while (true) {
-            const n = pipe_reader.interface.readSliceShort(&chunk) catch break;
+            // A fill-to-capacity reader would deadlock on a short prompt.
+            const n = output.readStreaming(io, &.{&chunk}) catch |err| {
+                if (err == error.EndOfStream or watchdog.timed_out.load(.acquire)) break;
+                return err;
+            };
             if (n == 0) break;
             try captured.appendSlice(arena, chunk[0..n]);
             stdout_writer.interface.writeAll(chunk[0..n]) catch {};
             stdout_writer.flush() catch {};
+            while (script.next(captured.items)) |bytes| {
+                // The Windows QEMU stdio backend drops bytes in a burst
+                // when its UART cannot accept another byte immediately.
+                // Pace characters only. Completion always needs a reply.
+                for (bytes, 0..) |byte, i| {
+                    if (i != 0) try io.sleep(.fromMilliseconds(4), .awake);
+                    try input.writeStreamingAll(io, &.{byte});
+                }
+            }
         }
     }
 
-    const term = try child.wait(io);
-    watchdog.done.store(true, .release);
-
+    // The watchdog owns kill and reaping on timeout. Join it before wait
+    // so both paths never operate on the same child simultaneously.
+    if (script.missing()) |marker|
+        std.debug.print("\n[qemu_runner] Missing serial step {d} ({s})\n", .{ script.index + 1, marker });
     if (watchdog.timed_out.load(.acquire)) {
         std.debug.print("\n[qemu_runner] FAIL: QEMU timed out after {d}s\n", .{timeout_sec});
         return error.QemuTimeout;
     }
-
-    const found_marker = completeSuites(captured.items, boot == .first, rng) and mem.indexOf(u8, captured.items, expect_marker) != null;
+    const term = try child.wait(io);
+    const found_marker = script.missing() == null and completeSuites(captured.items, boot == .first, rng) and mem.indexOf(u8, captured.items, expect_marker) != null;
     const recovered = mem.indexOf(u8, captured.items, "FAT32 recovery completed (replay)") != null;
     const storage_ok = recovered == (boot == .second) and mem.indexOf(u8, captured.items, storage_marker) != null;
     const network_ok = mem.indexOf(u8, captured.items, "Recv-Q Send-Q Local address") != null and
