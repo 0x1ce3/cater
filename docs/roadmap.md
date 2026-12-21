@@ -1,11 +1,11 @@
 # Cater Kernel roadmap
 
-Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M58**. The Linux userspace series passed local and hosted acceptance. Each verified merge is published to `main`. Hosted CI runs at module acceptance. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
+Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M59**. The Linux userspace series passed local and hosted acceptance. Each verified merge is published to `main`. Hosted CI runs at module acceptance. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
 
 | Status | Meaning | Current scope |
 | --- | --- | --- |
-| Complete | The milestone passed the required local checks. | M1–M58 |
-| Implemented, awaiting verification | Code exists and a named acceptance check remains open. | M59 Multiple Ethernet links |
+| Complete | The milestone passed the required local checks. | M1–M59 |
+| Implemented, awaiting verification | Code exists and a named acceptance check remains open. | None |
 | In progress | Part of a larger feature works. The remaining scope is listed below. | PCI |
 | Planned | Work has yet to start. Unnumbered items have no committed order. | [Backlog](#open-work) |
 
@@ -59,11 +59,12 @@ flowchart LR
     loopback --> groups_ip["✓ M56<br/>UDP broadcast and multicast"]
     groups_ip --> ipv6["✓ M57<br/>IPv6 addressing and UDP"]
     ipv6 --> tcp6["✓ M58<br/>IPv6 streams and clients"]
-    tcp6 -.-> links["Verifying M59<br/>Multiple Ethernet links"]
+    tcp6 --> links["✓ M59<br/>Multiple Ethernet links"]
+    links -.-> rtnl["Planned M60<br/>Linux route netlink"]
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
     classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
-    class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals,entropy,linking,threads,control,local,named,eventfds,signal_io,groups,terminal,usage,timers,limits,memory_limits,affinity,policy,ptys,recording,processes,monitoring,clocks,timestamps,loopback,groups_ip,ipv6,tcp6 complete
-    class links planned
+    class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals,entropy,linking,threads,control,local,named,eventfds,signal_io,groups,terminal,usage,timers,limits,memory_limits,affinity,policy,ptys,recording,processes,monitoring,clocks,timestamps,loopback,groups_ip,ipv6,tcp6,links complete
+    class rtnl planned
 ```
 
 ## Completed milestones
@@ -166,6 +167,8 @@ flowchart LR
 - [x] **M57 — IPv6 addressing and UDP.** [IPv6 discovery and routing](vfs-and-drivers.md#ipv6-discovery-and-routing) support local echo, duplicate detection, SLAAC, neighbor discovery and MLDv1. [IPv6-only datagrams](userspace-and-syscalls.md#ipv6-datagram-sockets) support scoped names, controls, batches, concurrency and [network commands](../README.md#ipv6-addresses-and-datagrams).
 - [x] **M58 — IPv6 streams and clients.** [TCP](userspace-and-syscalls.md#ipv6-stream-sockets) supports active and passive IPv6 connections, native handles and stream metrics. [DNS and clients](../README.md#ipv6-streams-and-dns) support A and AAAA on either transport, bracketed HTTP addresses and dual-family TCP and UDP services.
 
+- [x] **M59 — Multiple Ethernet links.** [Up to four adapters](../README.md#multiple-network-interfaces) support independent leases, IPv6 configuration and traffic on MMIO and PCI. [Interface queries](userspace-and-syscalls.md#network-interfaces), per-socket device binding, scoped commands, BusyBox records and [shared interrupt handling](vfs-and-drivers.md#multiple-ethernet-links) work together.
+
 ## Current capabilities
 
 | Area | Try it now | Current boundary |
@@ -216,7 +219,6 @@ flowchart LR
 
 The current module covers interface selection, routing and Linux inspection tools.
 
-- [ ] **M59 — Multiple Ethernet links.** The [multi-link path](../README.md#multiple-network-interfaces) is implemented. Complete the debug and release-safe matrix with MMIO and PCI.
 - [ ] **M60 — Linux route netlink.** Provide read-only interface, address and route queries for musl and BusyBox. Check multipart replies, invalid requests, descriptor behavior, simultaneous readers and independent interfaces. Run combined module acceptance and hosted CI.
 - [ ] **Userspace compatibility.** Track the remaining [Linux ABI gaps](userspace-and-syscalls.md#system-calls-used-by-the-fixtures). Priority-inheritance futexes and additional C runtimes remain open.
 - [ ] **PCIe.** Add resource assignment, MSI/MSI-X and hotplug.
@@ -399,9 +401,11 @@ Update this file with every completed task as required by [AGENTS.md](../AGENTS.
 **M58 local acceptance.** Formatting, 277 tests across 22 host test roots, 49-program images in debug and safe mode, Linux compilation of all three host tools and the documented command examples passed. Six configurations covered both VirtIO transports, both build modes and two runs without the entropy device. Each passed `test-ipv6`, `test-groups` and two four-hart `test-qemu` boots with 8 kernel and 196 user suites per boot. All 18 offline storage checks passed. Cleanup removed 719 cached files (2,229,082,469 bytes) and preserved the interactive disk checksum. The combined IPv6 module passed hosted acceptance after the stack repair above. IPv4-mapped addresses, fragmentation and path MTU discovery remain unsupported.
 
 
-**M59 development.** Shared UDP and TCP tables, boot discovery of up to four adapters, per-link leases, neighbor caches, multicast state, route selection, socket selectors and interface query APIs are in place. The format check, host tests and one MMIO double boot passed all 8 kernel and 196 user suites. The shared-table refactor also passed both PCI boots with the M58 stack repair. Multiple-link command coverage, independent link tests and final regression checks are pending.
+**M59 development.** Shared UDP and TCP tables, boot discovery of up to four adapters, per-link leases, neighbor caches, multicast state, route selection, socket selectors and interface query APIs are in place. The format check, host tests and one MMIO double boot passed all 8 kernel and 196 user suites. The shared-table refactor also passed both PCI boots with the M58 stack repair. The dual-link checks below extend this baseline.
 
 
-**M59 dual-link checks.** The SDK and IPv4 and IPv6 clients can select an interface, including the resolver's TCP retry. Static and dynamic musl verified two independent leases, source and zone selection, same-port TCP and UDP bindings, multicast isolation, control messages and parallel transfers. Both direct and bridged PCI adapters shared IRQ 33 in debug and release-safe (without entropy). The MMIO pair passed in debug mode. A separate four-adapter PCI session reached all four subnets. BusyBox could query `eth3` but reported a missing `/proc/net/dev`. Network record support and combined checks remain open.
+**M59 dual-link checks.** The SDK and IPv4 and IPv6 clients can select an interface, including the resolver's TCP retry. Static and dynamic musl verified two independent leases, source and zone selection, same-port TCP and UDP bindings, multicast isolation, control messages and parallel transfers. Both direct and bridged PCI adapters shared IRQ 33 in debug and release-safe (without entropy). The MMIO pair passed in debug mode. A separate four-adapter PCI session reached all four subnets. BusyBox could query `eth3` but reported a missing `/proc/net/dev`. The follow-up below adds the missing records.
 
-**M59 records and reply routing.** Added device, address, route and ARP records under `/proc/net` and process and task views. Both musl clients verified split reads, seek and reopen across local traffic without Ethernet and on four PCI links. Four MMIO devices appeared in BusyBox with addresses and counters. A regression test reproduced an incorrect packet-info index when replying to an assigned local address. IPv4, global IPv6 and scoped IPv6 replies now retain the owning device. The new two-link MMIO test and both regular MMIO boots passed, including all 201 user suites. The broader matrix is running.
+**M59 records and reply routing.** Added device, address, route and ARP records under `/proc/net` and process and task views. Both musl clients verified split reads, seek and reopen across local traffic without Ethernet and on four PCI links. Four MMIO devices appeared in BusyBox with addresses and counters. A regression test reproduced an incorrect packet-info index when replying to an assigned local address. IPv4, global IPv6 and scoped IPv6 replies now retain the owning device. The new two-link MMIO test and both regular MMIO boots passed, including all 201 user suites. The full matrix followed these targeted checks.
+
+**M59 local acceptance.** Formatting, 284 tests across 22 host roots, both 49-program images and Linux compilation of all three host tools passed. Debug and release-safe builds each passed the two-link, isolated IPv6 and isolated IPv4 group suites over MMIO and PCI. All eight regular boots passed 8 kernel and 201 user suites. Temporary disks and logs were removed and the interactive disk checksum was unchanged. The first and second NIC shared PCI IRQ 33. Four-adapter sessions and offline loopback checks also passed. The interface module still needs Linux route netlink and combined hosted acceptance in M60.
