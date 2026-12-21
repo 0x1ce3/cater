@@ -1,4 +1,4 @@
-//! Per-CPU preemptive round-robin kernel thread scheduler and SMP coordinator.
+//! Layer 1 per-CPU preemptive round-robin kernel thread scheduler and SMP coordinator.
 //!
 //! Each online CPU owns an independent `RunQueue` protected by a rank-6
 //! `IrqSpinLock` plus a dedicated `idle` thread executing `hal.Cpu.halt()`.
@@ -12,14 +12,15 @@ const percpu = @import("../percpu.zig");
 const time = @import("../time.zig");
 const log = @import("../log.zig");
 const spinlock = @import("../sync/spinlock.zig");
+const masks = @import("cpu_set.zig");
 const thread_mod = @import("thread.zig");
-const mm_slab = @import("../../mm/slab.zig");
-const mm_vmo = @import("../../mm/vmo.zig");
-const mm_kernel = @import("../../mm/kernel_space.zig");
+const resources = @import("resources.zig");
+const addr = @import("../../lib/addr.zig");
 const boot_info = @import("../../boot/boot_info.zig");
-const plic = @import("../../drivers/irq/plic.zig");
 
+/// Scheduler control block shared with thread owners.
 pub const Thread = thread_mod.Thread;
+/// Bootstrap signature for kernel threads.
 pub const EntryFn = thread_mod.EntryFn;
 
 const RunQueue = struct {
@@ -30,6 +31,9 @@ const RunQueue = struct {
     active_ticket: u32 = 0,
     /// Outgoing thread whose `on_cpu` flag is cleared after `switchContext` leaves its stack.
     switched_out_thread: ?*Thread = null,
+    // Only the source queue writes this field. A migrating thread is
+    // runnable but stays off both lists until its old stack is inactive.
+    transfer_cpu: ?u32 = null,
 };
 
 var run_queues: [percpu.max_cpus]RunQueue align(64) = @splat(.{});
@@ -38,10 +42,14 @@ var panic_halt_peers: std.atomic.Value(bool) = .init(false);
 var ap_boot_contexts: [percpu.max_cpus]hal.cpu_types.SecondaryBootContext = undefined;
 
 // The VMAR retains these mappings for the lifetime of each online CPU.
-fn mapCpuStack() !@import("../../mm/addr.zig").VirtAddr {
-    const vmo = try mm_vmo.VmObject.createAnonymous(mm_slab.allocator(), thread_mod.default_stack_size);
-    defer vmo.release();
-    return mm_kernel.kernelVmar().mapVmo(vmo, hal.mmu_types.PageFlags.kernel_rw, thread_mod.stack_guard_size);
+fn mapCpuStack() !addr.VirtAddr {
+    return resources.get().map_stack(thread_mod.default_stack_size, thread_mod.stack_guard_size);
+}
+
+/// Publish the boot bindings before starting any secondary CPU.
+pub fn initBsp(binding: *const resources.Services) !void {
+    resources.install(binding);
+    try initCurrentCpu();
 }
 
 /// Return the aligned upper bound while local interrupts are masked.
@@ -52,10 +60,10 @@ pub fn irqStackTop() usize {
 }
 
 /// Initialize the guarded interrupt stack and idle thread before IRQs.
-pub fn initCurrentCpu() !void {
+fn initCurrentCpu() !void {
     const cpu = percpu.current();
     cpu.irq_stack_base = try mapCpuStack();
-    const idle = try Thread.createIdle(mm_slab.allocator(), cpu.cpu_id);
+    const idle = try Thread.createIdle(resources.get().allocator, cpu.cpu_id);
     cpu.idle_thread = @ptrCast(idle);
     cpu.current_thread = @ptrCast(idle);
 }
@@ -66,18 +74,81 @@ pub inline fn currentThread() *Thread {
     return @ptrCast(@alignCast(ptr));
 }
 
-/// Observe a pinned user thread, including a running interval on another
-/// hart. The caller retains the thread until its home queue is released.
+const Owner = struct {
+    id: u32,
+    rq: *RunQueue,
+    guard: spinlock.IrqGuard,
+
+    fn unlock(self: Owner) void {
+        self.rq.lock.unlock(self.guard);
+    }
+};
+
+// A migration publishes the new owner while the old queue is locked.
+// A reader that raced the handoff cannot inspect a stale queue.
+fn lockOwner(t: *Thread) Owner {
+    while (true) {
+        const id = t.home_cpu.load(.acquire);
+        const rq = &run_queues[id];
+        const guard = rq.lock.lock();
+        if (t.home_cpu.load(.acquire) == id) return .{ .id = id, .rq = rq, .guard = guard };
+        rq.lock.unlock(guard);
+    }
+}
+
+/// Observe a retained thread, including a running interval on another hart.
 pub fn usage(t: *Thread) @import("runtime.zig").Counters {
-    const rq = &run_queues[t.home_cpu];
-    const guard = rq.lock.lock();
-    defer rq.lock.unlock(guard);
+    const owner = lockOwner(t);
+    defer owner.unlock();
     return t.runtime.snapshot(time.uptimeUs());
+}
+
+/// Last assigned queue, allowed set and counters from one observation.
+pub const Placement = struct {
+    cpu: u32,
+    allowed: u64,
+    state: thread_mod.ThreadState,
+    migrations: u64,
+    counters: @import("runtime.zig").Counters,
+};
+
+/// The caller keeps the thread alive until this snapshot completes.
+pub fn placement(t: *Thread) Placement {
+    const owner = lockOwner(t);
+    defer owner.unlock();
+    return .{
+        .cpu = owner.id,
+        .allowed = t.allowed.load(.acquire),
+        .state = t.state,
+        .migrations = t.migrations,
+        .counters = t.runtime.snapshot(time.uptimeUs()),
+    };
+}
+
+/// Discovered CPUs that failed startup cannot receive runnable work.
+pub fn onlineMask() u64 {
+    var set: u64 = 0;
+    var i: u32 = 0;
+    while (i < percpu.totalCount()) : (i += 1) {
+        if (percpu.byId(i).online.load(.acquire)) set |= masks.bit(i);
+    }
+    return set;
+}
+
+/// A task can be asleep on a timer or external wait list. Keep that wait
+/// intact and have the target honor the mask on its next return to user.
+pub fn setAffinity(t: *Thread, requested: u64) error{InvalidArgument}!void {
+    const allowed = try masks.restrict(requested, onlineMask());
+    const owner = lockOwner(t);
+    t.allowed.store(allowed, .release);
+    const kick = masks.bit(owner.id) & allowed == 0 and t.state == .running and owner.id != percpu.currentCpuId();
+    owner.unlock();
+    if (kick) hal.Smp.sendIpi(percpu.byId(owner.id).arch_id);
 }
 
 fn changeMode(user: bool) void {
     const t = currentThread();
-    const rq = &run_queues[t.home_cpu];
+    const rq = &run_queues[percpu.currentCpuId()];
     const guard = rq.lock.lock();
     defer rq.lock.unlock(guard);
     t.runtime.enter(user, time.uptimeUs());
@@ -91,13 +162,39 @@ pub fn enterKernel() void {
 
 /// Begin a user interval only after all deferred kernel work has finished.
 pub fn resumeUser() void {
+    const t = currentThread();
+    // The trap path has restored the private thread stack and masked
+    // interrupts. No rank, waiter or per-CPU reference may cross this point.
+    while (true) {
+        const allowed = t.allowed.load(.acquire);
+        const cpu = percpu.current();
+        if (allowed & masks.bit(cpu.cpu_id) != 0) break;
+        migrateCurrent(cpu, t, masks.select(allowed, rr_cpu_cursor.fetchAdd(1, .monotonic)));
+        // The destination may have executed an earlier image at the same
+        // addresses. A second affinity change may also have raced the move.
+        hal.Cpu.syncInstructionCache();
+    }
     changeMode(true);
+}
+
+noinline fn migrateCurrent(cpu: *percpu.PerCpu, t: *Thread, target: u32) void {
+    std.debug.assert(!hal.Cpu.irqEnabled() and cpu.spinlock_depth == 0 and cpu.preempt_disable_depth == 0);
+    const rq = &run_queues[cpu.cpu_id];
+    const ticket = lockRunQueueIrqDisabled(rq);
+    if (t.allowed.load(.acquire) & masks.bit(target) == 0) {
+        unlockRunQueueIrqDisabled(rq, ticket);
+        return;
+    }
+    std.debug.assert(t.state == .running and rq.transfer_cpu == null and t.user_context != null);
+    t.state = .ready;
+    rq.transfer_cpu = target;
+    switchToNextLocked(cpu, rq, t, ticket);
 }
 
 /// Count a resolved user fault once, distinguishing actual storage reads.
 pub fn recordFault(from_storage: bool) void {
     const t = currentThread();
-    const rq = &run_queues[t.home_cpu];
+    const rq = &run_queues[percpu.currentCpuId()];
     const guard = rq.lock.lock();
     defer rq.lock.unlock(guard);
     const totals = &t.runtime.totals;
@@ -111,13 +208,13 @@ pub fn spawn(
     arg: usize,
     target_cpu: ?u32,
 ) !*Thread {
-    const total = percpu.totalCount();
-    const cpu_id: u32 = if (target_cpu) |c|
-        @min(c, total - 1)
-    else
-        rr_cpu_cursor.fetchAdd(1, .monotonic) % total;
+    const online = onlineMask();
+    const cpu_id = if (target_cpu) |id| blk: {
+        if (id >= percpu.max_cpus or masks.bit(id) & online == 0) return error.OfflineCpu;
+        break :blk id;
+    } else masks.select(online, rr_cpu_cursor.fetchAdd(1, .monotonic));
 
-    const t = try Thread.createKernel(mm_slab.allocator(), name, entry_fn, arg, cpu_id);
+    const t = try Thread.createKernel(resources.get().allocator, name, entry_fn, arg, cpu_id);
     enqueueReady(t);
     return t;
 }
@@ -128,16 +225,12 @@ pub fn createUserThread(
     user_context: *anyopaque,
     pt_root: hal.Mmu.PageTableRoot,
     initial_frame: hal.Trap.TrapFrame,
-    target_cpu: ?u32,
 ) !*Thread {
-    const total = percpu.totalCount();
-    const cpu_id: u32 = if (target_cpu) |c|
-        @min(c, total - 1)
-    else
-        rr_cpu_cursor.fetchAdd(1, .monotonic) % total;
-
-    return Thread.createUser(
-        mm_slab.allocator(),
+    const creator = currentThread();
+    const allowed = if (creator.user_context != null) creator.allowed.load(.acquire) else onlineMask();
+    const cpu_id = masks.select(allowed, rr_cpu_cursor.fetchAdd(1, .monotonic));
+    const t = try Thread.createUser(
+        resources.get().allocator,
         name,
         user_context,
         pt_root,
@@ -145,6 +238,8 @@ pub fn createUserThread(
         userThreadBootstrap,
         cpu_id,
     );
+    t.allowed.store(allowed, .release);
+    return t;
 }
 
 fn userThreadBootstrap(_: usize) void {
@@ -248,9 +343,9 @@ pub fn wakeIo(t: *Thread) void {
 }
 
 fn wake(t: *Thread, expected: thread_mod.ThreadState) void {
-    const cpu_id = t.home_cpu;
-    const rq = &run_queues[cpu_id];
-    const guard = rq.lock.lock();
+    const owner = lockOwner(t);
+    const cpu_id = owner.id;
+    const rq = owner.rq;
     var should_ipi = false;
 
     if (t.state == expected) {
@@ -262,7 +357,7 @@ fn wake(t: *Thread, expected: thread_mod.ThreadState) void {
         percpu.byId(cpu_id).need_resched.store(true, .release);
         should_ipi = (cpu_id != percpu.currentCpuId());
     }
-    rq.lock.unlock(guard);
+    owner.unlock();
 
     if (should_ipi) {
         hal.Smp.sendIpi(percpu.byId(cpu_id).arch_id);
@@ -368,7 +463,7 @@ pub fn broadcastStopPeers() void {
 
 /// Wakes all secondary CPUs discovered in `BootInfo` and waits for them to come online.
 pub fn bringUpSecondaryCpus(info: *const boot_info.BootInfo) !u32 {
-    const root = mm_kernel.rootPageTable();
+    const root = resources.get().root;
 
     for (info.cpu_descriptors) |desc| {
         if (desc.is_bsp) continue;
@@ -389,6 +484,7 @@ pub fn bringUpSecondaryCpus(info: *const boot_info.BootInfo) !u32 {
         };
 
         if (!hal.Smp.startSecondaryCpu(desc, &ap_boot_contexts[desc.cpu_id])) {
+            resources.get().unmap_stack(stack_base, thread_mod.stack_guard_size);
             log.warn(.smp, "Failed to signal secondary CPU {d} (arch_id={d})", .{ desc.cpu_id, desc.arch_id });
         }
     }
@@ -407,10 +503,7 @@ fn secondaryCpuMain(cpu_id: u32) noreturn {
     const cpu = percpu.current();
     std.debug.assert(cpu.cpu_id == cpu_id);
 
-    if (plic.primary.initialized) {
-        plic.primary.initHartContext(@intCast(cpu.arch_id));
-    }
-
+    resources.get().init_secondary(cpu.arch_id);
     initCurrentCpu() catch @panic("AP scheduler init failed");
     percpu.markCurrentOnline();
 
@@ -438,9 +531,9 @@ export fn kernelThreadBootstrap(entry_ptr: usize, arg: usize) callconv(.c) noret
     exitCurrentThread();
 }
 
-/// Publish a fully initialized new thread exactly once.
+/// Publish a new or transferred thread after its previous stack is inactive.
 pub fn enqueueReady(t: *Thread) void {
-    const cpu_id = t.home_cpu;
+    const cpu_id = t.home_cpu.load(.acquire);
     const rq = &run_queues[cpu_id];
     const guard = rq.lock.lock();
     t.state = .ready;
@@ -474,6 +567,19 @@ fn finishSwitchLockOnly() void {
     const rq = &run_queues[cpu.cpu_id];
     if (rq.switched_out_thread) |out_t| {
         rq.switched_out_thread = null;
+        if (rq.transfer_cpu) |dest| {
+            // The outgoing task is still live and cannot exit until the
+            // destination runs it. Publish runtime and ownership together
+            // before releasing the source. Never nest two run queue locks.
+            rq.transfer_cpu = null;
+            out_t.migrations +|= 1;
+            out_t.on_cpu.store(false, .release);
+            out_t.home_cpu.store(dest, .release);
+            unlockRunQueueIrqDisabled(rq, rq.active_ticket);
+            enqueueReady(out_t);
+            return;
+        }
+        // An exiting task may be reaped immediately after this store.
         out_t.on_cpu.store(false, .release);
     }
     unlockRunQueueIrqDisabled(rq, rq.active_ticket);
@@ -505,7 +611,7 @@ fn switchToNextLocked(cpu: *percpu.PerCpu, rq: *RunQueue, prev: *Thread, ticket:
 
     // Switch hardware address space before jumping onto `next`'s stack so any exiting
     // process's page table is guaranteed inactive once `prev.on_cpu` drops to false.
-    const target_root = next.user_pt_root orelse mm_kernel.rootPageTable();
+    const target_root = next.user_pt_root orelse resources.get().root;
     if (hal.Mmu.currentSatp() != target_root.satpValue()) {
         target_root.activate();
     }

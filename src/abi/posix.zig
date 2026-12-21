@@ -103,6 +103,8 @@ pub const Sys = struct {
     pub const clock_getres: u64 = 114;
     /// Sleep until a relative or absolute clock deadline.
     pub const clock_nanosleep: u64 = 115;
+    /// Set the allowed CPUs for one live task.
+    pub const sched_setaffinity: u64 = 122;
     /// Return the CPU mask of a live task.
     pub const sched_getaffinity: u64 = 123;
     pub const sched_yield: u64 = 124;

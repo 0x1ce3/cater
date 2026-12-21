@@ -6,6 +6,7 @@ const abi = @import("../abi/posix.zig");
 const proc = @import("../subsystems/proc/process.zig");
 const futex = @import("../subsystems/proc/futex.zig");
 const copy = @import("../mm/usercopy.zig");
+const scheduler = @import("../ke/sched/scheduler.zig");
 const time = @import("../ke/time.zig");
 const percpu = @import("../ke/percpu.zig");
 const neg = abi.negErrno;
@@ -42,8 +43,8 @@ pub fn operate(p: *proc.Process, args: [6]u64) !i64 {
     }
 }
 
-/// Register an exit-time list or read a task's immutable CPU assignment
-/// and robust list head. A zero TID always denotes the calling task.
+/// Register an exit-time list, query its head or manage CPU affinity.
+/// Zero selects the calling TID. Copy mask bytes outside the lifecycle lock.
 pub fn query(p: *proc.Process, nr: u64, args: [6]u64) !i64 {
     const space = p.image.space;
     const size: u64 = @sizeOf(abi.RobustListHead);
@@ -61,21 +62,31 @@ pub fn query(p: *proc.Process, nr: u64, args: [6]u64) !i64 {
         proc.currentTask().robust_head = args[0];
         return 0;
     }
+    const writing = nr == abi.Sys.sched_setaffinity;
+    var mask: u64 = 0;
+    if (writing) {
+        const bytes = std.mem.asBytes(&mask);
+        const count = @min(args[1], bytes.len);
+        if (count == 0) return neg(.EINVAL);
+        try copy.copyFromUser(space, bytes[0..count], args[2]);
+    } else if (nr == abi.Sys.sched_getaffinity and (args[1] < 8 or args[1] % 8 != 0)) return neg(.EINVAL);
     const info = blk: {
         const guard = proc.lifecycleLock().lock();
         defer proc.lifecycleLock().unlock(guard);
         if (args[0] > std.math.maxInt(i32)) return neg(.ESRCH);
         const task = if (args[0] == 0) proc.currentTask() else proc.findTaskLocked(@intCast(args[0])) orelse return neg(.ESRCH);
         if (nr == abi.Sys.get_robust_list and task.process != p) return neg(.EPERM);
-        break :blk .{ .head = task.robust_head, .cpu = task.thread.home_cpu };
+        if (writing) {
+            try scheduler.setAffinity(task.thread, mask);
+            return 0;
+        }
+        break :blk .{ .head = task.robust_head, .allowed = task.thread.allowed.load(.acquire) };
     };
     if (nr == abi.Sys.get_robust_list) {
         try copy.writeUserValue(u64, space, args[2], &size);
         try copy.writeUserValue(u64, space, args[1], &info.head);
         return 0;
     }
-    if (args[1] < 8 or args[1] % 8 != 0) return neg(.EINVAL);
-    const mask = @as(u64, 1) << @intCast(info.cpu);
-    try copy.writeUserValue(u64, space, args[2], &mask);
+    try copy.writeUserValue(u64, space, args[2], &info.allowed);
     return @sizeOf(u64);
 }

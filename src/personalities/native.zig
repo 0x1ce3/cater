@@ -39,6 +39,7 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
         native.Sys.local_sockets => localSockets(proc, args[0], args[1], args[2]),
         native.Sys.local_unlink => localUnlink(proc, args[0]),
         native.Sys.pci_info => pciInfo(proc, args[0], args[1]),
+        native.Sys.threads => threadInfo(proc, args[0], args[1], args[2]),
         native.Sys.process_memory => processMemory(proc, args[0], args[1]),
         native.Sys.processes => copySnapshot(proc, args[0], args[1], native.ProcessInfo, native.process_capacity, proc_mod.snapshot),
         native.Sys.net_endpoints => copySnapshot(proc, args[0], args[1], native.EndpointInfo, native.endpoint_capacity, net.endpoints),
@@ -201,6 +202,17 @@ fn netPing(target: u64) i64 {
     const ip = std.math.cast(u32, target) orelse return negErrno(.EINVAL);
     const rtt = net.ping(ip) catch |err| return mapNativeError(err);
     return @intCast(rtt);
+}
+
+noinline fn threadInfo(proc: *Process, pid: u64, address: u64, capacity: u64) i64 {
+    if (pid > std.math.maxInt(u32)) return negErrno(.ESRCH);
+    // The maximum record set fills a page. Keep it off the syscall stack.
+    const alloc = mm_slab.allocator();
+    const rows = alloc.alloc(native.ThreadInfo, @min(capacity, native.thread_capacity)) catch return negErrno(.ENOMEM);
+    defer alloc.free(rows);
+    const n = proc_mod.threads(proc, @intCast(pid), rows) catch return negErrno(.ESRCH);
+    if (n != 0) mm_usercopy.copyToUser(proc.image.space, address, mem.sliceAsBytes(rows[0..n])) catch |err| return mapNativeError(err);
+    return @intCast(n);
 }
 
 fn processMemory(proc: *Process, pid: u64, dest: u64) i64 {

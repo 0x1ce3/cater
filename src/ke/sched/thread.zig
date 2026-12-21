@@ -1,4 +1,4 @@
-//! Kernel Thread Control Block (TCB) and guard-paged stack allocation.
+//! Layer 1 kernel Thread Control Block (TCB) and guard-paged stack allocation.
 //!
 //! Each spawned kernel thread owns a 16 KiB anonymous `VmObject` stack mapped
 //! into `kernelVmar` behind a 4 KiB unmapped hardware guard page, guaranteeing
@@ -6,11 +6,10 @@
 
 const std = @import("std");
 const mem = std.mem;
-const addr = @import("../../mm/addr.zig");
-const vmo_mod = @import("../../mm/vmo.zig");
-const mm_kernel = @import("../../mm/kernel_space.zig");
+const addr = @import("../../lib/addr.zig");
+const resources = @import("resources.zig");
 const hal = @import("../../hal/hal.zig");
-const ob = @import("../../ob/object.zig");
+const ob = @import("../object_header.zig");
 
 /// Default usable stack size per kernel thread (16 KiB).
 pub const default_stack_size: usize = 16 * 1024;
@@ -46,7 +45,11 @@ pub const Thread = struct {
     /// Current lifecycle state (protected by owning CPU's `RunQueue.lock`).
     state: ThreadState = .ready,
     /// Assigned logical CPU index owning this thread's runqueue.
-    home_cpu: u32 = 0,
+    home_cpu: std.atomic.Value(u32) = .init(0),
+    /// Effective userspace CPU mask. Kernel threads never migrate.
+    allowed: std.atomic.Value(u64) = .init(0),
+    /// Completed handoffs, protected by the current home queue.
+    migrations: u64 = 0,
     /// True for per-CPU idle threads (never enqueued in ready_list).
     is_idle: bool = false,
     /// Saved kernel stack pointer during context switches (`hal.Context.switchContext`).
@@ -65,8 +68,6 @@ pub const Thread = struct {
     io_expired: bool = false,
     /// Monotonic deadline for sleep or a timed I/O wait.
     wake_deadline_us: u64 = 0,
-    /// Backing stack `VmObject` (`null` for BSP bootstrap idle thread running on boot stack).
-    stack_vmo: ?*vmo_mod.VmObject = null,
     /// Virtual base address of the mapped stack (above the unmapped guard page).
     stack_base: addr.VirtAddr = addr.VirtAddr.fromInt(0),
     /// Opaque pointer to the Layer-3 user thread context (`null` for kernel-only threads).
@@ -100,7 +101,7 @@ pub const Thread = struct {
             .header = ob.ObjectHeader.init(.thread, &object_vtable),
             .tid = next_tid.fetchAdd(1, .monotonic),
             .state = .running,
-            .home_cpu = cpu_id,
+            .home_cpu = .init(cpu_id),
             .is_idle = true,
             .on_cpu = .init(true),
         };
@@ -119,15 +120,7 @@ pub const Thread = struct {
         const t = try allocator.create(Thread);
         errdefer allocator.destroy(t);
 
-        const stack_vmo = try vmo_mod.VmObject.createAnonymous(allocator, default_stack_size);
-        errdefer stack_vmo.release();
-
-        const stack_base = try mm_kernel.kernelVmar().mapVmo(
-            stack_vmo,
-            hal.mmu_types.PageFlags.kernel_rw,
-            stack_guard_size,
-        );
-        errdefer mm_kernel.kernelVmar().unmap(stack_base, stack_guard_size) catch {};
+        const stack_base = try resources.get().map_stack(default_stack_size, stack_guard_size);
 
         // Reserve 16 bytes at the top of every kernel stack for the U-mode trap `tp` save slot.
         const trap_stack_top: usize = @as(usize, @intCast(stack_base.add(default_stack_size).value)) - 16;
@@ -137,12 +130,11 @@ pub const Thread = struct {
             .header = ob.ObjectHeader.init(.thread, &object_vtable),
             .tid = next_tid.fetchAdd(1, .monotonic),
             .state = .ready,
-            .home_cpu = home_cpu,
+            .home_cpu = .init(home_cpu),
             .is_idle = false,
             .saved_sp = initial_sp,
             .kernel_stack_top = trap_stack_top,
             .slice_remaining = default_time_slice,
-            .stack_vmo = stack_vmo,
             .stack_base = stack_base,
         };
         t.setName(thread_name);
@@ -180,11 +172,7 @@ pub const Thread = struct {
         }
         // The final switch publishes .exited before its release of on_cpu.
         std.debug.assert(self.state == .exited);
-        if (self.stack_vmo) |vmo| {
-            mm_kernel.kernelVmar().unmap(self.stack_base, stack_guard_size) catch {};
-            vmo.release();
-            self.stack_vmo = null;
-        }
+        if (!self.stack_base.isNull()) resources.get().unmap_stack(self.stack_base, stack_guard_size);
         allocator.destroy(self);
     }
 

@@ -30,6 +30,8 @@ pub const Sys = struct {
     pub const processes: u64 = syscall_base + 0x41;
     /// Query one process's memory footprint without changing ProcessInfo.
     pub const process_memory: u64 = syscall_base + 0x42;
+    /// Read per-thread scheduler and affinity records for one process.
+    pub const threads: u64 = syscall_base + 0x43;
     /// Writes a NetInfo snapshot to user memory.
     pub const net_info: u64 = syscall_base + 0x50;
     /// Sends one ICMP echo and returns the round-trip time in microseconds.
@@ -81,6 +83,34 @@ pub const process_capacity = 64;
 
 /// Lifecycle states observable by the userspace process monitor.
 pub const ProcessState = enum(u8) { running, stopped, zombie };
+
+/// Maximum live tasks returned by one process query.
+pub const thread_capacity = 64;
+
+/// Scheduler states visible in a live task sample.
+pub const ThreadState = enum(u8) { ready, running, blocked, sleeping, waiting_io, exiting };
+
+/// Stable task identity, last assigned CPU, allowed mask and scheduling
+/// counters. A sleeping task can await migration to its new allowed set.
+pub const ThreadInfo = extern struct {
+    pid: u32,
+    tid: u32,
+    cpu: u32,
+    state: ThreadState,
+    reserved: [3]u8 = @splat(0),
+    allowed: u64,
+    migrations: u64,
+    user_us: u64,
+    system_us: u64,
+    voluntary: u64,
+    involuntary: u64,
+};
+
+test "one process fits in a page of fixed-size thread records" {
+    try std.testing.expectEqual(64, @sizeOf(ThreadInfo));
+    try std.testing.expectEqual(16, @offsetOf(ThreadInfo, "allowed"));
+    try std.testing.expectEqual(4096, thread_capacity * @sizeOf(ThreadInfo));
+}
 
 /// Process memory in bytes. Mapping totals describe one image, while the
 /// peak is the largest resident count across successful exec operations.

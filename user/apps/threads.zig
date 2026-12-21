@@ -59,13 +59,13 @@ pub fn main(args: []const [:0]const u8) u8 {
             return 1;
         };
         const r = reports[i];
-        if (rc != 0 or r.tid != tid or r.cpu >= 64 or r.affinity != @as(u64, 1) << @intCast(r.cpu)) {
+        if (rc != 0 or r.tid != tid or r.cpu >= 64 or r.affinity & (@as(u64, 1) << @intCast(r.cpu)) == 0) {
             cater.io.eprint("threads: inconsistent task information\n", .{});
             return 1;
         }
-        mask |= r.affinity;
+        mask |= @as(u64, 1) << @intCast(r.cpu);
         cater.io.print("{d:<8}{d:<6}0x{x}\n", .{ tid, r.cpu, r.affinity });
     }
-    cater.io.print("Joined {d} workers on {d} CPUs\n", .{ started, @popCount(mask) });
+    cater.io.print("Joined {d} worker{s} on {d} CPU{s}\n", .{ started, if (started == 1) "" else "s", @popCount(mask), if (@popCount(mask) == 1) "" else "s" });
     return if (started == count) 0 else 1;
 }

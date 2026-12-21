@@ -135,6 +135,19 @@ pub fn kernelVmar() *vmar_mod.VmAddressRegion {
     return &kernel_vmar_storage;
 }
 
+/// The VMAR retains the stack VMO until unmap, including on a remote CPU.
+/// The scheduler keeps just the typed base and the size of the guard.
+pub fn mapStack(size: usize, guard: usize) !VirtAddr {
+    const vmo = try vmo_mod.VmObject.createAnonymous(slab.allocator(), size);
+    defer vmo.release();
+    return kernelVmar().mapVmo(vmo, PageFlags.kernel_rw, guard);
+}
+
+/// The caller has observed the final release of the stack's on-CPU flag.
+pub fn unmapStack(base: VirtAddr, guard: usize) void {
+    kernelVmar().unmap(base, guard) catch @panic("invalid scheduler stack mapping");
+}
+
 /// Maps a physical MMIO peripheral range into `kernelVmar` via a physical `VmObject`.
 ///
 /// Preserves any sub-page offset in the returned `VirtAddr`.

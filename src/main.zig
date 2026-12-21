@@ -15,6 +15,7 @@ const panic_mod = @import("ke/panic.zig");
 const time = @import("ke/time.zig");
 const percpu = @import("ke/percpu.zig");
 const scheduler = @import("ke/sched/scheduler.zig");
+const FbConsole = @import("drivers/video/fb_console.zig").FbConsole;
 const fdt = @import("drivers/bus/fdt.zig");
 const ns16550a = @import("drivers/serial/ns16550a.zig");
 const pci = @import("drivers/bus/pci.zig");
@@ -56,7 +57,9 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     hal.Trap.init();
 
     // 2. Initialize graphical Flanterm console if firmware supplied a framebuffer.
-    const fb_ok = if (info.framebuffer) |fb| log.initFramebuffer(fb) else false;
+    var console = if (info.framebuffer) |fb| FbConsole.init(fb) else FbConsole{};
+    const fb_ok = console.isActive();
+    if (fb_ok) log.setFramebufferSink(&console, writeFramebuffer);
 
     log.info(.boot, "Cater Kernel booting (bootloader={s} {s})", .{
         info.bootloader_name,
@@ -158,11 +161,20 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     }
 
     // 7. Wire scheduler, IPI, timer, and panic stop hooks, then enable interrupts on BSP.
-    scheduler.initCurrentCpu() catch @panic("BSP scheduler init failed");
+    // This frame remains on the BSP idle stack for the lifetime of the kernel.
+    const services = @import("ke/sched/resources.zig").Services{
+        .allocator = mm_slab.allocator(),
+        .root = mm_kernel.rootPageTable(),
+        .map_stack = mm_kernel.mapStack,
+        .unmap_stack = mm_kernel.unmapStack,
+        .init_secondary = initSecondary,
+    };
+    scheduler.initBsp(&services) catch @panic("BSP scheduler init failed");
     time.setSchedulerTickHook(handleTick);
     panic_mod.setStopPeersHook(scheduler.broadcastStopPeers);
     hal.Trap.setHooks(.{
         .irq_stack_top = scheduler.irqStackTop,
+        .on_unhandled_irq = reportInterrupt,
         .on_timer_irq = time.onTimerIrq,
         .on_software_ipi = scheduler.onSoftwareIpi,
         .on_external_irq = handleExternalIrq,
@@ -305,6 +317,19 @@ fn activatePlatformMmioDevices() !void {
         sifive_test.primary.activateMmio(va);
         log.info(.fdt, "Activated MMIO SiFive Test Finisher at virt=0x{x:0>16}", .{va.value});
     }
+}
+
+fn writeFramebuffer(context: *anyopaque, bytes: []const u8) void {
+    const console: *FbConsole = @ptrCast(@alignCast(context));
+    console.write(bytes);
+}
+
+fn reportInterrupt(code: u64, pc: u64) void {
+    log.warn(.hal, "Unhandled interrupt code={d} pc=0x{x:0>16}", .{ code, pc });
+}
+
+fn initSecondary(arch_id: u64) void {
+    if (plic.primary.initialized) plic.primary.initHartContext(@intCast(arch_id));
 }
 
 fn handleTick() void {

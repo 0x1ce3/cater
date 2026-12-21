@@ -55,7 +55,7 @@ static void *run(void *arg) {
     unsigned long mask = 0;
     CHECK(syscall(SYS_getcpu, &w->cpu, &node, 0) == 0 && node == 0 && w->cpu < 64);
     CHECK(syscall(SYS_sched_getaffinity, 0, sizeof mask, &mask) == (long)sizeof mask);
-    CHECK(mask == (1UL << w->cpu));
+    CHECK(mask & (1UL << w->cpu));
     CHECK(local == 17 && empty == 0);
     local = (int)w->index;
     empty = local + 1;

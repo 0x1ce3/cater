@@ -179,6 +179,9 @@ fn testPreemptiveThreadsAndMutex() void {
     if (stats.avoided_sleeps != before + 1) @panic("lost pre-park notification");
 
     const total = percpu.totalCount();
+    if (scheduler.spawn("offline", smpWorkerEntry, 0, total)) |_|
+        @panic("ktest[3]: accepted nonexistent CPU")
+    else |err| if (err != error.OfflineCpu) @panic("ktest[3]: unexpected scheduler error");
     const worker_count: u32 = 8;
     for (0..worker_count) |i| {
         const target: u32 = @intCast(i % total);
