@@ -195,6 +195,22 @@ pub const FileObject = struct {
         return written;
     }
 
+    /// Sample Linux status flags independently of descriptor-local CLOEXEC.
+    pub fn statusFlags(self: *FileObject) u32 {
+        const fixed = self.flags & (posix_abi.O_ACCMODE | posix_abi.O_APPEND | posix_abi.O_DIRECTORY);
+        const enabled = if (self.nonblockingFlag()) |bit| bit.load(.monotonic) else self.flags & posix_abi.O_NONBLOCK != 0;
+        return if (enabled) fixed | posix_abi.O_NONBLOCK else fixed;
+    }
+
+    /// Return the shared regular-file offset or directory cursor without
+    /// changing it. Streams have no seek position or cursor dependency.
+    pub fn cursorPosition(self: *FileObject) u64 {
+        if (self.vnode.kind != .file and self.vnode.kind != .directory) return 0;
+        self.cursor_lock.lock();
+        defer self.cursor_lock.unlock();
+        return if (self.vnode.kind == .directory) self.dir_cursor else self.offset;
+    }
+
     /// Repositions a regular file or restores a directory entry offset.
     pub fn seek(self: *FileObject, delta: i64, whence: u32) VfsError!u64 {
         if (self.vnode.kind != .file and self.vnode.kind != .directory) {

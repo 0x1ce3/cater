@@ -29,6 +29,13 @@ const FdSlot = struct {
     cloexec: bool = false,
 };
 
+/// The caller owns one reference. The close-on-exec flag was sampled
+/// in the same transaction as the file, even during concurrent dup3.
+pub const Descriptor = struct {
+    file: *vfs.FileObject,
+    cloexec: bool,
+};
+
 /// Thread-safe per-process table mapping integer fds (`0..max_fds`) to retained `*vfs.FileObject`s.
 pub const FdTable = struct {
     lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.object_handle),
@@ -163,14 +170,31 @@ pub const FdTable = struct {
 
     /// Looks up `fd` and returns a retained `*vfs.FileObject` (caller must call `.release()`).
     pub fn getRetained(self: *FdTable, fd: u32) FdError!*vfs.FileObject {
-        if (fd >= max_fds) return error.BadFd;
+        return (try self.inspect(fd)).file;
+    }
 
+    /// Pin the current description and its per-descriptor flags together.
+    pub fn inspect(self: *FdTable, fd: u32) FdError!Descriptor {
+        if (fd >= max_fds) return error.BadFd;
         const guard = self.lock.lock();
         defer self.lock.unlock(guard);
-
-        const file = self.slots[fd].file orelse return error.BadFd;
+        const slot = &self.slots[fd];
+        const file = slot.file orelse return error.BadFd;
         file.retain();
-        return file;
+        return .{ .file = file, .cloexec = slot.cloexec };
+    }
+
+    /// Enumerate published slots only. No references outlive this sample.
+    pub fn listNumbers(self: *FdTable, result: *[max_fds]u32) usize {
+        const guard = self.lock.lock();
+        defer self.lock.unlock(guard);
+        var n: usize = 0;
+        for (&self.slots, 0..) |*slot, i| {
+            if (slot.file == null) continue;
+            result[n] = @intCast(i);
+            n += 1;
+        }
+        return n;
     }
 
     /// Read or change close-on-exec atomically, without touching other aliases.

@@ -25,7 +25,8 @@ pub const Setting = struct {
         return self.soft.load(.acquire);
     }
 
-    fn read(self: *const Setting) p.Rlimit {
+    /// Sample both values while holding the process lifecycle lock.
+    pub fn read(self: *const Setting) p.Rlimit {
         return .{ .rlim_cur = self.current(), .rlim_max = self.hard };
     }
 

@@ -37,6 +37,13 @@ pub const EventFile = struct {
         .destroy = destroy,
     };
 
+    /// Distinguish eventfd and timerfd while reading the protected union.
+    pub fn label(self: *EventFile) []const u8 {
+        const guard = self.lock.lock();
+        defer self.lock.unlock(guard);
+        return if (self.state == .counter) "eventfd" else "timerfd";
+    }
+
     fn create(allocator: std.mem.Allocator, initial: State, flags: u32) !*FileObject {
         const self = try allocator.create(EventFile);
         self.* = .{

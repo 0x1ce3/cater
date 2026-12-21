@@ -54,6 +54,12 @@ pub fn memory(caller: *Process, pid: u32) error{NoProcess}!native.ProcessMemory 
         break :blk target.image.retainRoot();
     };
     defer image.release();
+    return imageMemory(image, peak);
+}
+
+/// Sample a pinned address space outside the process lifecycle lock.
+/// The caller supplies the peak across any retired images in bytes.
+pub fn imageMemory(image: *const @import("image.zig").Image, peak: u64) native.ProcessMemory {
     const sample = image.space.memory();
     return .{
         .mapped = sample.usage.mapped,

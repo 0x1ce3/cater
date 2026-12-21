@@ -477,6 +477,14 @@ fn record(term: *const Terminal, slot: ?*const Pair) native.TerminalInfo {
     };
 }
 
+/// Linux device number for a retained controlling terminal. The lifecycle
+/// lock protects the session association and PTY indices.
+pub fn deviceNumberLocked(term: *Terminal) u32 {
+    if (term == @import("console.zig").device()) return (5 << 8) | 1;
+    for (&slots) |*slot| if (&slot.term == term) return (136 << 8) | slot.index;
+    return 0;
+}
+
 /// Observe the serial console, live pairs and slaves retained after hangup.
 /// Taking a snapshot cannot open a device or affect a waiting reader.
 pub fn snapshot(rows: []native.TerminalInfo) usize {
