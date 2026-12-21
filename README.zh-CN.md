@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、39 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、41 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 125 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 133 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -247,6 +247,22 @@ dynamic-test --pty-pressure
 在没有其他伪终端的环境里，录制文件会同时列出 `/dev/console` 和 `/dev/pts/0`，两者的会话号和前台进程组不同。录制结束后再执行 `tty -a`，就只剩串口。`OPEN` 统计从端独立打开的次数，`IN` 和 `OUT` 分别显示可读输入和排队输出的字节数。
 
 系统最多同时支持 [16 对伪终端](docs/userspace-and-syscalls.md#pseudoterminals)，每对独立处理行编辑、信号、读取超时和流量控制。`/bin/sh -c` 使用镜像内的 BusyBox ash 执行脚本。在交互环境中直接运行 `sh` 会启动 Cater shell。
+
+## 录制和回放终端会话
+
+直接运行 [`script`](user/apps/script.zig) 会在新终端打开 Cater shell，输入 `exit` 结束录制。输出默认写到 `/tmp/typescript`。要在重启后保留录像，请将正文和时间表都放在 `/data` 下。
+
+```sh
+script -qet /tmp/demo.tim /tmp/demo.out -- tty -v
+scriptreplay --check /tmp/demo.tim /tmp/demo.out
+scriptreplay -d 2 -m 1 /tmp/demo.tim /tmp/demo.out
+script -qat /tmp/demo.tim /tmp/demo.out -c 'echo done'
+busybox scriptreplay /tmp/demo.tim /tmp/demo.out 4
+```
+
+第一条命令录下新终端的设置。[`scriptreplay --check`](user/apps/scriptreplay.zig) 校验时间表和总字节数，不显示录像内容。第三条命令以两倍速播放，单次等待最多一秒。使用 `-m0` 可跳过等待。最后两条命令向原录像追加内容，再用静态 BusyBox 回放。
+
+`script -q` 隐藏提示信息，`-e` 返回命令的退出状态，`-f` 每写入一块就同步文件。终端回显和控制序列也会被录下，请妥善保存文件，仅回放可信内容。详见[会话行为和文件格式](docs/userspace-and-syscalls.md#recording-and-playback)。
 
 ## 终端和作业控制
 

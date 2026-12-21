@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 39 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 41 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 125 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 133 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -247,6 +247,22 @@ dynamic-test --pty-pressure
 During the recording, the inventory shows both `/dev/console` and `/dev/pts/0` on an otherwise idle guest. The two rows have different session and foreground group IDs. The numbered row disappears after the last close. `OPEN` counts separate slave opens. `IN` and `OUT` count readable input and queued output bytes.
 
 Cater supports [16 pseudoterminal pairs](docs/userspace-and-syscalls.md#pseudoterminals), each with independent line editing, signals, read timers and flow control. `/bin/sh -c` uses the bundled BusyBox ash for shell scripts. Running `sh` interactively starts the Cater shell.
+
+## Recording a terminal session
+
+Run [`script`](user/apps/script.zig) with no command to open a Cater shell on a new terminal. Type `exit` to finish. By default the output goes to `/tmp/typescript`. Choose paths under `/data` to keep the recording after reboot.
+
+```sh
+script -qet /tmp/demo.tim /tmp/demo.out -- tty -v
+scriptreplay --check /tmp/demo.tim /tmp/demo.out
+scriptreplay -d 2 -m 1 /tmp/demo.tim /tmp/demo.out
+script -qat /tmp/demo.tim /tmp/demo.out -c 'echo done'
+busybox scriptreplay /tmp/demo.tim /tmp/demo.out 4
+```
+
+The first command records a nested terminal's settings. [`scriptreplay --check`](user/apps/scriptreplay.zig) verifies the timing table and byte count without displaying the recording. The third command plays at twice the speed with at most one second between blocks. Use `-m0` to skip waits. The last two commands append to the same recording and play it with the static BusyBox applet.
+
+`script -q` hides notices. Add `-e` to return the command's status or `-f` to sync after each block. The log includes terminal echo and control sequences. Keep recordings private and replay only trusted files. See [session behavior and file format](docs/userspace-and-syscalls.md#recording-and-playback).
 
 ## Terminal and shell jobs
 
