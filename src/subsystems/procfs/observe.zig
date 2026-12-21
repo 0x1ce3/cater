@@ -100,7 +100,14 @@ pub fn descriptor(key: Key) Error!fd_table.Descriptor {
 pub fn cwd(key: Key) Error!?*v.Vnode {
     const owner = try retainOwner(key);
     defer owner.release();
-    return owner.retainCwd();
+    const dir = owner.retainCwd();
+    if (dir != null) return dir;
+    // A null working directory also represents an exited process. A
+    // zombie has relinquished its reference to the namespace root.
+    const guard = lock().lock();
+    defer lock().unlock(guard);
+    if (owner.state != .running) return error.NotFound;
+    return null;
 }
 
 /// Keep a live image's exec data stable across concurrent exec or exit.
