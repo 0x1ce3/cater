@@ -35,7 +35,7 @@ zig build test
 # 3. Build kernel ELF, 49 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 163 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 171 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -420,7 +420,7 @@ nslookup example.com
 ping example.com
 ```
 
-`netinfo` shows the DHCP lease, address, gateway, DNS server and frame counters. The default setup typically assigns `10.0.2.15/24`. With no argument, `ping` probes the virtual gateway. `nslookup`, `ping` and `httpget` resolve hostnames through [IPv4 UDP sockets](docs/userspace-and-syscalls.md#ipv4-datagram-sockets). External lookups and ICMP replies depend on the host network.
+`netinfo` shows local packet counts, the DHCP lease, address, gateway, DNS server and frame counters. The default setup typically assigns `10.0.2.15/24`. With no argument, `ping` probes the virtual gateway. `nslookup`, `ping` and `httpget` resolve hostnames through [IPv4 UDP sockets](docs/userspace-and-syscalls.md#ipv4-datagram-sockets). External lookups and ICMP replies depend on the host network.
 
 `httpget` uses a [blocking IPv4 socket](docs/userspace-and-syscalls.md#ipv4-stream-sockets) to send a plain HTTP/1.0 request and prints the status line, headers and body. It accepts IPv4 addresses and hostnames. Inbound and outbound connections share 16 TCP slots. [`netstat`](docs/userspace-and-syscalls.md#network-diagnostics) lists listeners, TCP connections, queue sizes and bound UDP ports. To try it locally, run `python -m http.server 8080 --bind 127.0.0.1 --directory docs` from the repository root in a second host terminal. In the guest, fetch the roadmap through QEMU's default gateway.
 
@@ -430,6 +430,21 @@ cat /data/roadmap.txt
 ```
 
 The [network tests](docs/vfs-and-drivers.md#network-tests) use two DHCP subnets and local UDP and TCP servers on host loopback port 53535. A second UDP server uses port 53536. QEMU forwards host loopback TCP port 53536 to guest port 2222 and UDP port 53537 to guest port 2223. Run QEMU tests sequentially on the same host. They need no public DNS access.
+
+### IPv4 loopback
+
+Cater can communicate with itself before DHCP completes. For a session without a NIC, start `zig build run -Dvirtio-net=false`. The following commands run entirely inside the guest. Run each server in the background before its client.
+
+```sh
+ping localhost
+udpechod 2468 1 &
+udp --info 127.1.2.3 2468 hello
+echod 2469 4 &
+tcp --bench localhost 2469 65539 4
+netinfo
+```
+
+The [loopback route](docs/vfs-and-drivers.md#ipv4-loopback) covers `127.0.0.1` through `127.255.255.254` and the current DHCP address. Packet information reports `lo` as interface 2. Each local TCP connection uses two of the 16 stream slots. A wildcard listener also accepts external traffic when Ethernet is present. Bind a specific loopback address in a [socket application](docs/userspace-and-syscalls.md#local-ipv4-addresses) to limit it to this guest.
 
 ### TCP transfers
 
