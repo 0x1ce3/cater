@@ -141,6 +141,14 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Binary playback",
         "Recorder shutdown",
         "Persistent recordings",
+        "Procfs directories",
+        "Descriptor links",
+        "Process retirement",
+        "Thread directories",
+        "Procfs concurrency",
+        "Procfs SDK",
+        "Descriptor inventory",
+        "BusyBox process views",
     };
     return check(output, &titles);
 }
