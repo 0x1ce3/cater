@@ -6,7 +6,7 @@ This specification documents Cater's Phase 2 hardware ring isolation (`riscv64` 
 
 ## 1. U-Mode Virtual Memory Layout
 
-Every `Process` owns an isolated hardware page-table root (`hal.Mmu.createUserRoot`) that shares the kernel's upper-half top-level entries (`[256..512]`) while keeping lower-half entries (`[0..256]`) private per process. All user mappings sit strictly inside `[0x0000_0000_0001_0000, 0x0000_0040_0000_0000)` (256 GiB, canonical user space on both Sv39 and Sv48):
+Except for a temporary shared image during `vfork`, each process has its own hardware page-table root (`hal.Mmu.createUserRoot`) that shares the kernel's upper-half top-level entries (`[256..512]`) while keeping lower-half entries (`[0..256]`) private per process. All user mappings sit strictly inside `[0x0000_0000_0001_0000, 0x0000_0040_0000_0000)` (256 GiB, canonical user space on both Sv39 and Sv48):
 
 | Region | Virtual Range | Permissions | Purpose |
 | :--- | :--- | :--- | :--- |
@@ -16,8 +16,8 @@ Every `Process` owns an isolated hardware page-table root (`hal.Mmu.createUserRo
 | ELF `.data`/`.bss` | Page-aligned above `.rodata` | `U, R, W` | Writable globals (CoW across `fork`) |
 | `brk` Heap | Above highest `PT_LOAD` (`alignUp(..., 4K)`) | `U, R, W` | Dynamic heap controlled via `SYS_brk` (214) |
 | `mmap` / VMO Window | `0x0000_0010_0000_0000`+ | Per-VMA (W^X) | `mmap`, file-backed VMO mappings, and `vmo_map` |
-| Stack Guard | Below `user_stack_top - 64 KiB` | Unmapped | Guard gap catching user stack overflow |
-| User Stack | `0x0000_003F_FFEF_0000` – `0x0000_003F_FFF0_0000` | `U, R, W` | 64 KiB initial stack carrying Linux RISC-V psABI frame |
+| Stack Guard | Below the initial stack | Unmapped | Automatic mapping placement leaves at least one page below the largest stack |
+| User Stack | Ends just below `0x0000_003F_FFF0_0000` | `U, R, W` | [Initial stack](#memory-limits) carrying the Linux RISC-V psABI frame, 64 KiB by default |
 | Signal restorer | `user_stack_top + 4 KiB` | `U, R, X` | Dedicated page containing the HAL's `rt_sigreturn` stub |
 | Kernel Higher Half | `>= 0xFFFF_8000_0000_0000` | `S-mode (U=0)` | HHDM, `kernelVmar`, kernel ELF (hardware-inaccessible from U-mode) |
 
@@ -96,7 +96,7 @@ The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `A
 - musl and `ls` use `ioctl(TIOCGWINSZ)` for terminal detection. The [serial console](#terminal-control) starts at 80 columns and 24 rows. Pipes, other devices and unknown requests return `ENOTTY`. A bad descriptor returns `EBADF`.
 - `cat` and `cp` probed `sendfile` and fell back to `read` and `write` before the syscall was available. Each call can move up to 4096 bytes from a regular file. A supplied signed offset advances independently of the descriptor. With a null offset, duplicates and fork share the input position. Only bytes accepted by the destination advance it. Callers loop on short results. A nonregular source, a self-copy, an append destination or a negative offset returns `EINVAL`. An invalid offset pointer gives `EFAULT` before output.
 
-Suites 36–98 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
+Suites 36–104 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
 
 ### Dynamic Linux programs
 
@@ -192,11 +192,29 @@ A soft limit above the hard limit gives `EINVAL`. Raising the hard limit gives `
 | `NPROC` | The shared real UID accounts for live tasks, creations in progress and unreaped leaders. A new process or thread can fail with `EAGAIN`. |
 | `SIGPENDING` | The shared real UID accounts for queued real-time signals and POSIX timer reservations. A pending timer signal consumes its existing reservation. Standard signals coalesce. Exhaustion gives `EAGAIN`. |
 
-The last four limits start unlimited. Fixed entries currently report 64 KiB for `STACK`, unlimited for `AS`, `DATA`, `RSS` and `RTTIME`, and zero for `CORE`, `MEMLOCK`, `LOCKS`, `MSGQUEUE`, `NICE` and `RTPRIO`. Changing a fixed pair within its ceiling gives `EOPNOTSUPP`. Independent kernel capacities still apply.
+The last four limits in this table start unlimited. Three additional [memory limits](#memory-limits) control mapping growth and program launch. Fixed entries report unlimited for `RSS` and `RTTIME` and zero for `CORE`, `MEMLOCK`, `LOCKS`, `MSGQUEUE`, `NICE` and `RTPRIO`. Changing a fixed pair within its ceiling gives `EOPNOTSUPP`. Independent kernel capacities still apply.
 
 The [vector operations](https://man7.org/linux/man-pages/man2/pwritev2.2.html) take up to 64 entries. Positional I/O leaves the cursor alone. The v2 calls accept an offset of -1 to use the cursor. `pwritev2` accepts `RWF_APPEND` or `RWF_NOAPPEND` to override the open description for one call. A regular file write gathers up to one page before locking the file. Larger requests can interleave between pages. The filesystem selects EOF and checks the ceiling under the same lock for each append.
 
 Suites 92–98 cover [the SDK, prlimit and BusyBox](../user/apps/limit_tests.zig) and [both Linux runtimes](../user/linux/limits.c). Run `--limits`, `--fd-limits`, `--file-limits`, `--task-limits`, `--cpu-limits` and `--vector-files` to repeat the Linux checks. `--rights` also checks the in-flight count.
+
+### Memory limits
+
+`RLIMIT_AS` and `RLIMIT_DATA` start unlimited. `RLIMIT_STACK` starts at 64 KiB with a 1 MiB hard limit. The [Linux resource interface](https://man7.org/linux/man-pages/man2/getrlimit.2.html) takes bytes. Cater accounts for [whole pages](memory-management.md#mapping-budgets) and checks only increases in each category.
+
+| Limit | What counts |
+| --- | --- |
+| `AS` | All mapped user addresses, including program and interpreter segments, the signal trampoline, initial stack, heap, protection guards, VMOs and reserved file ranges. Unmapped holes cost nothing. |
+| `DATA` | Writable private segments, heap pages, writable private mappings and thread stacks allocated as ordinary writable memory. The initial stack, shared VMOs and shared mappings have separate treatment. |
+| `STACK` | The initial stack of the next successful exec or native spawn. Cater reserves this many bytes rounded down to whole pages. The stack does not grow on demand. Changing the limit keeps the running stack intact. |
+
+Over-budget `mmap` and `mprotect` calls return `ENOMEM`. A failed `brk` expansion returns the previous break. A failed fixed replacement preserves the original mappings. `fork` copies existing ranges even if a ceiling has been lowered. Each image owns its later changes. A `vfork` child uses its own limits against the shared address space until it replaces that image or exits.
+
+Exec constructs a new image with its own accounting. Mapping failures return `ENOMEM`. A stack smaller than a page, or one unable to hold the startup strings, vectors and auxiliary data, returns `E2BIG`. The old image, sibling threads and close-on-exec descriptors survive a failed load. An application that needs more stack after startup can fault with `SIGSEGV`. Choose a larger stack **before** launching it.
+
+The [SDK](../user/lib/native.zig) call `processMemory(pid, result)` returns five unsigned 64-bit byte counts in `ProcessMemory`. PID zero means the caller. Mapped, resident, private data and initial stack counts describe one image. Resident counts include shared pages once per mapping. Peak residency spans exec and matches the units of `ru_maxrss` after conversion to KiB. Zombies report only their peak. A missing PID returns `ESRCH`. [`ps -m`](../README.md#memory-limits) prints KiB and displays a dash if the task disappears after the process list was read.
+
+Suites 99–104 check [native observations and launch](../user/apps/memory_tests.zig), [Linux mapping limits](../user/linux/memory.c) and both BusyBox shells. Run `--vm-limits`, `--vm-files`, `--vm-race` or `--vm-exec` with either musl probe. The file check needs a writable `/data` volume. The protection and stack checks intentionally fault a disposable child.
 
 ### Process groups and child waits
 
@@ -588,6 +606,7 @@ A receive writes only the control bytes that fit and reports their length in `ms
 | `file_as_vmo` | `0xCA7E_0030` | Export open POSIX fd (`FileObject`) as a read-only mappable `VmObject` handle |
 | `process_spawn` | `0xCA7E_0040` | Zero-copy native process spawn from VFS without intermediate `fork` |
 | `processes` | `0xCA7E_0041` | Copy up to 64 process records to the buffer in `a0` (record capacity in `a1`) |
+| `process_memory` | `0xCA7E_0042` | Read the [memory usage](#memory-limits) of PID `a0` into a 40-byte record at `a1` |
 | `net_info` | `0xCA7E_0050` | Copy a 40-byte `NetInfo` snapshot to the user address in `a0` |
 | `net_ping` | `0xCA7E_0051` | Send one ICMP echo to the IPv4 address in `a0` and return the round-trip time in microseconds |
 | `net_config` | `0xCA7E_0052` | Copy a 48-byte `NetConfig` containing the original `NetInfo`, DNS server and remaining lease seconds to `a0` |

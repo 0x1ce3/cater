@@ -35,7 +35,7 @@ zig build test
 # 3. Build kernel ELF, 34 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 98 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 104 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -165,6 +165,21 @@ dynamic-test --file-limits
 ```
 
 A single value sets both limits. In `8:` the hard limit stays unchanged. `:20` changes only the hard limit. `unlimited` is valid when the hard limit permits it. A process can lower its hard limit permanently. `nofile` limits new descriptor numbers, `fsize` limits file growth in bytes and `cpu` counts CPU seconds across the process's threads. `nproc` and `sigpending` limit new tasks and signal reservations for the shared user. See [resource accounting](docs/userspace-and-syscalls.md#resource-limits) for fixed entries and errors.
+
+## Memory limits
+
+`ps -m` shows virtual size, resident memory, private writable data, the initial stack and peak residency in KiB. Add `-t` for CPU time. `-p 0` selects the running `ps` process.
+
+```sh
+ps -m
+ps -t -m -p 0
+prlimit --stack=131072: ps -m -p 0
+prlimit --as=16777216: --data=4194304: --stack=131072: busybox sh -c 'ulimit -s; ulimit -d; ulimit -v'
+musl-test --vm-limits
+dynamic-test --vm-race
+```
+
+The third command starts `ps` with a 128 KiB stack. The BusyBox shell prints `128`, `4096` and `16384` in KiB. The launcher accepts **bytes**. `--as` limits all mapped ranges, including sparse file reservations. `--data` limits writable private data, including heap and thread mappings. `--stack` sizes the next program's initial stack. It defaults to 64 KiB and can grow to 1 MiB at launch. A running program keeps its existing stack. See [memory limits and launch errors](docs/userspace-and-syscalls.md#memory-limits) for details.
 
 ## Process groups and sessions
 

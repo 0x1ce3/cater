@@ -35,7 +35,7 @@ zig build test
 # 3. 编译内核 ELF、34 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 98 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 104 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -165,6 +165,21 @@ dynamic-test --file-limits
 ```
 
 单个数值同时设置软硬上限。`8:` 只改软上限，`:20` 只改硬上限。硬上限允许时可用 `unlimited`。进程一旦降低硬上限，就不能自行调高。`nofile` 限制新分配的描述符编号，`fsize` 按字节限制文件增长，`cpu` 按秒累计进程所有线程的 CPU 用时。`nproc` 和 `sigpending` 限制当前共享用户的任务数和信号队列额度。详见[资源限制及错误处理](docs/userspace-and-syscalls.md#resource-limits)。
+
+## 内存限制
+
+`ps -m` 按 KiB 显示虚拟内存、驻留内存、私有可写数据、初始栈和驻留峰值。加上 `-t` 可以同时查看 CPU 用时。`-p 0` 只显示本次运行的 `ps` 进程。
+
+```sh
+ps -m
+ps -t -m -p 0
+prlimit --stack=131072: ps -m -p 0
+prlimit --as=16777216: --data=4194304: --stack=131072: busybox sh -c 'ulimit -s; ulimit -d; ulimit -v'
+musl-test --vm-limits
+dynamic-test --vm-race
+```
+
+第三条命令会用 128 KiB 的栈启动 `ps`。BusyBox 的三行输出应为 `128`、`4096` 和 `16384`，单位是 KiB。`prlimit` 的内存参数按**字节**填写。`--as` 限制所有已映射的地址范围，包含尚未读入内存的文件页。`--data` 限制堆、线程栈等私有可写数据。`--stack` 决定下一次启动程序时的初始栈大小，默认为 64 KiB，最高 1 MiB。调整上限不会改变当前程序已有的栈。详见[内存限制和启动错误](docs/userspace-and-syscalls.md#memory-limits)。
 
 ## 进程组和会话
 

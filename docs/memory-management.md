@@ -14,7 +14,7 @@ Cater negotiates **Sv48** via Limine with graceful fallback to **Sv39**:
 
 | Region | Sv39 Range | Sv48 Range | Attributes |
 | :--- | :--- | :--- | :--- |
-| User VMAR Space | `0x0000_0000_0000_1000` – `0x0000_003F_FFFF_FFFF` | `0x0000_0000_0000_1000` – `0x0000_7FFF_FFFF_FFFF` | `U`, per-mapping R/W/X |
+| User VMAR Space | `0x0000_0000_0001_0000` – `0x0000_003F_FFFF_FFFF` | `0x0000_0000_0001_0000` – `0x0000_003F_FFFF_FFFF` | `U`, 64 KiB null guard, per-mapping R/W/X |
 | HHDM Direct Map | Limine HHDM base (`0xFFFF_FFC0_0000_0000`+) | Limine HHDM base (`0xFFFF_8000_0000_0000`+) | `R+W`, `NX`, `Global` |
 | Dynamic Kernel VMAR | `0xFFFF_FFE0_0000_0000` – `0xFFFF_FFFF_7FFF_FFFF` | `0xFFFF_C000_0000_0000` – `0xFFFF_FFFF_7FFF_FFFF` | Per-mapping (`NX` default) |
 | Kernel Image | `0xFFFF_FFFF_8000_0000` – `0xFFFF_FFFF_FFFF_FFFF` | `0xFFFF_FFFF_8000_0000` – `0xFFFF_FFFF_FFFF_FFFF` | Strict W^X (`.text` R+X, `.rodata` R, `.data/.bss` R+W) |
@@ -41,6 +41,14 @@ Inspired by Zircon and Windows NT, virtual memory semantics are cleanly split fr
   - `.physical`: Contiguous physical/MMIO address range (used for device MMIO mappings and DMA).
 - **`VmAddressRegion` (VMAR)**: A reference-counted address-range manager backed by Zig's intrusive `std.Treap` (`key = base VirtAddr`). Tracks all mapped regions, enforces non-overlapping intervals, allocates free virtual gaps (including unmapped guard pages for kernel stacks), and commits/unmaps PTEs through `hal.Mmu`.
 - **Kernel Page Table Switch**: Before waking secondary CPUs, Cater constructs its own kernel root page table with strict **W^X** enforcement across kernel ELF sections (`.text` R+X, `.rodata` R, `.data`/`.bss` R+W), maps HHDM using 2 MiB / 1 GiB huge pages where aligned, maps discovered MMIO peripherals, and activates `satp` cleanly.
+
+### Mapping budgets
+
+[AddressSpace](../src/mm/address_space.zig) records the page-rounded length of every region. Writable private data and the initial stack are separate subsets. Each operation receives the caller's [limits](userspace-and-syscalls.md#memory-limits), so a temporary `vfork` borrower can have different ceilings from its parent. Fork copies the totals along with the regions. Residency follows installed translations, including pages kept inaccessible by `PROT_NONE`. File eviction removes translations without reducing the address reservation.
+
+The [projection](../src/mm/footprint.zig) subtracts the overlapping parts of existing ranges, adds the requested ranges and checks each growing category. The VM lock covers this calculation through publication. This lets a replacement reclaim its own space and keeps an over-limit process able to shrink a mapping. Permission changes use the same calculation before either boundary is split. The raw `brk` call returns the old break when a new page would exceed a ceiling.
+
+A private snapshot first checks the proposed range without changing the allocation cursor. It releases the VM lock for file I/O and checks again when installing the pages. Before a fixed replacement removes any original leaf, it reserves the VMA splits and prepares the new frames and page-table branches. The HAL's `prepare4k` leaves existing leaves untouched. Unused intermediate tables are reusable until root destruction. An anonymous replacement temporarily needs space for both sets of frames. The kernel suite injects allocation failures and verifies the original CoW leaves, mapping totals and final frame count.
 
 ### Private page protections
 
