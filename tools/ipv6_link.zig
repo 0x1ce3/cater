@@ -5,6 +5,7 @@ const std = @import("std");
 const mem = std.mem;
 const wire = @import("ethernet.zig");
 const Frame = wire.Frame;
+const transport = @import("ipv6_stream.zig");
 const Ip = [16]u8;
 const Mac = [6]u8;
 const unspecified: Ip = @splat(0);
@@ -81,15 +82,29 @@ fn control(out: *Frame, from: Ip, to: Ip, hops: u8, body: []const u8) []const u8
 }
 
 fn udp(out: *Frame, from: Ip, to: Ip, port: u16, data: []const u8) []u8 {
+    return udpFrom(out, from, to, 42124, port, data);
+}
+
+fn udpFrom(out: *Frame, from: Ip, to: Ip, source: u16, port: u16, data: []const u8) []u8 {
     const frame = header(out, from, to, 17, 47, 8 + data.len);
     put(frame[14..], 0x6180);
     const body = frame[54..];
-    put(body, 42124);
+    put(body, source);
     put(body[2..], port);
     put(body[4..], @intCast(body.len));
     @memcpy(body[8..], data);
     const sum = checksum(frame[14..], 17, body);
     put(body[6..], if (sum == 0) 0xffff else sum);
+    return frame;
+}
+
+fn streamReply(out: *Frame, source: Ip, reply: transport.Reply) []const u8 {
+    if (reply.datagram) return udpFrom(out, source, guest, reply.source, reply.target, reply.data);
+    const frame = header(out, source, guest, 6, 44, reply.length());
+    const body = frame[54..];
+    reply.encode(body);
+    put(body[16..], checksum(frame[14..], 6, body));
+    if (reply.corrupt) body[16] ^= 1;
     return frame;
 }
 
@@ -133,7 +148,7 @@ const Packet = struct {
         if (has_alert and (ip.len < 56 or !mem.eql(u8, ip[40..48], &alert))) return error.BadRouterAlert;
         const proto = if (has_alert) ip[40] else ip[6];
         const body = if (has_alert) ip[48..] else ip[40..];
-        if (proto != 58 and proto != 17) return error.BadProtocol;
+        if (proto != 58 and proto != 17 and proto != 6) return error.BadProtocol;
         if (checksum(ip, proto, body) != 0) return error.BadChecksum;
         if (has_alert != (proto == 58 and (body[0] == 131 or body[0] == 132))) return error.UnexpectedOptions;
         return .{ .src = ip[8..24].*, .dst = dst, .body = body, .proto = proto, .hops = ip[7], .traffic = @truncate(get(ip) >> 4), .mld = has_alert };
@@ -155,6 +170,7 @@ pub const Peer = struct {
     resolved: bool = false,
     missing: usize = 0,
     echoes: u8 = 0,
+    streams: transport.Services = .{},
 
     /// Run until cancelled after the last serial command.
     pub fn serve(self: *Peer, io: std.Io, socket: std.Io.net.Socket) void {
@@ -243,6 +259,14 @@ pub const Peer = struct {
         const body = packet.body;
         if (!self.resolved or get(body[4..]) != body.len or get(body[6..]) == 0) return error.BadUdp;
         const payload = body[8..];
+        if (self.phase == .done) {
+            if (!same(packet.src, guest) or packet.hops != 63) return error.BadSource;
+            if (get(body[2..]) == 53 and same(packet.dst, direct))
+                return udpFrom(out, direct, guest, 53, get(body), try self.streams.dns(payload));
+            if (get(body[2..]) == 42405 and same(packet.dst, remote))
+                return streamReply(out, remote, try self.streams.initiate(get(body), payload));
+            return error.UnexpectedService;
+        }
         if (self.phase == .multicast) {
             if (get(body) != 42126 or get(body[2..]) != 42125 or !same(packet.src, link) or !same(packet.dst, group) or
                 packet.hops != 5 or packet.traffic != 0x1c or !mem.eql(u8, payload, "multicast")) return error.BadMulticast;
@@ -276,6 +300,12 @@ pub const Peer = struct {
         const packet = try Packet.parse(frame);
         if (packet.mld) return self.membership(packet, out);
         if (packet.proto == 17) return try self.datagram(packet, out);
+        if (packet.proto == 6) {
+            if (self.phase != .done or !same(packet.src, guest) or packet.hops != 63 or
+                (!same(packet.dst, direct) and !same(packet.dst, remote))) return error.BadTcpRoute;
+            const reply = try self.streams.receive(same(packet.dst, direct), packet.body) orelse return null;
+            return streamReply(out, packet.dst, reply);
+        }
         if (packet.body[0] != 128) return self.discovery(packet, out);
         if (packet.body.len != 16 or packet.hops != 63 or packet.body[1] != 0) return error.BadEcho;
         if (same(packet.dst, router) and same(packet.src, link)) {
@@ -296,6 +326,7 @@ pub const Peer = struct {
             std.debug.print("[link] IPv6 stopped in {s} after {d} rounds, echoes={d}, unanswered probes={d}\n", .{ @tagName(self.phase), self.rounds, self.echoes, self.missing });
             return error.IncompleteIpv6Test;
         }
+        try self.streams.verify();
     }
 };
 
@@ -313,4 +344,27 @@ test "IPv6 peer rejects incorrect Ethernet routing, checksum and truncation" {
     frame[0..6].* = wire.server_mac.*;
     frame[frame.len - 1] ^= 1;
     try t.expectError(error.BadChecksum, Packet.parse(frame));
+}
+
+test "IPv6 TCP fixture checks the pseudo-header in both directions" {
+    const t = std.testing;
+    var streams: transport.Services = .{};
+    var request: Frame = undefined;
+    var response: Frame = undefined;
+    const syn: transport.Reply = .{ .source = 49159, .target = 42401, .seq = 91, .next = 0, .flags = 2, .mss = 1340 };
+    const frame = header(&request, guest, remote, 6, 63, syn.length());
+    syn.encode(frame[54..]);
+    put(frame[70..], checksum(frame[14..], 6, frame[54..]));
+    frame[37] ^= 1;
+    try t.expectError(error.BadChecksum, Packet.parse(frame));
+    frame[37] ^= 1;
+    const packet = try Packet.parse(frame);
+    try t.expectEqual(6, packet.proto);
+    const broken = streamReply(&response, remote, (try streams.receive(false, packet.body)).?);
+    try t.expect(checksum(broken[14..], 6, broken[54..]) != 0);
+    const valid = streamReply(&response, remote, (try streams.receive(false, packet.body)).?);
+    try t.expectEqual(0, checksum(valid[14..], 6, valid[54..]));
+    try t.expectEqual(42401, get(valid[54..]));
+    try t.expectEqual(49159, get(valid[56..]));
+    try t.expectEqual(92, mem.readInt(u32, valid[62..66], .big));
 }

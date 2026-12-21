@@ -1,4 +1,4 @@
-/* Linux UDPv6 acceptance. Each case owns its ports and descriptors. The
+/* Linux IPv6 socket acceptance. Each case owns its ports and descriptors. The
  * ordinary suites use only local routes and work without Ethernet. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -794,5 +794,69 @@ int test_ipv6_parallel(void) {
         CHECK(!close(accepted[i]));
     }
     puts("ipv6 parallel passed");
+    return 0;
+}
+
+
+/* A private router answers the active open and then starts a connection
+ * in the opposite direction. This probe needs the test-ipv6 peer. */
+int test_ipv6_wire(void) {
+    struct sockaddr_in6 remote = address("2001:db8:aa::42", 42401, 0);
+    struct sockaddr_in6 local = address("2001:db8:ca7e:1:5054:ff:feca:7e15", 42402, 0);
+    int fd = stream6(SOCK_NONBLOCK);
+    handshake6(fd, remote);
+    CHECK(get(fd, IPPROTO_IPV6, IPV6_MTU) == 1400);
+    struct sockaddr_in6 name = endpoint(fd, 0);
+    CHECK(name.sin6_port && !memcmp(&local.sin6_addr, &name.sin6_addr, 16));
+    CHECK(!fcntl(fd, F_SETFL, 0));
+    unsigned char sent[4333], seen[sizeof sent];
+    for (size_t i = 0; i < sizeof sent; ++i) sent[i] = (unsigned char)(31 * i + 3);
+    size_t bytes = 0;
+    while (bytes < sizeof sent) {
+        ssize_t n = write(fd, sent + bytes, sizeof sent - bytes);
+        CHECK(n > 0);
+        bytes += n;
+    }
+    CHECK(!shutdown(fd, SHUT_WR));
+    bytes = 0;
+    while (bytes < sizeof seen) {
+        ssize_t n = read(fd, seen + bytes, sizeof seen - bytes);
+        CHECK(n > 0);
+        bytes += n;
+    }
+    CHECK(!memcmp(sent, seen, sizeof seen) && !read(fd, seen, 1));
+    CHECK(!close(fd));
+
+    int listener = stream6(0);
+    same6(assign(listener, local), local);
+    CHECK(!listen(listener, 2));
+    int udp = open6();
+    struct sockaddr_in6 control = address("2001:db8:aa::42", 42405, 0);
+    transmit(udp, control, "listen", 6);
+    struct sockaddr_in6 peer;
+    socklen_t len = sizeof peer;
+    int child = accept4(listener, SA(peer), &len, SOCK_CLOEXEC);
+    CHECK(child >= 0 && len == sizeof peer);
+    same6(peer, address("2001:db8:aa::42", 42403, 0));
+    same6(endpoint(child, 0), local);
+    CHECK(!close(listener));
+    CHECK(get(child, IPPROTO_IPV6, IPV6_MTU) == 1400);
+    CHECK(read(child, seen, sizeof seen) == 9 && !memcmp(seen, "in\0bound!", 9));
+    CHECK(!read(child, seen, 1));
+    CHECK(write(child, "back\0link", 9) == 9);
+    CHECK(!shutdown(child, SHUT_WR) && !close(child));
+    /* A second inbound SYN is for a closed port. The peer confirms
+     * receipt of a correctly sequenced reset on the control socket. */
+    transmit(udp, control, "closed", 6);
+    CHECK(read(udp, seen, sizeof seen) == 7 && !memcmp(seen, "refused", 7));
+    CHECK(!close(udp));
+
+    int missing = stream6(SOCK_NONBLOCK);
+    struct sockaddr_in6 absent = address("2001:db8:ca7e:1::dead", 42401, 0);
+    FAILS(connect(missing, SA(absent), sizeof absent), EINPROGRESS);
+    ready6(missing, POLLOUT);
+    CHECK(get(missing, SOL_SOCKET, SO_ERROR) == EHOSTUNREACH);
+    CHECK(!close(missing));
+    puts("ipv6 wire passed");
     return 0;
 }

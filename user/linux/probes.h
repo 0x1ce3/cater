@@ -115,6 +115,7 @@ int test_ipv6_dual(void);
 int test_ipv6_stream_errors(void);
 int test_ipv6_flow(void);
 int test_ipv6_parallel(void);
+int test_ipv6_wire(void);
 int limits_exec(void);
 int test_limits(const char *image);
 int test_fd_limits(void);
@@ -203,6 +204,7 @@ static int run_probe(int argc, char **argv, const char *image, int (*dso_add)(in
     if (argc == 2 && !strcmp(argv[1], "--ipv6-stream-errors")) return test_ipv6_stream_errors();
     if (argc == 2 && !strcmp(argv[1], "--ipv6-flow")) return test_ipv6_flow();
     if (argc == 2 && !strcmp(argv[1], "--ipv6-parallel")) return test_ipv6_parallel();
+    if (argc == 2 && !strcmp(argv[1], "--ipv6-wire")) return test_ipv6_wire();
     if (argc == 2 && !strcmp(argv[1], "--limits-exec")) return limits_exec();
     if (argc == 2 && !strcmp(argv[1], "--limits")) return test_limits(image);
     if (argc == 2 && !strcmp(argv[1], "--fd-limits")) return test_fd_limits();

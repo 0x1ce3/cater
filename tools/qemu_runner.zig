@@ -706,8 +706,10 @@ fn runLink(comptime mode: Link, io: Io, arena: mem.Allocator, argv: []const []co
             std.debug.print("[qemu_runner] PASS: isolated DHCP, broadcast, multicast and IGMP with both musl runtimes\n", .{});
         },
         .ipv6 => {
-            if (mem.count(u8, log, "ipv6 link passed") != 2) return error.Ipv6TestFailed;
+            if (mem.count(u8, log, "ipv6 link passed") != 2 or mem.count(u8, log, "ipv6 wire passed") != 2 or
+                mem.count(u8, log, "IPv6 web OK") != 2) return error.Ipv6TestFailed;
             for ([_][]const u8{
+                "v6.test  192.0.2.17",        "v6.test  2001:db8:aa::42",                                "No active IPv6 TCP connections",
                 "ipv6 neighbor resolved",     "Reply from fe80::1%1",                                    "Reply from 2001:db8:ca7e:1::123",
                 "ifindex=1 mtu=1400 hops=63", "address 2001:db8:ca7e:1:5054:ff:feca:7e15/64  preferred", "on-link 2001:db8:ca7e:1::/64",
                 "router fe80::1%eth0",        "DNS 2001:db8:ca7e:1::123",                                "Echo sent 2 replies 2",
@@ -718,7 +720,7 @@ fn runLink(comptime mode: Link, io: Io, arena: mem.Allocator, argv: []const []co
                     return error.Ipv6TestFailed;
                 }
             }
-            std.debug.print("[qemu_runner] PASS: isolated IPv6 discovery, routing, UDP and MLD with both musl runtimes\n", .{});
+            std.debug.print("[qemu_runner] PASS: isolated IPv6 discovery, routing, MLD, UDP, TCP, DNS and HTTP with both musl runtimes\n", .{});
         },
     }
 }
