@@ -55,6 +55,7 @@ pub fn main(init: std.process.Init) !void {
     var clock: @import("suite_report.zig").Clock = .auto;
     var pci = false;
     var rng = true;
+    var ethernet = true;
     var executable: []const u8 = "qemu-system-riscv64";
     var headless: bool = false;
     var expect_marker: []const u8 = "[KTEST] ALL TESTS PASSED";
@@ -107,6 +108,8 @@ pub fn main(init: std.process.Init) !void {
             if (echo_port == 0) return error.InvalidArguments;
         } else if (mem.eql(u8, arg, "--virtio-pci")) {
             pci = true;
+        } else if (mem.eql(u8, arg, "--no-net")) {
+            ethernet = false;
         } else if (mem.eql(u8, arg, "--no-rng")) {
             rng = false;
         } else if (mem.eql(u8, arg, "--test")) {
@@ -120,6 +123,7 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
+    if (!ethernet and (test_mode or udp_port != null or echo_port != null)) return error.InvalidArguments;
     const img = image_path orelse {
         std.debug.print("qemu_runner: missing required --image <path>\n", .{});
         return error.MissingImage;
@@ -200,11 +204,11 @@ pub fn main(init: std.process.Init) !void {
         "user,id=net0,ipv6=off";
     const udp_forward = if (test_mode) @as(?u16, 53537) else udp_port;
     if (udp_forward) |port| network = try std.fmt.allocPrint(arena, "{s},hostfwd=udp:127.0.0.1:{d}-10.0.2.15:2223", .{ network, port });
-    try argv.appendSlice(arena, &.{ "-netdev", network });
+    if (ethernet) try argv.appendSlice(arena, &.{ "-netdev", network }) else try argv.appendSlice(arena, &.{ "-nic", "none" });
     const mmio_net = "virtio-net-device,netdev=net0,mac=52:54:00:ca:7e:15";
     const pci_net = "virtio-net-pci,disable-legacy=on,netdev=net0,mac=52:54:00:ca:7e:15";
     const common_len = argv.items.len;
-    try argv.appendSlice(arena, &.{ "-device", if (pci) pci_net else mmio_net });
+    if (ethernet) try argv.appendSlice(arena, &.{ "-device", if (pci) pci_net else mmio_net });
     if (!test_mode) {
         var child = try std.process.spawn(io, .{
             .argv = argv.items,

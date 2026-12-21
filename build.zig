@@ -24,6 +24,7 @@ pub fn build(b: *std.Build) void {
     const udp_port = b.option(u16, "udp-port", "Forward a host loopback UDP port to guest port 2223");
     const echo_port = b.option(u16, "echo-port", "Forward a host loopback TCP port to guest port 2222");
     const virtio_pci = b.option(bool, "virtio-pci", "Use modern PCI VirtIO devices instead of MMIO in QEMU") orelse false;
+    const virtio_net = b.option(bool, "virtio-net", "Attach Ethernet for interactive runs") orelse true;
     const virtio_rng = b.option(bool, "virtio-rng", "Attach a VirtIO entropy source in QEMU") orelse true;
     const clock = b.option(Clock, "clock", "Bootstrap time from the RTC, firmware only or uptime only") orelse .auto;
     const ktest = b.option(bool, "ktest", "Enable in-kernel QEMU integration self-test suite") orelse false;
@@ -127,6 +128,7 @@ pub fn build(b: *std.Build) void {
     if (qemu) |path| run_qemu.addArgs(&.{ "--qemu", path });
     if (virtio_pci) run_qemu.addArg("--virtio-pci");
     if (!virtio_rng) run_qemu.addArg("--no-rng");
+    if (!virtio_net) run_qemu.addArg("--no-net");
     if (fw_code) |p| run_qemu.addArgs(&.{ "--fw-code", p });
     if (fw_vars) |p| run_qemu.addArgs(&.{ "--fw-vars", p });
     run_step.dependOn(&run_qemu.step);
@@ -230,6 +232,7 @@ fn buildInitrd(
         "--dir",    "proc",
         "--dir",    "data",
         "--inline", "etc/motd=Welcome to Cater Kernel\n",
+        "--inline", "etc/hosts=127.0.0.1 localhost\n",
     });
 
     // DWARF for every executable would fill the boot partition even when
@@ -308,7 +311,7 @@ fn buildInitrd(
         "user/linux/timers.c",       "user/linux/limits.c",       "user/linux/memory.c",
         "user/linux/affinity.c",     "user/linux/scheduling.c",   "user/linux/pty.c",
         "user/linux/recording.c",    "user/linux/procfs.c",       "user/linux/monitor.c",
-        "user/linux/clock.c",        "user/linux/file_times.c",
+        "user/linux/clock.c",        "user/linux/file_times.c",   "user/linux/loopback.c",
     };
     probe.root_module.addCSourceFiles(.{ .files = &([_][]const u8{ "user/linux/musl_test.c", "user/linux/signals.c" } ++ shared_probes), .flags = warnings });
     run_mktar.addArg("--file");
