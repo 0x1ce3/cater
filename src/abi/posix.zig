@@ -315,6 +315,7 @@ pub const Errno = enum(u16) {
     EAFNOSUPPORT = 97,
     EADDRINUSE = 98,
     EADDRNOTAVAIL = 99,
+    ENETUNREACH = 101,
     ECONNRESET = 104,
     ENOBUFS = 105,
     EISCONN = 106,
@@ -322,6 +323,7 @@ pub const Errno = enum(u16) {
     ETOOMANYREFS = 109,
     ETIMEDOUT = 110,
     ECONNREFUSED = 111,
+    EHOSTUNREACH = 113,
     EALREADY = 114,
     EINPROGRESS = 115,
 };
@@ -1683,4 +1685,86 @@ test "Linux file mapping, durability and rename wire values" {
     try t.expectEqual(4, MS_SYNC);
     try t.expectEqual(1, RENAME_NOREPLACE);
     try t.expectEqual(-18, negErrno(.EXDEV));
+}
+
+/// Linux IPv6 socket API (RFC 3493 and RFC 3542).
+pub const AF_INET6: u16 = 10;
+/// IPv6 option and ancillary data level.
+pub const IPPROTO_IPV6: u32 = 41;
+/// Per-socket unicast hop limit.
+pub const IPV6_UNICAST_HOPS: u32 = 16;
+/// Multicast output interface index.
+pub const IPV6_MULTICAST_IF: u32 = 17;
+/// Separate multicast hop limit.
+pub const IPV6_MULTICAST_HOPS: u32 = 18;
+/// Request local delivery of outgoing multicast.
+pub const IPV6_MULTICAST_LOOP: u32 = 19;
+/// Join an IPv6 multicast group on the selected link.
+pub const IPV6_JOIN_GROUP: u32 = 20;
+/// Leave a multicast group on the selected link.
+pub const IPV6_LEAVE_GROUP: u32 = 21;
+/// Connected path MTU in bytes.
+pub const IPV6_MTU: u32 = 24;
+/// Limit this socket to IPv6.
+pub const IPV6_V6ONLY: u32 = 26;
+/// Include groups joined by other sockets on the link.
+pub const IPV6_MULTICAST_ALL: u32 = 29;
+/// Request IPv6 address and receiving interface metadata.
+pub const IPV6_RECVPKTINFO: u32 = 49;
+/// Per-packet source or received destination and interface.
+pub const IPV6_PKTINFO: u32 = 50;
+/// Request hop limit metadata.
+pub const IPV6_RECVHOPLIMIT: u32 = 51;
+/// Hop limit control message.
+pub const IPV6_HOPLIMIT: u32 = 52;
+/// Request traffic class metadata.
+pub const IPV6_RECVTCLASS: u32 = 66;
+/// Default or per-packet traffic class.
+pub const IPV6_TCLASS: u32 = 67;
+/// Request the original IPv6 destination and port.
+pub const IPV6_RECVORIGDSTADDR: u32 = 74;
+/// Full destination address control message.
+pub const IPV6_ORIGDSTADDR = IPV6_RECVORIGDSTADDR;
+
+/// Linux sockaddr_in6. The address, port and flow field are in wire order.
+pub const SockAddrIn6 = extern struct {
+    sin6_family: u16 = AF_INET6,
+    sin6_port: u16 = 0,
+    sin6_flowinfo: u32 = 0,
+    sin6_addr: @import("ipv6.zig").Address = .{},
+    sin6_scope_id: u32 = 0,
+
+    /// Encode a host-order port and numeric scope.
+    pub fn init(address: @import("ipv6.zig").Address, port: u16, scope: u32) SockAddrIn6 {
+        return .{ .sin6_addr = address, .sin6_port = std.mem.nativeToBig(u16, port), .sin6_scope_id = scope };
+    }
+
+    /// Read the port in host order.
+    pub fn portValue(self: SockAddrIn6) u16 {
+        return std.mem.bigToNative(u16, self.sin6_port);
+    }
+};
+
+/// Linux in6_pktinfo, used for both send and receive.
+pub const In6PktInfo = extern struct {
+    ipi6_addr: @import("ipv6.zig").Address = .{},
+    ipi6_ifindex: u32 = 0,
+};
+
+/// Linux ipv6_mreq. Zero selects the default interface.
+pub const Ipv6Mreq = extern struct {
+    ipv6mr_multiaddr: @import("ipv6.zig").Address,
+    ipv6mr_interface: u32 = 0,
+};
+
+test "Linux IPv6 names and per-message packet information" {
+    const t = std.testing;
+    const address = SockAddrIn6.init(.loopback, 0xabcd, 2);
+    try t.expectEqual(28, @sizeOf(SockAddrIn6));
+    try t.expectEqual(8, @offsetOf(SockAddrIn6, "sin6_addr"));
+    try t.expectEqual(24, @offsetOf(SockAddrIn6, "sin6_scope_id"));
+    try t.expectEqualStrings("\xab\xcd", std.mem.asBytes(&address)[2..4]);
+    try t.expectEqual(0xabcd, address.portValue());
+    try t.expectEqual(20, @sizeOf(In6PktInfo));
+    try t.expectEqual(20, @sizeOf(Ipv6Mreq));
 }

@@ -10,6 +10,9 @@
 
 const std = @import("std");
 
+/// Network-order IPv6 addresses.
+pub const ipv6 = @import("ipv6.zig");
+
 /// UTC calendar conversions shared with filesystem timestamps.
 pub const calendar = @import("calendar.zig");
 
@@ -21,6 +24,7 @@ pub const native = @import("native.zig");
 
 test "ABI namespaces are disjoint and wire layouts match expected sizes" {
     _ = calendar;
+    _ = ipv6;
     const testing = std.testing;
 
     try testing.expectEqual(0xCA7E_0005, native.Sys.io_stats);
