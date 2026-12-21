@@ -183,7 +183,10 @@ pub fn counters(out: *monitor.System, rows: []monitor.Cpu) usize {
         const rq = &run_queues[id];
         const guard = rq.lock.lock();
         var row = rq.meter.sample(time.uptimeUs());
-        row.ticks = percpu.byId(id).ticks.load(.monotonic);
+        const cpu = percpu.byId(id);
+        row.ticks = cpu.ticks.load(.monotonic);
+        row.ipis = cpu.ipi_count.load(.monotonic);
+        row.external = cpu.external_count.load(.monotonic);
         row.id = id;
         row.runnable = rq.meter.runnable(rq.ready.queued);
         const current = rq.meter.load.values;

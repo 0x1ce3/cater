@@ -289,6 +289,8 @@ pub fn allocator() mem.Allocator {
 
 /// Returns total active slab page count in the global kernel heap.
 pub fn activeSlabPages() usize {
+    const saved = global_slab.acquireLock();
+    defer global_slab.releaseLock(saved);
     return global_slab.active_slab_pages;
 }
 

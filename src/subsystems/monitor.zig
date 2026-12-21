@@ -3,6 +3,8 @@
 //! borrowed process, run queue or frame database pointers.
 
 const stats = @import("../abi/monitor.zig");
+const slab = @import("../mm/slab.zig");
+const fatfs = @import("vfs/fatfs.zig");
 const frame = @import("../mm/frame.zig");
 const scheduler = @import("../ke/sched/scheduler.zig");
 const proc = @import("proc/process.zig");
@@ -15,6 +17,8 @@ pub fn sample(out: *stats.System, cpus: []stats.Cpu) usize {
     out.* = .{
         .total_bytes = memory.managed_usable_frames * frame.page_size,
         .free_bytes = memory.free_frames * frame.page_size,
+        .slab_bytes = slab.activeSlabPages() * frame.page_size,
+        .cached_bytes = fatfs.cachedBytes(),
         .processes = ids.count,
         .last_tid = ids.last_tid,
     };

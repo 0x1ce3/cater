@@ -3,6 +3,9 @@
 
 const std = @import("std");
 
+/// Upper bound on CPU rows returned in a single monitor call.
+pub const cpu_capacity: usize = 64;
+
 /// Scheduler load multiplied by this factor matches Linux sysinfo.
 pub const load_scale: u64 = 1 << 16;
 
@@ -14,6 +17,8 @@ pub const Cpu = extern struct {
     idle_us: u64 = 0,
     switches: u64 = 0,
     ticks: u64 = 0,
+    ipis: u64 = 0,
+    external: u64 = 0,
     id: u32 = 0,
     runnable: u32 = 0,
 
@@ -30,6 +35,8 @@ pub const Cpu = extern struct {
         self.idle_us +|= other.idle_us;
         self.switches +|= other.switches;
         self.ticks +|= other.ticks;
+        self.ipis +|= other.ipis;
+        self.external +|= other.external;
         self.runnable +|= other.runnable;
     }
 
@@ -42,6 +49,8 @@ pub const Cpu = extern struct {
             .idle_us = self.idle_us -| before.idle_us,
             .switches = self.switches -| before.switches,
             .ticks = self.ticks -| before.ticks,
+            .ipis = self.ipis -| before.ipis,
+            .external = self.external -| before.external,
             .id = self.id,
             .runnable = self.runnable,
         };
@@ -61,14 +70,16 @@ pub const System = extern struct {
     tasks: u32 = 0,
     processes: u32 = 0,
     online: u32 = 0,
+    slab_bytes: u64 = 0,
+    cached_bytes: u64 = 0,
 };
 
 test "system ABI has stable offsets and independent CPU counters" {
     const t = std.testing;
-    try t.expectEqual(56, @sizeOf(Cpu));
-    try t.expectEqual(128, @sizeOf(System));
-    try t.expectEqual(80, @offsetOf(System, "loads"));
-    try t.expectEqual(120, @offsetOf(System, "processes"));
+    try t.expectEqual(72, @sizeOf(Cpu));
+    try t.expectEqual(160, @sizeOf(System));
+    try t.expectEqual(96, @offsetOf(System, "loads"));
+    try t.expectEqual(136, @offsetOf(System, "processes"));
     const a = Cpu{ .id = 2, .idle_us = 91, .system_us = 9, .runnable = 2 };
     const b = Cpu{ .id = 5, .user_us = 60, .nice_us = 40, .runnable = 1 };
     var sum: Cpu = .{};

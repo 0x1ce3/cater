@@ -13,9 +13,30 @@ const mm = @import("../../mm/vmo.zig");
 const frame = @import("../../mm/frame.zig");
 const vm = @import("../../mm/address_space.zig");
 
+// Counts occupied file-cache slots, independently of mapping aliases.
+// Final cache destruction can overlap a fault on a different cache.
+var resident_slots: std.atomic.Value(usize) = .init(0);
+
+/// Physical memory currently held by file-backed FAT32 mappings.
+pub fn cachedBytes() usize {
+    return resident_slots.load(.monotonic) * mm.page_size;
+}
+
 const Slot = struct {
     offset: u64,
     phys: vm.PhysAddr,
+
+    fn install(where: *?Slot, page: Slot) void {
+        std.debug.assert(where.* == null);
+        where.* = page;
+        _ = resident_slots.fetchAdd(1, .monotonic);
+    }
+
+    fn detach(where: *?Slot) void {
+        std.debug.assert(where.* != null);
+        where.* = null;
+        _ = resident_slots.fetchSub(1, .monotonic);
+    }
 
     fn bytes(self: Slot) []u8 {
         return self.phys.toManyPtr(u8)[0..mm.page_size];
@@ -62,7 +83,7 @@ const Cache = struct {
             self.pages.pager.revoke(page.offset);
             if (frame.refCount(page.phys) != 1) continue;
             try self.flushPage(page, page.offset, page.offset + mm.page_size);
-            self.slots[index] = null;
+            Slot.detach(&self.slots[index]);
             @memset(page.bytes(), 0);
             return page.phys;
         }
@@ -91,7 +112,7 @@ const Cache = struct {
         };
         for (&self.slots) |*slot| {
             if (slot.* == null) {
-                slot.* = page;
+                Slot.install(slot, page);
                 return .{ .phys = pa, .from_storage = true };
             }
         }
@@ -116,7 +137,7 @@ const Cache = struct {
             const page = slot.* orelse continue;
             if (page.offset >= size) {
                 _ = frame.decRef(page.phys);
-                slot.* = null;
+                Slot.detach(slot);
             } else if (page.offset + mm.page_size > boundary) {
                 // Stores into the last page's padding must never become
                 // file contents when a later operation advances EOF.
@@ -146,8 +167,10 @@ const Cache = struct {
         fs.mappings.remove(&cache.link);
         fs.lock.unlock();
         pages.pager.deinit();
-        for (&cache.slots) |slot| {
-            if (slot) |page| _ = frame.decRef(page.phys);
+        for (&cache.slots) |*slot| {
+            const page = slot.* orelse continue;
+            Slot.detach(slot);
+            _ = frame.decRef(page.phys);
         }
         fs.volume.allocator.destroy(cache);
         owner.release();

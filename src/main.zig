@@ -344,6 +344,7 @@ fn returnToUser(frame: *anyopaque) void {
 }
 
 fn handleExternalIrq() void {
+    _ = percpu.current().external_count.fetchAdd(1, .monotonic);
     if (!plic.primary.initialized) return;
     const hart_id: u32 = @intCast(percpu.current().arch_id);
     const ctrl = plic.primary.asController();
