@@ -7,6 +7,9 @@
 
 const std = @import("std");
 
+/// Per-CPU and aggregate counters with independent snapshot lifetimes.
+pub const monitor = @import("monitor.zig");
+
 /// Start of the collision-free Cater Native syscall namespace.
 pub const syscall_base: u64 = 0xCA7E_0000;
 

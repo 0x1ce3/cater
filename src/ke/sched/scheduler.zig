@@ -13,6 +13,8 @@ const time = @import("../time.zig");
 const log = @import("../log.zig");
 const spinlock = @import("../sync/spinlock.zig");
 const fair = @import("fair.zig");
+const Meter = @import("meter.zig").Meter;
+const monitor = @import("../../abi/monitor.zig");
 const masks = @import("cpu_set.zig");
 const thread_mod = @import("thread.zig");
 const resources = @import("resources.zig");
@@ -27,6 +29,7 @@ pub const EntryFn = thread_mod.EntryFn;
 const RunQueue = struct {
     lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.scheduler_rq),
     ready: fair.Queue = .{},
+    meter: Meter = .{},
     sleep_list: std.DoublyLinkedList = .{},
     /// Ticket held across `switchContext` and released by the incoming thread.
     active_ticket: u32 = 0,
@@ -38,6 +41,10 @@ const RunQueue = struct {
 };
 
 var run_queues: [percpu.max_cpus]RunQueue align(64) = @splat(.{});
+// First publication and final retirement only. Migration moves an
+// existing task and must leave both machine-wide counts alone.
+var created_threads: std.atomic.Value(u64) = .init(0);
+var live_threads: std.atomic.Value(u32) = .init(0);
 var rr_cpu_cursor: std.atomic.Value(u32) = .init(0);
 var panic_halt_peers: std.atomic.Value(bool) = .init(false);
 var ap_boot_contexts: [percpu.max_cpus]hal.cpu_types.SecondaryBootContext = undefined;
@@ -140,7 +147,9 @@ pub fn settings(t: *Thread) fair.Settings {
 pub fn setSettings(t: *Thread, value: fair.Settings) void {
     const owner = lockOwner(t);
     if (t.state == .running) {
-        owner.rq.ready.account(&t.fair, time.uptimeUs());
+        const now = time.uptimeUs();
+        owner.rq.ready.account(&t.fair, now);
+        owner.rq.meter.priority(value.nice > 0, now);
         t.slice_remaining = @min(t.slice_remaining, value.ticks());
     }
     t.fair.settings = value;
@@ -160,6 +169,40 @@ pub fn onlineMask() u64 {
     return set;
 }
 
+/// Sample each online CPU under its own queue lock. Individual rows are
+/// coherent and the aggregate covers every CPU even for a partial request.
+/// No remote queues are nested and no caller memory is accessed here.
+pub fn counters(out: *monitor.System, rows: []monitor.Cpu) usize {
+    var n: usize = 0;
+    var loads: [3]u64 = @splat(0);
+    out.cpu = .{};
+    out.online = 0;
+    var mask = onlineMask();
+    while (mask != 0) : (mask &= mask - 1) {
+        const id = @ctz(mask);
+        const rq = &run_queues[id];
+        const guard = rq.lock.lock();
+        var row = rq.meter.sample(time.uptimeUs());
+        row.ticks = percpu.byId(id).ticks.load(.monotonic);
+        row.id = id;
+        row.runnable = rq.meter.runnable(rq.ready.queued);
+        const current = rq.meter.load.values;
+        rq.lock.unlock(guard);
+        for (&loads, current) |*all, local| all.* +|= local;
+        out.cpu.add(row);
+        out.online += 1;
+        if (n < rows.len) {
+            rows[n] = row;
+            n += 1;
+        }
+    }
+    for (&out.loads, loads) |*dst, value| dst.* = (value +| (1 << 15)) >> 16;
+    out.uptime_us = time.uptimeUs();
+    out.tasks = live_threads.load(.monotonic);
+    out.created = created_threads.load(.monotonic);
+    return n;
+}
+
 /// A task can be asleep on a timer or external wait list. Keep that wait
 /// intact and have the target honor the mask on its next return to user.
 pub fn setAffinity(t: *Thread, requested: u64) error{InvalidArgument}!void {
@@ -176,7 +219,9 @@ fn changeMode(user: bool) void {
     const rq = &run_queues[percpu.currentCpuId()];
     const guard = rq.lock.lock();
     defer rq.lock.unlock(guard);
-    t.runtime.enter(user, time.uptimeUs());
+    const now = time.uptimeUs();
+    t.runtime.enter(user, now);
+    rq.meter.enter(if (!user) .system else if (t.fair.settings.nice > 0) .nice else .user, now);
 }
 
 /// Charge user time before handling any trap from userspace, including
@@ -400,6 +445,7 @@ pub fn exitCurrentThread() noreturn {
     const prev = currentThread();
     std.debug.assert(!prev.is_idle);
     prev.state = .exited;
+    _ = live_threads.fetchSub(1, .monotonic);
 
     switchToNextLocked(cpu, rq, prev, ticket, false);
     unreachable;
@@ -420,6 +466,7 @@ pub fn onTimerTick() void {
 
     const cur = currentThread();
     if (!cur.is_idle) rq.ready.account(&cur.fair, now_us);
+    rq.meter.load.tick(now_us, rq.meter.runnable(rq.ready.queued));
 
     // Wake any threads on this CPU whose sleep deadline has expired.
     var cursor = rq.sleep_list.first;
@@ -568,8 +615,15 @@ fn requestDispatch(id: u32, waking: *Thread) bool {
     return true;
 }
 
-/// Publish a new or transferred thread after its previous stack is inactive.
+/// Publish a new non-idle thread once its owner has committed its identity.
 pub fn enqueueReady(t: *Thread) void {
+    _ = created_threads.fetchAdd(1, .monotonic);
+    _ = live_threads.fetchAdd(1, .monotonic);
+    admit(t);
+}
+
+// A transfer also arrives here after its source stack goes inactive.
+fn admit(t: *Thread) void {
     const cpu_id = t.home_cpu.load(.acquire);
     const rq = &run_queues[cpu_id];
     const guard = rq.lock.lock();
@@ -613,7 +667,7 @@ fn finishSwitchLockOnly() void {
             out_t.on_cpu.store(false, .release);
             out_t.home_cpu.store(dest, .release);
             unlockRunQueueIrqDisabled(rq, rq.active_ticket);
-            enqueueReady(out_t);
+            admit(out_t);
             return;
         }
         // An exiting task may be reaped immediately after this store.
@@ -641,6 +695,7 @@ fn switchToNextLocked(cpu: *percpu.PerCpu, rq: *RunQueue, prev: *Thread, ticket:
         unlockRunQueueIrqDisabled(rq, ticket);
         return;
     }
+    rq.meter.dispatch(next.is_idle, now);
     if (prev.user_context != null) prev.runtime.pause(prev.state == .ready, now);
     if (next.user_context != null) next.runtime.enter(false, now);
     next.on_cpu.store(true, .release);
