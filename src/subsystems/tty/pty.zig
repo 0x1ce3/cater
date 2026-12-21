@@ -173,6 +173,7 @@ const Endpoint = struct {
 };
 
 const endpoint_ops = nodes.VnodeOps{
+    .open_instance = reopenEndpoint,
     .parent = parent,
     .read_stream = read,
     .write_stream = write,
@@ -180,6 +181,14 @@ const endpoint_ops = nodes.VnodeOps{
     .stat = stat,
     .destroy = close,
 };
+
+// A procfs descriptor link points at the live endpoint. A new open must
+// still go through the original device, including PTMX allocation, slave
+// exclusivity and the caller's current /dev/tty association.
+fn reopenEndpoint(node: *Vnode, flags: u32) Error!*Vnode {
+    const path = Endpoint.from(node).path;
+    return path.ops.open_instance.?(path, flags);
+}
 
 fn parent(node: *Vnode, name: ?*Entry) Error!*Vnode {
     const path = Endpoint.from(node).path;
