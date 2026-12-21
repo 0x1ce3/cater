@@ -266,13 +266,13 @@ pub const Socket = struct {
         }
         const stream = self.connected() catch {
             if (peer) return error.NotConnected;
-            if (self.bound()) |binding| return binding.local;
+            if (self.bound()) |binding| return .{ .ip = binding.local.ip.v4, .port = binding.local.port };
             return .{ .ip = 0, .port = 0 };
         };
         const flow = &stream.flow;
         if (peer and !stream.established()) return error.NotConnected;
-        if (peer) return .{ .ip = flow.client.target, .port = flow.client.port };
-        return .{ .ip = flow.source, .port = flow.client.local };
+        if (peer) return .{ .ip = flow.target.v4, .port = flow.client.port };
+        return .{ .ip = flow.source.v4, .port = flow.client.local };
     }
 
     /// A user copy must complete before TCP consumes its reserved prefix.

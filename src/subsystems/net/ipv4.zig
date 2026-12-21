@@ -75,82 +75,25 @@ const Probe = struct {
     options: udp.Transmit = .{},
 };
 
-/// Per-connection IPv4 routing state. The caller owns this storage until
-/// detachTcp, including during ARP resolution and deferred close.
-pub const TcpFlow = struct {
-    client: tcp.Client,
-    source: u32 = 0,
-    hop: u32 = 0,
-    mac: ?Mac = null,
-    listener: ?*TcpListener = null,
-
-    fn endpoint(flow: *const TcpFlow) native.EndpointInfo {
-        const c = &flow.client;
-        return .{
-            .local_address = flow.source,
-            .local_port = c.local,
-            .remote_address = c.target,
-            .remote_port = c.port,
-            .rx_bytes = @intCast(c.buffered),
-            .tx_bytes = if (c.connected and !c.sent_fin) @intCast(c.snd -% c.una) else 0,
-            .state = flow.state(),
-            .retries = c.retries,
-            .peer_window = c.peer_window,
-        };
-    }
-
-    fn state(self: *const TcpFlow) native.EndpointState {
-        const c = &self.client;
-        if (c.failed != null) return .failed;
-        if (c.passive and !c.connected) return .syn_received;
-        if (!c.connected) return if (c.outstanding()) .syn_sent else .resolving;
-        if (c.complete()) return .closed;
-        if (c.sent_fin and c.peer_fin) return .closing;
-        if (c.sent_fin) return if (c.outstanding()) .fin_wait_1 else .fin_wait_2;
-        return if (c.peer_fin) .close_wait else .established;
-    }
-};
-
+const streams = @import("tcp_table.zig");
 const tcp_capacity = native.tcp_capacity;
+const TcpFlow = streams.Flow;
+const TcpListener = streams.Listener;
 
-/// A bound port outlives its file until the interface reaps all pending
-/// children. Accepted flows immediately become independent of the listener.
-pub const TcpListener = struct {
-    local: udp.Address,
-    dropped: std.atomic.Value(bool) = .init(false),
-    backlog: usize = 0,
-    pending: usize = 0,
-    ready: [tcp_capacity]*TcpFlow = undefined,
-    count: usize = 0,
-
-    /// Existing children keep their reservations when the backlog shrinks.
-    pub fn listen(self: *TcpListener, limit: usize) void {
-        self.backlog = std.math.clamp(limit, 1, tcp_capacity);
-    }
-
-    fn enqueue(self: *TcpListener, flow: *TcpFlow) void {
-        std.debug.assert(self.count < self.pending);
-        self.ready[self.count] = flow;
-        self.count += 1;
-    }
-
-    /// Unlinks a failed handshake, abandoned child or accepted connection.
-    pub fn unlink(self: *TcpListener, flow: *TcpFlow) void {
-        std.debug.assert(flow.listener == self);
-        if (flow.client.connected) {
-            const i = mem.indexOfScalar(*TcpFlow, self.ready[0..self.count], flow) orelse unreachable;
-            self.count -= 1;
-            mem.copyForwards(*TcpFlow, self.ready[i..self.count], self.ready[i + 1 .. self.count + 1]);
-        }
-        self.pending -= 1;
-        flow.listener = null;
-    }
-
-    /// Last file release can occur in a non-sleepable context.
-    pub fn release(self: *TcpListener) void {
-        self.dropped.store(true, .release);
-    }
-};
+fn tcpEndpoint(flow: *const TcpFlow) native.EndpointInfo {
+    const c = &flow.client;
+    return .{
+        .local_address = flow.source.v4,
+        .local_port = c.local,
+        .remote_address = flow.target.v4,
+        .remote_port = c.port,
+        .rx_bytes = @intCast(c.buffered),
+        .tx_bytes = flow.unacked(),
+        .state = flow.state(),
+        .retries = c.retries,
+        .peer_window = c.peer_window,
+    };
+}
 
 /// One pending probe and independent TCP clients share the interface.
 /// Each table entry is pinned until the interface owner detaches it.
@@ -169,12 +112,7 @@ pub const Stack = struct {
     group_stats: native.GroupStats = .{},
     memberships: Igmp = .{},
     sequence: u16 = 0,
-    flows: [tcp_capacity]?*TcpFlow = @splat(null),
-    bindings: [native.listener_capacity]?*TcpListener = @splat(null),
-    allocate_flow: ?*const fn (*Stack, u32, tcp.Opening) ?*TcpFlow = null,
-    tcp_port: u16 = 49152,
-    recent: [2 * tcp_capacity]?tcp.TimeWait = @splat(null),
-    recent_index: usize = 0,
+    connections: streams.Table = .{},
 
     // Share the port table's optional hook so packet logic stays independent
     // of the scheduler. Keys identify only the affected endpoint or probe.
@@ -187,8 +125,7 @@ pub const Stack = struct {
         self.changed(self);
         self.changed(&self.pending);
         for (self.ports.slots) |slot| if (slot) |ep| self.changed(ep);
-        for (self.flows) |slot| if (slot) |flow| self.changed(flow);
-        for (self.bindings) |slot| if (slot) |server| self.changed(server);
+        self.connections.wakeAll();
     }
 
     /// Local routes are usable without an Ethernet device or a DHCP lease.
@@ -277,14 +214,14 @@ pub const Stack = struct {
         if (self.pending) |*probe| {
             if (!ip_address.loopback(probe.target)) probe.invalidated = true;
         }
-        for (self.flows) |entry| {
+        for (self.connections.flows) |entry| {
             const flow = entry orelse continue;
-            if (ip_address.loopback(flow.source) and ip_address.loopback(flow.client.target)) continue;
+            if (ip_address.loopback(flow.source.v4) and ip_address.loopback(flow.target.v4)) continue;
             if (flow.client.failed == null) flow.client.failed = error.WouldBlock;
         }
-        for (&self.recent) |*slot| {
+        for (&self.connections.recent) |*slot| {
             const old = slot.* orelse continue;
-            if (!ip_address.loopback(old.source) or !ip_address.loopback(old.target)) slot.* = null;
+            if (!ip_address.loopback(old.source.v4) or !ip_address.loopback(old.target.v4)) slot.* = null;
         }
         self.wakeAll();
     }
@@ -481,120 +418,31 @@ pub const Stack = struct {
     /// Wraps a segment using the route pinned by this open.
     pub fn wrapTcp(self: *const Stack, flow: *const TcpFlow, size: usize, out: *Frame) usize {
         if (size == 0) return 0;
-        std.debug.assert(self.isLocal(flow.source));
-        return self.tcpFrame(flow.mac.?, flow.source, flow.client.target, size, out);
+        std.debug.assert(self.isLocal(flow.source.v4));
+        return self.tcpFrame(flow.mac.?, flow.source.v4, flow.target.v4, size, out);
     }
 
     fn sendSyn(self: *Stack, flow: *TcpFlow, now: u64, out: *Frame) usize {
-        const stream = &flow.client;
-        const iss = @as(u32, @truncate(now)) +% (@as(u32, stream.local) << 16);
-        return self.wrapTcp(flow, stream.open(iss, now, out[34..]), out);
+        return self.wrapTcp(flow, flow.start(now, out), out);
     }
 
-    fn binding(self: *const Stack, address: udp.Address) ?*TcpListener {
-        for (self.bindings) |slot| {
-            const listener = slot orelse continue;
-            if (listener.local.port == address.port and ip_address.overlaps(listener.local.ip, address.ip)) return listener;
-        }
-        return null;
-    }
-
-    /// Reserve a wildcard, loopback or Ethernet address for a stream socket.
+    /// Reserve a wildcard, loopback or assigned Ethernet address.
     pub fn bindTcp(self: *Stack, listener: *TcpListener, local: udp.Address, now: u64) !void {
         if (local.ip != 0 and !self.isLocal(local.ip)) return error.AddressNotAvailable;
-        if (local.port != 0) {
-            if (self.binding(local) != null) return error.AddressInUse;
-            for (self.flows) |entry| {
-                const flow = entry orelse continue;
-                // An accepted child may survive a server restart.
-                if (!flow.client.passive and flow.client.local == local.port and ip_address.overlaps(local.ip, flow.source)) return error.AddressInUse;
-            }
-        }
-        for (&self.bindings) |*slot| {
-            if (slot.* != null) continue;
-            listener.* = .{ .local = .{ .ip = local.ip, .port = if (local.port == 0) self.freeTcpPort(now) else local.port } };
-            slot.* = listener;
-            return;
-        }
-        return error.NoBufferSpace;
+        try self.connections.bind(listener, .{ .ip = .{ .v4 = local.ip }, .port = local.port }, now);
     }
 
-    fn incomingTcp(self: *Stack, src: Mac, sender: u32, dest: u32, body: []const u8, now: u64, out: *Frame) usize {
-        const request = tcp.Opening.parse(body) orelse return 0;
-        const server = self.binding(.{ .ip = dest, .port = request.local }) orelse
-            return self.tcpFrame(src, dest, sender, request.refuse(out[34..]), out);
-        if (server.backlog == 0 or server.dropped.load(.acquire))
-            return self.tcpFrame(src, dest, sender, request.refuse(out[34..]), out);
-        // A full queue silently drops the SYN so a peer can retry later.
-        if (server.pending >= server.backlog) return 0;
-        const allocate = self.allocate_flow orelse return 0;
-        for (&self.flows) |*slot| {
-            if (slot.* != null) continue;
-            const flow = allocate(self, sender, request) orelse return 0;
-            flow.source = dest;
-            flow.mac = src;
-            flow.listener = server;
-            server.pending += 1;
-            slot.* = flow;
-            const iss = @as(u32, @truncate(now)) +% (@as(u32, request.local) << 16) +% request.remote;
-            return self.wrapTcp(flow, flow.client.answer(request, iss, now, out[34..]), out);
-        }
-        return 0;
-    }
-
-    fn freeTcpPort(self: *Stack, now: u64) u16 {
-        // Active and recently closed endpoints occupy only a small fraction
-        // of the ephemeral range. TCP must never advance the ICMP sequence.
-        next: while (true) {
-            const port = self.tcp_port;
-            self.tcp_port = if (port == 65535) 49152 else port + 1;
-            if (self.binding(.{ .ip = 0, .port = port }) != null) continue;
-            for (self.flows) |entry| {
-                const flow = entry orelse continue;
-                if (flow.client.local == port) continue :next;
-            }
-            for (self.recent) |entry| {
-                const old = entry orelse continue;
-                if (old.local == port and now < old.expires) continue :next;
-            }
-            return port;
-        }
-    }
-
-    /// Registers the tuple before the first transmission. A failed open must
-    /// detach only its own entry, even if another caller opened while it slept.
+    /// Select the IPv4 route before publishing a new TCP tuple.
     pub fn beginTcp(self: *Stack, flow: *TcpFlow, now: u64, out: *Frame) error{ NoBufferSpace, InvalidAddress, AddressInUse, AddressNotAvailable }!usize {
-        const stream = &flow.client;
-        if (stream.port == 0) return error.InvalidAddress;
-        const hop = try self.route(stream.target);
-        flow.source = try ip_address.source(flow.source, stream.target, self.address);
-        if (self.isLocal(stream.target) and self.tcpCount() + 2 > tcp_capacity and
-            self.binding(.{ .ip = stream.target, .port = stream.port }) != null) return error.NoBufferSpace;
-        if (stream.local == 0) {
-            stream.local = self.freeTcpPort(now);
-            if (flow.source == stream.target and stream.local == stream.port) stream.local = self.freeTcpPort(now);
-        } else {
-            if (flow.source == stream.target and stream.local == stream.port) return error.AddressInUse;
-            for (self.flows) |entry| {
-                const other = entry orelse continue;
-                if (other.source == flow.source and other.client.local == stream.local) return error.AddressInUse;
-            }
-            for (self.recent) |entry| {
-                const old = entry orelse continue;
-                if (old.source == flow.source and old.local == stream.local and old.target == stream.target and
-                    old.port == stream.port and now < old.expires) return error.AddressInUse;
-            }
-        }
-        for (&self.flows) |*slot| {
-            if (slot.* != null) continue;
-            flow.hop = hop;
-            flow.mac = self.cachedMac(hop, now);
-            slot.* = flow;
-            if (flow.mac != null) return self.sendSyn(flow, now, out);
-            stream.deadline = now + 1_000_000;
-            return self.arp(hop, null, out);
-        }
-        return error.NoBufferSpace;
+        const target = flow.target.v4;
+        const hop = try self.route(target);
+        flow.source = .{ .v4 = try ip_address.source(flow.source.v4, target, self.address) };
+        try self.connections.attach(flow, self.isLocal(target), now);
+        flow.hop = .{ .v4 = hop };
+        flow.mac = self.cachedMac(hop, now);
+        if (flow.mac != null) return self.sendSyn(flow, now, out);
+        flow.client.deadline = now + 1_000_000;
+        return self.arp(hop, null, out);
     }
 
     /// Advances just this flow's resolution and retransmission deadlines.
@@ -610,7 +458,7 @@ pub const Stack = struct {
             }
             stream.retries = 1;
             stream.deadline = now + 1_000_000;
-            return self.arp(flow.hop, null, out);
+            return self.arp(flow.hop.v4, null, out);
         }
         // A single ARP response can resolve multiple pending opens. Each
         // additional SYN gets its own transmit buffer on the next timer pass.
@@ -618,37 +466,15 @@ pub const Stack = struct {
         return self.wrapTcp(flow, stream.tick(now, out[34..]), out);
     }
 
-    /// Reclaims only the matching slot and preserves final ACKs separately.
-    pub fn detachTcp(self: *Stack, flow: *TcpFlow, now: u64) void {
-        for (&self.flows) |*slot| {
-            if (slot.* != flow) continue;
-            if (flow.listener) |listener| listener.unlink(flow);
-            if (flow.client.complete()) {
-                self.recent[self.recent_index] = flow.client.timeWait(flow.source, now);
-                self.recent_index = (self.recent_index + 1) % self.recent.len;
-            }
-            slot.* = null;
-            return;
-        }
-        unreachable;
-    }
-
-    /// Counts registered streams, including handshakes and deferred close.
-    pub fn tcpCount(self: *const Stack) usize {
-        var count: usize = 0;
-        for (self.flows) |entry| count += @intFromBool(entry != null);
-        return count;
-    }
-
     /// TCP rows retain the original endpoint layout and add lifetime counters.
     pub fn tcpStats(self: *const Stack, records: []native.TcpStats) usize {
         var count: usize = 0;
-        for (self.flows) |slot| {
+        for (self.connections.flows) |slot| {
             const flow = slot orelse continue;
             if (count == records.len) break;
             const c = &flow.client;
             records[count] = .{
-                .endpoint = flow.endpoint(),
+                .endpoint = tcpEndpoint(flow),
                 .acked = c.acked,
                 .received = c.received,
                 .srtt_us = @intCast(c.srtt),
@@ -672,18 +498,18 @@ pub const Stack = struct {
     /// The returned prefix is independent of subsequent port or slot reuse.
     pub fn endpoints(self: *const Stack, records: []native.EndpointInfo) usize {
         var count: usize = 0;
-        for (self.flows) |slot| {
+        for (self.connections.flows) |slot| {
             const flow = slot orelse continue;
             if (count == records.len) return count;
-            records[count] = flow.endpoint();
+            records[count] = tcpEndpoint(flow);
             count += 1;
         }
-        for (self.bindings) |slot| {
+        for (self.connections.bindings) |slot| {
             const server = slot orelse continue;
             if (server.backlog == 0 or server.dropped.load(.acquire)) continue;
             if (count == records.len) return count;
             records[count] = .{
-                .local_address = server.local.ip,
+                .local_address = server.local.ip.v4,
                 .local_port = server.local.port,
                 .state = .listen,
                 .rx_bytes = @intCast(server.count),
@@ -797,9 +623,9 @@ pub const Stack = struct {
                     }
                 }
                 var first: ?*TcpFlow = null;
-                for (self.flows) |entry| {
+                for (self.connections.flows) |entry| {
                     const flow = entry orelse continue;
-                    if (flow.mac != null or flow.client.failed != null or flow.hop != ip) continue;
+                    if (flow.mac != null or flow.client.failed != null or flow.hop.v4 != ip) continue;
                     flow.mac = src;
                     if (first == null) first = flow;
                 }
@@ -860,31 +686,8 @@ pub const Stack = struct {
 
     noinline fn tcpPacket(self: *Stack, src: Mac, sender: u32, dest: u32, body: []const u8, now: u64, out: *Frame) usize {
         if (body.len < 20 or transportChecksum(sender, dest, 6, body) != 0) return 0;
-        for (self.flows) |entry| {
-            const flow = entry orelse continue;
-            const stream = &flow.client;
-            if (flow.mac == null or flow.source != dest or stream.target != sender or
-                stream.local != get16(body[2..]) or stream.port != get16(body)) continue;
-            const connected = stream.connected;
-            const previous = stream.progress();
-            const size = stream.receive(body, now, out[34..]);
-            if (!connected and stream.connected) {
-                if (flow.listener) |server| {
-                    server.enqueue(flow);
-                    self.changed(server);
-                }
-            }
-            if (!mem.eql(u32, &previous, &stream.progress())) self.changed(flow);
-            return self.wrapTcp(flow, size, out);
-        }
-        for (&self.recent) |*entry| {
-            if (entry.*) |*old| {
-                if (old.source != dest) continue;
-                const size = old.reply(sender, body, now, out[34..]);
-                if (size != 0) return self.tcpFrame(src, dest, sender, size, out);
-            }
-        }
-        return self.incomingTcp(src, sender, dest, body, now, out);
+        const size = self.connections.receive(src, .{ .v4 = sender }, .{ .v4 = dest }, body, now, out[34..], 1460);
+        return self.tcpFrame(src, dest, sender, size, out);
     }
 
     noinline fn udpPacket(self: *Stack, src: Mac, ingress: Ingress, local: bool, ip: []const u8, now: u64, out: *Frame) usize {
@@ -1148,7 +951,7 @@ test "TCP checks endpoints, retransmits after ARP and acknowledges duplicate FIN
     var tx: Frame = undefined;
     var rx: Frame = undefined;
     var buffers: tcp.Buffers = undefined;
-    var flow = TcpFlow{ .client = .{ .target = b.address, .port = 80, .local = 0, .buffers = &buffers } };
+    var flow = TcpFlow{ .target = .{ .v4 = b.address }, .client = .{ .port = 80, .local = 0, .buffers = &buffers } };
     const stream = &flow.client;
     try testing.expectEqual(60, try a.beginTcp(&flow, 0, &tx));
     try testing.expectEqual(60, a.tickTcp(&flow, 1_000_000, &tx));
@@ -1182,7 +985,7 @@ test "TCP checks endpoints, retransmits after ARP and acknowledges duplicate FIN
     try testing.expectEqual(60, a.receive(rx[0..len], 2_000_009, &tx));
     try testing.expect(stream.complete());
     try testing.expectEqualStrings("bye", buffers.recv[0..stream.buffered]);
-    a.detachTcp(&flow, 2_000_010);
+    a.connections.detach(&flow, 2_000_010);
     try testing.expectEqual(60, a.receive(rx[0..len], 2_000_011, &tx));
     try testing.expectEqual(305, get32(tx[42..]));
     try testing.expectEqual(0, a.receive(rx[0..len], 122_000_011, &tx));
@@ -1192,20 +995,20 @@ test "TCP route changes and ARP timeout unblock the connecting caller" {
     var a = client;
     var tx: Frame = undefined;
     var buffers: tcp.Buffers = undefined;
-    var flow = TcpFlow{ .client = .{ .target = 0xc0000212, .port = 80, .local = 0, .buffers = &buffers } };
+    var flow = TcpFlow{ .target = .{ .v4 = 0xc0000212 }, .client = .{ .port = 80, .local = 0, .buffers = &buffers } };
     const stream = &flow.client;
     _ = try a.beginTcp(&flow, 0, &tx);
     try testing.expectEqual(a.gateway, get32(tx[38..]));
     _ = a.tickTcp(&flow, 1_000_000, &tx);
     _ = a.tickTcp(&flow, 2_000_000, &tx);
     try testing.expectEqual(error.TimedOut, stream.failed.?);
-    a.detachTcp(&flow, 2_000_000);
-    stream.* = .{ .target = 0xc0000212, .port = 80, .local = 0, .buffers = &buffers };
+    a.connections.detach(&flow, 2_000_000);
+    stream.* = .{ .port = 80, .local = 0, .buffers = &buffers };
     _ = try a.beginTcp(&flow, 3_000_000, &tx);
     _ = a.tick(3_000_001, &tx);
     try testing.expectEqual(error.WouldBlock, stream.failed.?);
     try testing.expectEqual(0, a.tickTcp(&flow, 5_000_000, &tx));
-    a.detachTcp(&flow, 5_000_001);
+    a.connections.detach(&flow, 5_000_001);
 }
 
 test "UDP IP headers survive deferred ARP, cached sends and receive queue wrap" {
@@ -1296,8 +1099,8 @@ test "one ARP reply unblocks ICMP and both TCP opens without sharing sequence st
     var tx: Frame = undefined;
     var rx: Frame = undefined;
     var buffers: [2]tcp.Buffers = undefined;
-    var x = TcpFlow{ .client = .{ .target = b.address, .port = 80, .local = 0, .buffers = &buffers[0] } };
-    var y = TcpFlow{ .client = .{ .target = 0xc0000211, .port = 80, .local = 0, .buffers = &buffers[1] } };
+    var x = TcpFlow{ .target = .{ .v4 = b.address }, .client = .{ .port = 80, .local = 0, .buffers = &buffers[0] } };
+    var y = TcpFlow{ .target = .{ .v4 = 0xc0000211 }, .client = .{ .port = 80, .local = 0, .buffers = &buffers[1] } };
     _ = try a.begin(b.address, 0, &tx);
     const sequence = a.sequence;
     _ = try a.beginTcp(&x, 1, &tx);
@@ -1315,7 +1118,7 @@ test "one ARP reply unblocks ICMP and both TCP opens without sharing sequence st
         try testing.expectEqual(60, a.tickTcp(flow, 7, &tx));
         try testing.expectEqual(2, tx[47]);
         try testing.expectEqual(flow.client.local, get16(tx[34..]));
-        try testing.expectEqual(flow.client.target, get32(tx[30..]));
+        try testing.expectEqual(flow.target.v4, get32(tx[30..]));
         try testing.expectEqual(0, a.tickTcp(flow, 8, &tx));
     }
     _ = a.tick(9, &tx);
@@ -1329,8 +1132,8 @@ test "TCP isolates endpoints, receive windows, retransmissions and timeout clean
     var tx: Frame = undefined;
     var rx: Frame = undefined;
     var buffers: [2]tcp.Buffers = undefined;
-    var x = TcpFlow{ .client = .{ .target = b.address, .port = 80, .local = 0, .buffers = &buffers[0] } };
-    var y = TcpFlow{ .client = .{ .target = b.address, .port = 80, .local = 0, .buffers = &buffers[1] } };
+    var x = TcpFlow{ .target = .{ .v4 = b.address }, .client = .{ .port = 80, .local = 0, .buffers = &buffers[0] } };
+    var y = TcpFlow{ .target = .{ .v4 = b.address }, .client = .{ .port = 80, .local = 0, .buffers = &buffers[1] } };
     a.neighbor = .{ .ip = b.address, .mac = b.mac, .learned_us = 0 };
     for ([_]*TcpFlow{ &x, &y }) |flow| {
         _ = try a.beginTcp(flow, 1, &tx);
@@ -1380,8 +1183,8 @@ test "TCP isolates endpoints, receive windows, retransmissions and timeout clean
     _ = a.tickTcp(&x, 3_000_010, &tx);
     _ = a.tickTcp(&x, 7_000_010, &tx);
     try testing.expectEqual(error.TimedOut, x.client.failed.?);
-    a.detachTcp(&x, 7_000_011);
-    try testing.expectEqual(1, a.tcpCount());
+    a.connections.detach(&x, 7_000_011);
+    try testing.expectEqual(1, a.connections.count());
     _ = peerTcp(&rx, &b, &a, y.client.local, 101, y.client.snd, 0x10, "live");
     try testing.expectEqual(60, a.receive(rx[0..60], 7_000_012, &tx));
     try testing.expectEqualStrings("live", buffers[1].recv[0..y.client.buffered]);
@@ -1393,9 +1196,9 @@ test "TCP table skips occupied and recently closed ports and wraps without colli
     var tx: Frame = undefined;
     var buffers: [tcp_capacity + 1]tcp.Buffers = undefined;
     var flows: [tcp_capacity + 1]TcpFlow = undefined;
-    a.tcp_port = 65535;
+    a.connections.next_port = 65535;
     for (&flows, &buffers) |*flow, *buf| {
-        flow.* = .{ .client = .{ .target = router.address, .port = 80, .local = 0, .buffers = buf } };
+        flow.* = .{ .target = .{ .v4 = router.address }, .client = .{ .port = 80, .local = 0, .buffers = buf } };
     }
     for (flows[0..tcp_capacity]) |*flow| _ = try a.beginTcp(flow, 1, &tx);
     const extra = &flows[tcp_capacity];
@@ -1404,13 +1207,13 @@ test "TCP table skips occupied and recently closed ports and wraps without colli
     try testing.expectError(error.NoBufferSpace, a.beginTcp(extra, 2, &tx));
     flows[0].client.sent_fin = true;
     flows[0].client.peer_fin = true;
-    a.detachTcp(&flows[0], 3);
-    a.tcp_port = 65535;
+    a.connections.detach(&flows[0], 3);
+    a.connections.next_port = 65535;
     _ = try a.beginTcp(extra, 4, &tx);
     try testing.expectEqual(49152 + tcp_capacity - 1, extra.client.local);
-    try testing.expectEqual(tcp_capacity, a.tcpCount());
-    for (flows[1..]) |*flow| a.detachTcp(flow, 5);
-    try testing.expectEqual(0, a.tcpCount());
+    try testing.expectEqual(tcp_capacity, a.connections.count());
+    for (flows[1..]) |*flow| a.connections.detach(flow, 5);
+    try testing.expectEqual(0, a.connections.count());
 }
 
 const PassiveTest = struct {
@@ -1420,13 +1223,13 @@ const PassiveTest = struct {
     used: usize = 0,
     tx: Frame = undefined,
 
-    fn allocate(stack: *Stack, target: u32, request: tcp.Opening) ?*TcpFlow {
+    fn allocate(table: *streams.Table, target: streams.Ip, request: tcp.Opening) ?*TcpFlow {
+        const stack: *Stack = @fieldParentPtr("connections", table);
         const self: *PassiveTest = @fieldParentPtr("stack", stack);
         const i = self.used;
         if (i == self.flows.len) return null;
         self.used += 1;
-        self.flows[i] = .{ .client = .{
-            .target = target,
+        self.flows[i] = .{ .target = target, .client = .{
             .port = request.remote,
             .local = request.local,
             .buffers = &self.buffers[i],
@@ -1446,7 +1249,7 @@ const PassiveTest = struct {
 
 test "listener limits half-open and ready peers and accepts in completion order" {
     var sim = PassiveTest{};
-    sim.stack.allocate_flow = PassiveTest.allocate;
+    sim.stack.connections.allocate = PassiveTest.allocate;
     var server: TcpListener = undefined;
     try sim.stack.bindTcp(&server, .{ .ip = 0, .port = 2222 }, 0);
     try testing.expectEqual(60, sim.send(80, 2, 0));
@@ -1475,22 +1278,24 @@ test "listener limits half-open and ready peers and accepts in completion order"
     server.release();
     try testing.expectEqual(60, sim.send(83, 2, 0));
     try testing.expectEqual(0x14, sim.tx[47]);
-    sim.stack.detachTcp(&sim.flows[2], 5);
-    sim.stack.detachTcp(&sim.flows[0], 6);
+    sim.stack.connections.detach(&sim.flows[2], 5);
+    sim.stack.connections.detach(&sim.flows[0], 6);
     try testing.expectEqual(0, server.pending);
-    try testing.expectEqual(1, sim.stack.tcpCount());
+    try testing.expectEqual(1, sim.stack.connections.count());
     try testing.expect(sim.flows[1].listener == null);
 }
 
 test "expired passive handshake releases its queue slot and bound ports stay exclusive" {
     var sim = PassiveTest{};
-    sim.stack.allocate_flow = PassiveTest.allocate;
+    sim.stack.connections.allocate = PassiveTest.allocate;
     var server: TcpListener = undefined;
     var other: TcpListener = undefined;
     try sim.stack.bindTcp(&server, .{ .ip = client.address, .port = 2222 }, 0);
     try testing.expectError(error.AddressInUse, sim.stack.bindTcp(&other, .{ .ip = 0, .port = 2222 }, 0));
     try sim.stack.bindTcp(&other, .{ .ip = 0, .port = 49152 }, 0);
-    try testing.expectEqual(49153, sim.stack.freeTcpPort(0));
+    var auto: TcpListener = undefined;
+    try sim.stack.bindTcp(&auto, .{ .ip = 0, .port = 0 }, 0);
+    try testing.expectEqual(49153, auto.local.port);
     server.listen(1);
     try testing.expectEqual(60, sim.send(80, 2, 0));
     const flow = &sim.flows[0];
@@ -1501,13 +1306,13 @@ test "expired passive handshake releases its queue slot and bound ports stay exc
     }
     _ = sim.stack.tickTcp(flow, 7_000_001, &sim.tx);
     try testing.expectEqual(error.TimedOut, flow.client.failed.?);
-    sim.stack.detachTcp(flow, 7_000_002);
+    sim.stack.connections.detach(flow, 7_000_002);
     try testing.expectEqual(0, server.pending);
     try testing.expectEqual(60, sim.send(81, 2, 0));
     _ = sim.send(81, 0x10, sim.flows[1].client.snd);
     _ = sim.send(81, 0x04, 0);
     try testing.expectEqual(error.ConnectionReset, sim.flows[1].client.failed.?);
-    sim.stack.detachTcp(&sim.flows[1], 7_000_003);
+    sim.stack.connections.detach(&sim.flows[1], 7_000_003);
     try testing.expectEqual(0, server.count);
     try testing.expectEqual(0, server.pending);
 }
@@ -1654,7 +1459,7 @@ test "loopback UDP keeps aliases distinct and generates correlated port refusals
 test "local TCP delivers handshake, payload and FIN over a lease change" {
     var sim = PassiveTest{};
     const a = &sim.stack;
-    a.allocate_flow = PassiveTest.allocate;
+    a.connections.allocate = PassiveTest.allocate;
     const alias = udp.Address{ .ip = 0x7f000002, .port = 2345 };
     var listener: TcpListener = undefined;
     var other: TcpListener = undefined;
@@ -1666,7 +1471,7 @@ test "local TCP delivers handshake, payload and FIN over a lease change" {
     other.listen(2);
     var scratch: Frame = undefined;
     var buffers: tcp.Buffers = undefined;
-    var flow = TcpFlow{ .client = .{ .target = alias.ip, .port = alias.port, .local = 0, .buffers = &buffers } };
+    var flow = TcpFlow{ .target = .{ .v4 = alias.ip }, .client = .{ .port = alias.port, .local = 0, .buffers = &buffers } };
     const syn = try a.beginTcp(&flow, 1, &sim.tx);
     try testing.expect(a.dispatchLocal(&sim.tx, syn, &scratch, 2));
     try testing.expect(flow.client.connected);
@@ -1675,8 +1480,8 @@ test "local TCP delivers handshake, payload and FIN over a lease change" {
     try testing.expectEqual(1, listener.count);
     const child = listener.ready[0];
     listener.unlink(child);
-    try testing.expectEqual(alias.ip, child.source);
-    try testing.expectEqual(native.loopback_address, child.client.target);
+    try testing.expectEqual(alias.ip, child.source.v4);
+    try testing.expectEqual(native.loopback_address, child.target.v4);
     a.applyLease(10);
     try testing.expectEqual(0, a.address);
     try testing.expect(flow.client.failed == null and child.client.failed == null);

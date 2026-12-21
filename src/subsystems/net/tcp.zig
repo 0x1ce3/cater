@@ -1,5 +1,5 @@
 //! Layer 3 TCP handshakes and ordered byte streams. The interface mutex
-//! serializes all transitions. IPv4 validates the pseudo-header checksum.
+//! serializes all transitions. The network layer verifies the pseudo-header checksum.
 //! Per-flow rings bound unacknowledged sends and sparse receive data.
 
 const std = @import("std");
@@ -26,7 +26,7 @@ pub const Buffers = struct {
 };
 
 /// Terminal transport errors survive until the caller releases its handle.
-pub const Failure = error{ ConnectionRefused, ConnectionReset, TimedOut, WouldBlock };
+pub const Failure = error{ ConnectionRefused, ConnectionReset, TimedOut, WouldBlock, NetworkUnreachable, HostUnreachable, AddressNotAvailable };
 
 fn get16(data: []const u8) u16 {
     return mem.readInt(u16, data[0..2], .big);
@@ -53,7 +53,7 @@ const Segment = struct {
     next: u32,
     flags: u8,
     window: u16,
-    mss: u16 = 536,
+    mss: u16 = 0,
     data: []const u8,
 
     fn parse(packet: []const u8, port: u16, local: u16) ?Segment {
@@ -103,8 +103,6 @@ fn header(out: []u8, local: u16, port: u16, seq: u32, next: u32, flags: u8, wind
 
 /// Retain just enough state to acknowledge a retransmitted FIN after close.
 pub const TimeWait = struct {
-    source: u32,
-    target: u32,
     port: u16,
     local: u16,
     seq: u32,
@@ -112,8 +110,8 @@ pub const TimeWait = struct {
     expires: u64,
 
     /// Only the same peer's final sequence number can elicit this ACK.
-    pub fn reply(self: *TimeWait, sender: u32, packet: []const u8, now: u64, out: []u8) usize {
-        if (now >= self.expires or sender != self.target) return 0;
+    pub fn reply(self: *TimeWait, packet: []const u8, now: u64, out: []u8) usize {
+        if (now >= self.expires) return 0;
         const seg = Segment.parse(packet, self.port, self.local) orelse return 0;
         if (seg.flags & (syn | rst | fin | ack) != fin | ack or seg.next != self.seq or
             seg.seq +% @as(u32, @intCast(seg.data.len)) +% 1 != self.next) return 0;
@@ -151,7 +149,6 @@ pub const Opening = struct {
 /// The two FIN directions are independent. A peer may send more bytes
 /// after our write shutdown, or accept data after sending its own FIN.
 pub const Client = struct {
-    target: u32,
     port: u16,
     local: u16,
     buffers: *Buffers,
@@ -163,6 +160,9 @@ pub const Client = struct {
     sent_fin: bool = false,
     fin_pending: bool = false,
     buffered: usize = 0,
+    // The IP family sets both limits before emitting or accepting a SYN.
+    local_mss: u16 = max_segment,
+    default_mss: u16 = 536,
     peer_mss: u16 = 536,
     peer_window: u16 = 0,
     una: u32 = 0,
@@ -205,10 +205,8 @@ pub const Client = struct {
     }
 
     /// Save final acknowledgment state before reclaiming the stream buffers.
-    pub fn timeWait(self: *const Client, source: u32, now: u64) TimeWait {
+    pub fn timeWait(self: *const Client, now: u64) TimeWait {
         return .{
-            .source = source,
-            .target = self.target,
             .port = self.port,
             .local = self.local,
             .seq = self.snd,
@@ -217,8 +215,22 @@ pub const Client = struct {
         };
     }
 
+    /// Respect both the path and the peer, including a SYN without MSS.
+    pub fn setMss(self: *Client, local: u16, fallback: u16) void {
+        std.debug.assert(local != 0 and local <= max_segment and fallback != 0);
+        self.local_mss = local;
+        self.default_mss = fallback;
+        self.peer_mss = @min(self.peer_mss, local);
+    }
+
+    fn negotiate(self: *Client, mss: u16) void {
+        self.peer_mss = @min(self.local_mss, if (mss == 0) self.default_mss else mss);
+    }
+
     fn emit(self: *const Client, seq: u32, flags: u8, out: []u8) usize {
-        return header(out, self.local, self.port, seq, self.rcv, flags, @intCast(receive_window - self.buffered));
+        const size = header(out, self.local, self.port, seq, self.rcv, flags, @intCast(receive_window - self.buffered));
+        if (flags & syn != 0) put16(out[22..], self.local_mss);
+        return size;
     }
 
     fn arm(self: *Client, now: u64) void {
@@ -256,7 +268,7 @@ pub const Client = struct {
     pub fn answer(self: *Client, request: Opening, iss: u32, now: u64, out: []u8) usize {
         self.passive = true;
         self.rcv = request.next;
-        self.peer_mss = request.mss;
+        self.negotiate(request.mss);
         self.peer_window = request.window;
         return self.open(iss, now, out);
     }
@@ -558,7 +570,7 @@ pub const Client = struct {
             }
             if (seg.flags & (syn | fin) != syn) return 0;
             self.rcv = seg.seq +% 1;
-            self.peer_mss = seg.mss;
+            self.negotiate(seg.mss);
             self.establish(seg, now);
             reply = true;
         } else {
@@ -585,7 +597,7 @@ pub const Client = struct {
 const t = std.testing;
 
 fn testClient(buffers: *Buffers) Client {
-    return .{ .target = 0x0a000202, .port = 80, .local = 50123, .buffers = buffers };
+    return .{ .port = 80, .local = 50123, .buffers = buffers };
 }
 
 fn handshake(c: *Client, incoming: []u8, out: []u8) !void {
@@ -794,7 +806,7 @@ test "nonblocking shutdown queues FIN behind partial ACKs and peer EOF" {
 test "paired streams recover a lost first segment from three duplicate ACKs across wrap" {
     var storage: [2]Buffers = undefined;
     var a = testClient(&storage[0]);
-    var b = Client{ .target = 1, .local = a.port, .port = a.local, .buffers = &storage[1] };
+    var b = Client{ .local = a.port, .port = a.local, .buffers = &storage[1] };
     var tx: [1480]u8 = undefined;
     var rx: [1480]u8 = undefined;
     const syn_len = a.open(0xfffffe00, 0, &tx);
@@ -1036,4 +1048,23 @@ test "readiness ignores duplicate ACKs and gaps until a stream can progress" {
     _ = c.receive(rx[0..20], 34, &tx);
     try t.expect(c.writable() > 0);
     try t.expect(!std.mem.eql(u32, &stalled, &c.progress()));
+}
+
+test "IPv6 segment limits apply to SYN retries and peers omitting their MSS" {
+    var buffers: Buffers = undefined;
+    var client = Client{ .port = 443, .local = 4000, .buffers = &buffers };
+    client.setMss(1340, 1220);
+    var packet: [1500]u8 = undefined;
+    try t.expectEqual(24, client.open(90, 1, &packet));
+    try t.expectEqual(1340, get16(packet[22..]));
+    try t.expectEqual(24, client.tick(client.deadline, &packet));
+    try t.expectEqual(1340, get16(packet[22..]));
+    client.negotiate(0);
+    try t.expectEqual(1220, client.peer_mss);
+    client.negotiate(1460);
+    try t.expectEqual(1340, client.peer_mss);
+    client.setMss(1220, 1220);
+    try t.expectEqual(1220, client.peer_mss);
+    client.negotiate(800);
+    try t.expectEqual(800, client.peer_mss);
 }

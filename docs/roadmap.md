@@ -6,7 +6,7 @@ Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M
 | --- | --- | --- |
 | Complete | The milestone passed the required local checks. | M1–M57 |
 | Implemented, awaiting verification | Code exists and a named acceptance check remains open. | None |
-| In progress | Part of a larger feature works. The remaining scope is listed below. | PCI |
+| In progress | Part of a larger feature works. The remaining scope is listed below. | M58 IPv6 streams and clients, PCI |
 | Planned | Work has yet to start. Unnumbered items have no committed order. | [Backlog](#open-work) |
 
 ## Milestone map
@@ -58,7 +58,7 @@ flowchart LR
     timestamps --> loopback["✓ M55<br/>IPv4 loopback"]
     loopback --> groups_ip["✓ M56<br/>UDP broadcast and multicast"]
     groups_ip --> ipv6["✓ M57<br/>IPv6 addressing and UDP"]
-    ipv6 -.-> tcp6["Planned M58<br/>IPv6 streams and clients"]
+    ipv6 -.-> tcp6["In progress M58<br/>IPv6 streams and clients"]
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
     classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
     class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals,entropy,linking,threads,control,local,named,eventfds,signal_io,groups,terminal,usage,timers,limits,memory_limits,affinity,policy,ptys,recording,processes,monitoring,clocks,timestamps,loopback,groups_ip,ipv6 complete
@@ -387,3 +387,5 @@ Update this file with every completed task as required by [AGENTS.md](../AGENTS.
 **M57 development.** Added address records, text and scope handling, duplicate address detection, router and prefix lifetimes and a bounded neighbor cache. The common IPv4 and IPv6 [UDP table](../src/subsystems/net/udp_table.zig) passed both 179-suite IPv4 boots and the isolated PCI link. Host tests exercised duplicate detection, a solicited neighbor response, echo, a 1452-byte datagram and a closed UDP port. Both musl builds passed six [socket probes](../user/linux/ipv6.c) without a NIC. Explicitly enabling both QEMU address families restored DHCP after an IPv6-only setup timed out. The private link then passed both clients, two distinct next hops and MLD query handling. All 188 suites passed both initial boots. Link error responses now have a rate limit. The final host tests also reject duplicate and misaligned Router Alerts.
 
 **M57 local acceptance.** Formatting, 267 tests across 22 host roots, both 49-program images and Linux compilation of the three host tools passed. Debug and release-safe MMIO and PCI passed eight four-hart boots with 8 kernel and 188 user suites each, 12 offline storage checks and four runs each of `test-groups` and `test-ipv6`. The new link checked direct and routed Ethernet destinations, the 1352-byte payload limit at MTU 1400, failed resolution, two bad UDP checksums, reports, queries and leaves. The documented command sequence passed with and without a NIC. Cleanup removed 737 cached files (2,442,388,318 bytes) and preserved the interactive disk checksum. TCP, AAAA resolution, IPv6 clients and hosted acceptance remain for M58.
+
+**M58 development.** Moved TCP tuples, listener queues and retained acknowledgments into a [common table](../src/subsystems/net/tcp_table.zig). Host checks, image build and both 188-suite regression boots passed after the refactor. IPv6 routing, Linux and SDK stream APIs, AAAA lookup, command support and combined validation are pending.
