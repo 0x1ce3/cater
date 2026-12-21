@@ -160,7 +160,13 @@ pub fn build(b: *std.Build) void {
                 .optimize = .debug,
             }),
         });
-        test_step.dependOn(&b.addRunArtifact(t).step);
+        const tests = b.addRunArtifact(t);
+        if (std.mem.eql(u8, path, "tools/layers.zig")) {
+            // The import check reads source trees outside its build graph.
+            tests.setCwd(b.path("."));
+            tests.has_side_effects = true;
+        }
+        test_step.dependOn(&tests.step);
     }
 
     // Code formatting steps.
@@ -295,6 +301,7 @@ fn buildInitrd(
         "user/linux/events.c",       "user/linux/signal_files.c", "user/linux/processes.c",
         "user/linux/terminal.c",     "user/linux/usage.c",        "user/linux/launch.c",
         "user/linux/timers.c",       "user/linux/limits.c",       "user/linux/memory.c",
+        "user/linux/affinity.c",
     };
     probe.root_module.addCSourceFiles(.{ .files = &([_][]const u8{ "user/linux/musl_test.c", "user/linux/signals.c" } ++ shared_probes), .flags = warnings });
     run_mktar.addArg("--file");
