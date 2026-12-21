@@ -106,6 +106,12 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Task limits",
         "CPU limits",
         "Limit commands",
+        "Memory snapshots",
+        "Mapping limits",
+        "File mapping limits",
+        "Concurrent memory limits",
+        "Image limits",
+        "Memory commands",
     };
     return check(output, &titles);
 }
