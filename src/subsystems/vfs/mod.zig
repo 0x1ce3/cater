@@ -114,7 +114,7 @@ pub fn open(base: ?*Vnode, raw_path: []const u8, flags: u32, mode: u32) VfsError
     }
     if ((flags & posix_abi.O_TRUNC) != 0 and acc != posix_abi.O_RDONLY and target.kind == .file) {
         const trunc_fn = target.ops.truncate orelse return error.ReadOnlyFs;
-        try trunc_fn(target, 0);
+        try trunc_fn(target, 0, 0);
     }
 
     return FileObject.create(mm_slab.allocator(), target, flags);

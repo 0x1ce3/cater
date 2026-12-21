@@ -10,7 +10,7 @@ Cater 是用 Zig 0.17.1 编写的 64 位操作系统内核，目前运行在 QEM
 
 - 内核默认在四个硬件线程上进行**抢占式调度**。用户程序可以使用 Linux RISC-V 系统调用子集，也可以通过 Cater 原生接口使用能力句柄、共享内存和通道 IPC。
 - **根文件系统** `/` 来自只读启动归档，`/tmp` 使用内存，`/dev` 提供控制台等设备，`/data` 挂载独立的 FAT32 数据盘。
-- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci`、`threads`、`fdcat`、`events`、`timeout`、`time`、`ps`、`setsid` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
+- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci`、`threads`、`fdcat`、`events`、`timeout`、`time`、`prlimit`、`ps`、`setsid` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
 - **伙伴分配器和 Slab 分配器**分别管理物理页和内核堆。进程拥有独立的页表，支持写时复制、W^X 和保持 `SUM=0` 的用户内存拷贝。
 - **Limine** 提供启动信息。内核通过设备树发现串口、PLIC、PCIe 主桥和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、33 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、34 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 91 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 98 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -149,6 +149,22 @@ dynamic-test --spawn
 默认格式和 `-p` 都保留六位小数。`-v` 还显示 CPU 占用率、峰值常驻内存（KiB）、缺页次数、上下文切换和退出码。结果写入标准错误，命令输出仍可接管道。统计包含命令已经回收的后代进程。命令被信号终止时返回 128 加信号编号，启动失败时的退出码与 [`timeout`](#限时运行命令) 相同。
 
 用 `ps -t` 查看进程累计使用的 CPU 毫秒数。采样时进程已经被回收，时间栏会显示短横线。两套 BusyBox 都能运行 `time`。详见[统计范围](docs/userspace-and-syscalls.md#cpu-time-and-resource-usage)和[进程启动](docs/userspace-and-syscalls.md#process-launch)。
+
+## 资源限制
+
+[`prlimit`](user/apps/prlimit.zig) 依次显示资源名、软上限和硬上限。用 `-p PID` 查看已有进程，或在限制参数后加上要运行的命令。当前 shell 的上限保持不变。
+
+```sh
+prlimit
+prlimit -p 1 --nofile
+prlimit --nofile=8: --fsize=4096 -- prlimit --nofile --fsize
+prlimit --nofile=7: busybox sh -c 'ulimit -n'
+time -v prlimit --cpu=1:2 busybox sh -c 'while :; do :; done'
+musl-test --limits
+dynamic-test --file-limits
+```
+
+单个数值同时设置软硬上限。`8:` 只改软上限，`:20` 只改硬上限。硬上限允许时可用 `unlimited`。进程一旦降低硬上限，就不能自行调高。`nofile` 限制新分配的描述符编号，`fsize` 按字节限制文件增长，`cpu` 按秒累计进程所有线程的 CPU 用时。`nproc` 和 `sigpending` 限制当前共享用户的任务数和信号队列额度。详见[资源限制及错误处理](docs/userspace-and-syscalls.md#resource-limits)。
 
 ## 进程组和会话
 

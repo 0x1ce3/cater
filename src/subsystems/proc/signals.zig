@@ -85,6 +85,15 @@ pub const Queue = struct {
     queued: [32]Event = undefined,
     count: usize = 0,
 
+    /// Queued records that lack a separate POSIX timer reservation.
+    pub fn charged(self: *const Queue) usize {
+        var n: usize = 0;
+        for (self.queued[0..self.count]) |event| {
+            if (event.code != abi.SI_TIMER) n += 1;
+        }
+        return n;
+    }
+
     /// Synchronous readers reserve one record per signal number. Its
     /// position stays occupied until usercopy succeeds or rolls back.
     pub fn available(self: *const Queue) u64 {

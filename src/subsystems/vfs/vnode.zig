@@ -14,6 +14,7 @@ pub const VfsError = error{
     IoError,
     CrossDevice,
     NoSpace,
+    FileSizeLimit,
     Busy,
     NotFound,
     AlreadyExists,
@@ -77,6 +78,38 @@ pub const NodeStat = struct {
     size: u64,
 };
 
+/// An atomic append may commit a prefix. The returned end belongs to
+/// that append even when another description is already writing again.
+pub const Appended = struct {
+    end: u64,
+    count: usize,
+};
+
+/// Clip a regular write without computing an overflowing end offset.
+pub fn writePrefix(offset: u64, length: usize, ceiling: u64) error{FileSizeLimit}!usize {
+    if (length == 0) return 0;
+    if (offset >= ceiling) return error.FileSizeLimit;
+    return @min(ceiling - offset, length);
+}
+
+/// An existing oversized file can be shrunk after the ceiling is lowered.
+pub fn checkResize(old: u64, new: u64, ceiling: u64) error{FileSizeLimit}!void {
+    if (new > old and new > ceiling) return error.FileSizeLimit;
+}
+
+test "size limits clip crossing writes, reject later writes and allow shrinking" {
+    const t = std.testing;
+    try t.expectEqual(0, try writePrefix(400, 0, 1));
+    try t.expectEqual(13, try writePrefix(3, 13, 16));
+    try t.expectEqual(1, try writePrefix(15, 4096, 16));
+    try t.expectEqual(2, try writePrefix(std.math.maxInt(u64) - 2, 5, std.math.maxInt(u64)));
+    try t.expectError(error.FileSizeLimit, writePrefix(16, 1, 16));
+    try t.expectError(error.FileSizeLimit, writePrefix(0, 1, 0));
+    try checkResize(100, 99, 40);
+    try checkResize(100, 100, 40);
+    try t.expectError(error.FileSizeLimit, checkResize(100, 101, 40));
+}
+
 /// Polymorphic operations VTable implemented by each concrete filesystem.
 pub const VnodeOps = struct {
     /// Snapshot readiness without consuming input. Regular files are always ready.
@@ -90,8 +123,8 @@ pub const VnodeOps = struct {
     read_stream: ?*const fn (*Vnode, []u8, bool) VfsError!usize = null,
     read: ?*const fn (node: *Vnode, offset: u64, buf: []u8) VfsError!usize = null,
     write: ?*const fn (node: *Vnode, offset: u64, data: []const u8) VfsError!usize = null,
-    /// Atomically append the complete buffer and return the new cursor.
-    append: ?*const fn (node: *Vnode, data: []const u8) VfsError!u64 = null,
+    /// Check the ceiling and commit the allowed prefix under the file lock.
+    append: ?*const fn (node: *Vnode, data: []const u8, ceiling: u64) VfsError!Appended = null,
     /// Return a retained parent and optionally snapshot the child name.
     parent: ?*const fn (*Vnode, ?*DirEntry) VfsError!*Vnode = null,
     lookup: ?*const fn (dir: *Vnode, name: []const u8) VfsError!*Vnode = null,
@@ -105,7 +138,7 @@ pub const VnodeOps = struct {
     unlink: ?*const fn (dir: *Vnode, name: []const u8, is_dir: bool) VfsError!void = null,
     rename: ?*const fn (*Vnode, []const u8, *Vnode, []const u8, bool) VfsError!void = null,
     sync: ?*const fn (*Vnode, u64, u64) VfsError!void = null,
-    truncate: ?*const fn (node: *Vnode, new_size: u64) VfsError!void = null,
+    truncate: ?*const fn (node: *Vnode, new_size: u64, ceiling: u64) VfsError!void = null,
     stat: *const fn (node: *Vnode) NodeStat,
     share: ?*const fn (*Vnode) VfsError!*FilePages = null,
     asVmo: ?*const fn (node: *Vnode, allocator: mem.Allocator) VfsError!*mm_vmo.VmObject = null,

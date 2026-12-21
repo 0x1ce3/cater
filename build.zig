@@ -294,7 +294,7 @@ fn buildInitrd(
         "user/linux/udp_controls.c", "user/linux/local.c",        "user/linux/named.c",
         "user/linux/events.c",       "user/linux/signal_files.c", "user/linux/processes.c",
         "user/linux/terminal.c",     "user/linux/usage.c",        "user/linux/launch.c",
-        "user/linux/timers.c",
+        "user/linux/timers.c",       "user/linux/limits.c",
     };
     probe.root_module.addCSourceFiles(.{ .files = &([_][]const u8{ "user/linux/musl_test.c", "user/linux/signals.c" } ++ shared_probes), .flags = warnings });
     run_mktar.addArg("--file");

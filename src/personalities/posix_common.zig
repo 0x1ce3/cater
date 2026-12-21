@@ -45,6 +45,14 @@ pub fn waitDeadline(proc: *Process, address: u64) !u64 {
     return @import("../ke/time.zig").uptimeUs() +| try ts.waitMicros();
 }
 
+/// A size violation targets the writing thread only when no bytes were committed.
+pub fn writeError(proc: *Process, err: anyerror) i64 {
+    if (err != error.FileSizeLimit) return mapError(err);
+    const processes = @import("../subsystems/proc/process.zig");
+    processes.signal.sendThread(proc.pid, processes.currentTask().tid, .{ .sig = posix.SIGXFSZ, .code = 128 }) catch {};
+    return negErrno(.EFBIG);
+}
+
 /// Translate kernel failures to the negative errno used by Linux syscalls.
 pub fn mapError(err: anyerror) i64 {
     return switch (err) {
@@ -71,6 +79,7 @@ pub fn mapError(err: anyerror) i64 {
         error.NotConnected => negErrno(.ENOTCONN),
         error.SocketPath => negErrno(.ENXIO),
         error.ProtocolType => negErrno(.EPROTOTYPE),
+        error.TooManyReferences => negErrno(.ETOOMANYREFS),
         error.PeerFiltered => negErrno(.EPERM),
         error.SocketOperationUnsupported => negErrno(.EOPNOTSUPP),
         error.AddressFamilyUnsupported => negErrno(.EAFNOSUPPORT),

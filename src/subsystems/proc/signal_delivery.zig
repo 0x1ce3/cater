@@ -55,6 +55,7 @@ fn postLocked(p: *Process, target: ?*proc.Task, event: signals.Event) error{Woul
     }
     if (!p.signals.ignores(sig) or blocked) {
         const queue = if (target) |task| &task.signals.queue else &p.signals.queue;
+        if (sig >= abi.SIGRTMIN and event.code != abi.SI_TIMER) try proc.resources.checkPendingLocked(p);
         try queue.post(event);
         // A timed waiter can collect a blocked signal synchronously.
         io_wait.notifyEvents(&p.signals, abi.POLLIN);

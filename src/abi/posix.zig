@@ -44,6 +44,12 @@ pub const Sys = struct {
     pub const writev: u64 = 66;
     /// Read at an explicit file position without advancing the descriptor.
     pub const pread64: u64 = 67;
+    /// Write without changing the open description cursor.
+    pub const pwrite64: u64 = 68;
+    /// Read a vector starting at an explicit offset.
+    pub const preadv: u64 = 69;
+    /// Write a vector starting at an explicit offset.
+    pub const pwritev: u64 = 70;
     /// Transfer a regular file directly to an output descriptor.
     pub const sendfile: u64 = 71;
     /// Wait for read, write and exception sets with an optional signal mask.
@@ -133,6 +139,10 @@ pub const Sys = struct {
     /// Start a session with the caller as group and session leader.
     pub const setsid: u64 = 157;
     pub const uname: u64 = 160;
+    /// Query a process limit pair.
+    pub const getrlimit: u64 = 163;
+    /// Replace a process limit pair.
+    pub const setrlimit: u64 = 164;
     /// Sample current thread, process or collected child resource usage.
     pub const getrusage: u64 = 165;
     /// Exchange the process creation mask.
@@ -198,12 +208,18 @@ pub const Sys = struct {
     /// Receive several messages with an optional deadline.
     pub const recvmmsg: u64 = 243;
     pub const wait4: u64 = 260;
+    /// Query or exchange process limits.
+    pub const prlimit64: u64 = 261;
     /// Send several messages and report each byte count.
     pub const sendmmsg: u64 = 269;
     /// Rename within a mount, optionally rejecting replacement.
     pub const renameat2: u64 = 276;
     /// Request bytes from the system entropy source.
     pub const getrandom: u64 = 278;
+    /// Positional vector read with per-call flags.
+    pub const preadv2: u64 = 286;
+    /// Positional vector write with per-call flags.
+    pub const pwritev2: u64 = 287;
     /// Wait for ready subscriptions with a timespec timeout.
     pub const epoll_pwait2: u64 = 441;
 };
@@ -270,6 +286,7 @@ pub const Errno = enum(u16) {
     ENOBUFS = 105,
     EISCONN = 106,
     ENOTCONN = 107,
+    ETOOMANYREFS = 109,
     ETIMEDOUT = 110,
     ECONNREFUSED = 111,
     EALREADY = 114,
@@ -302,6 +319,10 @@ pub const O_CREAT: u32 = 0o100;
 pub const O_EXCL: u32 = 0o200;
 pub const O_TRUNC: u32 = 0o1000;
 pub const O_APPEND: u32 = 0o2000;
+/// Force append on this pwritev2 operation.
+pub const RWF_APPEND: u32 = 0x10;
+/// Ignore the open description's append flag for this pwritev2.
+pub const RWF_NOAPPEND: u32 = 0x20;
 pub const O_NONBLOCK: u32 = 0o4000;
 /// Linux large-offset marker. File offsets are already 64-bit in Cater.
 pub const O_LARGEFILE: u32 = 0o100000;
@@ -714,6 +735,10 @@ pub const SIGTTIN = 21;
 pub const SIGTTOU = 22;
 /// Urgent socket data.
 pub const SIGURG = 23;
+/// Process CPU time crossed a soft limit.
+pub const SIGXCPU = 24;
+/// A file operation exceeded the process size limit.
+pub const SIGXFSZ = 25;
 /// User CPU interval timer expiration.
 pub const SIGVTALRM = 26;
 /// Combined CPU interval timer expiration.
@@ -886,6 +911,55 @@ test "Linux terminal layout and signal masks include the highest signal" {
     try t.expectEqual(high, try updateSignalMask(high | 1, SIG_UNBLOCK, 1));
     try t.expectEqual(0, try updateSignalMask(high, SIG_SETMASK, 0x40100));
     try t.expectError(error.InvalidArgument, updateSignalMask(0, 3, 0));
+}
+
+/// CPU time in seconds across all process threads.
+pub const RLIMIT_CPU: u32 = 0;
+/// Maximum file size in bytes.
+pub const RLIMIT_FSIZE: u32 = 1;
+/// Process data segment size.
+pub const RLIMIT_DATA: u32 = 2;
+/// Main user stack size.
+pub const RLIMIT_STACK: u32 = 3;
+/// Core dump size.
+pub const RLIMIT_CORE: u32 = 4;
+/// Resident memory limit.
+pub const RLIMIT_RSS: u32 = 5;
+/// Tasks charged to the caller's real user.
+pub const RLIMIT_NPROC: u32 = 6;
+/// Exclusive upper bound on newly allocated descriptors.
+pub const RLIMIT_NOFILE: u32 = 7;
+/// Locked memory size.
+pub const RLIMIT_MEMLOCK: u32 = 8;
+/// Virtual address space size.
+pub const RLIMIT_AS: u32 = 9;
+/// Filesystem locks.
+pub const RLIMIT_LOCKS: u32 = 10;
+/// Queued signals charged to one user.
+pub const RLIMIT_SIGPENDING: u32 = 11;
+/// POSIX message queue storage.
+pub const RLIMIT_MSGQUEUE: u32 = 12;
+/// Priority adjustment ceiling.
+pub const RLIMIT_NICE: u32 = 13;
+/// Real-time scheduling priority ceiling.
+pub const RLIMIT_RTPRIO: u32 = 14;
+/// CPU time in real-time scheduling classes.
+pub const RLIMIT_RTTIME: u32 = 15;
+/// Number of defined Linux resource indices.
+pub const RLIM_NLIMITS: u32 = 16;
+/// Linux's unsigned representation of an unbounded resource.
+pub const RLIM_INFINITY: u64 = std.math.maxInt(u64);
+
+/// Linux 64-bit soft and hard resource limits.
+pub const Rlimit = extern struct {
+    rlim_cur: u64 = RLIM_INFINITY,
+    rlim_max: u64 = RLIM_INFINITY,
+};
+
+test "Linux resource limits use two full-width unsigned quantities" {
+    try std.testing.expectEqual(16, @sizeOf(Rlimit));
+    try std.testing.expectEqual(8, @offsetOf(Rlimit, "rlim_max"));
+    try std.testing.expectEqual(0xffff_ffff_ffff_ffff, (Rlimit{}).rlim_cur);
 }
 
 /// CPU clock representation and resource ABI utilities.
@@ -1331,6 +1405,7 @@ test "Linux 64-bit datagram vectors and message layout" {
 test "Linux file mapping, durability and rename wire values" {
     const t = std.testing;
     try t.expectEqual(67, Sys.pread64);
+    try t.expectEqual(68, Sys.pwrite64);
     try t.expectEqual(226, Sys.mprotect);
     try t.expectEqual(278, Sys.getrandom);
     try t.expectEqual(82, Sys.fsync);

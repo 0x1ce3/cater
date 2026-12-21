@@ -72,10 +72,15 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.pipe2 => sysPipe2(proc, args[0], args[1]),
         posix.Sys.getdents64 => sysGetdents64(proc, args[0], args[1], args[2]),
         posix.Sys.lseek => sysLseek(proc, args[0], args[1], args[2]),
-        posix.Sys.pread64 => sysPread(proc, args[0], args[1], args[2], args[3]),
         posix.Sys.getrandom => sysGetrandom(proc, args[0], args[1], args[2]),
         posix.Sys.read,
         posix.Sys.write,
+        posix.Sys.pread64,
+        posix.Sys.pwrite64,
+        posix.Sys.preadv,
+        posix.Sys.pwritev,
+        posix.Sys.preadv2,
+        posix.Sys.pwritev2,
         posix.Sys.readv,
         posix.Sys.writev,
         posix.Sys.sendto,
@@ -133,6 +138,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         },
         posix.Sys.execve => sysExecve(proc, frame, args[0], args[1], args[2]),
         posix.Sys.mmap => sysMmap(proc, args[0], args[1], args[2], args[3], args[4], args[5]),
+        posix.Sys.getrlimit, posix.Sys.setrlimit, posix.Sys.prlimit64 => @import("limits.zig").dispatch(proc, nr, args),
         posix.Sys.getpgid,
         posix.Sys.getsid,
         posix.Sys.setpgid,
@@ -163,7 +169,7 @@ fn sysFcntl(proc: *Process, raw: u64, cmd: u64, arg: u64) i64 {
         return if (cmd == posix.F_GETFD and value) posix.FD_CLOEXEC else 0;
     }
     if (cmd == posix.F_DUPFD or cmd == posix.F_DUPFD_CLOEXEC) {
-        if (arg >= fd_table_mod.max_fds) return negErrno(.EINVAL);
+        if (arg >= proc.fd_table.limit.current()) return negErrno(.EINVAL);
         return proc.fd_table.dup(fd, @intCast(arg), cmd == posix.F_DUPFD_CLOEXEC) catch |err| return mapError(err);
     }
     const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
@@ -280,13 +286,13 @@ noinline fn sysRenameat2(proc: *Process, args: [6]u64) i64 {
     return 0;
 }
 
-fn resizeFile(node: *vfs.Vnode, size: u64) i64 {
+fn resizeFile(proc: *Process, node: *vfs.Vnode, size: u64) i64 {
     if (node.kind == .directory) return negErrno(.EISDIR);
     if (node.kind != .file) return negErrno(.EINVAL);
     if (@as(i64, @bitCast(size)) < 0) return negErrno(.EINVAL);
     if (size > std.math.maxInt(u32)) return negErrno(.EFBIG);
     const resize = node.ops.truncate orelse return negErrno(.EROFS);
-    resize(node, size) catch |e| return mapError(e);
+    resize(node, size, proc.limits.fsize.current()) catch |e| return common.writeError(proc, e);
     return 0;
 }
 
@@ -296,7 +302,7 @@ fn sysResize(proc: *Process, nr: u64, target: u64, size: u64) i64 {
         const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
         defer file.release();
         if (file.flags & posix.O_ACCMODE == posix.O_RDONLY) return negErrno(.EINVAL);
-        return resizeFile(file.vnode, size);
+        return resizeFile(proc, file.vnode, size);
     }
     var buf: [256]u8 = undefined;
     const path = mm_usercopy.copyStringFromUser(proc.image.space, target, &buf) catch |e| return mapError(e);
@@ -304,7 +310,7 @@ fn sysResize(proc: *Process, nr: u64, target: u64, size: u64) i64 {
     defer if (cwd) |dir| dir.release();
     const node = vfs.mount_mod.resolve(cwd, path) catch |e| return mapError(e);
     defer node.release();
-    return resizeFile(node, size);
+    return resizeFile(proc, node, size);
 }
 
 fn sysFsync(proc: *Process, fd_raw: u64) i64 {
@@ -479,7 +485,7 @@ noinline fn sysSendfile(proc: *Process, out_raw: u64, in_raw: u64, offset_va: u6
     }
     if (count == 0) return 0;
     const bounce = proc.ioBuffer() catch return negErrno(.ENOMEM);
-    const written = src.transferTo(dst, if (offset_va != 0) offset else null, bounce[0..@min(count, bounce.len)]) catch |e| return mapError(e);
+    const written = src.transferTo(dst, if (offset_va != 0) offset else null, bounce[0..@min(count, bounce.len)], proc.limits.fsize.current()) catch |e| return common.writeError(proc, e);
     if (offset_va != 0 and written > 0) {
         const next = offset + written;
         mm_usercopy.writeUserValue(u64, proc.image.space, offset_va, &next) catch |e| return mapError(e);
@@ -508,18 +514,6 @@ noinline fn sysGetrandom(proc: *Process, buf_va: u64, count: u64, flags: u64) i6
     const mode: entropy.Mode = if (flags & posix.GRND_NONBLOCK != 0) .nonblocking else if (len <= 256 and !random) .exact else .stream;
     const n = entropy.read(bounce[0..len], mode) catch |err| return mapError(err);
     mm_usercopy.copyToUser(proc.image.space, buf_va, bounce[0..n]) catch |err| return mapError(err);
-    return @intCast(n);
-}
-
-noinline fn sysPread(proc: *Process, raw: u64, dest: u64, count: u64, offset: u64) i64 {
-    if (offset > std.math.maxInt(i64)) return negErrno(.EINVAL);
-    const fd = castFd(raw) orelse return negErrno(.EBADF);
-    const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
-    defer file.release();
-    if (file.flags & posix.O_ACCMODE == posix.O_WRONLY) return negErrno(.EBADF);
-    const buf = proc.ioBuffer() catch return negErrno(.ENOMEM);
-    const n = file.readAt(offset, buf[0..@min(count, buf.len)]) catch |e| return mapError(e);
-    if (n != 0) mm_usercopy.copyToUser(proc.image.space, dest, buf[0..n]) catch |err| return mapError(err);
     return @intCast(n);
 }
 

@@ -125,40 +125,53 @@ pub const FileObject = struct {
         return vmo;
     }
 
-    /// Writes `data` at the current cursor (or EOF when `O_APPEND` is set).
+    /// Write from a kernel caller without a userspace file size limit.
     pub fn write(self: *FileObject, data: []const u8) VfsError!usize {
-        if (self.vnode.kind == .file) self.cursor_lock.lock();
-        defer if (self.vnode.kind == .file) self.cursor_lock.unlock();
-        return self.writeLocked(data);
+        return self.writeBounded(data, .{});
     }
 
-    fn writeLocked(self: *FileObject, data: []const u8) VfsError!usize {
-        const acc = self.flags & posix_abi.O_ACCMODE;
-        if (acc == posix_abi.O_RDONLY) {
-            return error.PermissionDenied;
-        }
+    /// Options are scoped to this write and never change shared flags.
+    pub const WriteOptions = struct {
+        position: ?u64 = null,
+        append: ?bool = null,
+        ceiling: u64 = std.math.maxInt(u64),
+    };
+
+    /// An explicit position leaves the shared cursor intact. A Linux
+    /// append description still writes at EOF for a positional write.
+    pub fn writeBounded(self: *FileObject, data: []const u8, options: WriteOptions) VfsError!usize {
+        const regular = self.vnode.kind == .file;
+        const position = options.position;
+        if (position != null and !regular) return error.InvalidSeek;
+        if (regular and position == null) self.cursor_lock.lock();
+        defer if (regular and position == null) self.cursor_lock.unlock();
+        return self.writeLocked(data, options);
+    }
+
+    fn writeLocked(self: *FileObject, data: []const u8, options: WriteOptions) VfsError!usize {
+        const position = options.position;
+        const ceiling = options.ceiling;
+        if (self.flags & posix_abi.O_ACCMODE == posix_abi.O_RDONLY) return error.PermissionDenied;
         if (self.vnode.kind == .directory) return error.IsADirectory;
         const write_fn = self.vnode.ops.write orelse return error.ReadOnlyFs;
-
-        var cur_off = self.offset;
-        if (self.vnode.kind == .file and (self.flags & posix_abi.O_APPEND) != 0) {
-            if (self.vnode.ops.append) |append| {
-                const end = try append(self.vnode, data);
-                self.offset = end;
-                return data.len;
-            }
-            cur_off = self.vnode.ops.stat(self.vnode).size;
+        if (self.vnode.kind != .file) return write_fn(self.vnode, 0, data);
+        if (data.len == 0) return 0;
+        if (options.append orelse (self.flags & posix_abi.O_APPEND != 0)) {
+            const append = self.vnode.ops.append orelse return error.NotSupported;
+            const result = try append(self.vnode, data, ceiling);
+            if (position == null) self.offset = result.end;
+            return result.count;
         }
-        const n = try write_fn(self.vnode, cur_off, data);
-        if (self.vnode.kind == .file and n > 0) {
-            self.offset = cur_off + @as(u64, n);
-        }
+        const offset = position orelse self.offset;
+        const allowed = try vnode_mod.writePrefix(offset, data.len, ceiling);
+        const n = try write_fn(self.vnode, offset, data[0..allowed]);
+        if (position == null) self.offset += n;
         return n;
     }
 
     /// Copy one chunk from a regular file, advancing only by the written prefix.
     /// Opposite transfers acquire the two open descriptions in address order.
-    pub fn transferTo(self: *FileObject, dst: *FileObject, offset: ?u64, buf: []u8) VfsError!usize {
+    pub fn transferTo(self: *FileObject, dst: *FileObject, offset: ?u64, buf: []u8, ceiling: u64) VfsError!usize {
         if (self.vnode.kind != .file or self.vnode == dst.vnode) return error.NotSupported;
         if (self.flags & posix_abi.O_ACCMODE == posix_abi.O_WRONLY) return error.PermissionDenied;
         const read_fn = self.vnode.ops.read orelse return error.NotSupported;
@@ -175,7 +188,7 @@ pub const FileObject = struct {
 
         const n = try read_fn(self.vnode, offset orelse self.offset, buf);
         if (n == 0) return 0;
-        const written = try dst.writeLocked(buf[0..n]);
+        const written = try dst.writeLocked(buf[0..n], .{ .ceiling = ceiling });
         if (lock_src) self.offset += written;
         return written;
     }

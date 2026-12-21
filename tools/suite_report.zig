@@ -99,6 +99,13 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Timer lifetime",
         "CPU sleeps",
         "CPU budgets",
+        "Resource limits",
+        "Descriptor limits",
+        "File size limits",
+        "Positional vectors",
+        "Task limits",
+        "CPU limits",
+        "Limit commands",
     };
     return check(output, &titles);
 }

@@ -369,9 +369,39 @@ pub fn close(fd: i32) i64 {
     return syscall1(posix.Sys.close, @bitCast(@as(i64, fd)));
 }
 
+fn positionedVector(nr: u64, fd: i32, vectors: []const posix.IoVec, offset: i64, flags: u32) i64 {
+    const raw: u64 = @bitCast(offset);
+    return syscall6(nr, @bitCast(@as(i64, fd)), @intFromPtr(vectors.ptr), vectors.len, raw, raw >> 32, flags);
+}
+
+/// Read into multiple buffers without advancing the descriptor.
+pub fn preadv(fd: i32, vectors: []const posix.IoVec, offset: i64) i64 {
+    return positionedVector(posix.Sys.preadv, fd, vectors, offset, 0);
+}
+
+/// Write multiple buffers without advancing the descriptor.
+pub fn pwritev(fd: i32, vectors: []const posix.IoVec, offset: i64) i64 {
+    return positionedVector(posix.Sys.pwritev, fd, vectors, offset, 0);
+}
+
+/// Read a vector using -1 for the current cursor or an explicit position.
+pub fn preadv2(fd: i32, vectors: []const posix.IoVec, offset: i64, flags: u32) i64 {
+    return positionedVector(posix.Sys.preadv2, fd, vectors, offset, flags);
+}
+
+/// Override append for a single vector write. An offset of -1 advances the cursor.
+pub fn pwritev2(fd: i32, vectors: []const posix.IoVec, offset: i64, flags: u32) i64 {
+    return positionedVector(posix.Sys.pwritev2, fd, vectors, offset, flags);
+}
+
 /// Read at a byte position while preserving the descriptor's current offset.
 pub fn pread(fd: i32, buf: []u8, offset: u64) i64 {
     return syscall4(posix.Sys.pread64, @bitCast(@as(i64, fd)), @intFromPtr(buf.ptr), buf.len, offset);
+}
+
+/// Write at a byte position while preserving the descriptor's current offset.
+pub fn pwrite(fd: i32, buf: []const u8, offset: u64) i64 {
+    return syscall4(posix.Sys.pwrite64, @bitCast(@as(i64, fd)), @intFromPtr(buf.ptr), buf.len, offset);
 }
 
 /// Repositions file offset on seekable descriptor `fd`.
@@ -533,6 +563,21 @@ pub fn clockNanosleep(clock: u32, flags: u32, req: *const posix.Timespec, remain
 /// Query the resolution of an elapsed or CPU clock.
 pub fn clockGetres(clk_id: u32, ts: ?*posix.Timespec) i64 {
     return syscall2(posix.Sys.clock_getres, clk_id, @intFromPtr(ts));
+}
+
+/// Query a process resource ceiling.
+pub fn getrlimit(resource: u32, out: *posix.Rlimit) i64 {
+    return syscall2(posix.Sys.getrlimit, resource, @intFromPtr(out));
+}
+
+/// Apply a new pair to all threads of this process.
+pub fn setrlimit(resource: u32, next: *const posix.Rlimit) i64 {
+    return syscall2(posix.Sys.setrlimit, resource, @intFromPtr(next));
+}
+
+/// Query or exchange limits for this process or a direct child.
+pub fn prlimit(pid: i32, resource: u32, next: ?*const posix.Rlimit, old: ?*posix.Rlimit) i64 {
+    return syscall4(posix.Sys.prlimit64, @bitCast(@as(i64, pid)), resource, @intFromPtr(next), @intFromPtr(old));
 }
 
 /// Read thread, process or collected child usage.

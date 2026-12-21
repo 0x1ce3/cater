@@ -536,7 +536,7 @@ noinline fn testPendingSocket(allocator: std.mem.Allocator) !void {
     defer client.release();
     const endpoint = Socket.fromFile(client).?.localEndpoint().?;
     try endpoint.connect(name, null, owner);
-    _ = try endpoint.send("f", &.{client}, owner, true, 0, null, null);
+    _ = try endpoint.send("f", .{ .files = &.{client}, .ceiling = 1 }, owner, true, 0, null, null);
     if (server.accept(server, interruptAccept) != error.BadUserPointer) return error.BadAccept;
     if (endpoint.poll(null) & posix_abi.POLLHUP == 0) return error.PendingClient;
 }

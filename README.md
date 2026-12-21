@@ -10,7 +10,7 @@ Cater is a 64-bit operating system kernel written in Zig 0.17.1. It runs on RISC
 
 - The **preemptive scheduler** runs across four harts by default. User programs can use a subset of the Linux RISC-V syscall ABI or the native Cater API for capability handles, shared memory and channel IPC.
 - The **virtual filesystem** provides a read-only boot archive at `/`, temporary storage at `/tmp`, devices at `/dev` and a separate FAT32 disk at `/data`.
-- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `truncate`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci`, `threads`, `fdcat`, `events`, `timeout`, `time`, `ps`, `setsid` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
+- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `truncate`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci`, `threads`, `fdcat`, `events`, `timeout`, `time`, `prlimit`, `ps`, `setsid` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
 - A **buddy allocator** manages physical frames and a slab allocator backs the kernel heap. Each process has its own page tables with copy-on-write support, W^X mappings and user copies that keep `SUM=0`.
 - **Limine** supplies boot information. The kernel discovers the UART, PLIC, PCIe host and VirtIO-MMIO devices through the device tree and uses Flanterm for framebuffer output. The HAL isolates CPU-specific code.
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 33 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 34 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 91 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 98 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -149,6 +149,22 @@ dynamic-test --spawn
 `time` writes its report to stderr, so pipelines still carry the command's output. The default and `-p` print six fractional digits. `-v` adds CPU percentage, peak resident memory in KiB, page faults, context switches and the exit code. The report includes descendants collected by the command. An interrupted command returns 128 plus its signal number. The launch error codes match [`timeout`](#timed-commands).
 
 Use `ps -t` for each process's accumulated CPU milliseconds. A dash means the clock could no longer be read. Both BusyBox builds support `time`. See [Linux resource records](docs/userspace-and-syscalls.md#cpu-time-and-resource-usage) for the measured counters and [process launch](docs/userspace-and-syscalls.md#process-launch) for the supported spawn operations.
+
+## Resource limits
+
+[`prlimit`](user/apps/prlimit.zig) prints the resource name, soft limit and hard limit. Use `-p PID` to inspect an existing process or supply a command to run it with new limits. The shell keeps its original limits.
+
+```sh
+prlimit
+prlimit -p 1 --nofile
+prlimit --nofile=8: --fsize=4096 -- prlimit --nofile --fsize
+prlimit --nofile=7: busybox sh -c 'ulimit -n'
+time -v prlimit --cpu=1:2 busybox sh -c 'while :; do :; done'
+musl-test --limits
+dynamic-test --file-limits
+```
+
+A single value sets both limits. In `8:` the hard limit stays unchanged. `:20` changes only the hard limit. `unlimited` is valid when the hard limit permits it. A process can lower its hard limit permanently. `nofile` limits new descriptor numbers, `fsize` limits file growth in bytes and `cpu` counts CPU seconds across the process's threads. `nproc` and `sigpending` limit new tasks and signal reservations for the shared user. See [resource accounting](docs/userspace-and-syscalls.md#resource-limits) for fixed entries and errors.
 
 ## Process groups and sessions
 
