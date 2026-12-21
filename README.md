@@ -35,7 +35,7 @@ zig build test
 # 3. Build kernel ELF, 49 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 171 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 179 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -445,6 +445,23 @@ netinfo
 ```
 
 The [loopback route](docs/vfs-and-drivers.md#ipv4-loopback) covers `127.0.0.1` through `127.255.255.254` and the current DHCP address. Packet information reports `lo` as interface 2. Each local TCP connection uses two of the 16 stream slots. A wildcard listener also accepts external traffic when Ethernet is present. Bind a specific loopback address in a [socket application](docs/userspace-and-syscalls.md#local-ipv4-addresses) to limit it to this guest.
+
+### Broadcast and multicast
+
+Try a multicast message on the loopback interface. These commands work with `zig build run -Dvirtio-net=false` too.
+
+```sh
+udp --listen --info --interface lo 239.1.2.3 43123 1 30000 &
+netstat -g
+udp --send --interface lo --ttl 7 239.1.2.3 43123 hello
+wait
+```
+
+Wait for `239.1.2.3 on lo` in `netstat -g` before sending. The listener prints `ifindex=2 ttl=7` and the bytes `hello`. It stops after one packet or a 30-second timeout. The last two listener arguments are the packet count and the timeout in milliseconds per packet. The defaults are one packet and 2000 ms.
+
+Select `eth0` or a local IPv4 address to change the multicast interface. A multicast TTL of zero keeps the packet local. `--no-loop` disables local delivery of outgoing multicast. To receive broadcasts, listen on `0.0.0.0`. Sending to `255.255.255.255` or the current subnet broadcast requires `udp --send --broadcast` and a DHCP lease. Each socket can join eight groups and queue four datagrams. See the [socket options](docs/userspace-and-syscalls.md#broadcast-and-multicast) and [packet delivery rules](docs/vfs-and-drivers.md#ipv4-group-delivery).
+
+Run `zig build test-groups` on the host to check Ethernet delivery. This boots a temporary guest, assigns `192.0.2.42/24` and exchanges broadcasts, multicast packets and IGMP queries with an [isolated peer](tools/group_link.zig). The test sends no traffic to the physical LAN.
 
 ### TCP transfers
 

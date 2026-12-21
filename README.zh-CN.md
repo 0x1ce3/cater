@@ -35,7 +35,7 @@ zig build test
 # 3. 编译内核 ELF、49 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 171 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 179 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -445,6 +445,23 @@ netinfo
 ```
 
 [回环路由](docs/vfs-and-drivers.md#ipv4-loopback)覆盖 `127.0.0.1` 到 `127.255.255.254`，也包括 DHCP 分给本机的地址。`lo` 的接口编号为 2。每条本机 TCP 连接占用 16 个流槽位中的两个。挂载网卡时，监听通配地址的服务也能接收外部连接。若只允许本机访问，请在[套接字程序](docs/userspace-and-syscalls.md#local-ipv4-addresses)中绑定具体的回环地址。
+
+### 广播和组播
+
+下面的命令在回环接口上收发组播消息，用 `zig build run -Dvirtio-net=false` 启动也能运行。
+
+```sh
+udp --listen --info --interface lo 239.1.2.3 43123 1 30000 &
+netstat -g
+udp --send --interface lo --ttl 7 239.1.2.3 43123 hello
+wait
+```
+
+等 `netstat -g` 显示 `239.1.2.3 on lo` 后再发送。监听端会打印 `ifindex=2 ttl=7` 和消息 `hello`，收到一个包或等待 30 秒后退出。监听命令的最后两个参数分别是收包数量和每个包的超时时间，默认收一个包，超时 2000 毫秒。
+
+可用 `eth0` 或本机 IPv4 地址选择组播接口。组播 TTL 设为 0 时只在本机投递，`--no-loop` 关闭发出组播包的本机回送。接收广播时监听 `0.0.0.0`。向 `255.255.255.255` 或当前子网广播地址发送时，需要有效的 DHCP 租约，并显式使用 `udp --send --broadcast`。每个套接字最多加入 8 个组，接收队列可容纳 4 个数据报。详见[套接字选项](docs/userspace-and-syscalls.md#broadcast-and-multicast)和[投递规则](docs/vfs-and-drivers.md#ipv4-group-delivery)。
+
+在宿主机运行 `zig build test-groups` 可验证以太网收发。测试使用临时盘启动虚拟机，分配 `192.0.2.42/24`，再通过[隔离对端](tools/group_link.zig)验证广播、组播和 IGMP 查询。测试报文不会发到物理局域网。
 
 ### TCP 传输
 
