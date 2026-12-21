@@ -14,6 +14,11 @@ pub fn processes(records: []native.ProcessInfo) i64 {
     return posix_wrap.syscall2(native.Sys.processes, @intFromPtr(records.ptr), records.len);
 }
 
+/// List live tasks in one process. PID zero selects the calling process.
+pub fn threads(pid: u32, rows: []native.ThreadInfo) i64 {
+    return posix_wrap.syscall3(native.Sys.threads, pid, @intFromPtr(rows.ptr), rows.len);
+}
+
 /// Sample one process's mapping and resident byte counts. Zero selects self.
 pub fn processMemory(pid: u32, result: *native.ProcessMemory) i64 {
     return posix_wrap.syscall2(native.Sys.process_memory, pid, @intFromPtr(result));

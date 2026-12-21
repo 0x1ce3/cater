@@ -7,7 +7,7 @@ const abi = cater.abi.native;
 const api = cater.posix;
 const io = cater.io;
 
-const usage = "usage: ps [-t] [-m] [-p pid | -g pgid | -s sid]\n";
+const usage = "usage: ps [-t] [-m|-L] [-p pid | -g pgid | -s sid]\n";
 const Filter = enum { all, pid, group, session };
 
 fn byPid(_: void, left: abi.ProcessInfo, right: abi.ProcessInfo) bool {
@@ -22,14 +22,33 @@ fn cpuTime(pid: u32, buf: *[32]u8) []const u8 {
     return std.fmt.bufPrint(buf, "{d}", .{us / 1000}) catch "-";
 }
 
+noinline fn showThreads(row: *const abi.ProcessInfo, timing: bool) !bool {
+    var records: [abi.thread_capacity]abi.ThreadInfo = undefined;
+    const n = cater.native.threads(row.pid, &records);
+    if (n == cater.abi.posix.negErrno(.ESRCH)) return false;
+    if (n < 0) return error.Lookup;
+    var name: [32]u8 = undefined;
+    for (records[0..@intCast(n)]) |task| {
+        var buf: [40]u8 = undefined;
+        const cpu = if (timing) try std.fmt.bufPrint(&buf, "{d:>10} ", .{(task.user_us +| task.system_us) / 1000}) else "";
+        io.print("{d:>5} {d:>5} {d:>3} {x:>16} {d:>6} {s:<10} {s}{s}\n", .{
+            task.pid, task.tid, task.cpu, task.allowed, task.migrations, @tagName(task.state), cpu, row.displayName(&name),
+        });
+    }
+    return n != 0;
+}
+
 fn list(argv: []const [:0]const u8) !u8 {
     var timing = false;
     var memory = false;
+    var tasks = false;
     var args = argv[1..];
     while (args.len != 0) : (args = args[1..]) {
         if (!timing and std.mem.eql(u8, args[0], "-t")) {
             timing = true;
-        } else if (!memory and std.mem.eql(u8, args[0], "-m")) {
+        } else if (!memory and !tasks and std.mem.eql(u8, args[0], "-L")) {
+            tasks = true;
+        } else if (!memory and !tasks and std.mem.eql(u8, args[0], "-m")) {
             memory = true;
         } else break;
     }
@@ -58,7 +77,7 @@ fn list(argv: []const [:0]const u8) !u8 {
     }
     const rows = records[0..@intCast(count)];
     std.mem.sort(abi.ProcessInfo, rows, {}, byPid);
-    const header = if (memory) "  PID   VSZ(KiB)   RSS(KiB)  DATA(KiB) STACK(KiB)  PEAK(KiB) " else "  PID  PPID  PGID   SID  THR STATE    ";
+    const header = if (tasks) "  PID   TID CPU             MASK  MOVES STATE      " else if (memory) "  PID   VSZ(KiB)   RSS(KiB)  DATA(KiB) STACK(KiB)  PEAK(KiB) " else "  PID  PPID  PGID   SID  THR STATE    ";
     io.print("{s}{s}COMMAND\n", .{ header, if (timing) "   CPU(ms) " else "" });
     var found = false;
     for (rows) |*row| {
@@ -69,6 +88,10 @@ fn list(argv: []const [:0]const u8) !u8 {
             .session => row.sid,
         };
         if (value != id) continue;
+        if (tasks) {
+            if (try showThreads(row, timing)) found = true;
+            continue;
+        }
         found = true;
         var name: [32]u8 = undefined;
         var ms: [32]u8 = undefined;
@@ -95,7 +118,7 @@ fn list(argv: []const [:0]const u8) !u8 {
 /// Filter by process, group or session. Zero selects this program's ID.
 pub fn main(args: []const [:0]const u8) u8 {
     if (args.len == 2 and std.mem.eql(u8, args[1], "--help")) {
-        io.writeAll(1, usage ++ "Use zero for the current process, group or session. Use -t for total CPU milliseconds.\nUse -m for virtual, resident, private data, initial stack and peak resident KiB.\n");
+        io.writeAll(1, usage ++ "Use zero for the current process, group or session. Use -t for total CPU milliseconds.\nUse -L for thread IDs, CPU placement, affinity masks and completed migrations.\nUse -m for virtual, resident, private data, initial stack and peak resident KiB.\n");
         return 0;
     }
     return list(args) catch {

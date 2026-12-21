@@ -6,7 +6,7 @@ pub const user_apps = [_][]const u8{
     "init",   "sh",       "ls",      "cp",      "cmp",      "find",    "cat",    "mmap",    "truncate",
     "echo",   "ping",     "netinfo", "netstat", "nslookup", "httpget", "echod",  "muxd",    "tcp",
     "udp",    "udpechod", "lspci",   "utest",   "threads",  "fdcat",   "events", "timeout", "ps",
-    "setsid", "time",     "prlimit",
+    "setsid", "time",     "prlimit", "taskset",
 };
 
 /// Host test roots. Zig caches their executables under a common name.
@@ -14,6 +14,7 @@ pub const host_tests = [_][]const u8{
     "tools/mkimage.zig",
     "tools/mktar.zig",
     "tools/prune.zig",
+    "tools/layers.zig",
     "tools/suite_report.zig",
     "tools/terminal_script.zig",
     "src/host_tests.zig",
@@ -21,6 +22,7 @@ pub const host_tests = [_][]const u8{
     "user/apps/shell_pipeline.zig",
     "user/apps/timeout_args.zig",
     "user/apps/limit_args.zig",
+    "user/apps/cpu_args.zig",
     "user/apps/httpget.zig",
     "user/lib/ipv4.zig",
     "user/lib/dns.zig",
