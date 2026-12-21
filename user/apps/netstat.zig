@@ -95,12 +95,52 @@ fn localSockets() u8 {
     return 0;
 }
 
+fn interfaceName(index: i32) []const u8 {
+    return switch (index) {
+        native.ethernet_index => "eth0",
+        native.loopback_index => "lo",
+        else => "auto",
+    };
+}
+
+fn groups() u8 {
+    var records: [native.udp_capacity]native.GroupInfo = undefined;
+    const count = cater.native.udpGroups(&records);
+    var stats: native.GroupStats = .{};
+    if (count < 0 or cater.native.groupStats(&stats) < 0) {
+        cater.io.eprint("netstat: cannot read IPv4 group statistics\n", .{});
+        return 1;
+    }
+    cater.io.print("Broadcast TX {d} RX {d}  Multicast TX {d} RX {d}\n", .{
+        stats.broadcast_tx, stats.broadcast_rx, stats.multicast_tx, stats.multicast_rx,
+    });
+    cater.io.print("Local copies {d}  Delivered {d}  Drops {d}  IGMP queries {d} reports {d} leaves {d}\n", .{
+        stats.local, stats.delivered, stats.dropped, stats.queries, stats.reports, stats.leaves,
+    });
+    cater.io.writeAll(1, "Local address         Output TTL Loop All Reuse Broadcast Memberships\n");
+    for (records[0..@intCast(count)]) |record| {
+        var addr: [21]u8 = undefined;
+        cater.io.print("{s:<21} {s:<6} {d:>3} {d:>4} {d:>3} {d:>5} {d:>9} {d}\n", .{
+            endpoint(&addr, record.local_address, record.local_port), interfaceName(record.output_index),
+            record.multicast_ttl,                                     record.loop,
+            record.all,                                               record.reuse,
+            record.broadcast,                                         record.count,
+        });
+        for (record.memberships[0..record.count]) |item| {
+            var buf: [15]u8 = undefined;
+            cater.io.print("  {s} on {s}\n", .{ cater.ipv4.format(item.address, &buf), interfaceName(item.ifindex) });
+        }
+    }
+    return 0;
+}
+
 /// Lists local and remote endpoints with queued bytes and transport state.
 pub fn main(args: []const [:0]const u8) u8 {
     if (args.len == 2 and std.mem.eql(u8, args[1], "-t")) return transport();
     if (args.len == 2 and std.mem.eql(u8, args[1], "-x")) return localSockets();
+    if (args.len == 2 and std.mem.eql(u8, args[1], "-g")) return groups();
     if (args.len != 1) {
-        cater.io.eprint("usage: netstat [-t|-x]\n", .{});
+        cater.io.eprint("usage: netstat [-t|-x|-g]\n", .{});
         return 2;
     }
     var records: [native.endpoint_capacity]native.EndpointInfo = undefined;

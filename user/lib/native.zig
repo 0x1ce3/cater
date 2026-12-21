@@ -155,6 +155,16 @@ pub fn loopbackInfo(info: *native.LoopbackInfo) i64 {
     return posix_wrap.syscall1(native.Sys.loopback_info, @intFromPtr(info));
 }
 
+/// List UDP group subscriptions and bind settings.
+pub fn udpGroups(records: []native.GroupInfo) i64 {
+    return posix_wrap.syscall2(native.Sys.udp_groups, @intFromPtr(records.ptr), records.len);
+}
+
+/// Read cumulative IPv4 broadcast, multicast and IGMP statistics.
+pub fn groupStats(stats: *native.GroupStats) i64 {
+    return posix_wrap.syscall1(native.Sys.group_stats, @intFromPtr(stats));
+}
+
 /// List up to local_page_size endpoints after a socket ID. Start with zero.
 pub fn localSockets(records: []native.LocalSocketInfo, after: u64) i64 {
     return posix_wrap.syscall3(native.Sys.local_sockets, @intFromPtr(records.ptr), records.len, after);
