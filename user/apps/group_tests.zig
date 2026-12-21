@@ -88,35 +88,11 @@ fn commands() void {
     tool(&.{ "/bin/udp", "--send", "255.255.255.255", "43123", "no" }, 1, "connect failed (-13)");
     tool(&.{ "/bin/udp", "--listen", "--interface", "invalid", "239.1.2.3", "43123" }, 2, "usage:");
     tool(&.{ "/bin/udp", "--send", "--ttl", "256", "239.1.2.3", "43123", "bad" }, 2, "usage:");
-    var pipe: [2]i32 = undefined;
-    assert(api.pipe2(&pipe, p.O_CLOEXEC) == 0, "groups: output");
-    const pid = api.fork();
-    assert(pid >= 0, "groups: fork");
-    if (pid == 0) {
-        if (api.dup3(pipe[1], 1, 0) != 1 or api.dup3(pipe[1], 2, 0) != 2) api.exitGroup(126);
-        const argv = [_:null]?[*:0]const u8{ "udp", "--listen", "--info", "--interface", "lo", "239.1.2.3", "43123", "1", "5000" };
-        const envp = [_:null]?[*:0]const u8{"PATH=/bin"};
-        _ = api.execve("/bin/udp", &argv, &envp);
-        api.exitGroup(127);
-    }
-    _ = api.close(pipe[1]);
+    const listener = network.Listener.start(&.{ "/bin/udp", "--listen", "--info", "--interface", "lo", "239.1.2.3", "43123", "1", "5000" });
     assert(listenerReady(), "groups: listener");
     tool(&.{ "/bin/netstat", "-g" }, 0, "239.1.2.3 on lo");
     tool(&.{ "/bin/udp", "--send", "--interface", "lo", "--ttl", "7", "239.1.2.3", "43123", "hello" }, 0, "");
-    var buf: [512]u8 = undefined;
-    var len: usize = 0;
-    while (len < buf.len) {
-        const n = api.read(pipe[0], buf[len..]);
-        assert(n >= 0, "groups: capture");
-        if (n == 0) break;
-        len += @intCast(n);
-    }
-    _ = api.close(pipe[0]);
-    var status: i32 = -1;
-    assert(api.wait4(@intCast(pid), &status, 0) == pid and status == 0, "groups: listener exit");
-    assert(std.mem.indexOf(u8, buf[0..len], "dst=239.1.2.3:43123 ifindex=2 ttl=7") != null and
-        std.mem.endsWith(u8, buf[0..len], "hello"), "groups: receiver output");
-    network.waitForCleanup();
+    listener.finish("dst=239.1.2.3:43123 ifindex=2 ttl=7", "hello");
 }
 
 fn probe(comptime name: []const u8) void {

@@ -147,17 +147,23 @@ pub fn build(b: *std.Build) void {
     if (fw_vars) |p| run_qemu_test.addArgs(&.{ "--fw-vars", p });
     test_qemu_step.dependOn(&run_qemu_test.step);
 
-    const group_step = b.step("test-groups", "Verify IPv4 broadcast, multicast and IGMP on an isolated Ethernet link");
-    const group_runner = b.addRunArtifact(qemu_runner_exe);
-    group_runner.addArg("--image");
-    group_runner.addFileArg(if (ktest) buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, false, clock).disk_img else normal_img.disk_img);
-    group_runner.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}), "--groups" });
-    if (qemu) |path| group_runner.addArgs(&.{ "--qemu", path });
-    if (virtio_pci) group_runner.addArg("--virtio-pci");
-    if (!virtio_rng) group_runner.addArg("--no-rng");
-    if (fw_code) |p| group_runner.addArgs(&.{ "--fw-code", p });
-    if (fw_vars) |p| group_runner.addArgs(&.{ "--fw-vars", p });
-    group_step.dependOn(&group_runner.step);
+    const interactive = if (ktest) buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, false, clock).disk_img else normal_img.disk_img;
+    inline for (.{
+        .{ "groups", "Verify IPv4 broadcast, multicast and IGMP on an isolated Ethernet link" },
+        .{ "ipv6", "Verify IPv6 discovery, routing, UDP and MLD on an isolated Ethernet link" },
+    }) |fixture| {
+        const step = b.step("test-" ++ fixture[0], fixture[1]);
+        const runner = b.addRunArtifact(qemu_runner_exe);
+        runner.addArg("--image");
+        runner.addFileArg(interactive);
+        runner.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}), "--" ++ fixture[0] });
+        if (qemu) |path| runner.addArgs(&.{ "--qemu", path });
+        if (virtio_pci) runner.addArg("--virtio-pci");
+        if (!virtio_rng) runner.addArg("--no-rng");
+        if (fw_code) |p| runner.addArgs(&.{ "--fw-code", p });
+        if (fw_vars) |p| runner.addArgs(&.{ "--fw-vars", p });
+        step.dependOn(&runner.step);
+    }
 
     // Host-side unit tests covering pure libraries, memory algorithms, handles, and build tools.
     const test_step = b.step("test", "Run host-side unit tests");
@@ -324,7 +330,7 @@ fn buildInitrd(
         "user/linux/affinity.c",     "user/linux/scheduling.c",   "user/linux/pty.c",
         "user/linux/recording.c",    "user/linux/procfs.c",       "user/linux/monitor.c",
         "user/linux/clock.c",        "user/linux/file_times.c",   "user/linux/loopback.c",
-        "user/linux/groups.c",
+        "user/linux/groups.c",       "user/linux/ipv6.c",
     };
     probe.root_module.addCSourceFiles(.{ .files = &([_][]const u8{ "user/linux/musl_test.c", "user/linux/signals.c" } ++ shared_probes), .flags = warnings });
     run_mktar.addArg("--file");
