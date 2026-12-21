@@ -594,6 +594,8 @@ pub const RobustListHead = extern struct {
 
 /// Linux clone flags for a single thread group with shared resources.
 pub const Clone = struct {
+    /// Linux vfork and posix_spawn request CLONE_VM | CLONE_VFORK | SIGCHLD.
+    pub const vfork: u64 = 0x100 | 0x4000 | SIGCHLD;
     /// Address space, filesystem view, descriptors, dispositions and thread group.
     pub const thread: u64 = 0x100 | 0x200 | 0x400 | 0x800 | 0x1_0000;
     /// Share System V semaphore adjustments. No semaphore operations exist yet.

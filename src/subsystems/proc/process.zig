@@ -3,7 +3,7 @@
 //! Coordinates isolated U-mode processes embedding `ob.ObjectHeader`
 //! (`ObjectType.process`), pairing per-process `mm.AddressSpace` (CoW),
 //! POSIX `FdTable`, capability `HandleTable`, ELF64 `spawnFromVfs` / `execveFromVfs`,
-//! Copy-on-Write `forkCow`, zombie reaping (`wait4`), and hardware trap-level
+//! CoW fork and shared-image vfork, zombie reaping (`wait4`), and hardware trap-level
 //! U-mode fault containment so faulting user code never panics the kernel.
 
 const std = @import("std");
@@ -72,6 +72,7 @@ pub const Process = struct {
     ppid: u32,
     membership: groups.Membership = undefined,
     executed: bool = false,
+    vfork_active: bool = false,
     adopted: bool = false,
     has_terminal: bool = false,
     name_buf: [32]u8 = @splat(0),
@@ -420,6 +421,13 @@ fn start(proc: *Process, frame: hal.Trap.TrapFrame, kind: enum { fresh, initial,
     scheduler.enqueueReady(task.thread);
 }
 
+fn validateStack(proc: *Process, stack: u64) !void {
+    if (stack <= mm_as.user_va_min or stack > mm_as.user_va_max or stack & 15 != 0)
+        return error.InvalidArgument;
+    const page = proc.image.space.lockUserPage(stack - 1, true) orelse return error.BadUserPointer;
+    page.unlock();
+}
+
 /// Linux clone with shared memory, descriptors, cwd and dispositions. The
 /// destination stack and both TID stores are checked before publication.
 pub fn cloneThread(proc: *Process, frame: *const hal.Trap.TrapFrame, args: [6]u64) !u32 {
@@ -427,11 +435,9 @@ pub fn cloneThread(proc: *Process, frame: *const hal.Trap.TrapFrame, args: [6]u6
     const flags = args[0];
     const stack = args[1];
     const tls = if (flags & Clone.settls != 0) args[3] else null;
-    if (!Clone.isThread(flags) or stack <= mm_as.user_va_min or stack > mm_as.user_va_max or stack & 15 != 0)
-        return error.InvalidArgument;
+    if (!Clone.isThread(flags)) return error.InvalidArgument;
     if (tls) |value| if (value >= mm_as.user_va_max) return error.InvalidArgument;
-    const page = proc.image.space.lockUserPage(stack - 1, true) orelse return error.BadUserPointer;
-    page.unlock();
+    try validateStack(proc, stack);
     // Serialize creators so the capacity check and user stores are one
     // transaction. A racing exec waits for this caller to leave the group.
     proc.clone_mutex.lock();
@@ -506,10 +512,15 @@ pub fn spawnRawUmodeTest(name_label: []const u8, code_bytes: []const u8) ProcErr
     return proc;
 }
 
-/// Clones `parent` via Copy-on-Write (`fork`/`clone`), returning the child's PID to the parent.
-pub fn forkCow(parent: *Process, parent_frame: *const hal.Trap.TrapFrame) ProcError!u32 {
+/// Fork creates an independent CoW image. Linux vfork borrows the image
+/// until exec or exit, while all other process resources remain separate.
+pub fn cloneProcess(parent: *Process, parent_frame: *const hal.Trap.TrapFrame, kind: enum { fork, vfork }, stack: u64) !u32 {
+    if (stack != 0) {
+        if (kind != .vfork) return error.InvalidArgument;
+        try validateStack(parent, stack);
+    }
     const gpa = mm_slab.allocator();
-    const image = try parent.image.fork();
+    const image = if (kind == .vfork) parent.image.share() else try parent.image.fork();
     errdefer image.discard();
 
     const child = try gpa.create(Process);
@@ -525,6 +536,7 @@ pub fn forkCow(parent: *Process, parent_frame: *const hal.Trap.TrapFrame) ProcEr
         .allocator = gpa,
         .pid = next_pid.fetchAdd(1, .monotonic),
         .ppid = parent.pid,
+        .vfork_active = kind == .vfork,
         .creation_mask = .init(parent.creation_mask.load(.monotonic)),
         .image = image,
         .fd_table = FdTable.init(),
@@ -536,10 +548,39 @@ pub fn forkCow(parent: *Process, parent_frame: *const hal.Trap.TrapFrame) ProcEr
     child.fd_table.cloneFrom(&parent.fd_table);
     errdefer child.fd_table.closeAll();
 
-    const child_frame = hal.Trap.cloneForkFrame(parent_frame);
+    const child_frame = if (stack == 0) hal.Trap.cloneForkFrame(parent_frame) else hal.Trap.cloneThreadFrame(parent_frame, stack, null);
     const child_pid = child.pid;
     try start(child, child_frame, .fork);
+    // Publication can immediately race automatic or sibling reaping. The
+    // PID remains sufficient even if the child has already disappeared.
+    if (kind == .vfork) waitVfork(parent, child_pid);
     return child_pid;
+}
+
+fn waitVfork(parent: *Process, child_pid: u32) void {
+    const task = currentTask();
+    const kill = posix_abi.signalBit(posix_abi.SIGKILL);
+    while (true) {
+        const guard = proc_table_lock.lock();
+        const child = findLocked(child_pid);
+        if (child == null or !child.?.vfork_active or parent.leavingLocked(task)) {
+            proc_table_lock.unlock(guard);
+            return;
+        }
+        // A normal signal must not run a handler on the borrowed stack.
+        // Fatal group teardown is safe because the child owns its image.
+        if ((task.signals.queue.available() | task.signals.selected) & kill != 0) {
+            proc_table_lock.unlock(guard);
+            exitCurrentSignal(posix_abi.SIGKILL);
+        }
+        parent.child_exit_wq.sleepLocked(&proc_table_lock, guard);
+    }
+}
+
+fn completeVforkLocked(child: *Process) void {
+    if (!child.vfork_active) return;
+    child.vfork_active = false;
+    if (findLocked(child.ppid)) |parent| _ = parent.child_exit_wq.wakeAll();
 }
 
 /// Replaces `proc`'s memory image in-place with the ELF64 binary at `path` (`execve`).
@@ -598,6 +639,7 @@ pub fn execveFromVfs(
         const guard = proc_table_lock.lock();
         proc.retired_usage.peak_kib = @max(proc.retired_usage.peak_kib, old_as.peakResidentKiB());
         proc.image = replacement;
+        completeVforkLocked(proc);
         task.tid = proc.pid;
         task.robust_head = 0;
         proc.exec_owner = null;
@@ -694,6 +736,7 @@ fn terminateCurrent(status: i32, group: bool) noreturn {
         proc.wait_status = wstatus;
         proc.retired_usage = accounting.ownLocked(proc);
         proc.state = .zombie;
+        completeVforkLocked(proc);
         terminal.exitedLocked(proc);
 
         // Reparent any living/zombie children to PID 1 (init) and wake init if any are zombies.

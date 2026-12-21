@@ -118,10 +118,11 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.msync => sysMsync(proc, args[0], args[1], args[2]),
         posix.Sys.munmap => sysMunmap(proc, args[0], args[1]),
         posix.Sys.mprotect => sysMprotect(proc, args[0], args[1], args[2]),
-        posix.Sys.clone => if (args[0] == posix.SIGCHLD and args[1] == 0)
-            sysClone(proc, frame)
-        else
-            proc_mod.cloneThread(proc, frame, args) catch |err| return mapError(err),
+        posix.Sys.clone => switch (args[0]) {
+            posix.SIGCHLD => proc_mod.cloneProcess(proc, frame, .fork, args[1]) catch |err| return mapError(err),
+            posix.Clone.vfork => proc_mod.cloneProcess(proc, frame, .vfork, args[1]) catch |err| return mapError(err),
+            else => proc_mod.cloneThread(proc, frame, args) catch |err| return mapError(err),
+        },
         posix.Sys.execve => sysExecve(proc, frame, args[0], args[1], args[2]),
         posix.Sys.mmap => sysMmap(proc, args[0], args[1], args[2], args[3], args[4], args[5]),
         posix.Sys.getpgid,
@@ -649,11 +650,6 @@ fn sysMmap(
     defer if (vmo) |object| object.release();
     const va = proc.image.space.mapSnapshot(vmo, fixed, length, access) catch |e| return mapError(e);
     return @intCast(va);
-}
-
-fn sysClone(proc: *Process, frame: *const hal.Trap.TrapFrame) i64 {
-    const child_pid = proc_mod.forkCow(proc, frame) catch |e| return mapError(e);
-    return @intCast(child_pid);
 }
 
 noinline fn sysExecve(
