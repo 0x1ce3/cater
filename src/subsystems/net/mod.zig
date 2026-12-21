@@ -139,7 +139,6 @@ pub const Interface = struct {
         stream.error_reported = false;
         stream.writing = false;
         stream.retire_at = 0;
-        stream.dropped = .init(false);
         return stream;
     }
 
@@ -185,7 +184,7 @@ pub const Interface = struct {
                 self.allocator.destroy(stream);
                 return;
             }
-        } else if (stream.dropped.load(.acquire)) {
+        } else if (flow.dropped.load(.acquire)) {
             // An active open can lose its last fd before neighbor resolution or SYN completes.
             // No FIN is possible until the stream has entered ESTABLISHED.
             if (!client.connected) {
@@ -541,12 +540,11 @@ pub const TcpStream = struct {
     writing: bool,
     error_reported: bool,
     retire_at: u64,
-    dropped: std.atomic.Value(bool),
 
     fn destroy(header: *ObjectHeader) void {
         const self: *TcpStream = @fieldParentPtr("header", header);
         // No access after publication. The timer can reclaim us immediately.
-        self.dropped.store(true, .release);
+        self.flow.dropped.store(true, .release);
     }
 
     fn check(self: *const TcpStream) StreamError!void {

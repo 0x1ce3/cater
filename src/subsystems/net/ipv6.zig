@@ -131,6 +131,7 @@ pub const Stack = struct {
         var used: usize = 0;
         for (self.connections.flows) |entry| {
             const flow = entry orelse continue;
+            if (!flow.visible()) continue;
             if (used == records.len) return used;
             const c = &flow.client;
             records[used] = .{
@@ -800,4 +801,15 @@ test "IPv6 TCP waits for NDP, checks SYN headers and respects both MTUs" {
     a.config.info.link_state = .duplicate;
     a.refreshTcp();
     try t.expectEqual(error.AddressNotAvailable, flow.client.failed.?);
+    try t.expectEqual(1, a.tcpInfo(&rows));
+    try t.expectEqual(.failed, rows[0].state);
+    flow.dropped.store(true, .release);
+    try t.expectEqual(0, a.tcpInfo(&rows));
+    try t.expectEqual(1, a.connections.count());
+    b.child.dropped.store(true, .release);
+    try t.expectEqual(2, b.stack.tcpInfo(&rows));
+    b.child.client.sent_fin = true;
+    b.child.client.peer_fin = true;
+    try t.expectEqual(1, b.stack.tcpInfo(&rows));
+    try t.expectEqual(.listen, rows[0].state);
 }

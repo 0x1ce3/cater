@@ -220,7 +220,7 @@ pub const Client = struct {
         std.debug.assert(local != 0 and local <= max_segment and fallback != 0);
         self.local_mss = local;
         self.default_mss = fallback;
-        self.peer_mss = @min(self.peer_mss, local);
+        self.peer_mss = @min(if (self.connected or self.passive) self.peer_mss else fallback, local);
     }
 
     fn negotiate(self: *Client, mss: u16) void {
@@ -1054,6 +1054,7 @@ test "IPv6 segment limits apply to SYN retries and peers omitting their MSS" {
     var buffers: Buffers = undefined;
     var client = Client{ .port = 443, .local = 4000, .buffers = &buffers };
     client.setMss(1340, 1220);
+    try t.expectEqual(1220, client.peer_mss);
     var packet: [1500]u8 = undefined;
     try t.expectEqual(24, client.open(90, 1, &packet));
     try t.expectEqual(1340, get16(packet[22..]));

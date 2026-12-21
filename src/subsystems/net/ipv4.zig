@@ -471,6 +471,7 @@ pub const Stack = struct {
         var count: usize = 0;
         for (self.connections.flows) |slot| {
             const flow = slot orelse continue;
+            if (!flow.visible()) continue;
             if (count == records.len) break;
             const c = &flow.client;
             records[count] = .{
@@ -500,6 +501,7 @@ pub const Stack = struct {
         var count: usize = 0;
         for (self.connections.flows) |slot| {
             const flow = slot orelse continue;
+            if (!flow.visible()) continue;
             if (count == records.len) return count;
             records[count] = tcpEndpoint(flow);
             count += 1;

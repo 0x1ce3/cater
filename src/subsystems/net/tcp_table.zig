@@ -47,6 +47,15 @@ pub const Flow = struct {
     hop: Ip = .{ .v4 = 0 },
     mac: ?device.Mac = null,
     listener: ?*Listener = null,
+    dropped: std.atomic.Value(bool) = .init(false),
+
+    /// The last handle can vanish before the timer reclaims the slot.
+    /// Keep an orphan visible while the transport still owes a close.
+    pub fn visible(self: *const Flow) bool {
+        if (self.listener) |server| return !server.dropped.load(.acquire);
+        if (!self.dropped.load(.acquire)) return true;
+        return self.client.connected and self.client.failed == null and !self.client.complete();
+    }
 
     /// Reserve room for the appropriate IP header before TCP writes.
     pub fn segment(self: *const Flow, out: *device.Frame) []u8 {
