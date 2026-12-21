@@ -149,6 +149,14 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Procfs SDK",
         "Descriptor inventory",
         "BusyBox process views",
+        "System records",
+        "System CPU load",
+        "System memory",
+        "System counter concurrency",
+        "Native system counters",
+        "System tools",
+        "Process monitor",
+        "BusyBox system tools",
     };
     return check(output, &titles);
 }

@@ -71,8 +71,8 @@ pub fn main(args: []const [:0]const u8) u8 {
     @import("scheduling_tests.zig").run();
     @import("pty_tests.zig").run();
     @import("recording_tests.zig").run(first_boot);
-
     @import("proc_tests.zig").run();
+    @import("monitor_tests.zig").run();
 
     cater.io.writeAll(1, "[UTEST] === All " ++ std.fmt.comptimePrint("{d}", .{support.count}) ++ " U-Mode Integration Suites Passed ===\n");
     cater.io.writeAll(1, "[KTEST] ALL TESTS PASSED\n");
