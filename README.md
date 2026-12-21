@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 41 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 42 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 133 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 141 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -213,6 +213,25 @@ dynamic-test --vm-race
 ```
 
 The third command starts `ps` with a 128 KiB stack. The BusyBox shell prints `128`, `4096` and `16384` in KiB. The launcher accepts **bytes**. `--as` limits all mapped ranges, including sparse file reservations. `--data` limits writable private data, including heap and thread mappings. `--stack` sizes the next program's initial stack. It defaults to 64 KiB and can grow to 1 MiB at launch. A running program keeps its existing stack. See [memory limits and launch errors](docs/userspace-and-syscalls.md#memory-limits) for details.
+
+## Process inspection
+
+Run these commands in Cater. PID 1 is the interactive init process.
+
+```sh
+ls /proc
+cat /proc/1/status
+ls /proc/1/task
+pfiles -v 1
+pfiles -v | cat
+busybox ps -T -o pid,ppid,etime,comm,args
+busybox lsof
+busybox readlink /proc/self/exe
+```
+
+[`pfiles`](user/apps/pfiles.zig) lists open files by descriptor. Without a PID, or with `0`, it inspects itself. The pipeline shows a pipe on fd 1. Use `-v` for the offset in bytes, octal flags and inode number. The viewer escapes control characters and reports a missing or changing target as `[unavailable]`.
+
+[Procfs](docs/userspace-and-syscalls.md#process-inspection) resolves `self` and `thread-self` for the calling program. The last command prints `/bin/busybox`. Open a record again to refresh it. `cmdline` contains the original NUL-separated arguments and can include secrets. Every process in this single-user system can inspect them.
 
 ## Process groups and sessions
 

@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、41 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、42 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 133 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 141 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -213,6 +213,25 @@ dynamic-test --vm-race
 ```
 
 第三条命令会用 128 KiB 的栈启动 `ps`。BusyBox 的三行输出应为 `128`、`4096` 和 `16384`，单位是 KiB。`prlimit` 的内存参数按**字节**填写。`--as` 限制所有已映射的地址范围，包含尚未读入内存的文件页。`--data` 限制堆、线程栈等私有可写数据。`--stack` 决定下一次启动程序时的初始栈大小，默认为 64 KiB，最高 1 MiB。调整上限不会改变当前程序已有的栈。详见[内存限制和启动错误](docs/userspace-and-syscalls.md#memory-limits)。
+
+## 查看进程和打开的文件
+
+在 Cater 终端里运行以下命令。交互启动时 PID 1 是 `init`。
+
+```sh
+ls /proc
+cat /proc/1/status
+ls /proc/1/task
+pfiles -v 1
+pfiles -v | cat
+busybox ps -T -o pid,ppid,etime,comm,args
+busybox lsof
+busybox readlink /proc/self/exe
+```
+
+[`pfiles`](user/apps/pfiles.zig) 按文件描述符列出打开的文件。省略 PID 或传入 `0` 时查看自身。用管道把结果传给 `cat`，可以看到描述符 1 指向管道。加 `-v` 可以查看字节偏移、八进制标志和 inode 号。文件名里的控制字符会转义，已经消失或频繁更换的目标会显示为 `[unavailable]`。
+
+[`/proc`](docs/userspace-and-syscalls.md#process-inspection) 里的 `self` 和 `thread-self` 分别指向发起访问的进程和线程。最后一条命令会显示 `/bin/busybox`。重新打开记录才能刷新内容。`cmdline` 保存启动时的参数，各参数以零字节分隔。当前系统只有一个用户，所有进程都能看到这些参数，请避免把密码放进命令行。
 
 ## 进程组和会话
 

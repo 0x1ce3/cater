@@ -242,6 +242,26 @@ The [SDK](../user/lib/native.zig) call `processMemory(pid, result)` returns five
 
 Suites 99–104 check [native observations and launch](../user/apps/memory_tests.zig), [Linux mapping limits](../user/linux/memory.c) and both BusyBox shells. Run `--vm-limits`, `--vm-files`, `--vm-race` or `--vm-exec` with either musl probe. The file check needs a writable `/data` volume. The protection and stack checks intentionally fault a disposable child.
 
+### Process inspection
+
+The read-only [procfs mount](vfs-and-drivers.md#2-mount-topology--filesystems) lists one directory per published PID. `self` resolves to the caller's PID. `thread-self` resolves to its `PID/task/TID` directory. Each live thread appears under `task`, including the leader. A numeric nonleader TID also works directly under `/proc` but stays out of the root listing. See the [thread directory conventions](https://man7.org/linux/man-pages/man5/proc_pid_task.5.html).
+
+| Path relative to a process or task | Contents |
+| --- | --- |
+| `comm` and `cmdline` | A 15-byte name with control characters replaced and a final newline, or the original NUL-terminated argument strings including empty arguments. Fork inherits the image. Only a successful exec replaces it. Later edits to the user stack do not change this copy. |
+| `stat` and `statm` | [52 fields](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html) with CPU and start times in 100 Hz ticks, virtual size in bytes and RSS in pages. `statm` uses pages throughout. Unmeasured counters, addresses, text and shared RSS fields are zero. Parse numeric fields after the final closing parenthesis. |
+| `status` and `limits` | Identity, state, process group, session, task count, memory, signals, CPU mask and switch counts. `limits` gives soft and hard values for the [implemented resources](#resource-limits). |
+| `cwd` and `exe` | Links to the working directory and executable. `AT_EXECFN` preserves the path used to invoke a program, which may itself have been a link. |
+| `fd/N` and `fdinfo/N` | A [link to an open object](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html) and a [record](https://man7.org/linux/man-pages/man5/proc_pid_fdinfo.5.html) with byte position, octal flags including `O_CLOEXEC`, and inode. Pipes and sockets include the inode in their labels. Event descriptors identify their kind. |
+
+A process record totals group CPU time. A task record uses the thread's own runtime, mask, placement and start time. Memory and descriptors belong to the process. An open file holds stable bytes for short reads, `pread64` and seeks. Path metadata advertises size zero until open. Directory numbers are captured at open and each subsequent path lookup checks the live object. Reopen to refresh. Separate opens can observe different instants. A zombie retains final statistics and an empty argument list until reaped. Its `cwd` and `exe` are unavailable.
+
+[`cater.procfs`](../user/lib/procfs.zig) detects incomplete files and links. [`pfiles`](../user/apps/pfiles.zig) checks the inode after a verbose lookup and retries changes. A close and reopen of the same inode can still race this display. An unlinked file without a reverse path can have valid descriptor metadata and no printable path. Reopening a regular file through `fd/N` starts a fresh cursor. Anonymous streams, sockets and event objects reject reopen with `ENXIO`. Reopening a terminal invokes its device open rules, including slave locking and exclusive mode.
+
+All processes share one user identity. Arguments and open files are visible to peers. There are no environment, full memory map, namespace or writable control files. Linux [`sysinfo`](https://man7.org/linux/man-pages/man2/sysinfo.2.html) reports uptime rounded up to seconds, live tasks and managed and free RAM in bytes. Swap, load averages and untracked memory classes currently read zero.
+
+Suites 134–141 run [both musl builds](../user/linux/procfs.c), [SDK and command checks](../user/apps/proc_tests.zig), and both BusyBox builds. They cover retained snapshots, failed and successful exec, concurrent replacement, thread exit, `ps`, `lsof`, `pidof`, `pgrep`, `pstree` and `readlink`.
+
 ### Process groups and child waits
 
 Try [`ps`, `setsid` and `timeout -g`](../README.md#process-groups-and-sessions). A process group identifies a job. Several jobs can share a session. Threads of one process share both IDs. The initial process leads its own group and session. A fork or Cater native spawn inherits both IDs. Exec preserves them.
@@ -280,7 +300,7 @@ The [input discipline](../src/subsystems/tty/line.zig) holds 4096 entries shared
 
 The [shell](../user/apps/shell_jobs.zig) blocks its control signals and watches a signal descriptor beside stdin. A shared [launch gate](../user/lib/job_gate.zig) keeps children from executing before both sides have joined the pipeline group and the foreground transfer has completed. Wait records belong to individual PIDs, including when a leader exits before another member. `timeout -g` can lend its terminal to its child group and reflect a stop to the supervising shell. Normal exits preserve deliberate changes made by `stty`.
 
-musl resolves the device name through [readlinkat](https://man7.org/linux/man-pages/man2/readlink.2.html) on `/proc/self/fd/N`. The caller can query its own linked files, directories, devices and `/proc/self/cwd`. A retained vnode follows renames. The result is truncated to the output size without a trailing NUL. These are readlink queries only. They do not provide a browsable procfs or general symlink support.
+musl resolves the device name through [readlinkat](https://man7.org/linux/man-pages/man2/readlink.2.html) on [`/proc/self/fd/N`](#process-inspection). The result is truncated to the output size without a trailing NUL. A retained vnode follows renames.
 
 Suites 76–79 run both [Linux terminal probes](../user/linux/terminal.c), both BusyBox builds and a real [serial dialogue](../tools/terminal_script.zig). The host waits for each shell character echo before sending the next character. Silent and binary inputs use a separate 20 ms spacing. Each guest must acknowledge the expected sequence, restore the parent group and settings, and leave no waitable child. Try the [interactive examples](../README.md#terminal-and-shell-jobs).
 
@@ -361,7 +381,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `sendfile` | `71` | Copy a regular file to an output descriptor with an optional input offset |
 | `pselect6` / `ppoll` | `72` / `73` | Wait on descriptor sets or a poll array with a temporary signal mask |
 | `signalfd4` | `74` | Open or update a [signal descriptor](#signal-descriptors) |
-| `readlinkat` | `78` | Read `/proc/self/cwd` and named `/proc/self/fd/N` links |
+| `readlinkat` | `78` | Inspect a [procfs link](#process-inspection) relative to a directory descriptor or by absolute path |
 | `fstatat` / `fstat` | `79` / `80` | Populate 128-byte Linux generic `Stat` |
 | `timerfd_create` / `timerfd_settime` / `timerfd_gettime` | `85` / `86` / `87` | Open, arm, disarm or query a pollable timer |
 | `exit` / `exit_group` | `93` / `94` | Terminate one task or the entire thread group |
@@ -392,6 +412,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `getcpu` | `168` | Query the caller's CPU and NUMA node |
 | `getuid` / `geteuid` / `getgid` / `getegid` | `174`–`177` | Query the single user and group identity |
 | `getpid` / `getppid` / `gettid` | `172` / `173` / `178` | Process and thread identifiers |
+| `sysinfo` | `179` | Read [uptime, task count and RAM](#process-inspection) |
 | `socket` | `198` | Create an IPv4 or [local socket](#named-local-sockets) with optional nonblocking I/O |
 | `socketpair` | `199` | Create a connected [local socket pair](#local-socket-pairs) with optional nonblocking and close-on-exec flags |
 | `bind` | `200` | Reserve an IPv4 port or bind a local name |
