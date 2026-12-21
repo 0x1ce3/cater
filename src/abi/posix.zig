@@ -519,6 +519,8 @@ pub const SIOCGIFMTU: u32 = 0x8921;
 pub const SIOCGIFHWADDR: u32 = 0x8927;
 /// Look up an interface index by name.
 pub const SIOCGIFINDEX: u32 = 0x8933;
+/// Query the software transmit queue length.
+pub const SIOCGIFTXQLEN: u32 = 0x8942;
 /// Read the transport protocol number.
 pub const SO_PROTOCOL: u32 = 38;
 /// Read the address family.

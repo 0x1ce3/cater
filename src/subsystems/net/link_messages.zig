@@ -123,6 +123,7 @@ pub const Reply = struct {
         });
         try self.label(A, .name, row);
         try self.number(A, .mtu, info.mtu);
+        try self.number(A, .queue_length, 0);
         try self.attr(A, .mac, &ip.mac);
         try self.attr(A, .broadcast, if (loop) &@as([6]u8, @splat(0)) else &@as([6]u8, @splat(255)));
         try self.attr(A, .state, &.{if (up) 6 else 2});
