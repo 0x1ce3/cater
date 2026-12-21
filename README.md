@@ -10,7 +10,7 @@ Cater is a 64-bit operating system kernel written in Zig 0.17.1. It runs on RISC
 
 - The **preemptive scheduler** runs across four harts by default. User programs can use a subset of the Linux RISC-V syscall ABI or the native Cater API for capability handles, shared memory and channel IPC.
 - The **virtual filesystem** provides a read-only boot archive at `/`, temporary storage at `/tmp`, devices at `/dev` and a separate FAT32 disk at `/data`.
-- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `truncate`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci`, `threads`, `fdcat`, `events`, `timeout`, `time`, `prlimit`, `taskset`, `nice`, `renice`, `chrt`, `ps`, `setsid` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
+- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `truncate`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci`, `threads`, `fdcat`, `events`, `timeout`, `time`, `prlimit`, `taskset`, `nice`, `renice`, `chrt`, `tty`, `ps`, `setsid` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
 - A **buddy allocator** manages physical frames and a slab allocator backs the kernel heap. Each process has its own page tables with copy-on-write support, W^X mappings and user copies that keep `SUM=0`.
 - **Limine** supplies boot information. The kernel discovers the UART, PLIC, PCIe host and VirtIO-MMIO devices through the device tree and uses Flanterm for framebuffer output. The HAL isolates CPU-specific code.
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 38 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 39 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 116 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 125 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -230,6 +230,23 @@ timeout -g -v -k 100ms 400ms busybox sh -c '(trap "" TERM; exec /bin/busybox sle
 [`ps`](user/apps/ps.zig) shows the PID, parent, process group, session, thread count, state and command. Filter by PID with `-p`, group with `-g` or session with `-s`. Zero selects the corresponding ID of `ps`. A running process can be waiting for input. A zombie has exited and still has a status for its parent.
 
 [`setsid`](user/apps/setsid.zig) starts a new session. It forks if the caller leads a group or if you pass `-f`. With `-w` it waits for a forked command and returns its status. In the final example the shell receives `TERM` and the remaining worker receives `KILL` after the grace period. Workers that start a separate session leave the monitored group. See [process groups and child waits](docs/userspace-and-syscalls.md#process-groups-and-child-waits) for the SDK and Linux interfaces.
+
+## Pseudoterminals
+
+Run these from the Cater shell. [`tty -v`](user/apps/tty.zig) displays the terminal attached to standard input, its window size and controlling session. `tty -s` returns success for a terminal without printing anything. `tty -a` takes a snapshot of the console and allocated pairs.
+
+```sh
+tty -v
+busybox script -q -c 'tty -a' /tmp/session
+cat /tmp/session
+tty -a
+musl-test --pty-session
+dynamic-test --pty-pressure
+```
+
+During the recording, the inventory shows both `/dev/console` and `/dev/pts/0` on an otherwise idle guest. The two rows have different session and foreground group IDs. The numbered row disappears after the last close. `OPEN` counts separate slave opens. `IN` and `OUT` count readable input and queued output bytes.
+
+Cater supports [16 pseudoterminal pairs](docs/userspace-and-syscalls.md#pseudoterminals), each with independent line editing, signals, read timers and flow control. `/bin/sh -c` uses the bundled BusyBox ash for shell scripts. Running `sh` interactively starts the Cater shell.
 
 ## Terminal and shell jobs
 
