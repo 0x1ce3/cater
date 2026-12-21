@@ -6,38 +6,60 @@ const cater = @import("cater");
 const api = cater.posix;
 const posix = cater.abi.posix;
 
-/// Own one reply, including its local address, across a nonblocking retry.
+/// Hold the reply source and destination until a nonblocking send succeeds.
 pub const Datagram = struct {
-    info: cater.udp.Info = .{},
+    info: union(enum) { v4: cater.udp.Info, v6: cater.udp6.Info } = .{ .v4 = .{} },
     bytes: [cater.abi.native.udp_max_payload]u8 = undefined,
     pending: ?usize = null,
     replies: usize = 0,
 
-    /// Enable just the packet-info record needed to reply from the addressed alias.
-    pub fn prepare(fd: i32) i64 {
+    /// Enable destination and interface metadata for unicast replies.
+    pub fn prepare(self: *Datagram, fd: i32, v6: bool) i64 {
         const enabled: i32 = 1;
-        return api.setsockopt(fd, posix.IPPROTO_IP, posix.IP_PKTINFO, std.mem.asBytes(&enabled));
+        self.info = if (v6) .{ .v6 = .{} } else .{ .v4 = .{} };
+        return api.setsockopt(fd, if (v6) posix.IPPROTO_IPV6 else posix.IPPROTO_IP, if (v6) posix.IPV6_RECVPKTINFO else posix.IP_PKTINFO, std.mem.asBytes(&enabled));
     }
 
-    /// Process at most one packet, retaining the original controls on EAGAIN.
+    /// Process at most one datagram for the current readiness notification.
     pub fn service(self: *Datagram, fd: i32) i64 {
+        switch (self.info) {
+            .v4 => |*info| return self.reply(cater.udp, info, fd),
+            .v6 => |*info| return self.reply(cater.udp6, info, fd),
+        }
+    }
+
+    fn reply(self: *Datagram, comptime udp: type, info: *udp.Info, fd: i32) i64 {
         if (self.pending == null) {
-            const n = cater.udp.receive(fd, &self.bytes, &self.info, 0);
+            const n = udp.receive(fd, &self.bytes, info, 0);
             if (n == posix.negErrno(.EAGAIN)) return 0;
             if (n < 0) return n;
-            if (self.info.flags != 0 or self.info.peer == null or self.info.packet == null) return posix.negErrno(.EIO);
+            if (info.flags != 0 or info.peer == null or info.packet == null) return posix.negErrno(.EIO);
             self.pending = @intCast(n);
         }
         // A zero-byte packet still needs a reply. Keep the original source
         // with its bytes across nonblocking address resolution.
         const count = self.pending.?;
-        const sent = cater.udp.send(fd, &self.info.peer.?, self.bytes[0..count], .{ .source = self.info.packet }, 0);
+        const sent = udp.send(fd, &info.peer.?, self.bytes[0..count], .{ .source = info.packet }, 0);
         if (sent == posix.negErrno(.EAGAIN)) return 0;
         if (sent < 0) return sent;
         if (sent != count) return posix.negErrno(.EIO);
         self.pending = null;
         self.replies += 1;
         return 0;
+    }
+};
+
+/// A listener and optional UDP echo endpoint in one address family.
+pub const Service = struct {
+    server: i32 = -1,
+    udp: i32 = -1,
+    packet: Datagram = .{},
+
+    /// Drop both descriptors after removing them from the wait set.
+    pub fn deinit(self: *Service) void {
+        if (self.server >= 0) _ = api.close(self.server);
+        if (self.udp >= 0) _ = api.close(self.udp);
+        self.* = .{};
     }
 };
 
@@ -94,57 +116,63 @@ const Client = struct {
     }
 };
 
-/// Serve TCP with an optional UDP socket and stdin control channel.
-/// A quit command stops admission and lets active clients finish.
-pub fn serve(server: i32, limit: u32, udp: ?i32) u8 {
-    const name = if (udp != null) "muxd" else "echod";
-    var packet: Datagram = .{};
+/// Serve one or two families. A quit command stops admission and drains
+/// active clients and UDP replies already accepted by the event loop.
+pub fn serve(services: []Service, limit: u32) u8 {
+    std.debug.assert(services.len == 1 or services.len == 2);
+    const multiplex = services[0].udp >= 0;
+    const name = if (multiplex) "muxd" else "echod";
     var draining = false;
     var clients: [8]Client = @splat(.{});
-    var fds: [clients.len + 3]posix.PollFd = undefined;
+    // Keep a stable epoll slot for each listener, datagram socket and stdin.
+    const control = 4;
+    const start = control + 1;
+    var fds: [clients.len + start]posix.PollFd = @splat(.{});
     var watches = cater.events.WaitSet(fds.len).init() catch return fail(name, "epoll_create1", -1);
     defer watches.deinit();
     var served: usize = 0;
+    var next_service: usize = 0;
     var failed = false;
     while (true) {
         const now = nowMs();
         var timeout: i32 = -1;
-        var slot: ?*Client = null;
-        for (&clients, fds[3..]) |*client, *item| {
+        var free: usize = 0;
+        for (&clients, fds[start..]) |*client, *item| {
             item.* = client.interest();
             if (client.fd < 0) {
-                slot = client;
+                free += 1;
                 continue;
             }
             const remaining: i32 = @intCast(@max(0, client.expires - now));
             timeout = if (timeout < 0) remaining else @min(timeout, remaining);
         }
-        const accepting = !draining and (limit == 0 or served < limit);
-        if (!accepting and timeout < 0 and packet.pending == null) break;
-        fds[0] = .{ .fd = if (accepting and slot != null) server else -1, .events = posix.POLLIN };
-        fds[1] = .{ .fd = if (draining and packet.pending == null) -1 else udp orelse -1, .events = if (packet.pending != null) posix.POLLOUT else posix.POLLIN };
-        fds[2] = .{ .fd = if (udp != null and !draining) 0 else -1, .events = posix.POLLIN };
+        var pending = false;
+        for (services, 0..) |*service, i| {
+            const sending = service.packet.pending != null;
+            pending = pending or sending;
+            fds[2 * i] = .{ .fd = if (!draining and free != 0) service.server else -1, .events = posix.POLLIN };
+            fds[2 * i + 1] = .{ .fd = if (draining and !sending) -1 else service.udp, .events = if (sending) posix.POLLOUT else posix.POLLIN };
+        }
+        if (draining and timeout < 0 and !pending) break;
+        fds[control] = .{ .fd = if (multiplex and !draining) 0 else -1, .events = posix.POLLIN };
         const n = watches.wait(&fds, timeout);
         if (n < 0) return fail(name, "epoll", n);
         const stamp = nowMs();
-        if (fds[2].revents != 0) {
+        if (fds[control].revents != 0) {
             var command: [64]u8 = undefined;
-            if (fds[2].revents & (posix.POLLERR | posix.POLLNVAL) != 0) return fail(name, "stdin", fds[2].revents);
+            if (fds[control].revents & (posix.POLLERR | posix.POLLNVAL) != 0) return fail(name, "stdin", fds[control].revents);
             const len = api.read(0, &command);
             if (len < 0) return fail(name, "read", len);
-            if (len == 0 or std.mem.indexOfScalar(u8, command[0..@intCast(len)], 'q') != null) {
-                draining = true;
-                const rc = watches.remove(0);
-                if (rc < 0) return fail(name, "listener removal", rc);
-                _ = api.close(server);
-            }
+            if (len == 0 or std.mem.indexOfScalar(u8, command[0..@intCast(len)], 'q') != null) draining = true;
         }
-        if (fds[1].revents != 0 and (!draining or packet.pending != null)) {
-            if (fds[1].revents & (posix.POLLERR | posix.POLLNVAL | posix.POLLHUP) != 0) return fail(name, "UDP", fds[1].revents);
-            const rc = packet.service(fds[1].fd);
+        for (services, 0..) |*service, i| {
+            const item = fds[2 * i + 1];
+            if (item.revents == 0 or (draining and service.packet.pending == null)) continue;
+            if (item.revents & (posix.POLLERR | posix.POLLNVAL | posix.POLLHUP) != 0) return fail(name, "UDP", item.revents);
+            const rc = service.packet.service(item.fd);
             if (rc < 0) return fail(name, "UDP echo", rc);
         }
-        for (&clients, fds[3..], 3..) |*client, item, index| {
+        for (&clients, fds[start..], start..) |*client, item, index| {
             if (item.fd < 0) continue;
             const keep = client.service(item.revents, stamp) catch |err| blk: {
                 cater.io.eprint("{s}: {s}\n", .{ name, @errorName(err) });
@@ -158,25 +186,42 @@ pub fn serve(server: i32, limit: u32, udp: ?i32) u8 {
                 client.* = .{};
             }
         }
-        if (draining) continue;
-        if (fds[0].revents & (posix.POLLERR | posix.POLLHUP | posix.POLLNVAL) != 0) return fail(name, "listener", fds[0].revents);
-        if (fds[0].revents & posix.POLLIN != 0) {
-            const fd = api.accept4(server, null, posix.SOCK_NONBLOCK | posix.SOCK_CLOEXEC);
+        // Alternate priority if both queues compete for the last slot.
+        const first = next_service;
+        for (0..services.len) |offset| {
+            if (draining) break;
+            const i = (first + offset) % services.len;
+            const service = &services[i];
+            const item = fds[2 * i];
+            if (item.revents & (posix.POLLERR | posix.POLLHUP | posix.POLLNVAL) != 0) return fail(name, "listener", item.revents);
+            if (item.revents & posix.POLLIN == 0) continue;
+            const slot = for (&clients) |*client| {
+                if (client.fd < 0) break client;
+            } else break;
+            const fd = api.accept4(service.server, null, posix.SOCK_NONBLOCK | posix.SOCK_CLOEXEC);
             if (fd == posix.negErrno(.EAGAIN)) continue;
             if (fd < 0) return fail(name, "accept", fd);
-            slot.?.* = .{ .fd = @intCast(fd), .expires = stamp + 30_000 };
+            slot.* = .{ .fd = @intCast(fd), .expires = stamp + 30_000 };
+            next_service = (i + 1) % services.len;
             served += 1;
-            if (served == limit) {
-                const rc = watches.remove(0);
+            if (served == limit) draining = true;
+        }
+        if (draining) {
+            for (services, 0..) |*service, i| {
+                if (service.server < 0) continue;
+                const rc = watches.remove(2 * i);
                 if (rc < 0) return fail(name, "listener removal", rc);
-                _ = api.close(server);
+                _ = api.close(service.server);
+                service.server = -1;
             }
         }
     }
-    if (udp != null) {
+    if (multiplex) {
+        var replies: usize = 0;
+        for (services) |*service| replies += service.packet.replies;
         var stats: cater.abi.native.IoStats = .{};
         if (cater.native.ioStats(&stats) != 0) return 1;
-        cater.io.print("muxd: streams={d} datagrams={d} sleeps={d} wakes={d} timeouts={d}\n", .{ served, packet.replies, stats.sleeps, stats.notifications, stats.timeouts });
+        cater.io.print("muxd: streams={d} datagrams={d} sleeps={d} wakes={d} timeouts={d}\n", .{ served, replies, stats.sleeps, stats.notifications, stats.timeouts });
     }
     return @intFromBool(failed);
 }

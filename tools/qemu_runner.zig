@@ -851,7 +851,7 @@ fn runTestBoot(
         multipleSegments(captured.items) and
         mem.indexOf(u8, captured.items, "CONNECTED") != null and
         mem.indexOf(u8, captured.items, "udpechod: listening on 0.0.0.0:2223") != null and
-        mem.indexOf(u8, captured.items, "(ppoll)") != null and
+        mem.indexOf(u8, captured.items, "echod: listening on 0.0.0.0:2222 (epoll)") != null and
         mem.indexOf(u8, captured.items, "(fork)") != null and
         mem.indexOf(u8, captured.items, "LISTEN") != null and
         mem.indexOf(u8, captured.items, lease_marker) != null;
