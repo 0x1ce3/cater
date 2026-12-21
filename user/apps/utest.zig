@@ -29,7 +29,7 @@ pub fn main(args: []const [:0]const u8) u8 {
     suite5ExecvePipeAndPsAbi();
     suite6UmodeFaultContainment();
     suite7CaterNativeCapabilities();
-    suite8Storage();
+    const first_boot = suite8Storage();
     suite9Network();
     suite10Dns();
     suite11Tcp();
@@ -70,6 +70,7 @@ pub fn main(args: []const [:0]const u8) u8 {
     @import("affinity_tests.zig").run();
     @import("scheduling_tests.zig").run();
     @import("pty_tests.zig").run();
+    @import("recording_tests.zig").run(first_boot);
 
     cater.io.writeAll(1, "[UTEST] === All " ++ std.fmt.comptimePrint("{d}", .{support.count}) ++ " U-Mode Integration Suites Passed ===\n");
     cater.io.writeAll(1, "[KTEST] ALL TESTS PASSED\n");
@@ -408,7 +409,7 @@ fn suite7CaterNativeCapabilities() void {
 
 // The runner requires different markers on two fresh boots of the same disk.
 // Reopening the file in the original kernel would also exercise its caches.
-fn suite8Storage() void {
+fn suite8Storage() bool {
     const path = "/data/check.bin";
     const api = cater.posix;
     var expected: [1031]u8 = @splat(0);
@@ -460,6 +461,7 @@ fn suite8Storage() void {
     } else {
         cater.io.writeAll(1, passed(8) ++ "FAT32 restored\n");
     }
+    return first;
 }
 
 fn checkDirectories(first: bool) void {

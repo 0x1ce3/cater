@@ -16,6 +16,7 @@ pub fn writeFully(fd: i32, str: []const u8) error{WriteFailed}!void {
     var written: usize = 0;
     while (written < str.len) {
         const rc = posix.write(fd, str[written..]);
+        if (rc == abi.negErrno(.EINTR)) continue;
         if (rc <= 0) return error.WriteFailed;
         written += @intCast(rc);
     }

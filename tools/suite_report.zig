@@ -133,6 +133,14 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "PTY backpressure",
         "PTY allocation",
         "Terminal commands",
+        "Recorded shell",
+        "Session recording",
+        "BusyBox timing",
+        "Recording validation",
+        "Recorder resize",
+        "Binary playback",
+        "Recorder shutdown",
+        "Persistent recordings",
     };
     return check(output, &titles);
 }
