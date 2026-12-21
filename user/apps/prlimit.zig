@@ -13,7 +13,8 @@ const eql = std.mem.eql;
 const usage =
     "usage: prlimit [-p PID] [--resource ...]\n" ++
     "       prlimit [--resource=soft:hard ...] [--] command [args...]\n" ++
-    "Set cpu (seconds), fsize (bytes), nofile, nproc or sigpending.\n" ++
+    "Set cpu (seconds), nofile, nproc, sigpending, fsize, as, data or stack.\n" ++
+    "File and memory limits are in bytes. Stack changes apply at exec.\n" ++
     "A single number sets both limits. An empty half keeps its old value.\n" ++
     "Use unlimited for an unbounded value. Run without arguments to list limits.\n";
 
@@ -128,6 +129,7 @@ pub fn main(args: []const [:0]const u8, env: cater.command.Environment) u8 {
     if (!launch) return 0;
     const cmd = args[plan.command..];
     const rc = cater.command.exec(cmd, env);
-    io.eprint("prlimit: cannot run {s} ({d})\n", .{ cmd[0], rc });
+    const detail: []const u8 = if (rc == p.negErrno(.ENOMEM)) " insufficient memory" else if (rc == p.negErrno(.E2BIG)) " arguments or initial stack exceed limit" else "";
+    io.eprint("prlimit: cannot run {s} ({d}){s}\n", .{ cmd[0], rc, detail });
     return if (rc == p.negErrno(.ENOENT)) 127 else 126;
 }
