@@ -26,7 +26,7 @@ pub const Task = struct {
     pub fn create(p: *Process, tid: u32, frame: hal.Trap.TrapFrame) !*Task {
         const task = try p.allocator.create(Task);
         errdefer p.allocator.destroy(task);
-        const thread = try scheduler.createUserThread(p.name(), task, p.address_space.pt_root, frame, null);
+        const thread = try scheduler.createUserThread(p.name(), task, p.image.space.pt_root, frame, null);
         task.* = .{ .process = p, .tid = tid, .thread = thread };
         return task;
     }

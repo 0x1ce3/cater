@@ -33,7 +33,7 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
 fn signalFd(proc: *Process, args: [6]u64) !i64 {
     if (args[2] != @sizeOf(u64) or args[3] & ~@as(u64, abi.O_CLOEXEC | abi.O_NONBLOCK) != 0)
         return error.InvalidArgument;
-    const mask = try copy.readUserValue(u64, proc.address_space, args[1]);
+    const mask = try copy.readUserValue(u64, proc.image.space, args[1]);
     if (args[0] == std.math.maxInt(u64) or args[0] == std.math.maxInt(u32)) {
         const fd = try proc.fd_table.reserveFd();
         errdefer proc.fd_table.finishReservation(fd, null, false);
@@ -77,7 +77,7 @@ const Output = struct {
 
     fn deliver(self: Output, index: usize, event: abi.EpollEvent) !void {
         const dst = self.address +| index * @sizeOf(abi.EpollEvent);
-        try copy.writeUserValue(abi.EpollEvent, self.proc.address_space, dst, &event);
+        try copy.writeUserValue(abi.EpollEvent, self.proc.image.space, dst, &event);
     }
 };
 
@@ -90,7 +90,7 @@ fn epoll(proc: *Process, nr: u64, args: [6]u64) !i64 {
         const watched = try proc.fd_table.getRetained(fd);
         defer watched.release();
         const event: abi.EpollEvent = switch (args[1]) {
-            abi.EPOLL_CTL_ADD, abi.EPOLL_CTL_MOD => try copy.readUserValue(abi.EpollEvent, proc.address_space, args[3]),
+            abi.EPOLL_CTL_ADD, abi.EPOLL_CTL_MOD => try copy.readUserValue(abi.EpollEvent, proc.image.space, args[3]),
             abi.EPOLL_CTL_DEL => .{ .events = 0 },
             else => return error.InvalidArgument,
         };
@@ -121,7 +121,7 @@ fn timer(proc: *Process, nr: u64, args: [6]u64) !i64 {
     const file = try proc.fd_table.getRetained(common.castFd(args[0]) orelse return error.BadFd);
     defer file.release();
     const source = EventFile.fromFile(file) orelse return error.InvalidArgument;
-    const space = proc.address_space;
+    const space = proc.image.space;
     if (nr == abi.Sys.timerfd_gettime) {
         const current = try source.getTimer();
         try copy.writeUserValue(abi.ItimerSpec, space, args[1], &current);
@@ -149,8 +149,8 @@ const Transfer = struct {
             if (n != 0) {
                 const address = vec.iov_base +| self.offset;
                 if (writing) {
-                    try copy.copyFromUser(self.proc.address_space, bytes[used..][0..n], address);
-                } else try copy.copyToUser(self.proc.address_space, address, bytes[used..][0..n]);
+                    try copy.copyFromUser(self.proc.image.space, bytes[used..][0..n], address);
+                } else try copy.copyToUser(self.proc.image.space, address, bytes[used..][0..n]);
                 used += n;
                 self.offset += n;
             }

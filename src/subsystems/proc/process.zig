@@ -12,6 +12,7 @@ const hal = @import("../../hal/hal.zig");
 const ob = @import("../../ob/object.zig");
 const ob_handle = @import("../../ob/handle.zig");
 const mm_as = @import("../../mm/address_space.zig");
+const Image = @import("image.zig").Image;
 const mm_slab = @import("../../mm/slab.zig");
 const usercopy = @import("../../mm/usercopy.zig");
 const mm_addr = @import("../../mm/addr.zig");
@@ -95,8 +96,7 @@ pub const Process = struct {
     exec_owner: ?*Task = null,
     drained: wait_queue.WaitQueue = .{},
     creation_mask: std.atomic.Value(u32) = .init(0o022),
-    address_space: *mm_as.AddressSpace,
-    file_mappings: @import("file_mappings.zig").FileMappings = .{},
+    image: *Image,
     fd_table: FdTable,
     handle_table: ob_handle.HandleTable,
     cwd_lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.object_handle),
@@ -186,7 +186,7 @@ pub const Process = struct {
         self.handle_table.deinit();
         std.debug.assert(self.retired == 0 and self.task_count == 0);
         if (self.last_task) |last| last.destroyExited();
-        self.address_space.destroy();
+        self.image.release();
         alloc.destroy(self);
     }
 };
@@ -332,8 +332,9 @@ pub fn spawnFromVfs(
     const elf_bytes = try vfs.readFileAlloc(gpa, base_cwd, path);
     defer gpa.free(elf_bytes);
 
-    const as = try mm_as.AddressSpace.create(gpa);
-    errdefer as.destroy();
+    const image = try Image.create(gpa);
+    errdefer image.discard();
+    const as = image.space;
 
     const effective_argv: []const []const u8 = if (argv.len > 0) argv else &.{path};
     const loaded = try elf_loader.loadIntoAddressSpace(as, elf_bytes, path, effective_argv, envp);
@@ -350,7 +351,7 @@ pub fn spawnFromVfs(
         .pid = next_pid.fetchAdd(1, .monotonic),
         .ppid = if (parent) |p| p.pid else 0,
         .creation_mask = .init(if (parent) |p| p.creation_mask.load(.monotonic) else 0o022),
-        .address_space = as,
+        .image = image,
         .fd_table = FdTable.init(),
         .handle_table = htab,
     };
@@ -429,7 +430,7 @@ pub fn cloneThread(proc: *Process, frame: *const hal.Trap.TrapFrame, args: [6]u6
     if (!Clone.isThread(flags) or stack <= mm_as.user_va_min or stack > mm_as.user_va_max or stack & 15 != 0)
         return error.InvalidArgument;
     if (tls) |value| if (value >= mm_as.user_va_max) return error.InvalidArgument;
-    const page = proc.address_space.lockUserPage(stack - 1, true) orelse return error.BadUserPointer;
+    const page = proc.image.space.lockUserPage(stack - 1, true) orelse return error.BadUserPointer;
     page.unlock();
     // Serialize creators so the capacity check and user stores are one
     // transaction. A racing exec waits for this caller to leave the group.
@@ -445,12 +446,12 @@ pub fn cloneThread(proc: *Process, frame: *const hal.Trap.TrapFrame, args: [6]u6
     errdefer task.discard();
     if (flags & Clone.child_cleartid != 0) task.clear_child_tid = args[4];
     if (flags & Clone.parent_settid != 0 and flags & Clone.child_settid != 0) {
-        const word = try usercopy.AtomicWord.lock(proc.address_space, args[2], true);
+        const word = try usercopy.AtomicWord.lock(proc.image.space, args[2], true);
         word.unlock();
     }
-    if (flags & Clone.child_settid != 0) try usercopy.AtomicWord.store(proc.address_space, args[4], tid);
-    if (flags & Clone.parent_settid != 0) try usercopy.AtomicWord.store(proc.address_space, args[2], tid);
-    proc.address_space.shareRoot();
+    if (flags & Clone.child_settid != 0) try usercopy.AtomicWord.store(proc.image.space, args[4], tid);
+    if (flags & Clone.parent_settid != 0) try usercopy.AtomicWord.store(proc.image.space, args[2], tid);
+    proc.image.space.shareRoot();
     const guard = proc_table_lock.lock();
     task.signals.inherit(&currentTask().signals, false);
     publishLocked(proc, task);
@@ -462,8 +463,9 @@ pub fn cloneThread(proc: *Process, frame: *const hal.Trap.TrapFrame, args: [6]u6
 /// Spawns a minimal synthetic U-mode process executing raw machine code (for kernel self-tests).
 pub fn spawnRawUmodeTest(name_label: []const u8, code_bytes: []const u8) ProcError!*Process {
     const gpa = mm_slab.allocator();
-    const as = try mm_as.AddressSpace.create(gpa);
-    errdefer as.destroy();
+    const image = try Image.create(gpa);
+    errdefer image.discard();
+    const as = image.space;
 
     const code_va: u64 = 0x0000_0000_0040_0000;
     const stack_va: u64 = 0x0000_0000_0050_0000;
@@ -483,7 +485,7 @@ pub fn spawnRawUmodeTest(name_label: []const u8, code_bytes: []const u8) ProcErr
         .allocator = gpa,
         .pid = next_pid.fetchAdd(1, .monotonic),
         .ppid = 0,
-        .address_space = as,
+        .image = image,
         .fd_table = FdTable.init(),
         .handle_table = htab,
     };
@@ -507,10 +509,8 @@ pub fn spawnRawUmodeTest(name_label: []const u8, code_bytes: []const u8) ProcErr
 /// Clones `parent` via Copy-on-Write (`fork`/`clone`), returning the child's PID to the parent.
 pub fn forkCow(parent: *Process, parent_frame: *const hal.Trap.TrapFrame) ProcError!u32 {
     const gpa = mm_slab.allocator();
-    parent.address_space.mapping_mutex.lock();
-    defer parent.address_space.mapping_mutex.unlock();
-    const child_as = try parent.address_space.cloneCow();
-    errdefer child_as.destroy();
+    const image = try parent.image.fork();
+    errdefer image.discard();
 
     const child = try gpa.create(Process);
     errdefer gpa.destroy(child);
@@ -526,15 +526,13 @@ pub fn forkCow(parent: *Process, parent_frame: *const hal.Trap.TrapFrame) ProcEr
         .pid = next_pid.fetchAdd(1, .monotonic),
         .ppid = parent.pid,
         .creation_mask = .init(parent.creation_mask.load(.monotonic)),
-        .address_space = child_as,
+        .image = image,
         .fd_table = FdTable.init(),
         .handle_table = child_htab,
     };
     child.setName(parent.name());
     child.cwd = parent.retainCwd();
     errdefer child.setCwd(null);
-    try child.file_mappings.clone(gpa, &parent.file_mappings);
-    errdefer child.file_mappings.clear(child_as);
     child.fd_table.cloneFrom(&parent.fd_table);
     errdefer child.fd_table.closeAll();
 
@@ -562,17 +560,18 @@ pub fn execveFromVfs(
     const elf_bytes = try vfs.readFileAlloc(gpa, cwd, path);
     defer gpa.free(elf_bytes);
 
-    const new_as = try mm_as.AddressSpace.create(gpa);
-    errdefer new_as.destroy();
+    const replacement = try Image.create(gpa);
+    errdefer replacement.discard();
+    const new_as = replacement.space;
 
     const effective_argv: []const []const u8 = if (argv.len > 0) argv else &.{path};
     const loaded = try elf_loader.loadIntoAddressSpace(new_as, elf_bytes, path, effective_argv, envp);
 
     // Report image and writeback failures before stopping sibling threads.
     {
-        proc.address_space.mapping_mutex.lock();
-        defer proc.address_space.mapping_mutex.unlock();
-        try proc.file_mappings.sync(0, mm_as.user_va_max);
+        proc.image.space.mapping_mutex.lock();
+        defer proc.image.space.mapping_mutex.unlock();
+        try proc.image.files.sync(0, mm_as.user_va_max);
     }
     const task = currentTask();
     {
@@ -588,16 +587,17 @@ pub fn execveFromVfs(
     waitForSiblings(proc, 1);
     // No other task can return to the old image or install a new mapping.
     // Finish any writes made while the other threads were stopping.
-    const old_as = proc.address_space;
+    const previous = proc.image;
+    const old_as = previous.space;
     futex.releaseRobust(old_as, task.tid, task.robust_head);
-    proc.file_mappings.finish(old_as);
+    previous.leave();
     task.clear_child_tid = 0;
     task.signals.stack = .{};
     task.signals.restore_mask = null;
     {
         const guard = proc_table_lock.lock();
         proc.retired_usage.peak_kib = @max(proc.retired_usage.peak_kib, old_as.peakResidentKiB());
-        proc.address_space = new_as;
+        proc.image = replacement;
         task.tid = proc.pid;
         task.robust_head = 0;
         proc.exec_owner = null;
@@ -613,7 +613,7 @@ pub fn execveFromVfs(
     proc.fd_table.closeOnExec();
     frame.* = hal.Trap.initUserFrame(loaded.entry_pc, loaded.user_sp, 0);
 
-    old_as.destroy();
+    previous.release();
 }
 
 fn waitForSiblings(proc: *Process, survivors: usize) void {
@@ -656,8 +656,8 @@ fn terminateCurrent(status: i32, group: bool) noreturn {
         signal.refreshLocked(proc);
         proc_table_lock.unlock(guard);
     }
-    futex.releaseRobust(proc.address_space, task.tid, task.robust_head);
-    if (task.clear_child_tid != 0) futex.clearTid(proc.address_space, task.clear_child_tid);
+    futex.releaseRobust(proc.image.space, task.tid, task.robust_head);
+    if (task.clear_child_tid != 0) futex.clearTid(proc.image.space, task.clear_child_tid);
 
     const wstatus = blk: {
         const guard = proc_table_lock.lock();
@@ -681,7 +681,7 @@ fn terminateCurrent(status: i32, group: bool) noreturn {
         break :blk final;
     };
     waitForSiblings(proc, 0);
-    proc.file_mappings.finish(proc.address_space);
+    proc.image.leave();
 
     // Release all user resources before transitioning to zombie.
     proc.setCwd(null);
@@ -821,7 +821,7 @@ pub fn handleTrapException(info: hal.trap_types.TrapInfo, _: *anyopaque) bool {
         // like a syscall. Trap return requires interrupts masked again.
         hal.Cpu.enableIrq();
         defer hal.Cpu.disableIrq();
-        if (proc.address_space.resolveUserFault(info.fault_addr, info.kind == .page_fault_write, info.kind == .page_fault_exec)) |from_storage| {
+        if (proc.image.space.resolveUserFault(info.fault_addr, info.kind == .page_fault_write, info.kind == .page_fault_exec)) |from_storage| {
             scheduler.recordFault(from_storage);
             return true;
         } else |err| bus = err == error.BusError;

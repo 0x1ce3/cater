@@ -113,7 +113,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.getpid => proc.pid,
         posix.Sys.gettid => proc_mod.currentTask().tid,
         posix.Sys.getppid => @intCast(proc_mod.parentId(proc)),
-        posix.Sys.brk => @intCast(proc.address_space.sysBrk(args[0])),
+        posix.Sys.brk => @intCast(proc.image.space.sysBrk(args[0])),
         posix.Sys.mincore => sysMincore(proc, args[0], args[1], args[2]),
         posix.Sys.msync => sysMsync(proc, args[0], args[1], args[2]),
         posix.Sys.munmap => sysMunmap(proc, args[0], args[1]),
@@ -182,7 +182,7 @@ noinline fn sysGetcwd(proc: *Process, buf_va: u64, size: u64) i64 {
     const need = cwd.len + 1;
     if (size < need) return negErrno(.ERANGE);
     buf[buf.len - 1] = 0;
-    mm_usercopy.copyToUser(proc.address_space, buf_va, buf[buf.len - need ..]) catch |e| return mapError(e);
+    mm_usercopy.copyToUser(proc.image.space, buf_va, buf[buf.len - need ..]) catch |e| return mapError(e);
     return @intCast(need);
 }
 
@@ -192,7 +192,7 @@ noinline fn sysReadlinkat(proc: *Process, dirfd_raw: u64, path_va: u64, dst: u64
     const capacity: i32 = @bitCast(@as(u32, @truncate(size)));
     if (capacity <= 0) return negErrno(.EINVAL);
     var path_buf: [256]u8 = undefined;
-    const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
+    const path = mm_usercopy.copyStringFromUser(proc.image.space, path_va, &path_buf) catch |e| return mapError(e);
     const prefix = "/proc/self/fd/";
     const node = blk: {
         if (mem.eql(u8, path, "/proc/self/cwd")) break :blk proc.retainCwd();
@@ -216,7 +216,7 @@ noinline fn sysReadlinkat(proc: *Process, dirfd_raw: u64, path_va: u64, dst: u64
     const buf = proc.ioBuffer() catch return negErrno(.ENOMEM);
     const target = vfs.mount_mod.pathOf(node, buf) catch |e| return mapError(e);
     const length = @min(@as(usize, @intCast(capacity)), target.len);
-    mm_usercopy.copyToUser(proc.address_space, dst, target[0..length]) catch |e| return mapError(e);
+    mm_usercopy.copyToUser(proc.image.space, dst, target[0..length]) catch |e| return mapError(e);
     return @intCast(length);
 }
 
@@ -250,7 +250,7 @@ fn pathBase(proc: *Process, raw: u64, path: []const u8) !?*vfs.Vnode {
 
 fn sysMkdirat(proc: *Process, dirfd_raw: u64, path_va: u64, mode: u64) i64 {
     var path_buf: [256]u8 = undefined;
-    const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
+    const path = mm_usercopy.copyStringFromUser(proc.image.space, path_va, &path_buf) catch |e| return mapError(e);
     const cwd = pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
     defer if (cwd) |dir| dir.release();
     vfs.mkdir(cwd, path, @as(u32, @truncate(mode)) & 0o7777 & ~proc.creation_mask.load(.monotonic)) catch |e| return mapError(e);
@@ -261,8 +261,8 @@ noinline fn sysRenameat2(proc: *Process, args: [6]u64) i64 {
     if (args[4] & ~@as(u64, posix.RENAME_NOREPLACE) != 0) return negErrno(.EINVAL);
     var src: [256]u8 = undefined;
     var dst: [256]u8 = undefined;
-    const old = mm_usercopy.copyStringFromUser(proc.address_space, args[1], &src) catch |e| return mapError(e);
-    const new = mm_usercopy.copyStringFromUser(proc.address_space, args[3], &dst) catch |e| return mapError(e);
+    const old = mm_usercopy.copyStringFromUser(proc.image.space, args[1], &src) catch |e| return mapError(e);
+    const new = mm_usercopy.copyStringFromUser(proc.image.space, args[3], &dst) catch |e| return mapError(e);
     const from = pathBase(proc, args[0], old) catch |e| return mapError(e);
     defer if (from) |node| node.release();
     const to = pathBase(proc, args[2], new) catch |e| return mapError(e);
@@ -290,7 +290,7 @@ fn sysResize(proc: *Process, nr: u64, target: u64, size: u64) i64 {
         return resizeFile(file.vnode, size);
     }
     var buf: [256]u8 = undefined;
-    const path = mm_usercopy.copyStringFromUser(proc.address_space, target, &buf) catch |e| return mapError(e);
+    const path = mm_usercopy.copyStringFromUser(proc.image.space, target, &buf) catch |e| return mapError(e);
     const cwd = proc.retainCwd();
     defer if (cwd) |dir| dir.release();
     const node = vfs.mount_mod.resolve(cwd, path) catch |e| return mapError(e);
@@ -310,7 +310,7 @@ fn sysFsync(proc: *Process, fd_raw: u64) i64 {
 
 fn sysUnlinkat(proc: *Process, dirfd_raw: u64, path_va: u64, flags: u64) i64 {
     var path_buf: [256]u8 = undefined;
-    const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
+    const path = mm_usercopy.copyStringFromUser(proc.image.space, path_va, &path_buf) catch |e| return mapError(e);
     const cwd = pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
     defer if (cwd) |dir| dir.release();
     if (flags & ~@as(u64, posix.AT_REMOVEDIR) != 0) return negErrno(.EINVAL);
@@ -321,7 +321,7 @@ fn sysUnlinkat(proc: *Process, dirfd_raw: u64, path_va: u64, flags: u64) i64 {
 
 fn sysChdir(proc: *Process, path_va: u64) i64 {
     var path_buf: [256]u8 = undefined;
-    const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
+    const path = mm_usercopy.copyStringFromUser(proc.image.space, path_va, &path_buf) catch |e| return mapError(e);
     const base = proc.retainCwd();
     defer if (base) |dir| dir.release();
     const dir = vfs.mount_mod.resolve(base, path) catch |e| return mapError(e);
@@ -342,7 +342,7 @@ fn sysFchdir(proc: *Process, raw: u64) i64 {
 
 fn sysOpenat(proc: *Process, dirfd_raw: u64, path_va: u64, flags_raw: u64, mode_raw: u64) i64 {
     var path_buf: [256]u8 = undefined;
-    const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
+    const path = mm_usercopy.copyStringFromUser(proc.image.space, path_va, &path_buf) catch |e| return mapError(e);
     const cwd = pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
     defer if (cwd) |dir| dir.release();
     const flags: u32 = @truncate(flags_raw);
@@ -431,7 +431,7 @@ noinline fn sysGetdents64(proc: *Process, fd_raw: u64, dirp_va: u64, count: u64)
     }
 
     if (pos > 0) {
-        mm_usercopy.copyToUser(proc.address_space, dirp_va, kbuf[0..pos]) catch |e| return mapError(e);
+        mm_usercopy.copyToUser(proc.image.space, dirp_va, kbuf[0..pos]) catch |e| return mapError(e);
         // Publish only records successfully delivered to the caller.
         file.dir_cursor = cursor;
     }
@@ -460,11 +460,11 @@ noinline fn sysSendfile(proc: *Process, out_raw: u64, in_raw: u64, offset_va: u6
         return negErrno(.EINVAL);
     var offset: u64 = 0;
     if (offset_va != 0) {
-        offset = mm_usercopy.readUserValue(u64, proc.address_space, offset_va) catch |e| return mapError(e);
+        offset = mm_usercopy.readUserValue(u64, proc.image.space, offset_va) catch |e| return mapError(e);
         if (offset > std.math.maxInt(i64)) return negErrno(.EINVAL);
         // Validate both ends before a write can escape to the destination.
         for ([_]u64{ offset_va, offset_va + 7 }) |va| {
-            const pa = proc.address_space.pinUserPageForCopy(va, true) orelse return negErrno(.EFAULT);
+            const pa = proc.image.space.pinUserPageForCopy(va, true) orelse return negErrno(.EFAULT);
             _ = mm_frame.decRef(pa);
         }
     }
@@ -473,7 +473,7 @@ noinline fn sysSendfile(proc: *Process, out_raw: u64, in_raw: u64, offset_va: u6
     const written = src.transferTo(dst, if (offset_va != 0) offset else null, bounce[0..@min(count, bounce.len)]) catch |e| return mapError(e);
     if (offset_va != 0 and written > 0) {
         const next = offset + written;
-        mm_usercopy.writeUserValue(u64, proc.address_space, offset_va, &next) catch |e| return mapError(e);
+        mm_usercopy.writeUserValue(u64, proc.image.space, offset_va, &next) catch |e| return mapError(e);
     }
     return @intCast(written);
 }
@@ -488,17 +488,17 @@ noinline fn sysGetrandom(proc: *Process, buf_va: u64, count: u64, flags: u64) i6
     // Check both pages of a crossing request before consuming any input.
     const last = std.math.add(u64, buf_va, len - 1) catch return negErrno(.EFAULT);
     if (buf_va < mm_as.user_va_min or last >= mm_as.user_va_max) return negErrno(.EFAULT);
-    const first_pa = proc.address_space.pinUserPageForCopy(buf_va, true) orelse return negErrno(.EFAULT);
+    const first_pa = proc.image.space.pinUserPageForCopy(buf_va, true) orelse return negErrno(.EFAULT);
     _ = mm_frame.decRef(first_pa);
     if (buf_va / mm_as.page_size != last / mm_as.page_size) {
-        const last_pa = proc.address_space.pinUserPageForCopy(last, true) orelse return negErrno(.EFAULT);
+        const last_pa = proc.image.space.pinUserPageForCopy(last, true) orelse return negErrno(.EFAULT);
         _ = mm_frame.decRef(last_pa);
     }
     const bounce = proc.ioBuffer() catch return negErrno(.ENOMEM);
     defer std.crypto.secureZero(u8, bounce[0..len]);
     const mode: entropy.Mode = if (flags & posix.GRND_NONBLOCK != 0) .nonblocking else if (len <= 256 and !random) .exact else .stream;
     const n = entropy.read(bounce[0..len], mode) catch |err| return mapError(err);
-    mm_usercopy.copyToUser(proc.address_space, buf_va, bounce[0..n]) catch |err| return mapError(err);
+    mm_usercopy.copyToUser(proc.image.space, buf_va, bounce[0..n]) catch |err| return mapError(err);
     return @intCast(n);
 }
 
@@ -510,7 +510,7 @@ noinline fn sysPread(proc: *Process, raw: u64, dest: u64, count: u64, offset: u6
     if (file.flags & posix.O_ACCMODE == posix.O_WRONLY) return negErrno(.EBADF);
     const buf = proc.ioBuffer() catch return negErrno(.ENOMEM);
     const n = file.readAt(offset, buf[0..@min(count, buf.len)]) catch |e| return mapError(e);
-    if (n != 0) mm_usercopy.copyToUser(proc.address_space, dest, buf[0..n]) catch |err| return mapError(err);
+    if (n != 0) mm_usercopy.copyToUser(proc.image.space, dest, buf[0..n]) catch |err| return mapError(err);
     return @intCast(n);
 }
 
@@ -520,14 +520,14 @@ fn sysFstat(proc: *Process, fd_raw: u64, stat_va: u64) i64 {
     defer file.release();
 
     const st = buildPosixStat(file.stat());
-    mm_usercopy.writeUserValue(posix.Stat, proc.address_space, stat_va, &st) catch |e| return mapError(e);
+    mm_usercopy.writeUserValue(posix.Stat, proc.image.space, stat_va, &st) catch |e| return mapError(e);
     return 0;
 }
 
 fn sysFstatat(proc: *Process, dirfd_raw: u64, path_va: u64, stat_va: u64, flags: u64) i64 {
     if (flags & ~@as(u64, posix.AT_EMPTY_PATH | posix.AT_SYMLINK_NOFOLLOW) != 0) return negErrno(.EINVAL);
     var path_buf: [256]u8 = undefined;
-    const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
+    const path = mm_usercopy.copyStringFromUser(proc.image.space, path_va, &path_buf) catch |e| return mapError(e);
     const cwd = pathBase(proc, dirfd_raw, path) catch |e| return mapError(e);
     defer if (cwd) |dir| dir.release();
     const node_st = if (path.len == 0 and flags & posix.AT_EMPTY_PATH != 0) blk: {
@@ -535,7 +535,7 @@ fn sysFstatat(proc: *Process, dirfd_raw: u64, path_va: u64, stat_va: u64, flags:
         break :blk vfs.statPath(null, "/") catch |e| return mapError(e);
     } else vfs.statPath(cwd, path) catch |e| return mapError(e);
     const st = buildPosixStat(node_st);
-    mm_usercopy.writeUserValue(posix.Stat, proc.address_space, stat_va, &st) catch |e| return mapError(e);
+    mm_usercopy.writeUserValue(posix.Stat, proc.image.space, stat_va, &st) catch |e| return mapError(e);
     return 0;
 }
 
@@ -547,7 +547,7 @@ fn sysUname(proc: *Process, uts_va: u64) i64 {
     copyZ(&uts.version, "Cater Kernel");
     copyZ(&uts.machine, "riscv64");
     copyZ(&uts.domainname, "(none)");
-    mm_usercopy.writeUserValue(posix.UtsName, proc.address_space, uts_va, &uts) catch |e| return mapError(e);
+    mm_usercopy.writeUserValue(posix.UtsName, proc.image.space, uts_va, &uts) catch |e| return mapError(e);
     return 0;
 }
 
@@ -559,28 +559,28 @@ noinline fn sysMincore(proc: *Process, address: u64, length: u64, out: u64) i64 
     var done: usize = 0;
     while (done < count) {
         const chunk = vec[0..@min(vec.len, count - done)];
-        proc.address_space.residency(address + done * mm_as.page_size, chunk) catch return negErrno(.ENOMEM);
-        mm_usercopy.copyToUser(proc.address_space, out + done, chunk) catch |e| return mapError(e);
+        proc.image.space.residency(address + done * mm_as.page_size, chunk) catch return negErrno(.ENOMEM);
+        mm_usercopy.copyToUser(proc.image.space, out + done, chunk) catch |e| return mapError(e);
         done += chunk.len;
     }
     return 0;
 }
 
 fn sysMsync(proc: *Process, address: u64, length: u64, flags: u64) i64 {
-    proc.address_space.mapping_mutex.lock();
-    defer proc.address_space.mapping_mutex.unlock();
+    proc.image.space.mapping_mutex.lock();
+    defer proc.image.space.mapping_mutex.unlock();
     if (flags != posix.MS_SYNC) return negErrno(.EINVAL);
     const end = mappings.endOf(address, length) catch |err| return mapError(err);
-    if (!proc.address_space.covers(address, end)) return negErrno(.ENOMEM);
-    proc.file_mappings.sync(address, end) catch |e| return mapError(e);
+    if (!proc.image.space.covers(address, end)) return negErrno(.ENOMEM);
+    proc.image.files.sync(address, end) catch |e| return mapError(e);
     return 0;
 }
 
 fn sysMunmap(proc: *Process, addr_va: u64, length: u64) i64 {
-    proc.address_space.mapping_mutex.lock();
-    defer proc.address_space.mapping_mutex.unlock();
+    proc.image.space.mapping_mutex.lock();
+    defer proc.image.space.mapping_mutex.unlock();
     if (length == 0) return negErrno(.EINVAL);
-    proc.file_mappings.unmap(proc.address_space, addr_va, length) catch |e| return mapError(e);
+    proc.image.files.unmap(proc.image.space, addr_va, length) catch |e| return mapError(e);
     return 0;
 }
 
@@ -597,7 +597,7 @@ fn sysMprotect(proc: *Process, address: u64, length: u64, prot: u64) i64 {
     if (address % mm_as.page_size != 0) return negErrno(.EINVAL);
     if (length == 0) return 0;
     const end = mappings.endOf(address, length) catch return negErrno(.ENOMEM);
-    proc.address_space.protect(address, end, access) catch |err| switch (err) {
+    proc.image.space.protect(address, end, access) catch |err| switch (err) {
         error.NotMapped => return negErrno(.ENOMEM),
         else => return mapError(err),
     };
@@ -614,8 +614,8 @@ fn sysMmap(
     offset: u64,
 ) i64 {
     if (length == 0 or length > mm_as.user_va_max) return negErrno(.EINVAL);
-    proc.address_space.mapping_mutex.lock();
-    defer proc.address_space.mapping_mutex.unlock();
+    proc.image.space.mapping_mutex.lock();
+    defer proc.image.space.mapping_mutex.unlock();
     const access = pageAccess(prot) catch |err| return mapError(err);
     const sharing = flags & (posix.MAP_SHARED | posix.MAP_PRIVATE);
     if (sharing != posix.MAP_SHARED and sharing != posix.MAP_PRIVATE) return negErrno(.EINVAL);
@@ -625,10 +625,10 @@ fn sysMmap(
     const fixed: ?u64 = if (flags & posix.MAP_FIXED != 0) addr_hint else null;
     if (fixed) |base| {
         const end = mappings.endOf(base, length) catch |e| return mapError(e);
-        if (proc.file_mappings.overlaps(base, end)) return negErrno(.EBUSY);
+        if (proc.image.files.overlaps(base, end)) return negErrno(.EBUSY);
     }
     if (flags & posix.MAP_ANONYMOUS != 0) {
-        const va = proc.address_space.mapAnonymous(fixed, length, access, shared) catch |e| return mapError(e);
+        const va = proc.image.space.mapAnonymous(fixed, length, access, shared) catch |e| return mapError(e);
         return @intCast(va);
     }
 
@@ -642,12 +642,12 @@ fn sysMmap(
     if (shared) {
         if (fixed != null or prot == posix.PROT_NONE) return negErrno(.EINVAL);
         if (access.execute or (access.write and mode != posix.O_RDWR)) return negErrno(.EACCES);
-        const va = proc.file_mappings.map(proc.address_space, file.vnode, offset, length, access.write) catch |e| return mapError(e);
+        const va = proc.image.files.map(proc.image.space, file.vnode, offset, length, access.write) catch |e| return mapError(e);
         return @intCast(va);
     }
     const vmo = file.snapshot(offset, mem.alignForward(u64, length, mm_as.page_size)) catch |e| return mapError(e);
     defer if (vmo) |object| object.release();
-    const va = proc.address_space.mapSnapshot(vmo, fixed, length, access) catch |e| return mapError(e);
+    const va = proc.image.space.mapSnapshot(vmo, fixed, length, access) catch |e| return mapError(e);
     return @intCast(va);
 }
 
@@ -665,7 +665,7 @@ noinline fn sysExecve(
 ) ?i64 {
     const gpa = mm_slab.allocator();
     var path_buf: [256]u8 = undefined;
-    const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e| return mapError(e);
+    const path = mm_usercopy.copyStringFromUser(proc.image.space, path_va, &path_buf) catch |e| return mapError(e);
 
     var argv_list: std.ArrayList([]u8) = .empty;
     defer {
@@ -678,8 +678,8 @@ noinline fn sysExecve(
         envp_list.deinit(gpa);
     }
 
-    copyUserStringArray(gpa, proc.address_space, argv_va, &argv_list) catch |e| return mapError(e);
-    copyUserStringArray(gpa, proc.address_space, envp_va, &envp_list) catch |e| return mapError(e);
+    copyUserStringArray(gpa, proc.image.space, argv_va, &argv_list) catch |e| return mapError(e);
+    copyUserStringArray(gpa, proc.image.space, envp_va, &envp_list) catch |e| return mapError(e);
 
     var argv_slices: [32][]const u8 = undefined;
     for (argv_list.items, 0..) |s, i| argv_slices[i] = s;

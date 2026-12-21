@@ -43,8 +43,8 @@ pub const Usage = struct {
 /// Until the zombie is published its final interval still advances.
 pub fn ownLocked(owner: *Process) Usage {
     var result = owner.retired_usage;
-    result.peak_kib = @max(result.peak_kib, owner.address_space.peakResidentKiB());
     if (owner.state != .running) return result;
+    result.peak_kib = @max(result.peak_kib, owner.image.space.peakResidentKiB());
     var it = owner.tasks.first;
     while (it) |node| : (it = node.next)
         result.cpu.add(scheduler.usage(proc.Task.fromNode(node).thread));
@@ -69,7 +69,7 @@ pub fn get(owner: *Process, which: i32) error{InvalidArgument}!Usage {
         p.RUSAGE_CHILDREN => owner.child_usage,
         p.RUSAGE_THREAD => .{
             .cpu = scheduler.usage(proc.currentTask().thread),
-            .peak_kib = @max(owner.retired_usage.peak_kib, owner.address_space.peakResidentKiB()),
+            .peak_kib = @max(owner.retired_usage.peak_kib, owner.image.space.peakResidentKiB()),
         },
         else => error.InvalidArgument,
     };

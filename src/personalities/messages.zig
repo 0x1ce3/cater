@@ -82,7 +82,7 @@ const MessageDestination = struct {
     }
 
     fn publish(self: *MessageDestination, source: []const u8, bytes: []const u8) !void {
-        const space = self.proc.address_space;
+        const space = self.proc.image.space;
         for (self.vectors) |vec| {
             if (self.copied == bytes.len) break;
             const size = @min(bytes.len - self.copied, vec.iov_len);
@@ -198,7 +198,7 @@ noinline fn sendMessage(proc: *Process, socket: *Socket, vectors: []const posix.
     for (vectors) |vec| {
         const n = @min(payload.len - used, vec.iov_len);
         if (n == 0) continue;
-        mm_usercopy.copyFromUser(proc.address_space, payload[used..][0..n], vec.iov_base) catch |err| return mapError(err);
+        mm_usercopy.copyFromUser(proc.image.space, payload[used..][0..n], vec.iov_base) catch |err| return mapError(err);
         used += n;
         if (used == payload.len) break;
     }
@@ -227,14 +227,14 @@ noinline fn sendPacket(proc: *Process, socket: *Socket, vectors: []const posix.I
     var control: [ip_options.max_send]u8 = undefined;
     if (target.control_len > control.len) return negErrno(.EMSGSIZE);
     const bytes = control[0..target.control_len];
-    if (bytes.len != 0) mm_usercopy.copyFromUser(proc.address_space, bytes, target.control) catch |err| return mapError(err);
+    if (bytes.len != 0) mm_usercopy.copyFromUser(proc.image.space, bytes, target.control) catch |err| return mapError(err);
     const options = socket.ipOptions().transmit(bytes) catch |err| return mapError(err);
     var payload: [max_payload]u8 = undefined;
     var used: usize = 0;
     for (vectors) |vec| {
         if (vec.iov_len == 0) continue;
         if (vec.iov_len > payload.len - used) return negErrno(.EMSGSIZE);
-        mm_usercopy.copyFromUser(proc.address_space, payload[used..][0..vec.iov_len], vec.iov_base) catch |err| return mapError(err);
+        mm_usercopy.copyFromUser(proc.image.space, payload[used..][0..vec.iov_len], vec.iov_base) catch |err| return mapError(err);
         used += vec.iov_len;
     }
     const no_wait = socket.nonblocking.load(.monotonic) or flags & posix.MSG_DONTWAIT != 0;
@@ -255,7 +255,7 @@ noinline fn sysRead(proc: *Process, file: *vfs.FileObject, buf_va: u64, count: u
     // Validate that the target user buffer is writable BEFORE potentially blocking on console/pipe I/O.
     const check_end = std.math.add(u64, buf_va, count) catch return negErrno(.EFAULT);
     if (buf_va < mm_as.user_va_min or check_end > mm_as.user_va_max) return negErrno(.EFAULT);
-    const first_pa = proc.address_space.pinUserPageForCopy(buf_va, true) orelse return negErrno(.EFAULT);
+    const first_pa = proc.image.space.pinUserPageForCopy(buf_va, true) orelse return negErrno(.EFAULT);
     _ = mm_frame.decRef(first_pa);
 
     if (Socket.fromFile(file)) |socket| {
@@ -264,7 +264,7 @@ noinline fn sysRead(proc: *Process, file: *vfs.FileObject, buf_va: u64, count: u
             return dest.receive(socket, 0);
         }
         // A usercopy fault must leave the receive cursor unchanged.
-        const dest = mm_usercopy.ReadDestination{ .space = proc.address_space, .address = buf_va };
+        const dest = mm_usercopy.ReadDestination{ .space = proc.image.space, .address = buf_va };
         return @intCast(socket.readInto(count, dest, mm_usercopy.ReadDestination.deliver) catch |err| return mapError(err));
     }
     const chunk_len: usize = @intCast(@min(count, 4096));
@@ -272,7 +272,7 @@ noinline fn sysRead(proc: *Process, file: *vfs.FileObject, buf_va: u64, count: u
     const n = file.read(bounce[0..chunk_len]) catch |e| return mapError(e);
     defer if (file.vnode.kind == .char_dev) std.crypto.secureZero(u8, bounce[0..n]);
     if (n > 0) {
-        mm_usercopy.copyToUser(proc.address_space, buf_va, bounce[0..n]) catch |e| return mapError(e);
+        mm_usercopy.copyToUser(proc.image.space, buf_va, bounce[0..n]) catch |e| return mapError(e);
     }
     return @intCast(n);
 }
@@ -292,7 +292,7 @@ noinline fn sysWrite(proc: *Process, file: *vfs.FileObject, buf_va: u64, count: 
 
     while (total < limit) {
         const chunk = @min(bounce.len, limit - total);
-        mm_usercopy.copyFromUser(proc.address_space, bounce[0..chunk], buf_va + total) catch |e| {
+        mm_usercopy.copyFromUser(proc.image.space, bounce[0..chunk], buf_va + total) catch |e| {
             return if (total > 0) @intCast(total) else mapError(e);
         };
         const n = file.write(bounce[0..chunk]) catch |e| {
@@ -320,7 +320,7 @@ noinline fn sysVector(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u
     const sending = nr == posix.Sys.sendmmsg;
     var batch: Batch = .{};
     if (!sending and args[4] != 0) {
-        const ts = mm_usercopy.readUserValue(posix.Timespec, proc.address_space, args[4]) catch |err| return mapError(err);
+        const ts = mm_usercopy.readUserValue(posix.Timespec, proc.image.space, args[4]) catch |err| return mapError(err);
         batch.deadline = time.uptimeUs() +| (ts.waitMicros() catch return negErrno(.EINVAL));
     }
     const wait_one = !sending and args[3] & posix.MSG_WAITFORONE != 0;
@@ -333,7 +333,7 @@ noinline fn sysVector(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u
         if (sending) {
             // Validate both pages of a possibly unaligned output before sending.
             for ([_]u64{ batch.result, batch.result +| 3 }) |va| {
-                const pa = proc.address_space.pinUserPageForCopy(va, true) orelse return if (done > 0) done else negErrno(.EFAULT);
+                const pa = proc.image.space.pinUserPageForCopy(va, true) orelse return if (done > 0) done else negErrno(.EFAULT);
                 _ = mm_frame.decRef(pa);
             }
         }
@@ -341,7 +341,7 @@ noinline fn sysVector(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u
         if (rc < 0) return if (done != 0) done else rc;
         if (sending) {
             const len: u32 = @intCast(rc);
-            mm_usercopy.writeUserValue(u32, proc.address_space, batch.result, &len) catch |err| return if (done > 0) done else mapError(err);
+            mm_usercopy.writeUserValue(u32, proc.image.space, batch.result, &len) catch |err| return if (done > 0) done else mapError(err);
         } else if (!batch.received) return done;
         if (batch.stop) return done + 1;
         if (wait_one) flags |= posix.MSG_DONTWAIT;
@@ -357,13 +357,13 @@ noinline fn vectorIo(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u6
     var msg = posix.MsgHdr{ .msg_iov = args[1], .msg_iovlen = args[2] };
     if (message) {
         if (socket == null) return negErrno(.ENOTSOCK);
-        msg = mm_usercopy.readUserValue(posix.MsgHdr, proc.address_space, args[1]) catch |err| return mapError(err);
+        msg = mm_usercopy.readUserValue(posix.MsgHdr, proc.image.space, args[1]) catch |err| return mapError(err);
     }
     var table: [64]posix.IoVec = undefined;
     if (msg.msg_iovlen > table.len) return negErrno(if (message) .EMSGSIZE else .EINVAL);
     const vectors = table[0..msg.msg_iovlen];
     if (vectors.len != 0) {
-        mm_usercopy.copyFromUser(proc.address_space, mem.sliceAsBytes(vectors), msg.msg_iov) catch |err| return mapError(err);
+        mm_usercopy.copyFromUser(proc.image.space, mem.sliceAsBytes(vectors), msg.msg_iov) catch |err| return mapError(err);
     } else if (!message) return 0;
     if (file.vnode.kind == .anonymous) return events.transfer(proc, file, writing, vectors);
     if (socket != null) {

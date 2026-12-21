@@ -19,7 +19,7 @@ pub fn operate(p: *proc.Process, args: [6]u64) !i64 {
     const value: u32 = @truncate(args[2]);
     const bits: u32 = if (cmd == F.wait_bitset or cmd == F.wake_bitset) @truncate(args[5]) else F.any;
     if (op & F.clock_realtime != 0 and cmd != F.wait_bitset and cmd != F.wait) return neg(.ENOSYS);
-    const space = p.address_space;
+    const space = p.image.space;
     switch (cmd) {
         F.wait, F.wait_bitset => {
             const deadline = if (args[3] == 0) std.math.maxInt(u64) else blk: {
@@ -45,7 +45,7 @@ pub fn operate(p: *proc.Process, args: [6]u64) !i64 {
 /// Register an exit-time list or read a task's immutable CPU assignment
 /// and robust list head. A zero TID always denotes the calling task.
 pub fn query(p: *proc.Process, nr: u64, args: [6]u64) !i64 {
-    const space = p.address_space;
+    const space = p.image.space;
     const size: u64 = @sizeOf(abi.RobustListHead);
     if (nr == abi.Sys.getcpu) {
         const cpu = percpu.current().cpu_id;

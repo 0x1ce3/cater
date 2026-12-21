@@ -23,13 +23,13 @@ fn clock(p: *proc.Process, nr: u64, id: u32, address: u64) !i64 {
         .tv_sec = @intCast(us / 1_000_000),
         .tv_nsec = @intCast((us % 1_000_000) * 1000),
     };
-    try copy.writeUserValue(abi.Timespec, p.address_space, address, &result);
+    try copy.writeUserValue(abi.Timespec, p.image.space, address, &result);
     return 0;
 }
 
 fn writeUsage(p: *proc.Process, address: u64, result: proc.children.Result) !void {
     if (result.pid == 0 or address == 0) return;
-    try copy.writeUserValue(abi.Rusage, p.address_space, address, &result.usage.record());
+    try copy.writeUserValue(abi.Rusage, p.image.space, address, &result.usage.record());
 }
 
 /// Query resource or group state, move a process or collect a child transition.
@@ -39,11 +39,11 @@ pub fn dispatch(p: *proc.Process, nr: u64, args: [6]u64) !i64 {
         abi.Sys.clock_gettime, abi.Sys.clock_getres => return clock(p, nr, @truncate(args[0]), args[1]),
         abi.Sys.getrusage => {
             const usage = try proc.accounting.get(p, pid);
-            try copy.writeUserValue(abi.Rusage, p.address_space, args[1], &usage.record());
+            try copy.writeUserValue(abi.Rusage, p.image.space, args[1], &usage.record());
             return 0;
         },
         abi.Sys.times => {
-            if (args[0] != 0) try copy.writeUserValue(abi.Tms, p.address_space, args[0], &proc.accounting.times(p));
+            if (args[0] != 0) try copy.writeUserValue(abi.Tms, p.image.space, args[0], &proc.accounting.times(p));
             return abi.usage.ticks(time.uptimeUs());
         },
         abi.Sys.getpgid => return (try proc.groups.query(p, pid)).pgid,
@@ -56,7 +56,7 @@ pub fn dispatch(p: *proc.Process, nr: u64, args: [6]u64) !i64 {
         abi.Sys.wait4 => {
             const result = try proc.waitChild(p, try Request.wait4(pid, args[2]));
             if (result.pid != 0 and args[1] != 0)
-                try copy.writeUserValue(i32, p.address_space, args[1], &result.wstatus);
+                try copy.writeUserValue(i32, p.image.space, args[1], &result.wstatus);
             try writeUsage(p, args[3], result);
             return result.pid;
         },
@@ -64,7 +64,7 @@ pub fn dispatch(p: *proc.Process, nr: u64, args: [6]u64) !i64 {
             const request = try Request.waitid(args[0], args[1], args[3]);
             const result = try proc.waitChild(p, request);
             try writeUsage(p, args[4], result);
-            if (args[2] != 0) try copy.writeUserValue(abi.SigInfo, p.address_space, args[2], &result.info());
+            if (args[2] != 0) try copy.writeUserValue(abi.SigInfo, p.image.space, args[2], &result.info());
             return 0;
         },
         else => unreachable,

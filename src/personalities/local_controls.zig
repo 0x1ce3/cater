@@ -49,7 +49,7 @@ pub const Outgoing = struct {
         if (len == 0) return;
         var storage: [1024]u8 = undefined;
         if (len > storage.len) return error.MessageTooLarge;
-        try usercopy.copyFromUser(proc.address_space, storage[0..len], addr);
+        try usercopy.copyFromUser(proc.image.space, storage[0..len], addr);
         var requests = Requests{};
         try requests.parse(storage[0..len], actual);
         try proc.fd_table.retainMany(requests.numbers[0..requests.count], self.files[0..requests.count]);

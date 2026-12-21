@@ -10,7 +10,7 @@ const console = @import("../subsystems/tty/console.zig");
 
 /// Translate a request after the caller has verified the console vnode.
 pub fn ioctl(caller: *proc.Process, request: u64, arg: u64) !i64 {
-    const space = caller.address_space;
+    const space = caller.image.space;
     switch (request) {
         p.TIOCGWINSZ => try copy.writeUserValue(p.Winsize, space, arg, &console.size()),
         tty.TIOCSWINSZ => console.resize(try copy.readUserValue(p.Winsize, space, arg)),
