@@ -27,7 +27,7 @@ Except for a temporary shared image during `vfork`, each process has its own har
 
 Because user programs freely control register `x4` (`tp`, used for user TLS in RISC-V psABI), Cater never trusts `tp` upon trapping from U-mode (`sstatus.SPP == 0`):
 
-1. **Kernel-Stack-Top `tp` Save Slot**: Every thread reserves 16 bytes at the top of its 16 KiB kernel stack (`trap_stack_top = raw_stack_top - 16`, 16-byte aligned).
+1. **Kernel-Stack-Top `tp` Save Slot**: Every thread reserves 16 bytes at the top of its 32 KiB kernel stack (`trap_stack_top = raw_stack_top - 16`, 16-byte aligned).
 2. **Return to U-Mode (`.Lrestore_from_sp` / `riscvReturnToUser`)**:
    - Masks local interrupts (`csrci sstatus, 2`) and clears `SIE` in the written `sstatus` image (letting `sret` atomically restore `SIE <- SPIE`).
    - When `SPP == 0`, writes the **current hart's** live kernel `PerCpu` pointer into `560(sp)` (`trap_stack_top`), parks `sp + 560` into `sscratch`, restores user `x4` from `32(sp)` and user `sp` from `16(sp)`, and executes `sret`.
@@ -810,7 +810,7 @@ A zero lease duration means DHCP is still negotiating. A zero DNS address means 
 
 `udp_exchange` takes a remote IPv4 address in `a0`, a nonzero port in `a1`, the request pointer and length in `a2` and `a3`, and the response pointer and capacity in `a4` and `a5`. Address and port are numeric values in host byte order. The kernel copies the request before transmission and copies the reply after releasing the network mutex. Invalid user memory returns `-EFAULT`. Requests above 1472 bytes and insufficient reply capacity return `-EINVAL` without partial delivery. A closed local destination returns `-ECONNREFUSED`. The one-second timeout includes ARP. The SDK retains `udpExchange` for native callers. `lookup` and `resolve` use [datagram sockets](#ipv4-datagram-sockets).
 
-Each thread lazily allocates its own 4 KiB scratch page for synchronous POSIX I/O. A blocked syscall retains exclusive access until it returns. Keeping this page off the 16 KiB guarded kernel stack leaves space for FAT32 journal writes and nested timer traps. CI runs the QEMU suites in debug and safe builds to exercise both code layouts.
+Each thread lazily allocates its own 4 KiB scratch page for synchronous POSIX I/O. A blocked syscall retains exclusive access until it returns. Keeping this page off the 32 KiB guarded kernel stack leaves space for FAT32 journal writes and nested timer traps. CI runs the QEMU suites in debug and safe builds to exercise both code layouts.
 
 ### Network diagnostics
 
