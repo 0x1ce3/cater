@@ -2,7 +2,6 @@
 //! buffers and the direct child. Consume blocked signals in the same poll
 //! loop as terminal I/O. Restore the outer terminal before stopping.
 
-const std = @import("std");
 const cater = @import("cater");
 const api = cater.posix;
 const p = cater.abi.posix;
@@ -293,7 +292,12 @@ pub const Relay = struct {
                 continue;
             }
             if (ready & p.POLLOUT != 0) try self.input.send(self.master);
-            if (fds[2].revents != 0) try self.receiveInput();
+            if (fds[2].revents != 0) {
+                try self.receiveInput();
+                // Even a full PTY accepts unquoted flow control and flush
+                // characters. Try once before waiting for general POLLOUT.
+                try self.input.send(self.master);
+            }
         }
     }
 
