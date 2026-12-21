@@ -5,10 +5,11 @@ const cater = @import("cater");
 
 const std = @import("std");
 const links = cater.abi.net_link;
+const routes = cater.routes;
 const LinkInfo = cater.abi.native.LinkInfo;
 
 fn usage() u8 {
-    cater.io.eprint("usage: netinfo [-6|-a] [-i interface]\n", .{});
+    cater.io.eprint("usage: netinfo [-6|-a] [-i interface] [-r [address]]\n", .{});
     return 2;
 }
 
@@ -16,6 +17,8 @@ fn usage() u8 {
 pub fn main(args: []const [:0]const u8) u8 {
     var v6 = false;
     var both = false;
+    var routing = false;
+    var target: ?[]const u8 = null;
     var index: u32 = 0;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -23,8 +26,26 @@ pub fn main(args: []const [:0]const u8) u8 {
             i += 1;
             if (i >= args.len or index != 0) return usage();
             index = cater.ipv6.zone(args[i]) orelse return usage();
-        } else if (!v6 and !both and std.mem.eql(u8, args[i], "-a")) both = true else if (!v6 and !both and std.mem.eql(u8, args[i], "-6")) v6 = true else return usage();
+        } else if (!v6 and !both and std.mem.eql(u8, args[i], "-a")) {
+            both = true;
+        } else if (!v6 and !both and std.mem.eql(u8, args[i], "-6")) {
+            v6 = true;
+        } else if (!routing and std.mem.eql(u8, args[i], "-r")) {
+            routing = true;
+        } else if (routing and target == null and !std.mem.startsWith(u8, args[i], "-")) {
+            target = args[i];
+        } else return usage();
     }
+    if (routing) return showRoutes(index, v6, both, target) catch |err| {
+        const reason: []const u8 = switch (err) {
+            error.NoDevice => "interface unavailable",
+            error.NetworkUnreachable => "network unreachable",
+            error.AddressNotAvailable => "source address unavailable",
+            else => @errorName(err),
+        };
+        cater.io.eprint("netinfo: route query failed ({s})\n", .{reason});
+        return 1;
+    };
     if (index == 0 or index == links.loopback) {
         if (!v6 and loopback() != 0) return 1;
         if (v6 or both) {
@@ -39,6 +60,50 @@ pub fn main(args: []const [:0]const u8) u8 {
         if (show(links.indexForSlot(slot), both, v6, false) != 0) return 1;
     }
     return 0;
+}
+
+fn showRoutes(index: u32, v6: bool, both: bool, target: ?[]const u8) !u8 {
+    const p = cater.abi.posix;
+    if (target) |literal| {
+        if (cater.ipv4.parse(literal)) |address| {
+            if (v6) return usage();
+            printRoute(try routes.lookup(.{ .v4 = address }, index));
+        } else {
+            const ip = cater.ipv6.parseScoped(literal) orelse return usage();
+            if (ip.address.mapped() != null or (index != 0 and ip.scope != 0 and ip.scope != index)) return usage();
+            printRoute(try routes.lookup(.{ .v6 = ip.address }, if (index != 0) index else ip.scope));
+        }
+        return 0;
+    }
+    if (index != 0) {
+        var info: LinkInfo = .{};
+        if (cater.native.linkInfo(index, &info) < 0) return error.NoDevice;
+    }
+    var rows: [routes.capacity]routes.Route = undefined;
+    const family = if (both) p.AF_UNSPEC else if (v6) p.AF_INET6 else p.AF_INET;
+    const count = try routes.list(family, index, &rows);
+    for (rows[0..count]) |row| printRoute(row);
+    return 0;
+}
+
+fn printRoute(route: routes.Route) void {
+    var address: [39]u8 = undefined;
+    var line: [208]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&line);
+    if (route.local) writer.writeAll("local ") catch unreachable;
+    if (route.bits == 0) {
+        writer.writeAll("default") catch unreachable;
+    } else {
+        writer.writeAll(route.destination.format(&address)) catch unreachable;
+        if (route.bits != @as(u8, if (route.destination == .v4) 32 else 128))
+            writer.print("/{d}", .{route.bits}) catch unreachable;
+    }
+    if (route.gateway) |ip| writer.print(" via {s}", .{ip.format(&address)}) catch unreachable;
+    writer.print(" dev {s}", .{links.name(route.index) orelse "?"}) catch unreachable;
+    if (route.source) |ip| writer.print(" src {s}", .{ip.format(&address)}) catch unreachable;
+    if (route.metric != 0) writer.print(" metric {d}", .{route.metric}) catch unreachable;
+    writer.writeByte('\n') catch unreachable;
+    cater.io.writeAll(1, writer.buffered());
 }
 
 fn show(index: u32, both: bool, v6: bool, required: bool) u8 {
