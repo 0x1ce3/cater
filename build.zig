@@ -24,6 +24,8 @@ pub fn build(b: *std.Build) void {
     const udp_port = b.option(u16, "udp-port", "Forward a host loopback UDP port to guest port 2223");
     const echo_port = b.option(u16, "echo-port", "Forward a host loopback TCP port to guest port 2222");
     const virtio_pci = b.option(bool, "virtio-pci", "Use modern PCI VirtIO devices instead of MMIO in QEMU") orelse false;
+    const net_links = b.option(u8, "net-links", "Ethernet adapters in the interactive guest (1 to 4)") orelse 1;
+    if (net_links < 1 or net_links > 4) @panic("-Dnet-links must be in 1..4");
     const virtio_net = b.option(bool, "virtio-net", "Attach Ethernet for interactive runs") orelse true;
     const virtio_rng = b.option(bool, "virtio-rng", "Attach a VirtIO entropy source in QEMU") orelse true;
     const clock = b.option(Clock, "clock", "Bootstrap time from the RTC, firmware only or uptime only") orelse .auto;
@@ -129,6 +131,7 @@ pub fn build(b: *std.Build) void {
     if (virtio_pci) run_qemu.addArg("--virtio-pci");
     if (!virtio_rng) run_qemu.addArg("--no-rng");
     if (!virtio_net) run_qemu.addArg("--no-net");
+    if (net_links > 1) run_qemu.addArgs(&.{ "--net-links", b.fmt("{d}", .{net_links}) });
     if (fw_code) |p| run_qemu.addArgs(&.{ "--fw-code", p });
     if (fw_vars) |p| run_qemu.addArgs(&.{ "--fw-vars", p });
     run_step.dependOn(&run_qemu.step);
@@ -149,6 +152,7 @@ pub fn build(b: *std.Build) void {
 
     const interactive = if (ktest) buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, false, clock).disk_img else normal_img.disk_img;
     inline for (.{
+        .{ "links", "Verify two Ethernet adapters, routes, socket bindings and concurrent traffic" },
         .{ "groups", "Verify IPv4 broadcast, multicast and IGMP on an isolated Ethernet link" },
         .{ "ipv6", "Verify IPv6 discovery, routing, UDP and MLD on an isolated Ethernet link" },
     }) |fixture| {
@@ -330,7 +334,7 @@ fn buildInitrd(
         "user/linux/affinity.c",     "user/linux/scheduling.c",   "user/linux/pty.c",
         "user/linux/recording.c",    "user/linux/procfs.c",       "user/linux/monitor.c",
         "user/linux/clock.c",        "user/linux/file_times.c",   "user/linux/loopback.c",
-        "user/linux/groups.c",       "user/linux/ipv6.c",
+        "user/linux/groups.c",       "user/linux/ipv6.c",         "user/linux/links.c",
     };
     probe.root_module.addCSourceFiles(.{ .files = &([_][]const u8{ "user/linux/musl_test.c", "user/linux/signals.c" } ++ shared_probes), .flags = warnings });
     run_mktar.addArg("--file");
