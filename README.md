@@ -35,7 +35,7 @@ zig build test
 # 3. Build kernel ELF, 32 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 75 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 79 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -133,7 +133,7 @@ Run these commands in the Cater shell to inspect related programs and limit a sh
 ps
 ps -p 1
 ps -g 0
-setsid ps -s 0
+setsid -w ps -s 0
 setsid -f -w echo done
 timeout -g -v -k 100ms 400ms busybox sh -c '(trap "" TERM; exec /bin/busybox sleep 5) & wait'
 ```
@@ -141,6 +141,37 @@ timeout -g -v -k 100ms 400ms busybox sh -c '(trap "" TERM; exec /bin/busybox sle
 [`ps`](user/apps/ps.zig) shows the PID, parent, process group, session, thread count, state and command. Filter by PID with `-p`, group with `-g` or session with `-s`. Zero selects the corresponding ID of `ps`. A running process can be waiting for input. A zombie has exited and still has a status for its parent.
 
 [`setsid`](user/apps/setsid.zig) starts a new session. It forks if the caller leads a group or if you pass `-f`. With `-w` it waits for a forked command and returns its status. In the final example the shell receives `TERM` and the remaining worker receives `KILL` after the grace period. Workers that start a separate session leave the monitored group. See [process groups and child waits](docs/userspace-and-syscalls.md#process-groups-and-child-waits) for the SDK and Linux interfaces.
+
+## Terminal and shell jobs
+
+Boot with `zig build run` and type into QEMU's serial terminal. Run `cat | cat` and press **Ctrl+Z**. The shell reports a stopped job. Use the number it prints in place of `%1`.
+
+```sh
+jobs
+bg %1
+wait %1
+fg %1
+```
+
+The first `cat` tries to read in the background, so the terminal stops the pipeline again. After `fg`, enter a line and press **Ctrl+C** to interrupt the whole pipeline. **Ctrl+\** sends the quit signal. **Ctrl+D** ends an empty read. At an empty shell prompt it exits the shell and PID 1 starts a new one.
+
+```sh
+busybox sleep 60 &
+jobs
+kill -STOP %1
+wait %1
+bg %1
+kill %1
+wait %1
+busybox tty
+busybox stty -a
+musl-test --terminal
+dynamic-test --terminal-jobs
+```
+
+A final unquoted `&` starts an external command or pipeline in the background. The [shell](user/apps/shell_jobs.zig) tracks 16 jobs with up to two commands each. `fg` and `bg` default to the most recently launched active job. `wait` without arguments waits for each job to finish or stop. Interrupting `wait` leaves those jobs intact. `kill` accepts a positive PID or a job number prefixed with `%`. It sends `TERM` unless you specify a signal.
+
+**Backspace** deletes a character, **Ctrl+W** erases a word, **Ctrl+U** clears the line and **Ctrl+V** quotes the next byte. The shell accepts up to 256 bytes per command line. A stopped application gets its [terminal modes](docs/userspace-and-syscalls.md#terminal-control) back on `fg`. The shell restores its own settings after an interrupt. To time an interactive command, try `timeout -g 30 cat`.
 
 ## Local sockets
 

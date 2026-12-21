@@ -93,10 +93,10 @@ The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `A
 - The first musl run reached `set_tid_address` and then faulted on an F/D instruction. The [trap frame](../src/hal/arch/riscv64/trap.zig) now carries user floating-point state. `gettid` and `set_tid_address` return the caller's TID, which equals the PID for the initial thread. `clone` accepts a fork with `SIGCHLD` and a zero stack, or a [shared-resource thread](#threads-and-futexes).
 - BusyBox queried IDs and previously attempted credential changes after missing ID calls. Real and effective UID and GID now match the single zero-valued identity in `stat` and the auxiliary vector. There are no credential changes or permission checks based on separate users. `umask` starts at `0022` and affects ramfs file and directory creation. FAT32 retains its fixed modes.
 - `rt_sigprocmask` operates on an eight-byte kernel set, never blocks `SIGKILL` or `SIGSTOP`, and supports a null input to query the current mask. The creation and signal masks survive fork and exec. See [signal delivery](#signal-delivery) for disposition and wait semantics.
-- musl and `ls` use `ioctl(TIOCGWINSZ)` for terminal detection. The serial console reports 80 columns and 24 rows. Pipes, other devices and unknown requests return `ENOTTY`. A bad descriptor returns `EBADF`.
+- musl and `ls` use `ioctl(TIOCGWINSZ)` for terminal detection. The [serial console](#terminal-control) starts at 80 columns and 24 rows. Pipes, other devices and unknown requests return `ENOTTY`. A bad descriptor returns `EBADF`.
 - `cat` and `cp` probed `sendfile` and fell back to `read` and `write` before the syscall was available. Each call can move up to 4096 bytes from a regular file. A supplied signed offset advances independently of the descriptor. With a null offset, duplicates and fork share the input position. Only bytes accepted by the destination advance it. Callers loop on short results. A nonregular source, a self-copy, an append destination or a negative offset returns `EINVAL`. An invalid offset pointer gives `EFAULT` before output.
 
-Suites 36–75 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
+Suites 36–79 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
 
 ### Dynamic Linux programs
 
@@ -151,9 +151,37 @@ The [native process list](../src/abi/native.zig) reports up to 64 running, stopp
 
 Suites 70–75 exercise membership, orphaning, group delivery, concurrent waits, diagnostics and grouped deadlines. Repeat the [Linux probes](../user/linux/processes.c) using `musl-test` or `dynamic-test` with `--groups`, `--waitid` or `--job-signals`.
 
+### Terminal control
+
+The initial session controls `/dev/console`. Its members can also open `/dev/tty`. Fork and native spawn inherit the association and exec preserves it. `setsid` or a nonleader's `TIOCNOTTY` removes that process's association. Opening the alias then returns `ENXIO`. An eligible session leader may use [TIOCSCTTY](https://man7.org/linux/man-pages/man2/TIOCSCTTY.2const.html) on an unowned console. Stealing it from another session is unsupported. Leader exit or detachment clears the session's association, flushes input and sends `SIGHUP` then `SIGCONT` to the foreground group.
+
+| [Linux control](../src/abi/terminal.zig) | Cater behavior |
+| --- | --- |
+| `TCGETS`, `TCSETS`, `TCSETSW`, `TCSETSF` | Copy the 36-byte kernel [termios](https://man7.org/linux/man-pages/man3/termios.3.html) record. Writes drain synchronously. The flushing variant drops pending input. Only line discipline zero is available. |
+| `TCFLSH`, `TCSBRK`, `FIONREAD` | Validate the queue selector, support `tcdrain` and count readable bytes. An empty EOF mark wakes a reader without contributing a byte. |
+| `TIOCGPGRP`, `TIOCSPGRP`, `TIOCGSID` | Query the controlling session or its [foreground group](https://man7.org/linux/man-pages/man3/tcsetpgrp.3.html). The new group must exist in that session. |
+| `TIOCGWINSZ`, `TIOCSWINSZ` | Store the [window dimensions](https://man7.org/linux/man-pages/man2/TIOCGWINSZ.2const.html) in software. An actual change sends `SIGWINCH` to the foreground group. |
+
+The [input discipline](../src/subsystems/tty/line.zig) holds 4096 entries shared by completed records and a partial line. Canonical input reserves space for a terminator. Reads stop at a line boundary, a configured EOF or the caller's byte limit. Editing supports UTF-8 character erase, word erase, line kill and literal input. The supported translation flags include `ICRNL`, `IGNCR`, `INLCR`, `ISTRIP` and output `OPOST|ONLCR`. Input, quit and suspend characters signal the current foreground group with `ISIG` enabled. They discard pending input unless `NOFLSH` is set. Baud and hardware control fields are descriptive. There is no modem control, software flow control, PTY pair or automatic host window tracking.
+
+| Noncanonical `VMIN` | `VTIME` in tenths of a second | Completion |
+| --- | --- | --- |
+| 0 | 0 | Immediately return the available bytes, including zero. |
+| Positive | 0 | Wait for the smaller of `VMIN` and the request size. |
+| 0 | Positive | Wait for the first byte or return zero at the deadline. |
+| Positive | Positive | Wait for the first byte without a timer. Each further byte restarts the interval until the minimum or timeout. |
+
+`O_NONBLOCK` returns queued bytes or `EAGAIN` when a wait would be needed. A background read sends `SIGTTIN` to its group. Blocking or ignoring that signal makes the read fail with `EIO`. A background mode change or foreground transfer sends `SIGTTOU`. The same rule applies to output when `TOSTOP` is set. Masked or ignored `SIGTTOU` permits the operation. An orphaned group gets `EIO` when a terminal stop would otherwise be required. Stops preserve the original monotonic deadline for [interrupted sleeps](https://man7.org/linux/man-pages/man2/restart_syscall.2.html). A caught signal can still interrupt a sleep and return the remaining time.
+
+The [shell](../user/apps/shell_jobs.zig) blocks its control signals and watches a signal descriptor beside stdin. A shared [launch gate](../user/lib/job_gate.zig) keeps children from executing before both sides have joined the pipeline group and the foreground transfer has completed. Wait records belong to individual PIDs, including when a leader exits before another member. `timeout -g` can lend its terminal to its child group and reflect a stop to the supervising shell. Normal exits preserve deliberate changes made by `stty`.
+
+musl resolves the device name through [readlinkat](https://man7.org/linux/man-pages/man2/readlink.2.html) on `/proc/self/fd/N`. The caller can query its own linked files, directories, devices and `/proc/self/cwd`. A retained vnode follows renames. The result is truncated to the output size without a trailing NUL. These are readlink queries only. They do not provide a browsable procfs or general symlink support.
+
+Suites 76–79 run both [Linux terminal probes](../user/linux/terminal.c), both BusyBox builds and a real [serial dialogue](../tools/terminal_script.zig). Each guest must acknowledge the expected sequence, restore the parent group and settings, and leave no waitable child. Try the [interactive examples](../README.md#terminal-and-shell-jobs).
+
 ### Signal delivery
 
-Each process has a [signal state](../src/subsystems/proc/signals.zig) protected by the process table lock. Signals 1–31 coalesce, retaining the first sender. Signals 32–64 share 32 entries per queue. `SIGKILL` has priority, followed by directed signals and then process signals. Each queue orders eligible numbers lowest first and keeps FIFO order within a number. A full queue returns `EAGAIN`. Positive PID and TID targeting, signal zero probes and `SI_QUEUE` application values work. A process-directed signal selects one unmasked member. `tkill` and `tgkill` target one TID and the latter checks group membership. Interactive terminal job control, interval timers and core dumps remain open.
+Each process has a [signal state](../src/subsystems/proc/signals.zig) protected by the process table lock. Signals 1–31 coalesce, retaining the first sender. Signals 32–64 share 32 entries per queue. `SIGKILL` has priority, followed by directed signals and then process signals. Each queue orders eligible numbers lowest first and keeps FIFO order within a number. A full queue returns `EAGAIN`. Positive PID and TID targeting, signal zero probes and `SI_QUEUE` application values work. A process-directed signal selects one unmasked member. `tkill` and `tgkill` target one TID and the latter checks group membership. Interval timers and core dumps remain open.
 
 - A fork copies dispositions, the mask and the alternate stack. The pending set starts empty. A successful exec keeps ignored dispositions, pending signals and the mask, resets caught handlers and disables the alternate stack.
 - The [return hook](../src/subsystems/proc/signal_delivery.zig) runs after syscalls, resolved user faults and interrupts from U-mode. An unhandled synchronous exception terminates the faulting process. A handler receives the signal number, `siginfo_t` and a [RISC-V context](../src/hal/arch/riscv64/signal.zig) on a 16-byte aligned user stack. The frame includes the user PC, integer registers, floating-point state and saved mask. Signal return rebuilds privileged status from constants. An inaccessible or malformed return frame terminates the caller with `SIGSEGV`.
@@ -178,7 +206,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `epoll_create1` / `epoll_ctl` / `epoll_pwait` | `20` / `21` / `22` | Create, change or wait on an interest set |
 | `dup` / `dup3` | `23` / `24` | Duplicate POSIX file descriptors with optional `O_CLOEXEC` |
 | `fcntl` | `25` | Duplicate descriptors, control close-on-exec and change socket or pipe blocking mode |
-| `ioctl` | `29` | Query the console window size with `TIOCGWINSZ` |
+| `ioctl` | `29` | Read or change the [terminal session, foreground job, line modes and window](#terminal-control) |
 | `mkdirat` / `unlinkat` | `34` / `35` | Create or unlink files and empty directories on writable mounts |
 | `truncate` / `ftruncate` | `45` / `46` | Resize a regular file by path or writable descriptor |
 | `renameat2` | `276` | Move an entry within a writable mount |
@@ -194,6 +222,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `sendfile` | `71` | Copy a regular file to an output descriptor with an optional input offset |
 | `pselect6` / `ppoll` | `72` / `73` | Wait on descriptor sets or a poll array with a temporary signal mask |
 | `signalfd4` | `74` | Open or update a [signal descriptor](#signal-descriptors) |
+| `readlinkat` | `78` | Read `/proc/self/cwd` and named `/proc/self/fd/N` links |
 | `fstatat` / `fstat` | `79` / `80` | Populate 128-byte Linux generic `Stat` |
 | `timerfd_create` / `timerfd_settime` / `timerfd_gettime` | `85` / `86` / `87` | Open, arm, disarm or query a pollable timer |
 | `exit` / `exit_group` | `93` / `94` | Terminate one task or the entire thread group |
@@ -292,7 +321,7 @@ Each `PollFd` occupies eight bytes. Set `fd` and `events` before calling `ppoll(
 
 - `POLLIN` indicates a completed connection on a listener, data or EOF on a stream, or a queued UDP packet of any length. A pipe can report buffered data and a hangup together. Drain the bytes before closing.
 - `POLLOUT` indicates write readiness. A TCP send may still be short. Keep the unsent suffix and wait for the next writable result. `POLLRDHUP` requests notification when the stream's read side shuts down.
-- Regular files are always ready. The console checks the UART receive ring and hardware status without consuming input. Each pipe end reports its own buffer state and peer closure.
+- Regular files are always ready. The console checks the line discipline's committed input and its current readiness threshold without consuming bytes. Each pipe end reports its own buffer state and peer closure.
 
 A null timeout waits indefinitely. A zero `Timespec` takes one snapshot. Positive timeouts use the monotonic clock and round up to microseconds. The SDK's `poll` accepts a negative millisecond count for an indefinite wait. Up to 64 entries are allowed. An optional eight-byte signal mask replaces the blocked set for the wait. On interruption the signal frame restores the original mask when the handler returns. The kernel [subscribes before sampling](concurrency-and-smp.md#io-waits-and-deadlines) and rescans on a matching event or deadline. Each scan reacquires the current file for each descriptor. No driver lock or descriptor reference spans the sleep. A readiness result can become stale if an alias consumes the data first.
 
