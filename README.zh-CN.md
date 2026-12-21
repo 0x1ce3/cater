@@ -35,7 +35,7 @@ zig build test
 # 3. 编译内核 ELF、49 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 179 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 188 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -462,6 +462,24 @@ wait
 可用 `eth0` 或本机 IPv4 地址选择组播接口。组播 TTL 设为 0 时只在本机投递，`--no-loop` 关闭发出组播包的本机回送。接收广播时监听 `0.0.0.0`。向 `255.255.255.255` 或当前子网广播地址发送时，需要有效的 DHCP 租约，并显式使用 `udp --send --broadcast`。每个套接字最多加入 8 个组，接收队列可容纳 4 个数据报。详见[套接字选项](docs/userspace-and-syscalls.md#broadcast-and-multicast)和[投递规则](docs/vfs-and-drivers.md#ipv4-group-delivery)。
 
 在宿主机运行 `zig build test-groups` 可验证以太网收发。测试使用临时盘启动虚拟机，分配 `192.0.2.42/24`，再通过[隔离对端](tools/group_link.zig)验证广播、组播和 IGMP 查询。测试报文不会发到物理局域网。
+
+### IPv6 地址与数据报
+
+`netinfo -6` 显示地址状态、路由器、通告的 DNS 服务器、MTU、邻居表和流量计数。即使没有网卡，`lo` 也有 `::1`。接入以太网后，等地址显示 `preferred` 再使用链路本地地址或自动配置的地址。`ping -6` 不带目标时会探测路由器。
+
+```sh
+netinfo -6
+ping -6 ::1
+ping -6
+udp -6 --listen --info ff02::ca7e%lo 43126 1 10000 &
+netstat -6
+udp -6 --send --interface lo --ttl 7 --tos 9 ff02::ca7e 43126 hello
+wait
+```
+
+接收端会打印目的地址、接口、跳数限制、流量类别、到达时间和 `hello`。`%eth0` 或 `%1` 表示以太网，`%lo` 或 `%2` 表示回环。通过 `zig build run -Dvirtio-net=false` 启动时跳过路由器探测即可。`musl-test --ipv6-race` 和 `dynamic-test --ipv6-multicast` 都能在无网卡模式下运行。
+
+在宿主机运行 `zig build test-ipv6`，通过隔离以太网对端验证[邻居发现与路由](docs/vfs-and-drivers.md#ipv6-discovery-and-routing)。添加 `-Dvirtio-pci=true` 可覆盖 PCI 网卡。[IPv6 套接字](docs/userspace-and-syscalls.md#ipv6-datagram-sockets)使用独立端口表。每个数据报须装入一帧，MTU 为 1500 时最多可发 1452 字节载荷。
 
 ### TCP 传输
 

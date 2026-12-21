@@ -126,7 +126,7 @@ Suite 34 reserves a 1 GiB range on an empty file, then grows it through live map
 
 ## 6. Networking
 
-The QEMU launcher attaches `virtio-net-device` or `virtio-net-pci` to a [user-mode network](https://www.qemu.org/docs/master/system/devices/net.html#using-the-user-mode-network-stack). It needs no TAP interface, bridge or host port forwarding. The kernel reads the MAC from the device and negotiates an IPv4 lease in the background. The default QEMU setup supplies `10.0.2.15/24`, gateway `10.0.2.2` and resolver `10.0.2.3`. The guest can still boot without a NIC.
+The QEMU launcher attaches `virtio-net-device` or `virtio-net-pci` to a [user-mode network](https://www.qemu.org/docs/master/system/devices/net.html#using-the-user-mode-network-stack). It needs no TAP interface, bridge or host port forwarding. The kernel reads the MAC from the device and negotiates an IPv4 lease while IPv6 discovery runs independently. The default QEMU setup supplies `10.0.2.15/24`, gateway `10.0.2.2` and resolver `10.0.2.3`. The guest can still boot without a NIC.
 
 ### Device and interrupt ownership
 
@@ -143,6 +143,18 @@ The [network service](../src/subsystems/net/mod.zig) publishes `lo` at boot, inc
 Under the interface mutex, the [IPv4 stack](../src/subsystems/net/ipv4.zig) processes local packets before any DMA submission. A local request and its replies alternate between the two existing frame buffers. Each chain stops after at most 16 packets. Local and external packets share checksum validation, UDP queuing, TCP flow lookup and readiness notifications. Only external traffic can reach DHCP. A closed local UDP port generates an ICMP refusal with the original IP and UDP headers. Queue overflow uses the receiving socket's drop counters instead.
 
 The packet counters on `lo` count each request, reply and ACK once. Byte counts include IP headers and exclude Ethernet headers and padding. `dropped` counts traffic blocked by the local routing guard and overlong reply chains. [Hardware counters](userspace-and-syscalls.md#local-ipv4-addresses) cover the NIC separately. One local TCP pair occupies two flow slots. A listener has its own binding and retains only unaccepted children.
+
+### IPv6 discovery and routing
+
+[IPv6 input](../src/subsystems/net/ipv6.zig) shares the device, interface mutex, clock and two reusable frame buffers with IPv4. An IPv6 packet addressed to `::1` or an assigned unicast address takes the local route. A local echo reply or port error uses the other buffer without recursively locking the interface. With no NIC, `::1` and multicast on `lo` remain available. Ethernet input cannot claim a local source, inject loopback traffic or use a mapped IPv4 address.
+
+[Stateless configuration](../src/subsystems/net/autoconf.zig) derives a link-local address from the device MAC, joins the solicited-node group and sends a [duplicate address probe](https://www.rfc-editor.org/rfc/rfc4862.html#section-5.4). A tentative address cannot be bound or selected as a source. Successful detection starts router solicitation. The first eligible autonomous /64 supplies one additional address, subject to its own duplicate check and the [two-hour lifetime rule](https://www.rfc-editor.org/rfc/rfc4862.html#section-5.5.3). An address can be deprecated before expiry. An on-link prefix, one default router and one [advertised resolver](https://www.rfc-editor.org/rfc/rfc8106.html#section-5.1) expire independently. The link accepts advertised MTUs from 1280 to 1500.
+
+Each on-link destination or router uses one of 16 [neighbor entries](../src/subsystems/net/neighbor.zig). Concurrent users share a pending solicitation. An ordinary advertisement without a corresponding lookup cannot create a mapping. Stale mappings remain usable during the five-second delay and subsequent unicast probes. After three unanswered attempts the entry records failure for one second. [Neighbor Discovery](https://www.rfc-editor.org/rfc/rfc4861.html) requires a hop limit of 255. Router advertisements also need a link-local source and valid option lengths.
+
+The [wire parser](../src/subsystems/net/ipv6_wire.zig) bounds the payload to one [IPv6 Ethernet frame](https://www.rfc-editor.org/rfc/rfc2464.html), accepts a short chain of Hop-by-Hop and Destination Options and verifies upper-layer checksums before delivery. Fragmentation, routing headers, forwarding, DHCPv6 and privacy addresses are outside this implementation. Closed UDP ports return an [ICMPv6](https://www.rfc-editor.org/rfc/rfc4443.html) error with up to 1232 bytes of the triggering packet. Ethernet responses have eight initial credits and regain one every 125 ms. Local errors use a separate delivery path.
+
+[MLDv1](../src/subsystems/net/mld.zig) and IGMP share [per-group timers](../src/subsystems/net/group_timers.zig). Each distinct Ethernet group gets a single listener record. Reports have a hop limit of one and a Router Alert. A [report during duplicate detection](https://www.rfc-editor.org/rfc/rfc3590.html) can use the unspecified source. General and group-specific [queries](https://www.rfc-editor.org/rfc/rfc2710.html) shorten deadlines. Hearing another listener suppresses a pending report. Only the last reporter sends Done when the final local listener goes away. Interface-local groups and `ff02::1` produce no reports.
 
 ### Packet handling
 
@@ -208,6 +220,8 @@ The network worker signals the affected flow on handshake completion, changes to
 `echod --fork` selects the blocking version. Each worker closes its inherited listener and echoes binary input until EOF or a 30-second receive timeout. The parent closes its copy of each accepted descriptor and reaps up to eight workers.
 
 ### Network tests
+
+`zig build test-ipv6` runs a private [IPv6 peer](../tools/ipv6_link.zig) using a temporary disk and loopback UDP as a cable. It supplies IPv4 DHCP alongside an IPv6 router and an on-link host with distinct MAC addresses. It verifies both duplicate checks, a /64 prefix, MTU 1400, an RDNSS address, echo, neighbor resolution and retry exhaustion, hop limits, traffic classes and checksums. Each [musl client](../user/linux/ipv6.c) exercises a 1352-byte payload at the advertised limit, rejects the next size and checks that a zero-checksum response is ignored. The peer checks both kinds of MLD query, group traffic and the last leave. Add `-Dvirtio-pci=true` to repeat on PCI.
 
 `zig build test-groups` boots a regular interactive image with a temporary data disk. QEMU encapsulates Ethernet frames in UDP between two ephemeral ports on host loopback. An [independent peer](../tools/group_link.zig) leases `192.0.2.42/24` and verifies IPv4, IGMP and UDP lengths and checksums, Ethernet addresses, TTLs, both kinds of broadcast and the join, query, report and leave sequence. Both musl clients check received payloads, source ports, interface and original destination. The runner also checks the diagnostic totals and clean shutdown. Add `-Dvirtio-pci=true` to exercise PCI.
 
