@@ -6,7 +6,7 @@ Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M
 | --- | --- | --- |
 | Complete | The milestone passed the required local checks. | M1–M59 |
 | Implemented, awaiting verification | Code exists and a named acceptance check remains open. | None |
-| In progress | Part of a larger feature works. The remaining scope is listed below. | PCI |
+| In progress | Part of a larger feature works. The remaining scope is listed below. | M60 Linux route netlink, PCI |
 | Planned | Work has yet to start. Unnumbered items have no committed order. | [Backlog](#open-work) |
 
 ## Milestone map
@@ -60,7 +60,7 @@ flowchart LR
     groups_ip --> ipv6["✓ M57<br/>IPv6 addressing and UDP"]
     ipv6 --> tcp6["✓ M58<br/>IPv6 streams and clients"]
     tcp6 --> links["✓ M59<br/>Multiple Ethernet links"]
-    links -.-> rtnl["Planned M60<br/>Linux route netlink"]
+    links -.-> rtnl["In progress M60<br/>Linux route netlink"]
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
     classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
     class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals,entropy,linking,threads,control,local,named,eventfds,signal_io,groups,terminal,usage,timers,limits,memory_limits,affinity,policy,ptys,recording,processes,monitoring,clocks,timestamps,loopback,groups_ip,ipv6,tcp6,links complete
@@ -409,3 +409,5 @@ Update this file with every completed task as required by [AGENTS.md](../AGENTS.
 **M59 records and reply routing.** Added device, address, route and ARP records under `/proc/net` and process and task views. Both musl clients verified split reads, seek and reopen across local traffic without Ethernet and on four PCI links. Four MMIO devices appeared in BusyBox with addresses and counters. A regression test reproduced an incorrect packet-info index when replying to an assigned local address. IPv4, global IPv6 and scoped IPv6 replies now retain the owning device. The new two-link MMIO test and both regular MMIO boots passed, including all 201 user suites. The full matrix followed these targeted checks.
 
 **M59 local acceptance.** Formatting, 284 tests across 22 host roots, both 49-program images and Linux compilation of all three host tools passed. Debug and release-safe builds each passed the two-link, isolated IPv6 and isolated IPv4 group suites over MMIO and PCI. All eight regular boots passed 8 kernel and 201 user suites. Temporary disks and logs were removed and the interactive disk checksum was unchanged. The first and second NIC shared PCI IRQ 33. Four-adapter sessions and offline loopback checks also passed. The interface module still needs Linux route netlink and combined hosted acceptance in M60.
+
+**M60 message support.** Added shared Linux header layouts, unaligned message and attribute iterators, snapshot-based interface, address, route and neighbor replies and per-destination lookups. The kernel build, format checks and host tests passed, including full-capacity tables and error responses. Socket operations, Linux and SDK clients, guest verification and combined module acceptance are pending.

@@ -121,3 +121,23 @@ pub const Snapshot = struct {
         return self.rows[0..self.count];
     }
 };
+
+/// One optional copy of every neighbor cache for a route netlink dump.
+/// Stored separately so ordinary procfs reads need only the link rows.
+pub const Neighbors = struct {
+    entries: [links.capacity][native.neighbor_capacity]native.Neighbor6 = undefined,
+    counts: [links.capacity]usize = @splat(0),
+
+    /// Return only copied entries for an Ethernet index.
+    pub fn items(self: *const Neighbors, index: u32) []const native.Neighbor6 {
+        const slot = links.slotForIndex(index) orelse return &.{};
+        return self.entries[slot][0..self.counts[slot]];
+    }
+};
+
+/// The network layer captures these values together for a read-only query.
+pub const Tables = struct {
+    snapshot: Snapshot = .{},
+    neighbors: Neighbors = .{},
+    now: u64 = 0,
+};

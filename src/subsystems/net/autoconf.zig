@@ -54,6 +54,14 @@ pub const Action = union(enum) {
     resolve: neighbor.Request,
 };
 
+/// Check live or copied IPv6 ownership using identical address-state rules.
+pub fn ownsAddress(info: *const native.Ipv6Info, address: Address) bool {
+    if (address.isLoopback()) return true;
+    if (info.link_state != .preferred) return false;
+    if (info.link.eql(address)) return true;
+    return (info.global_state == .preferred or info.global_state == .deprecated) and info.global.eql(address);
+}
+
 /// One link-local and one SLAAC address per Ethernet interface. The
 /// on-link prefix and the autonomous address have independent lifetimes.
 pub const Config = struct {
@@ -77,10 +85,7 @@ pub const Config = struct {
 
     /// Tentative and duplicate addresses cannot accept normal traffic.
     pub fn owns(self: *const Config, address: Address) bool {
-        if (address.isLoopback()) return true;
-        if (self.info.link_state != .preferred) return false;
-        if (self.info.link.eql(address)) return true;
-        return (self.info.global_state == .preferred or self.info.global_state == .deprecated) and self.info.global.eql(address);
+        return ownsAddress(&self.info, address);
     }
 
     /// Listen for duplicate detection probes on tentative addresses too.
