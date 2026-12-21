@@ -232,8 +232,9 @@ pub const Host = struct {
 
     /// Enumerate and reserve all memory resources before any driver can
     /// enable bus mastering. Firmware-owned assignments never move.
-    pub fn prepare(self: *Host) !void {
+    pub fn prepare(self: *Host, comptime pci_assignment: bool) !void {
         try self.scan();
+        if (pci_assignment) try @import("pci_fixture.zig").clear(self.devices.items);
         var windows: std.ArrayList(layout.Window) = .empty;
         defer windows.deinit(self.allocator);
         if (self.ranges.len % 28 != 0) return error.InvalidWindow;

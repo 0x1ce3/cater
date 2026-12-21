@@ -153,7 +153,9 @@ pub const Plan = struct {
             span = span.rounded();
             if (upstream.span) |old| span = span.cover(old);
             if (span.first == 0 and span.last == max64) return null;
-            cost += span.length() - if (upstream.span) |old| old.length() else @as(u64, 0);
+            // Retain existing firmware apertures where possible. Two newly
+            // opened paths have equal priority even if one was staged first.
+            cost += span.length() - if (upstream.original) |old| old.length() else @as(u64, 0);
             prefetch = upstream.prefetch;
             res = upstream;
         }
@@ -178,7 +180,10 @@ pub const Plan = struct {
             if (best.*) |old| {
                 if (cost > old.cost) continue;
                 if (cost == old.cost) {
-                    if (preferred != old.prefetch) {
+                    // Preserve scarce low MMIO space for 32-bit decoders.
+                    if ((next.first > max32) != (old.span.first > max32)) {
+                        if (next.first <= max32) continue;
+                    } else if (preferred != old.prefetch) {
                         if (!preferred) continue;
                     } else if (next.first >= old.span.first) continue;
                 }
@@ -327,6 +332,7 @@ test "PCI allocates nested windows around a framebuffer and sibling reservations
     };
     rows[0].original = Span.init(0x40000000, 0x1000000);
     rows[8].original = Span.init(0x41000000, granule);
+    rows[6].prefetch = false;
     const plan: Plan = .{ .root = 0, .windows = &windows, .resources = &rows };
     try plan.prepare();
     try t.expectEqual(0x41100000, rows[5].bar().?.base);
@@ -338,6 +344,7 @@ test "PCI allocates nested windows around a framebuffer and sibling reservations
     // larger one must use both prefetchable bridges above 4 GiB.
     try t.expect(rows[3].span.?.contains(rows[6].span.?));
     try t.expect(rows[4].span == null);
+    rows[6].prefetch = true;
     rows[6].bytes = 2 * granule;
     try plan.prepare();
     try t.expectEqual(0x4_0000_0000, rows[6].span.?.first);

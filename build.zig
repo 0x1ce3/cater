@@ -14,6 +14,7 @@ pub const Arch = enum {
 };
 
 const Clock = @import("tools/suite_report.zig").Clock;
+const BootMode = enum { normal, selftest, pci_assignment };
 
 /// Register the kernel, userland, host tools and verification steps.
 pub fn build(b: *std.Build) void {
@@ -113,7 +114,7 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_initrd.step);
 
     // Build normal kernel image (`zig build` / `zig build run`) and ktest image (`zig build test-qemu`).
-    const normal_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, ktest, clock);
+    const normal_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, if (ktest) .selftest else .normal, clock);
     const install_img = b.addInstallFile(normal_img.disk_img, "img/cater-riscv64.img");
     b.getInstallStep().dependOn(&install_img.step);
     b.installArtifact(normal_img.kernel_exe);
@@ -136,21 +137,28 @@ pub fn build(b: *std.Build) void {
     if (fw_vars) |p| run_qemu.addArgs(&.{ "--fw-vars", p });
     run_step.dependOn(&run_qemu.step);
 
-    // Headless QEMU self-test step (`-Dktest=true` forced).
-    const ktest_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, true, clock);
-    const test_qemu_step = b.step("test-qemu", "Run headless SMP, storage and network tests across two QEMU boots");
-    const run_qemu_test = b.addRunArtifact(qemu_runner_exe);
-    run_qemu_test.addArg("--image");
-    run_qemu_test.addFileArg(ktest_img.disk_img);
-    run_qemu_test.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}), "--test", "--clock", @tagName(clock) });
-    if (qemu) |path| run_qemu_test.addArgs(&.{ "--qemu", path });
-    if (virtio_pci) run_qemu_test.addArg("--virtio-pci");
-    if (!virtio_rng) run_qemu_test.addArg("--no-rng");
-    if (fw_code) |p| run_qemu_test.addArgs(&.{ "--fw-code", p });
-    if (fw_vars) |p| run_qemu_test.addArgs(&.{ "--fw-vars", p });
-    test_qemu_step.dependOn(&run_qemu_test.step);
+    // Only the dedicated PCI fixture image can reset firmware assignments.
+    inline for (.{ BootMode.selftest, BootMode.pci_assignment }) |mode| {
+        const assignment = mode == .pci_assignment;
+        const image = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, mode, clock);
+        const step = if (assignment)
+            b.step("test-pci", "Recover missing memory BARs on direct and switched PCI devices across two test boots")
+        else
+            b.step("test-qemu", "Run headless SMP, storage and network tests across two QEMU boots");
+        const runner = b.addRunArtifact(qemu_runner_exe);
+        runner.addArg("--image");
+        runner.addFileArg(image.disk_img);
+        runner.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}), "--test", "--clock", @tagName(clock) });
+        if (qemu) |path| runner.addArgs(&.{ "--qemu", path });
+        if (assignment or virtio_pci) runner.addArg("--virtio-pci");
+        if (assignment) runner.addArg("--pci-assignment");
+        if (!virtio_rng) runner.addArg("--no-rng");
+        if (fw_code) |p| runner.addArgs(&.{ "--fw-code", p });
+        if (fw_vars) |p| runner.addArgs(&.{ "--fw-vars", p });
+        step.dependOn(&runner.step);
+    }
 
-    const interactive = if (ktest) buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, false, clock).disk_img else normal_img.disk_img;
+    const interactive = if (ktest) buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, .normal, clock).disk_img else normal_img.disk_img;
     inline for (.{
         .{ "links", "Verify offline routing, two Ethernet adapters, Linux queries and concurrent traffic" },
         .{ "groups", "Verify IPv4 broadcast, multicast and IGMP on an isolated Ethernet link" },
@@ -385,7 +393,7 @@ fn buildKernelAndImage(
     abi_mod: *std.Build.Module,
     arch: Arch,
     optimize: std.lang.Optimize,
-    ktest: bool,
+    mode: BootMode,
     clock: Clock,
 ) BuiltKernel {
     const kernel_target = resolveKernelTarget(b, arch);
@@ -394,7 +402,9 @@ fn buildKernelAndImage(
     const dtc_dep = b.dependency("dtc", .{});
 
     const opts = b.addOptions();
+    const ktest = mode != .normal;
     opts.addOption(bool, "ktest", ktest);
+    opts.addOption(bool, "pci_assignment", mode == .pci_assignment);
     opts.addOption(Clock, "clock", clock);
     opts.addOption(Arch, "arch", arch);
 
