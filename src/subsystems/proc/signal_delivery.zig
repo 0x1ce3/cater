@@ -67,8 +67,11 @@ pub fn childChangedLocked(parent: *Process, child: *Process, code: i32, status: 
     _ = parent.child_exit_wq.wakeAll();
     const action = parent.signals.actions[abi.SIGCHLD - 1];
     if (code >= 5 and action.flags & abi.SA_NOCLDSTOP != 0) return;
+    const child_cpu = proc.accounting.ownLocked(child).cpu;
     postLocked(parent, null, .{
         .sig = abi.SIGCHLD,
+        .child_user = abi.usage.ticks(child_cpu.user_us),
+        .child_system = abi.usage.ticks(child_cpu.system_us),
         .sender = child.pid,
         .code = code,
         .value = @intCast(status),
@@ -342,7 +345,7 @@ pub fn validateStack(stack: abi.SigStack) error{ InvalidArgument, OutOfMemory }!
 }
 
 noinline fn installFrame(p: *Process, tf: *hal.Trap.TrapFrame, event: signals.Event, action: abi.SigAction, mask: u64) !void {
-    try p.address_space.fault(action.handler, false, true);
+    try p.image.space.fault(action.handler, false, true);
     const stack = stackAt(p, tf);
     const use_alt = action.flags & abi.SA_ONSTACK != 0 and stack.flags == 0;
     const top = if (use_alt) stack.sp + stack.size else Signal.stackPointer(tf);
@@ -350,7 +353,7 @@ noinline fn installFrame(p: *Process, tf: *hal.Trap.TrapFrame, event: signals.Ev
     if ((use_alt or stack.flags == abi.SS_ONSTACK) and sp < stack.sp) return error.InvalidStack;
     var frame: Signal.Frame = undefined;
     Signal.save(tf, &frame, event.info(), mask, stack);
-    try usercopy.writeUserValue(Signal.Frame, p.address_space, sp, &frame);
+    try usercopy.writeUserValue(Signal.Frame, p.image.space, sp, &frame);
     Signal.enter(tf, sp, action.handler, @import("elf_loader.zig").signal_trampoline, event.sig);
 }
 
@@ -359,7 +362,7 @@ pub noinline fn restore(p: *Process, tf: *hal.Trap.TrapFrame) void {
     const sp = Signal.stackPointer(tf);
     if (sp & 15 != 0) proc.exitCurrentSignal(abi.SIGSEGV);
     var frame: Signal.Frame = undefined;
-    usercopy.copyFromUser(p.address_space, std.mem.asBytes(&frame), sp) catch proc.exitCurrentSignal(abi.SIGSEGV);
+    usercopy.copyFromUser(p.image.space, std.mem.asBytes(&frame), sp) catch proc.exitCurrentSignal(abi.SIGSEGV);
     const stack = validateStack(frame.stack) catch proc.exitCurrentSignal(abi.SIGSEGV);
     if (!Signal.restore(tf, &frame, mm.user_va_min, mm.user_va_max)) proc.exitCurrentSignal(abi.SIGSEGV);
     proc.currentTask().signals.stack = stack;

@@ -73,7 +73,7 @@ High Address (user_stack_top)
 
 ### Static Linux programs
 
-[Try the shell commands](../README.md#static-linux-programs) with the ordinary boot image. Two static Linux executables share the initrd with [two dynamic programs](#dynamic-linux-programs) and 28 Cater programs. Both enter through their own Linux startup code and use the standard Linux syscall numbers.
+[Try the shell commands](../README.md#static-linux-programs) with the ordinary boot image. Two static Linux executables share the initrd with [two dynamic programs](#dynamic-linux-programs) and 29 Cater programs. Both enter through their own Linux startup code and use the standard Linux syscall numbers.
 
 | Executable | Source and build | Exercised behavior |
 | --- | --- | --- |
@@ -90,13 +90,13 @@ The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `A
 
 #### System calls used by the fixtures
 
-- The first musl run reached `set_tid_address` and then faulted on an F/D instruction. The [trap frame](../src/hal/arch/riscv64/trap.zig) now carries user floating-point state. `gettid` and `set_tid_address` return the caller's TID, which equals the PID for the initial thread. `clone` accepts a fork with `SIGCHLD` and a zero stack, or a [shared-resource thread](#threads-and-futexes).
+- The first musl run reached `set_tid_address` and then faulted on an F/D instruction. The [trap frame](../src/hal/arch/riscv64/trap.zig) now carries user floating-point state. `gettid` and `set_tid_address` return the caller's TID, which equals the PID for the initial thread. `clone` accepts a fork with `SIGCHLD` and a zero stack, a [vfork child](#process-launch) or a [shared-resource thread](#threads-and-futexes).
 - BusyBox queried IDs and previously attempted credential changes after missing ID calls. Real and effective UID and GID now match the single zero-valued identity in `stat` and the auxiliary vector. There are no credential changes or permission checks based on separate users. `umask` starts at `0022` and affects ramfs file and directory creation. FAT32 retains its fixed modes.
 - `rt_sigprocmask` operates on an eight-byte kernel set, never blocks `SIGKILL` or `SIGSTOP`, and supports a null input to query the current mask. The creation and signal masks survive fork and exec. See [signal delivery](#signal-delivery) for disposition and wait semantics.
 - musl and `ls` use `ioctl(TIOCGWINSZ)` for terminal detection. The [serial console](#terminal-control) starts at 80 columns and 24 rows. Pipes, other devices and unknown requests return `ENOTTY`. A bad descriptor returns `EBADF`.
 - `cat` and `cp` probed `sendfile` and fell back to `read` and `write` before the syscall was available. Each call can move up to 4096 bytes from a regular file. A supplied signed offset advances independently of the descriptor. With a null offset, duplicates and fork share the input position. Only bytes accepted by the destination advance it. Callers loop on short results. A nonregular source, a self-copy, an append destination or a negative offset returns `EINVAL`. An invalid offset pointer gives `EFAULT` before output.
 
-Suites 36–79 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
+Suites 36–85 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
 
 ### Dynamic Linux programs
 
@@ -137,6 +137,29 @@ The [futex queues](../src/subsystems/proc/futex.zig) support [compare and wait](
 
 The [SDK](../user/lib/thread.zig) exposes `cater.Thread.start` and `join` for one owner. Keep the thread object and its argument at stable addresses until join completes. The worker returns a machine word. Its 64 KiB stack has a 4 KiB inaccessible guard. Freestanding workers use explicit arguments. The musl runtime supplies TLS to its own pthreads. Try the [shell commands](../README.md#threads) or inspect the [synchronization](../user/linux/threads.c), [futex](../user/linux/futex.c) and [lifecycle](../user/linux/lifecycle.c) checks.
 
+### Process launch
+
+Musl implements [`vfork`](https://man7.org/linux/man-pages/man2/vfork.2.html) and its spawn operations with `clone(CLONE_VM | CLONE_VFORK | SIGCHLD, stack, ...)`. The child gets a PID, descriptor table, handles, working directory reference and signal state of its own. It shares the parent's [process image](../src/subsystems/proc/image.zig) and file mappings. The caller waits for a successful exec or final exit. Sibling threads can keep running. A failed exec returns its error to the child, which still has to exec or exit. Only a successful replacement detaches the child from the borrowed image.
+
+A nonzero stack must be 16-byte aligned with writable space below its top. Use `execve` or `_exit` immediately in a `vfork` child. Code that needs setup should use `posix_spawn`. The [launch checks](../user/linux/launch.c) exercise file actions, a changed directory, process groups, a signal mask, PATH lookup, execution failure, automatic reaping, shared file writeback and termination of the creator. Arbitrary combinations of shared resources and `clone3` remain unsupported.
+
+### CPU time and resource usage
+
+The [clock interface](https://man7.org/linux/man-pages/man2/clock_gettime.2.html) reads elapsed or scheduled time at one-microsecond resolution. `CLOCK_MONOTONIC`, `CLOCK_BOOTTIME` and `CLOCK_REALTIME` currently count from boot. `CLOCK_PROCESS_CPUTIME_ID` sums the calling process's live and retired tasks. `CLOCK_THREAD_CPUTIME_ID` measures the caller alone. The negative IDs used by `clock_getcpuclockid` and `pthread_getcpuclockid` select visible process leaders or threads in the caller's group. Dynamic virtual clocks count user time, while profiling and scheduling clocks count both modes. Stale IDs give `EINVAL`. `clock_getres` accepts a null destination.
+
+[`getrusage`](https://man7.org/linux/man-pages/man2/getrusage.2.html) accepts `RUSAGE_SELF`, `RUSAGE_THREAD` and `RUSAGE_CHILDREN`. [`times`](https://man7.org/linux/man-pages/man2/times.2.html) returns elapsed ticks since boot and optionally writes process and child ticks. Both `AT_CLKTCK` and the conversion use 100 ticks per second.
+
+| Field | Cater measurement |
+| --- | --- |
+| `ru_utime` and `ru_stime` | User and kernel intervals while scheduled. A process retains its totals through exec. |
+| `ru_maxrss` | Peak resident user page mappings in KiB, shared by the process's threads. Separate virtual aliases each count once. Child totals retain the largest peak. |
+| `ru_minflt` and `ru_majflt` | Resolved user traps. A file page fetched from storage is major. Cached pages and CoW are minor. Kernel copies and eager mappings are excluded. |
+| `ru_nvcsw` and `ru_nivcsw` | Actual switches while blocked and while runnable, respectively. Yielding to another runnable task counts in the latter group. |
+
+Other fields are zero. The fourth argument of `wait4` and fifth argument of the raw `waitid` syscall accept the [Linux record](../src/abi/usage.zig). Stop, resume and `WNOWAIT` can return a snapshot. A `WNOHANG` miss leaves the usage buffer alone. Only the winning final wait charges the parent. The result includes descendants the child collected. `SIGCHLD` carries the child's own user and kernel ticks in signal and descriptor records.
+
+Suites 80–85 cover both [musl runtimes](../user/linux/usage.c), SDK waits, concurrent collection, memory peaks through exec, [command timing](../README.md#cpu-time-and-resource-usage) and launch behavior. Suite 35 distinguishes disk misses from alias hits over two boots.
+
 ### Process groups and child waits
 
 Try [`ps`, `setsid` and `timeout -g`](../README.md#process-groups-and-sessions). A process group identifies a job. Several jobs can share a session. Threads of one process share both IDs. The initial process leads its own group and session. A fork or Cater native spawn inherits both IDs. Exec preserves them.
@@ -145,7 +168,7 @@ Try [`ps`, `setsid` and `timeout -g`](../README.md#process-groups-and-sessions).
 - [`setsid`](https://man7.org/linux/man-pages/man2/setsid.2.html) starts a new session and group using the caller's PID. It returns `EPERM` if a group already has that ID. Use `getsid` and `getpgid` with zero for the caller or a positive process or live thread ID.
 - [`kill`](https://man7.org/linux/man-pages/man2/kill.2.html) accepts a positive PID, zero for the current group, a number below -1 for a named group, or -1 for a broadcast excluding PID 1 and the caller. Cater has a single user identity. Signal zero probes existence. One successful target suffices. The SDK's `killpg` accepts zero or group IDs above one to avoid accidentally broadcasting. The default action of a fatal signal is blocked for PID 1.
 - A stopped group that loses its last outside parent in the same session receives `SIGHUP` and then `SIGCONT`. Reparenting to PID 1 does not restore that relationship. A default terminal stop signal is ignored in an orphaned group. `SIGSTOP` still stops it.
-- [`wait4` and `waitid`](https://man7.org/linux/man-pages/man2/wait.2.html) consider only children. For `wait4`, zero selects the caller's group as of syscall entry, numbers below -1 select a named group, -1 selects any child and a positive PID names one child. `waitid` accepts `P_PID`, `P_PGID` or `P_ALL` and requires at least one of `WEXITED`, `WSTOPPED` and `WCONTINUED`. `WNOWAIT` leaves the event for a later call. With `WNOHANG`, an eligible child without a matching transition returns a zeroed record. No eligible children gives `ECHILD`. Resource usage accounting and PID descriptors remain open. Pass null for the resource usage pointer.
+- [`wait4` and `waitid`](https://man7.org/linux/man-pages/man2/wait.2.html) consider only children. For `wait4`, zero selects the caller's group as of syscall entry, numbers below -1 select a named group, -1 selects any child and a positive PID names one child. `waitid` accepts `P_PID`, `P_PGID` or `P_ALL` and requires at least one of `WEXITED`, `WSTOPPED` and `WCONTINUED`. `WNOWAIT` leaves the event for a later call. With `WNOHANG`, an eligible child without a matching transition returns a zeroed record. No eligible children gives `ECHILD`. The optional [resource record](#cpu-time-and-resource-usage) is available on either wait. PID descriptors remain unsupported.
 
 The [native process list](../src/abi/native.zig) reports up to 64 running, stopped and unreaped processes. Each 52-byte record holds four IDs, a thread count, a state, a name length and a zero-padded 32-byte executable basename. The [viewer](../user/apps/ps.zig) sorts by PID and replaces terminal controls in names. The snapshot omits command arguments and environment strings.
 
@@ -230,7 +253,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `set_tid_address` | `96` | Register the exit-clear address and return the Linux thread ID |
 | `futex` | `98` | Compare, wait, wake and requeue aligned words |
 | `set_robust_list` / `get_robust_list` | `99` / `100` | Register or inspect a thread's robust mutex list within its group |
-| `nanosleep` / `clock_gettime` / `clock_nanosleep` | `101` / `113` / `115` | Interruptible relative or absolute sleep and monotonic uptime |
+| `nanosleep` / `clock_gettime` / `clock_getres` / `clock_nanosleep` | `101` / `113` / `114` / `115` | Interruptible sleeps and [elapsed and CPU clocks](#cpu-time-and-resource-usage) |
 | `sched_getaffinity` | `123` | Read the assigned CPU mask |
 | `sched_yield` | `124` | Voluntarily yield CPU |
 | `kill` / `tkill` / `tgkill` | `129`–`131` | Signal a process, process group or specific thread |
@@ -238,8 +261,10 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `rt_sigaction` / `rt_sigprocmask` | `134` / `135` | Query or update a disposition or the blocked set |
 | `rt_sigpending` / `rt_sigtimedwait` | `136` / `137` | Query or consume pending signals |
 | `rt_sigqueueinfo` / `rt_sigreturn` | `138` / `139` | Queue a value or restore a signal frame |
+| `times` | `153` | Elapsed, process and child ticks |
 | `setpgid` / `getpgid` / `getsid` / `setsid` | `154`–`157` | Manage process groups and sessions |
 | `uname` | `160` | Report `Cater 0.2.0 riscv64` system identification |
+| `getrusage` | `165` | Measure thread, process or collected child resources |
 | `umask` | `166` | Exchange the process creation mask |
 | `getcpu` | `168` | Query the caller's CPU and NUMA node |
 | `getuid` / `geteuid` / `getgid` / `getegid` | `174`–`177` | Query the single user and group identity |
@@ -256,7 +281,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `recvmmsg` / `sendmmsg` | `243` / `269` | Receive or send a batch of socket messages |
 | `brk` / `munmap` / `mmap` | `214` / `215` / `222` | Dynamic heap, anonymous & file-backed W^X mappings |
 | `mprotect` | `226` | Change a [private mapping](#file-mappings-and-writeback) under W^X |
-| `clone` / `execve` / `wait4` | `220` / `221` / `260` | CoW `fork`, thread creation, ELF image replacement and SMP-safe reaping |
+| `clone` / `execve` / `wait4` | `220` / `221` / `260` | CoW `fork`, `vfork`, threads, ELF replacement and reaping with resource records |
 | `rt_tgsigqueueinfo` | `240` | Queue a signal value for a specified thread of a process |
 | `epoll_pwait2` | `441` | Wait with a relative timespec and an optional signal mask |
 

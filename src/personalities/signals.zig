@@ -20,7 +20,7 @@ fn valid(sig: u64) bool {
 
 /// Marshal Linux signal delivery, masks and per-thread queued sends.
 pub fn dispatch(p: *Process, tf: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i64 {
-    const space = p.address_space;
+    const space = p.image.space;
     switch (nr) {
         abi.Sys.kill, abi.Sys.tkill, abi.Sys.tgkill, abi.Sys.rt_sigqueueinfo, abi.Sys.rt_tgsigqueueinfo => {
             const group = nr == abi.Sys.tgkill or nr == abi.Sys.rt_tgsigqueueinfo;
@@ -124,7 +124,7 @@ pub fn dispatch(p: *Process, tf: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i6
 pub fn sleep(p: *Process, clock: u64, flags: u64, request: u64, remaining: u64) i64 {
     if (clock != abi.CLOCK_MONOTONIC and clock != abi.CLOCK_REALTIME and clock != abi.CLOCK_BOOTTIME) return neg(.EINVAL);
     if (flags > 1) return neg(.EINVAL);
-    const ts = copy.readUserValue(abi.Timespec, p.address_space, request) catch return neg(.EFAULT);
+    const ts = copy.readUserValue(abi.Timespec, p.image.space, request) catch return neg(.EFAULT);
     const duration = ts.waitMicros() catch return neg(.EINVAL);
     const deadline = if (flags == 1) duration else time.uptimeUs() +| duration;
     while (time.uptimeUs() < deadline) {
@@ -137,7 +137,7 @@ pub fn sleep(p: *Process, clock: u64, flags: u64, request: u64, remaining: u64) 
             if (flags == 0 and remaining != 0) {
                 const us = deadline -| time.uptimeUs();
                 const left = abi.Timespec{ .tv_sec = @intCast(us / 1_000_000), .tv_nsec = @intCast(us % 1_000_000 * 1000) };
-                copy.writeUserValue(abi.Timespec, p.address_space, remaining, &left) catch return neg(.EFAULT);
+                copy.writeUserValue(abi.Timespec, p.image.space, remaining, &left) catch return neg(.EFAULT);
             }
             return neg(.EINTR);
         };

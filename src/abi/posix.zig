@@ -79,6 +79,8 @@ pub const Sys = struct {
     pub const get_robust_list: u64 = 100;
     pub const nanosleep: u64 = 101;
     pub const clock_gettime: u64 = 113;
+    /// Query the effective resolution of a supported clock.
+    pub const clock_getres: u64 = 114;
     /// Sleep until a relative or absolute clock deadline.
     pub const clock_nanosleep: u64 = 115;
     /// Return the CPU mask of a live task.
@@ -106,6 +108,8 @@ pub const Sys = struct {
     pub const rt_sigqueueinfo: u64 = 138;
     /// Resume the user context saved by the kernel for a handler.
     pub const rt_sigreturn: u64 = 139;
+    /// Report process and reaped child times in user clock ticks.
+    pub const times: u64 = 153;
     /// Assign the caller or one of its children to a process group.
     pub const setpgid: u64 = 154;
     /// Query a process group.
@@ -115,6 +119,8 @@ pub const Sys = struct {
     /// Start a session with the caller as group and session leader.
     pub const setsid: u64 = 157;
     pub const uname: u64 = 160;
+    /// Sample current thread, process or collected child resource usage.
+    pub const getrusage: u64 = 165;
     /// Exchange the process creation mask.
     pub const umask: u64 = 166;
     /// Return the running CPU and NUMA node.
@@ -588,6 +594,8 @@ pub const RobustListHead = extern struct {
 
 /// Linux clone flags for a single thread group with shared resources.
 pub const Clone = struct {
+    /// Linux vfork and posix_spawn request CLONE_VM | CLONE_VFORK | SIGCHLD.
+    pub const vfork: u64 = 0x100 | 0x4000 | SIGCHLD;
     /// Address space, filesystem view, descriptors, dispositions and thread group.
     pub const thread: u64 = 0x100 | 0x200 | 0x400 | 0x800 | 0x1_0000;
     /// Share System V semaphore adjustments. No semaphore operations exist yet.
@@ -747,7 +755,9 @@ pub const SigInfo = extern struct {
     _pad: u32 = 0,
     sender: u64 = 0,
     value: u64 = 0,
-    _reserved: [96]u8 = @splat(0),
+    utime: i64 = 0,
+    stime: i64 = 0,
+    _reserved: [80]u8 = @splat(0),
 };
 
 /// Linux signalfd_siginfo. Use explicit padding so every output byte is
@@ -781,6 +791,9 @@ test "signal descriptors preserve Linux RISC-V 64 record alignment" {
     const t = std.testing;
     try t.expectEqual(74, Sys.signalfd4);
     try t.expectEqual(240, Sys.rt_tgsigqueueinfo);
+    try t.expectEqual(128, @sizeOf(SigInfo));
+    try t.expectEqual(32, @offsetOf(SigInfo, "utime"));
+    try t.expectEqual(40, @offsetOf(SigInfo, "stime"));
     try t.expectEqual(128, @sizeOf(SignalFdInfo));
     try t.expectEqual(12, @offsetOf(SignalFdInfo, "pid"));
     try t.expectEqual(40, @offsetOf(SignalFdInfo, "status"));
@@ -845,9 +858,26 @@ test "Linux terminal layout and signal masks include the highest signal" {
     try t.expectError(error.InvalidArgument, updateSignalMask(0, 3, 0));
 }
 
+/// CPU clock representation and resource ABI utilities.
+pub const usage = @import("usage.zig");
+/// Linux process times record.
+pub const Tms = usage.Tms;
+/// Linux 64-bit resource usage record.
+pub const Rusage = usage.Rusage;
+/// Collect usage for all threads in the calling process.
+pub const RUSAGE_SELF: i32 = 0;
+/// Collect usage for the calling Linux thread.
+pub const RUSAGE_THREAD: i32 = 1;
+/// Collect usage for children reaped by the calling process.
+pub const RUSAGE_CHILDREN: i32 = -1;
+
 /// Clock IDs for `clock_gettime`.
 pub const CLOCK_REALTIME: u32 = 0;
 pub const CLOCK_MONOTONIC: u32 = 1;
+/// CPU time used by all process members.
+pub const CLOCK_PROCESS_CPUTIME_ID: u32 = 2;
+/// CPU time used by the calling thread.
+pub const CLOCK_THREAD_CPUTIME_ID: u32 = 3;
 /// Elapsed boot time. Cater currently has no suspended interval.
 pub const CLOCK_BOOTTIME: u32 = 7;
 /// Consume one count per eventfd read.

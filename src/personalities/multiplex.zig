@@ -60,11 +60,11 @@ fn poll(proc: *Process, args: [6]u64) !i64 {
     const deadline = try common.waitDeadline(proc, args[2]);
     var storage: [fd_table.max_fds]p.PollFd = undefined;
     const entries = storage[0..args[1]];
-    if (entries.len != 0) try copy.copyFromUser(proc.address_space, std.mem.sliceAsBytes(entries), args[0]);
+    if (entries.len != 0) try copy.copyFromUser(proc.image.space, std.mem.sliceAsBytes(entries), args[0]);
     const count = try wait(proc, entries, deadline, false);
     for (entries, 0..) |*entry, i| {
         const out = args[0] + i * @sizeOf(p.PollFd) + @offsetOf(p.PollFd, "revents");
-        try copy.writeUserValue(u16, proc.address_space, out, &entry.revents);
+        try copy.writeUserValue(u16, proc.image.space, out, &entry.revents);
     }
     return count;
 }
@@ -73,7 +73,7 @@ fn select(proc: *Process, args: [6]u64) !i64 {
     comptime std.debug.assert(fd_table.max_fds == @bitSizeOf(u64));
     const nfds = args[0];
     if (nfds > p.FdSet.capacity) return error.InvalidArgument;
-    const space = proc.address_space;
+    const space = proc.image.space;
     const deadline = try common.waitDeadline(proc, args[4]);
     if (args[5] != 0) {
         const mask = try copy.readUserValue(p.PselectMask, space, args[5]);

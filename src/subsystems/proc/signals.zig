@@ -13,6 +13,8 @@ pub const Event = struct {
     code: i32 = 0,
     sender: u64 = 0,
     value: u64 = 0,
+    child_user: i64 = 0,
+    child_system: i64 = 0,
 
     /// Convert queued values and child status without exposing unused bytes.
     pub fn descriptor(self: Event) abi.SignalFdInfo {
@@ -22,13 +24,22 @@ pub const Event = struct {
             record.ptr = self.value;
         } else if (self.sig == abi.SIGCHLD and self.code > 0) {
             record.status = @bitCast(@as(u32, @truncate(self.value)));
+            record.utime = @intCast(self.child_user);
+            record.stime = @intCast(self.child_system);
         }
         return record;
     }
 
     /// Marshal a process ID, fault address or child status into siginfo_t.
     pub fn info(self: Event) abi.SigInfo {
-        return .{ .signo = @intCast(self.sig), .code = self.code, .sender = self.sender, .value = self.value };
+        return .{
+            .signo = @intCast(self.sig),
+            .code = self.code,
+            .sender = self.sender,
+            .value = self.value,
+            .utime = self.child_user,
+            .stime = self.child_system,
+        };
     }
 };
 

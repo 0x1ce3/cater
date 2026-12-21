@@ -114,6 +114,9 @@ pub fn returnToUser(src_frame: *TrapFrame, trap_stack_top: usize) noreturn {
 /// C-ABI dispatcher invoked by `trap_entry.S` on every S-mode trap.
 export fn riscvTrapDispatch(frame: *TrapFrame) callconv(.c) *TrapFrame {
     const from_user = (frame.sstatus & csr.Sstatus.spp) == 0;
+    if (from_user) {
+        if (active_hooks.on_user_trap) |cb| cb();
+    }
     defer if (from_user) {
         if (active_hooks.on_user_return) |cb| cb(frame);
     };

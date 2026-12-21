@@ -23,7 +23,7 @@ pub fn publishPair(proc: *Process, address: u64, files: [2]*FileObject, cloexec:
     const count = proc.fd_table.reserveMany(&fds);
     errdefer proc.fd_table.finishMany(fds[0..count], null, false);
     if (count != 2) return error.TooManyOpenFiles;
-    try mm_usercopy.copyToUser(proc.address_space, address, std.mem.asBytes(&fds));
+    try mm_usercopy.copyToUser(proc.image.space, address, std.mem.asBytes(&fds));
     proc.fd_table.finishMany(&fds, &files, cloexec);
     return 0;
 }
@@ -33,7 +33,7 @@ pub fn publishPair(proc: *Process, address: u64, files: [2]*FileObject, cloexec:
 pub fn waitMask(proc: *Process, address: u64, size: u64) !void {
     if (address == 0) return;
     if (size != @sizeOf(u64)) return error.InvalidArgument;
-    const set = try mm_usercopy.readUserValue(u64, proc.address_space, address);
+    const set = try mm_usercopy.readUserValue(u64, proc.image.space, address);
     @import("../subsystems/proc/process.zig").signal.setMask(proc, set, true);
 }
 
@@ -41,7 +41,7 @@ pub fn waitMask(proc: *Process, address: u64, size: u64) !void {
 /// the timeout after a notification that does not satisfy the predicate.
 pub fn waitDeadline(proc: *Process, address: u64) !u64 {
     if (address == 0) return std.math.maxInt(u64);
-    const ts = try mm_usercopy.readUserValue(posix.Timespec, proc.address_space, address);
+    const ts = try mm_usercopy.readUserValue(posix.Timespec, proc.image.space, address);
     return @import("../ke/time.zig").uptimeUs() +| try ts.waitMicros();
 }
 

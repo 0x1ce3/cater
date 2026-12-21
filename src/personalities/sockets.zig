@@ -93,7 +93,7 @@ fn sysConnect(proc: *Process, fd_raw: u64, address: u64, len: u64) i64 {
 pub fn readLocal(proc: *Process, address: u64, len: u64, allow_disconnect: bool) !?posix.LocalAddress {
     var wire: [@sizeOf(posix.SockAddrUn)]u8 = undefined;
     if (len < 2 or len > wire.len) return error.InvalidArgument;
-    try mm_usercopy.copyFromUser(proc.address_space, wire[0..len], address);
+    try mm_usercopy.copyFromUser(proc.image.space, wire[0..len], address);
     if (allow_disconnect and mem.bytesToValue(u16, wire[0..2]) == posix.AF_UNSPEC) return null;
     return try posix.LocalAddress.decode(wire[0..len]);
 }
@@ -107,7 +107,7 @@ fn readPeer(proc: *Process, address: u64, len: u64, allow_disconnect: bool) !?Ad
     // A family-only AF_UNSPEC address disconnects an IPv4 datagram socket.
     if (len < 2 or len > 128 or (!allow_disconnect and len < @sizeOf(posix.SockAddrIn))) return error.InvalidArgument;
     var storage: [128]u8 = undefined;
-    try mm_usercopy.copyFromUser(proc.address_space, storage[0..len], address);
+    try mm_usercopy.copyFromUser(proc.image.space, storage[0..len], address);
     if (allow_disconnect and mem.bytesToValue(u16, storage[0..2]) == posix.AF_UNSPEC) return null;
     if (len < @sizeOf(posix.SockAddrIn)) return error.InvalidArgument;
     const peer = mem.bytesToValue(posix.SockAddrIn, storage[0..@sizeOf(posix.SockAddrIn)]);
@@ -117,7 +117,7 @@ fn readPeer(proc: *Process, address: u64, len: u64, allow_disconnect: bool) !?Ad
 
 /// Publish a source address and the full size even on truncation.
 pub fn writeAddress(proc: *Process, addr_va: u64, len_va: u64, address: Address) !void {
-    const space = proc.address_space;
+    const space = proc.image.space;
     const addr = posix.SockAddrIn.init(address.ip, address.port);
     try writeName(space, addr_va, len_va, mem.asBytes(&addr));
 }
@@ -142,7 +142,7 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
     if (nr == posix.Sys.getsockname or nr == posix.Sys.getpeername) {
         if (local) |ep| {
             const name = ep.address(nr == posix.Sys.getpeername) catch |err| return mapError(err);
-            writeName(proc.address_space, args[1], args[2], name.bytes()) catch |err| return mapError(err);
+            writeName(proc.image.space, args[1], args[2], name.bytes()) catch |err| return mapError(err);
             return 0;
         }
         const address = socket.endpoint(nr == posix.Sys.getpeername) catch |err| return mapError(err);
@@ -154,9 +154,9 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
             if (nr == posix.Sys.setsockopt) {
                 if (args[4] == 0 or args[4] > std.math.maxInt(i32)) return negErrno(.EINVAL);
                 const value: i32 = if (args[4] >= @sizeOf(i32))
-                    mm_usercopy.readUserValue(i32, proc.address_space, args[3]) catch |err| return mapError(err)
+                    mm_usercopy.readUserValue(i32, proc.image.space, args[3]) catch |err| return mapError(err)
                 else if (args[1] == posix.IPPROTO_IP)
-                    mm_usercopy.readUserValue(u8, proc.address_space, args[3]) catch |err| return mapError(err)
+                    mm_usercopy.readUserValue(u8, proc.image.space, args[3]) catch |err| return mapError(err)
                 else
                     return negErrno(.EINVAL);
                 socket.setIpOption(option, value) catch |err| return mapError(err);
@@ -168,7 +168,7 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
         }
     }
     if (args[1] != posix.SOL_SOCKET) return negErrno(.ENOPROTOOPT);
-    const space = proc.address_space;
+    const space = proc.image.space;
     if (nr == posix.Sys.setsockopt) {
         if (args[2] == posix.SO_PASSCRED and local != null) {
             if (args[4] < @sizeOf(i32) or args[4] > std.math.maxInt(i32)) return negErrno(.EINVAL);
@@ -215,7 +215,7 @@ fn sysSocketInfo(proc: *Process, nr: u64, args: [6]u64) i64 {
 }
 
 fn writeOption(proc: *Process, addr: u64, len: u64, value: []const u8) !void {
-    const space = proc.address_space;
+    const space = proc.image.space;
     const capacity = try mm_usercopy.readUserValue(i32, space, len);
     if (capacity < 0) return error.InvalidArgument;
     const size: u32 = @intCast(@min(@as(u32, @intCast(capacity)), value.len));
@@ -251,7 +251,7 @@ fn sysServer(proc: *Process, nr: u64, args: [6]u64) i64 {
     const flags = if (nr == posix.Sys.accept4) args[3] else 0;
     if (flags & ~@as(u64, posix.SOCK_CLOEXEC | posix.SOCK_NONBLOCK) != 0) return negErrno(.EINVAL);
     if (args[1] != 0) {
-        const len = mm_usercopy.readUserValue(i32, proc.address_space, args[2]) catch |err| return mapError(err);
+        const len = mm_usercopy.readUserValue(i32, proc.image.space, args[2]) catch |err| return mapError(err);
         if (len < 0) return negErrno(.EINVAL);
     }
     return acceptSocket(proc, socket, args[1], args[2], flags) catch |err| mapError(err);
@@ -263,7 +263,7 @@ const PeerCopy = struct {
     length: u64,
 
     fn deliver(self: PeerCopy, name: []const u8) !void {
-        if (self.address != 0) try writeName(self.proc.address_space, self.address, self.length, name);
+        if (self.address != 0) try writeName(self.proc.image.space, self.address, self.length, name);
     }
 };
 

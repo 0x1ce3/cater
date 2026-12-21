@@ -6,12 +6,14 @@
 comptime {
     _ = @import("abi/mod.zig");
     _ = @import("abi/cmsg.zig");
+    _ = @import("abi/usage.zig");
     _ = @import("personalities/local_controls.zig");
     _ = @import("personalities/select_sets.zig");
     _ = @import("subsystems/net/local_index.zig");
     _ = @import("subsystems/vfs/event_state.zig");
     _ = @import("drivers/bus/pci_layout.zig");
     _ = @import("drivers/entropy/virtio_rng.zig");
+    _ = @import("ke/sched/runtime.zig");
     _ = @import("lib/align.zig");
     _ = @import("lib/bitmap.zig");
     _ = @import("lib/ring_buffer.zig");
@@ -25,6 +27,7 @@ comptime {
     _ = @import("subsystems/net/ip_options.zig");
     _ = @import("subsystems/proc/signals.zig");
     _ = @import("subsystems/proc/child_wait.zig");
+    _ = @import("subsystems/proc/usage.zig");
     _ = @import("subsystems/tty/line.zig");
     _ = @import("subsystems/proc/futex.zig");
     _ = @import("subsystems/vfs/mount.zig");

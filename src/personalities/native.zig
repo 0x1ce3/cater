@@ -99,7 +99,7 @@ fn mapNativeError(err: anyerror) i64 {
 noinline fn localSockets(proc: *Process, address: u64, capacity: u64, after: u64) i64 {
     var rows: [native.local_page_size]native.LocalSocketInfo = undefined;
     const count = @import("../subsystems/net/local.zig").snapshot(after, rows[0..@min(capacity, rows.len)]);
-    if (count != 0) mm_usercopy.copyToUser(proc.address_space, address, std.mem.sliceAsBytes(rows[0..count])) catch |err|
+    if (count != 0) mm_usercopy.copyToUser(proc.image.space, address, std.mem.sliceAsBytes(rows[0..count])) catch |err|
         return mapNativeError(err);
     return @intCast(count);
 }
@@ -118,7 +118,7 @@ fn localUnlink(proc: *Process, raw: u64) i64 {
 
 fn pciInfo(proc: *Process, index: u64, info_va: u64) i64 {
     const entry = pci.info(index) orelse return 0;
-    mm_usercopy.writeUserValue(native.PciInfo, proc.address_space, info_va, &entry) catch |err| return mapNativeError(err);
+    mm_usercopy.writeUserValue(native.PciInfo, proc.image.space, info_va, &entry) catch |err| return mapNativeError(err);
     return 1;
 }
 
@@ -126,7 +126,7 @@ noinline fn copySnapshot(proc: *Process, records_va: u64, capacity: u64, comptim
     var records: [limit]Record = undefined;
     const count = collect(records[0..@min(capacity, records.len)]) catch |err| return mapNativeError(err);
     if (count != 0) {
-        mm_usercopy.copyToUser(proc.address_space, records_va, std.mem.sliceAsBytes(records[0..count])) catch |err| return mapNativeError(err);
+        mm_usercopy.copyToUser(proc.image.space, records_va, std.mem.sliceAsBytes(records[0..count])) catch |err| return mapNativeError(err);
     }
     return @intCast(count);
 }
@@ -134,9 +134,9 @@ noinline fn copySnapshot(proc: *Process, records_va: u64, capacity: u64, comptim
 fn netInfo(proc: *Process, info_va: u64, extended: bool) i64 {
     const snapshot = net.snapshot() catch |err| return mapNativeError(err);
     if (extended) {
-        mm_usercopy.writeUserValue(native.NetConfig, proc.address_space, info_va, &snapshot) catch |err| return mapNativeError(err);
+        mm_usercopy.writeUserValue(native.NetConfig, proc.image.space, info_va, &snapshot) catch |err| return mapNativeError(err);
     } else {
-        mm_usercopy.writeUserValue(native.NetInfo, proc.address_space, info_va, &snapshot.info) catch |err| return mapNativeError(err);
+        mm_usercopy.writeUserValue(native.NetInfo, proc.image.space, info_va, &snapshot.info) catch |err| return mapNativeError(err);
     }
     return 0;
 }
@@ -146,10 +146,10 @@ noinline fn udpExchange(proc: *Process, args: [6]u64) i64 {
     const port = std.math.cast(u16, args[1]) orelse return negErrno(.EINVAL);
     if (port == 0 or args[3] > native.udp_max_payload) return negErrno(.EINVAL);
     var data: [native.udp_max_payload]u8 = undefined;
-    if (args[3] != 0) mm_usercopy.copyFromUser(proc.address_space, data[0..args[3]], args[2]) catch |err| return mapNativeError(err);
+    if (args[3] != 0) mm_usercopy.copyFromUser(proc.image.space, data[0..args[3]], args[2]) catch |err| return mapNativeError(err);
     const size = net.udpExchange(target, port, &data, args[3]) catch |err| return mapNativeError(err);
     if (size > args[5]) return negErrno(.EINVAL);
-    if (size != 0) mm_usercopy.copyToUser(proc.address_space, args[4], data[0..size]) catch |err| return mapNativeError(err);
+    if (size != 0) mm_usercopy.copyToUser(proc.image.space, args[4], data[0..size]) catch |err| return mapNativeError(err);
     return @intCast(size);
 }
 
@@ -182,7 +182,7 @@ noinline fn tcpIo(proc: *Process, nr: u64, args: [6]u64) i64 {
     defer hdr.release();
     const stream = hdr.downcast(net.TcpStream, .tcp_stream) orelse return negErrno(.EBADF);
     if (read) {
-        const dest = ReadDestination{ .space = proc.address_space, .address = args[1] };
+        const dest = ReadDestination{ .space = proc.image.space, .address = args[1] };
         return @intCast(stream.read(args[2], null, false, dest, ReadDestination.deliver) catch |err| return mapNativeError(err));
     }
     if (nr == native.Sys.tcp_shutdown) {
@@ -191,7 +191,7 @@ noinline fn tcpIo(proc: *Process, nr: u64, args: [6]u64) i64 {
     }
     var bounce: [4096]u8 = undefined;
     const data = bounce[0..@min(args[2], bounce.len)];
-    if (data.len != 0) mm_usercopy.copyFromUser(proc.address_space, data, args[1]) catch |err| return mapNativeError(err);
+    if (data.len != 0) mm_usercopy.copyFromUser(proc.image.space, data, args[1]) catch |err| return mapNativeError(err);
     return @intCast(stream.write(data) catch |err| return mapNativeError(err));
 }
 
@@ -203,7 +203,7 @@ fn netPing(target: u64) i64 {
 
 fn ioStats(proc: *Process, dest: u64) i64 {
     const counters = @import("../ke/sched/scheduler.zig").currentThread().io_stats;
-    mm_usercopy.writeUserValue(native.IoStats, proc.address_space, dest, &counters) catch |err| return mapNativeError(err);
+    mm_usercopy.writeUserValue(native.IoStats, proc.image.space, dest, &counters) catch |err| return mapNativeError(err);
     return 0;
 }
 
@@ -219,7 +219,7 @@ fn sysInfo(proc: *Process, info_va: u64) i64 {
         .free_frames = pmm.free_frames,
         .active_processes = proc_mod.activeCount(),
     };
-    mm_usercopy.writeUserValue(native.SysInfo, proc.address_space, info_va, &snapshot) catch |e|
+    mm_usercopy.writeUserValue(native.SysInfo, proc.image.space, info_va, &snapshot) catch |e|
         return mapNativeError(e);
     return 0;
 }
@@ -253,7 +253,7 @@ fn sysVmoMap(proc: *Process, handle_raw: u64, length_raw: u64, prot_raw: u64) i6
     defer hdr.release();
 
     const vmo = mm_vmo.VmObject.fromHeader(hdr) orelse return negErrno(.EBADF);
-    const va = proc.address_space.mapVmo(vmo, @intCast(length_raw), is_r, is_w, is_x, true) catch |e|
+    const va = proc.image.space.mapVmo(vmo, @intCast(length_raw), is_r, is_w, is_x, true) catch |e|
         return mapNativeError(e);
     return @intCast(va);
 }
@@ -273,7 +273,7 @@ noinline fn sysVmoRead(proc: *Process, handle_raw: u64, offset: u64, dst_va: u64
     while (done < max_len) {
         const chunk = @min(bounce.len, max_len - done);
         vmo.readBytes(@as(usize, @intCast(offset)) + done, bounce[0..chunk]) catch |e| return mapNativeError(e);
-        mm_usercopy.copyToUser(proc.address_space, dst_va + done, bounce[0..chunk]) catch |e|
+        mm_usercopy.copyToUser(proc.image.space, dst_va + done, bounce[0..chunk]) catch |e|
             return mapNativeError(e);
         done += chunk;
     }
@@ -294,7 +294,7 @@ noinline fn sysVmoWrite(proc: *Process, handle_raw: u64, offset: u64, src_va: u6
     var done: usize = 0;
     while (done < total_len) {
         const chunk = @min(bounce.len, total_len - done);
-        mm_usercopy.copyFromUser(proc.address_space, bounce[0..chunk], src_va + done) catch |e|
+        mm_usercopy.copyFromUser(proc.image.space, bounce[0..chunk], src_va + done) catch |e|
             return mapNativeError(e);
         vmo.writeBytes(@as(usize, @intCast(offset)) + done, bounce[0..chunk]) catch |e| return mapNativeError(e);
         done += chunk;
@@ -316,7 +316,7 @@ fn sysChannelCreate(proc: *Process, out_pair_va: u64) i64 {
     };
 
     const raw_pair = [2]u32{ h0.toU32(), h1.toU32() };
-    mm_usercopy.copyToUser(proc.address_space, out_pair_va, mem.asBytes(&raw_pair)) catch |e| {
+    mm_usercopy.copyToUser(proc.image.space, out_pair_va, mem.asBytes(&raw_pair)) catch |e| {
         proc.handle_table.close(h1) catch {};
         proc.handle_table.close(h0) catch {};
         return mapNativeError(e);
@@ -325,7 +325,7 @@ fn sysChannelCreate(proc: *Process, out_pair_va: u64) i64 {
 }
 
 noinline fn sysChannelSend(proc: *Process, chan_handle_raw: u64, msg_va: u64) i64 {
-    const msg = mm_usercopy.readUserValue(native.ChannelSendMsg, proc.address_space, msg_va) catch |e|
+    const msg = mm_usercopy.readUserValue(native.ChannelSendMsg, proc.image.space, msg_va) catch |e|
         return mapNativeError(e);
     if (msg.bytes_len > channel_mod.max_msg_bytes or msg.handles_len > channel_mod.max_msg_handles) {
         return negErrno(.EINVAL);
@@ -340,7 +340,7 @@ noinline fn sysChannelSend(proc: *Process, chan_handle_raw: u64, msg_va: u64) i6
     var payload_buf: [channel_mod.max_msg_bytes]u8 = undefined;
     const payload_len: usize = @intCast(msg.bytes_len);
     if (payload_len > 0) {
-        mm_usercopy.copyFromUser(proc.address_space, payload_buf[0..payload_len], msg.bytes_ptr) catch |e|
+        mm_usercopy.copyFromUser(proc.image.space, payload_buf[0..payload_len], msg.bytes_ptr) catch |e|
             return mapNativeError(e);
     }
 
@@ -348,7 +348,7 @@ noinline fn sysChannelSend(proc: *Process, chan_handle_raw: u64, msg_va: u64) i6
     var tx_handles: [channel_mod.max_msg_handles]Handle = undefined;
     const h_len: usize = @intCast(msg.handles_len);
     if (h_len > 0) {
-        mm_usercopy.copyFromUser(proc.address_space, mem.sliceAsBytes(raw_handles[0..h_len]), msg.handles_ptr) catch |e|
+        mm_usercopy.copyFromUser(proc.image.space, mem.sliceAsBytes(raw_handles[0..h_len]), msg.handles_ptr) catch |e|
             return mapNativeError(e);
         for (0..h_len) |i| {
             tx_handles[i] = Handle.fromU32(raw_handles[i]);
@@ -361,7 +361,7 @@ noinline fn sysChannelSend(proc: *Process, chan_handle_raw: u64, msg_va: u64) i6
 }
 
 noinline fn sysChannelRecv(proc: *Process, chan_handle_raw: u64, msg_va: u64, flags: u64) i64 {
-    var msg = mm_usercopy.readUserValue(native.ChannelRecvMsg, proc.address_space, msg_va) catch |e|
+    var msg = mm_usercopy.readUserValue(native.ChannelRecvMsg, proc.image.space, msg_va) catch |e|
         return mapNativeError(e);
 
     const handle = Handle.fromU32(@truncate(chan_handle_raw));
@@ -384,7 +384,7 @@ noinline fn sysChannelRecv(proc: *Process, chan_handle_raw: u64, msg_va: u64, fl
     ) catch |e| return mapNativeError(e);
 
     if (res.bytes_read > 0) {
-        mm_usercopy.copyToUser(proc.address_space, msg.bytes_ptr, byte_buf[0..res.bytes_read]) catch |e| {
+        mm_usercopy.copyToUser(proc.image.space, msg.bytes_ptr, byte_buf[0..res.bytes_read]) catch |e| {
             for (rx_handles[0..res.handles_read]) |h| proc.handle_table.close(h) catch {};
             return mapNativeError(e);
         };
@@ -394,7 +394,7 @@ noinline fn sysChannelRecv(proc: *Process, chan_handle_raw: u64, msg_va: u64, fl
         var raw_handles: [channel_mod.max_msg_handles]u32 = undefined;
         for (0..res.handles_read) |i| raw_handles[i] = rx_handles[i].toU32();
         mm_usercopy.copyToUser(
-            proc.address_space,
+            proc.image.space,
             msg.handles_ptr,
             mem.sliceAsBytes(raw_handles[0..res.handles_read]),
         ) catch |e| {
@@ -405,7 +405,7 @@ noinline fn sysChannelRecv(proc: *Process, chan_handle_raw: u64, msg_va: u64, fl
 
     msg.actual_bytes = res.bytes_read;
     msg.actual_handles = res.handles_read;
-    mm_usercopy.writeUserValue(native.ChannelRecvMsg, proc.address_space, msg_va, &msg) catch |e|
+    mm_usercopy.writeUserValue(native.ChannelRecvMsg, proc.image.space, msg_va, &msg) catch |e|
         return mapNativeError(e);
     return 0;
 }
@@ -445,7 +445,7 @@ fn sysFileAsVmo(proc: *Process, fd_raw: u64) i64 {
 noinline fn sysProcessSpawn(proc: *Process, path_va: u64, argv_va: u64, envp_va: u64) i64 {
     const gpa = mm_slab.allocator();
     var path_buf: [256]u8 = undefined;
-    const path = mm_usercopy.copyStringFromUser(proc.address_space, path_va, &path_buf) catch |e|
+    const path = mm_usercopy.copyStringFromUser(proc.image.space, path_va, &path_buf) catch |e|
         return mapNativeError(e);
 
     var argv_list: std.ArrayList([]u8) = .empty;
@@ -459,9 +459,9 @@ noinline fn sysProcessSpawn(proc: *Process, path_va: u64, argv_va: u64, envp_va:
         envp_list.deinit(gpa);
     }
 
-    posix_personality.copyUserStringArray(gpa, proc.address_space, argv_va, &argv_list) catch |e|
+    posix_personality.copyUserStringArray(gpa, proc.image.space, argv_va, &argv_list) catch |e|
         return mapNativeError(e);
-    posix_personality.copyUserStringArray(gpa, proc.address_space, envp_va, &envp_list) catch |e|
+    posix_personality.copyUserStringArray(gpa, proc.image.space, envp_va, &envp_list) catch |e|
         return mapNativeError(e);
 
     var argv_slices: [32][]const u8 = undefined;

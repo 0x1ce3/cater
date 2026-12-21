@@ -87,6 +87,12 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Terminal groups",
         "Serial input",
         "Shell jobs",
+        "CPU clocks",
+        "Resource usage",
+        "Child usage",
+        "Command timing",
+        "Shared process images",
+        "Program launch",
     };
     return check(output, &titles);
 }

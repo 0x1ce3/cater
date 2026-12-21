@@ -3,7 +3,7 @@
 //! Coordinates isolated U-mode processes embedding `ob.ObjectHeader`
 //! (`ObjectType.process`), pairing per-process `mm.AddressSpace` (CoW),
 //! POSIX `FdTable`, capability `HandleTable`, ELF64 `spawnFromVfs` / `execveFromVfs`,
-//! Copy-on-Write `forkCow`, zombie reaping (`wait4`), and hardware trap-level
+//! CoW fork and shared-image vfork, zombie reaping (`wait4`), and hardware trap-level
 //! U-mode fault containment so faulting user code never panics the kernel.
 
 const std = @import("std");
@@ -12,6 +12,7 @@ const hal = @import("../../hal/hal.zig");
 const ob = @import("../../ob/object.zig");
 const ob_handle = @import("../../ob/handle.zig");
 const mm_as = @import("../../mm/address_space.zig");
+const Image = @import("image.zig").Image;
 const mm_slab = @import("../../mm/slab.zig");
 const usercopy = @import("../../mm/usercopy.zig");
 const mm_addr = @import("../../mm/addr.zig");
@@ -49,6 +50,8 @@ pub const ProcessState = enum(u8) {
 
 /// Linux process group and session membership.
 pub const groups = @import("groups.zig");
+/// CPU clocks, memory peaks and collected child resource usage.
+pub const accounting = @import("usage.zig");
 /// Shared selection and status conversion for wait4 and waitid.
 pub const children = @import("child_wait.zig");
 
@@ -69,6 +72,7 @@ pub const Process = struct {
     ppid: u32,
     membership: groups.Membership = undefined,
     executed: bool = false,
+    vfork_active: bool = false,
     adopted: bool = false,
     has_terminal: bool = false,
     name_buf: [32]u8 = @splat(0),
@@ -84,13 +88,16 @@ pub const Process = struct {
     tasks: std.DoublyLinkedList = .{},
     task_count: usize = 0,
     retired: usize = 0,
+    // Fold a departing thread into the process exactly when it leaves
+    // the list. Only a consuming final wait may update child_usage.
+    retired_usage: accounting.Usage = .{},
+    child_usage: accounting.Usage = .{},
     last_task: ?*Task = null,
     group_status: ?i32 = null,
     exec_owner: ?*Task = null,
     drained: wait_queue.WaitQueue = .{},
     creation_mask: std.atomic.Value(u32) = .init(0o022),
-    address_space: *mm_as.AddressSpace,
-    file_mappings: @import("file_mappings.zig").FileMappings = .{},
+    image: *Image,
     fd_table: FdTable,
     handle_table: ob_handle.HandleTable,
     cwd_lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.object_handle),
@@ -180,7 +187,7 @@ pub const Process = struct {
         self.handle_table.deinit();
         std.debug.assert(self.retired == 0 and self.task_count == 0);
         if (self.last_task) |last| last.destroyExited();
-        self.address_space.destroy();
+        self.image.release();
         alloc.destroy(self);
     }
 };
@@ -326,8 +333,9 @@ pub fn spawnFromVfs(
     const elf_bytes = try vfs.readFileAlloc(gpa, base_cwd, path);
     defer gpa.free(elf_bytes);
 
-    const as = try mm_as.AddressSpace.create(gpa);
-    errdefer as.destroy();
+    const image = try Image.create(gpa);
+    errdefer image.discard();
+    const as = image.space;
 
     const effective_argv: []const []const u8 = if (argv.len > 0) argv else &.{path};
     const loaded = try elf_loader.loadIntoAddressSpace(as, elf_bytes, path, effective_argv, envp);
@@ -344,7 +352,7 @@ pub fn spawnFromVfs(
         .pid = next_pid.fetchAdd(1, .monotonic),
         .ppid = if (parent) |p| p.pid else 0,
         .creation_mask = .init(if (parent) |p| p.creation_mask.load(.monotonic) else 0o022),
-        .address_space = as,
+        .image = image,
         .fd_table = FdTable.init(),
         .handle_table = htab,
     };
@@ -413,6 +421,13 @@ fn start(proc: *Process, frame: hal.Trap.TrapFrame, kind: enum { fresh, initial,
     scheduler.enqueueReady(task.thread);
 }
 
+fn validateStack(proc: *Process, stack: u64) !void {
+    if (stack <= mm_as.user_va_min or stack > mm_as.user_va_max or stack & 15 != 0)
+        return error.InvalidArgument;
+    const page = proc.image.space.lockUserPage(stack - 1, true) orelse return error.BadUserPointer;
+    page.unlock();
+}
+
 /// Linux clone with shared memory, descriptors, cwd and dispositions. The
 /// destination stack and both TID stores are checked before publication.
 pub fn cloneThread(proc: *Process, frame: *const hal.Trap.TrapFrame, args: [6]u64) !u32 {
@@ -420,11 +435,9 @@ pub fn cloneThread(proc: *Process, frame: *const hal.Trap.TrapFrame, args: [6]u6
     const flags = args[0];
     const stack = args[1];
     const tls = if (flags & Clone.settls != 0) args[3] else null;
-    if (!Clone.isThread(flags) or stack <= mm_as.user_va_min or stack > mm_as.user_va_max or stack & 15 != 0)
-        return error.InvalidArgument;
+    if (!Clone.isThread(flags)) return error.InvalidArgument;
     if (tls) |value| if (value >= mm_as.user_va_max) return error.InvalidArgument;
-    const page = proc.address_space.lockUserPage(stack - 1, true) orelse return error.BadUserPointer;
-    page.unlock();
+    try validateStack(proc, stack);
     // Serialize creators so the capacity check and user stores are one
     // transaction. A racing exec waits for this caller to leave the group.
     proc.clone_mutex.lock();
@@ -439,12 +452,12 @@ pub fn cloneThread(proc: *Process, frame: *const hal.Trap.TrapFrame, args: [6]u6
     errdefer task.discard();
     if (flags & Clone.child_cleartid != 0) task.clear_child_tid = args[4];
     if (flags & Clone.parent_settid != 0 and flags & Clone.child_settid != 0) {
-        const word = try usercopy.AtomicWord.lock(proc.address_space, args[2], true);
+        const word = try usercopy.AtomicWord.lock(proc.image.space, args[2], true);
         word.unlock();
     }
-    if (flags & Clone.child_settid != 0) try usercopy.AtomicWord.store(proc.address_space, args[4], tid);
-    if (flags & Clone.parent_settid != 0) try usercopy.AtomicWord.store(proc.address_space, args[2], tid);
-    proc.address_space.shareRoot();
+    if (flags & Clone.child_settid != 0) try usercopy.AtomicWord.store(proc.image.space, args[4], tid);
+    if (flags & Clone.parent_settid != 0) try usercopy.AtomicWord.store(proc.image.space, args[2], tid);
+    proc.image.space.shareRoot();
     const guard = proc_table_lock.lock();
     task.signals.inherit(&currentTask().signals, false);
     publishLocked(proc, task);
@@ -456,8 +469,9 @@ pub fn cloneThread(proc: *Process, frame: *const hal.Trap.TrapFrame, args: [6]u6
 /// Spawns a minimal synthetic U-mode process executing raw machine code (for kernel self-tests).
 pub fn spawnRawUmodeTest(name_label: []const u8, code_bytes: []const u8) ProcError!*Process {
     const gpa = mm_slab.allocator();
-    const as = try mm_as.AddressSpace.create(gpa);
-    errdefer as.destroy();
+    const image = try Image.create(gpa);
+    errdefer image.discard();
+    const as = image.space;
 
     const code_va: u64 = 0x0000_0000_0040_0000;
     const stack_va: u64 = 0x0000_0000_0050_0000;
@@ -477,7 +491,7 @@ pub fn spawnRawUmodeTest(name_label: []const u8, code_bytes: []const u8) ProcErr
         .allocator = gpa,
         .pid = next_pid.fetchAdd(1, .monotonic),
         .ppid = 0,
-        .address_space = as,
+        .image = image,
         .fd_table = FdTable.init(),
         .handle_table = htab,
     };
@@ -498,13 +512,16 @@ pub fn spawnRawUmodeTest(name_label: []const u8, code_bytes: []const u8) ProcErr
     return proc;
 }
 
-/// Clones `parent` via Copy-on-Write (`fork`/`clone`), returning the child's PID to the parent.
-pub fn forkCow(parent: *Process, parent_frame: *const hal.Trap.TrapFrame) ProcError!u32 {
+/// Fork creates an independent CoW image. Linux vfork borrows the image
+/// until exec or exit, while all other process resources remain separate.
+pub fn cloneProcess(parent: *Process, parent_frame: *const hal.Trap.TrapFrame, kind: enum { fork, vfork }, stack: u64) !u32 {
+    if (stack != 0) {
+        if (kind != .vfork) return error.InvalidArgument;
+        try validateStack(parent, stack);
+    }
     const gpa = mm_slab.allocator();
-    parent.address_space.mapping_mutex.lock();
-    defer parent.address_space.mapping_mutex.unlock();
-    const child_as = try parent.address_space.cloneCow();
-    errdefer child_as.destroy();
+    const image = if (kind == .vfork) parent.image.share() else try parent.image.fork();
+    errdefer image.discard();
 
     const child = try gpa.create(Process);
     errdefer gpa.destroy(child);
@@ -519,23 +536,51 @@ pub fn forkCow(parent: *Process, parent_frame: *const hal.Trap.TrapFrame) ProcEr
         .allocator = gpa,
         .pid = next_pid.fetchAdd(1, .monotonic),
         .ppid = parent.pid,
+        .vfork_active = kind == .vfork,
         .creation_mask = .init(parent.creation_mask.load(.monotonic)),
-        .address_space = child_as,
+        .image = image,
         .fd_table = FdTable.init(),
         .handle_table = child_htab,
     };
     child.setName(parent.name());
     child.cwd = parent.retainCwd();
     errdefer child.setCwd(null);
-    try child.file_mappings.clone(gpa, &parent.file_mappings);
-    errdefer child.file_mappings.clear(child_as);
     child.fd_table.cloneFrom(&parent.fd_table);
     errdefer child.fd_table.closeAll();
 
-    const child_frame = hal.Trap.cloneForkFrame(parent_frame);
+    const child_frame = if (stack == 0) hal.Trap.cloneForkFrame(parent_frame) else hal.Trap.cloneThreadFrame(parent_frame, stack, null);
     const child_pid = child.pid;
     try start(child, child_frame, .fork);
+    // Publication can immediately race automatic or sibling reaping. The
+    // PID remains sufficient even if the child has already disappeared.
+    if (kind == .vfork) waitVfork(parent, child_pid);
     return child_pid;
+}
+
+fn waitVfork(parent: *Process, child_pid: u32) void {
+    const task = currentTask();
+    const kill = posix_abi.signalBit(posix_abi.SIGKILL);
+    while (true) {
+        const guard = proc_table_lock.lock();
+        const child = findLocked(child_pid);
+        if (child == null or !child.?.vfork_active or parent.leavingLocked(task)) {
+            proc_table_lock.unlock(guard);
+            return;
+        }
+        // A normal signal must not run a handler on the borrowed stack.
+        // Fatal group teardown is safe because the child owns its image.
+        if ((task.signals.queue.available() | task.signals.selected) & kill != 0) {
+            proc_table_lock.unlock(guard);
+            exitCurrentSignal(posix_abi.SIGKILL);
+        }
+        parent.child_exit_wq.sleepLocked(&proc_table_lock, guard);
+    }
+}
+
+fn completeVforkLocked(child: *Process) void {
+    if (!child.vfork_active) return;
+    child.vfork_active = false;
+    if (findLocked(child.ppid)) |parent| _ = parent.child_exit_wq.wakeAll();
 }
 
 /// Replaces `proc`'s memory image in-place with the ELF64 binary at `path` (`execve`).
@@ -556,17 +601,18 @@ pub fn execveFromVfs(
     const elf_bytes = try vfs.readFileAlloc(gpa, cwd, path);
     defer gpa.free(elf_bytes);
 
-    const new_as = try mm_as.AddressSpace.create(gpa);
-    errdefer new_as.destroy();
+    const replacement = try Image.create(gpa);
+    errdefer replacement.discard();
+    const new_as = replacement.space;
 
     const effective_argv: []const []const u8 = if (argv.len > 0) argv else &.{path};
     const loaded = try elf_loader.loadIntoAddressSpace(new_as, elf_bytes, path, effective_argv, envp);
 
     // Report image and writeback failures before stopping sibling threads.
     {
-        proc.address_space.mapping_mutex.lock();
-        defer proc.address_space.mapping_mutex.unlock();
-        try proc.file_mappings.sync(0, mm_as.user_va_max);
+        proc.image.space.mapping_mutex.lock();
+        defer proc.image.space.mapping_mutex.unlock();
+        try proc.image.files.sync(0, mm_as.user_va_max);
     }
     const task = currentTask();
     {
@@ -582,15 +628,18 @@ pub fn execveFromVfs(
     waitForSiblings(proc, 1);
     // No other task can return to the old image or install a new mapping.
     // Finish any writes made while the other threads were stopping.
-    const old_as = proc.address_space;
+    const previous = proc.image;
+    const old_as = previous.space;
     futex.releaseRobust(old_as, task.tid, task.robust_head);
-    proc.file_mappings.finish(old_as);
-    proc.address_space = new_as;
+    previous.leave();
     task.clear_child_tid = 0;
     task.signals.stack = .{};
     task.signals.restore_mask = null;
     {
         const guard = proc_table_lock.lock();
+        proc.retired_usage.peak_kib = @max(proc.retired_usage.peak_kib, old_as.peakResidentKiB());
+        proc.image = replacement;
+        completeVforkLocked(proc);
         task.tid = proc.pid;
         task.robust_head = 0;
         proc.exec_owner = null;
@@ -606,7 +655,7 @@ pub fn execveFromVfs(
     proc.fd_table.closeOnExec();
     frame.* = hal.Trap.initUserFrame(loaded.entry_pc, loaded.user_sp, 0);
 
-    old_as.destroy();
+    previous.release();
 }
 
 fn waitForSiblings(proc: *Process, survivors: usize) void {
@@ -649,14 +698,15 @@ fn terminateCurrent(status: i32, group: bool) noreturn {
         signal.refreshLocked(proc);
         proc_table_lock.unlock(guard);
     }
-    futex.releaseRobust(proc.address_space, task.tid, task.robust_head);
-    if (task.clear_child_tid != 0) futex.clearTid(proc.address_space, task.clear_child_tid);
+    futex.releaseRobust(proc.image.space, task.tid, task.robust_head);
+    if (task.clear_child_tid != 0) futex.clearTid(proc.image.space, task.clear_child_tid);
 
     const wstatus = blk: {
         const guard = proc_table_lock.lock();
         proc.tasks.remove(&task.node);
         proc.task_count -= 1;
         if (proc.task_count != 0) {
+            proc.retired_usage.cpu.add(scheduler.usage(task.thread));
             proc.retired += 1;
             task.node = .{};
             retired_tasks.append(&task.node);
@@ -673,7 +723,7 @@ fn terminateCurrent(status: i32, group: bool) noreturn {
         break :blk final;
     };
     waitForSiblings(proc, 0);
-    proc.file_mappings.finish(proc.address_space);
+    proc.image.leave();
 
     // Release all user resources before transitioning to zombie.
     proc.setCwd(null);
@@ -684,7 +734,9 @@ fn terminateCurrent(status: i32, group: bool) noreturn {
         const guard = proc_table_lock.lock();
         const stopped = groups.StoppedGroups.captureLocked();
         proc.wait_status = wstatus;
+        proc.retired_usage = accounting.ownLocked(proc);
         proc.state = .zombie;
+        completeVforkLocked(proc);
         terminal.exitedLocked(proc);
 
         // Reparent any living/zombie children to PID 1 (init) and wake init if any are zombies.
@@ -743,12 +795,19 @@ pub fn waitChild(parent: *Process, request: children.Request) ProcError!children
             const status = if (exited) child.wait_status else child.child_event orelse continue;
             if (!request.accepts(status)) continue;
 
-            const result = children.Result{ .pid = child.pid, .wstatus = status };
+            const result = children.Result{
+                .pid = child.pid,
+                .wstatus = status,
+                .usage = accounting.treeLocked(child),
+            };
             const consume = request.options & posix_abi.WNOWAIT == 0;
             if (consume) {
-                if (exited) slot.* = null else child.child_event = null;
-                // Other threads waiting for this child may now have none.
-                if (exited) _ = parent.child_exit_wq.wakeAll();
+                if (exited) {
+                    parent.child_usage.add(result.usage);
+                    slot.* = null;
+                    // Other threads waiting for this child may now have none.
+                    _ = parent.child_exit_wq.wakeAll();
+                } else child.child_event = null;
             }
             proc_table_lock.unlock(guard);
             if (consume and exited) child.release();
@@ -805,7 +864,8 @@ pub fn handleTrapException(info: hal.trap_types.TrapInfo, _: *anyopaque) bool {
         // like a syscall. Trap return requires interrupts masked again.
         hal.Cpu.enableIrq();
         defer hal.Cpu.disableIrq();
-        if (proc.address_space.fault(info.fault_addr, info.kind == .page_fault_write, info.kind == .page_fault_exec)) {
+        if (proc.image.space.resolveUserFault(info.fault_addr, info.kind == .page_fault_write, info.kind == .page_fault_exec)) |from_storage| {
+            scheduler.recordFault(from_storage);
             return true;
         } else |err| bus = err == error.BusError;
     }

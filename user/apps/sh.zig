@@ -96,10 +96,11 @@ pub fn main(_: []const [:0]const u8) u8 {
                     "           mv [-n] old new, sync path, sysinfo, clear, poweroff, exit\n" ++
                     "Jobs:      command &, jobs, fg [%job], bg [%job], wait [%job], kill [-SIGNAL] %job|pid\n" ++
                     "Terminal:  Ctrl-C interrupts, Ctrl-Z stops, Ctrl-D ends input. Try busybox stty -a\n" ++
-                    "Commands:  ls, cat, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, timeout, ps, setsid, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
+                    "Commands:  ls, cat, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, timeout, time, ps, setsid, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
                     "UDP:       udp [--info] [--ttl 1-255] [--tos 0-255] host port message [timeout-ms]\n" ++
                     "Events:    events [samples [period-ms]], timeout [-g] [-v] [-k grace] duration command [args...]\n" ++
-                    "Processes: ps [-p pid | -g pgid | -s sid], setsid [-f] [-w] command [args...]\n" ++
+                    "Processes: ps [-t] [-p pid | -g pgid | -s sid], setsid [-f] [-w] command [args...]\n" ++
+                    "Timing:    time [-p|-v] command [args...]\n" ++
                     "Probes:    musl-test or dynamic-test --eventfd|--timerfd|--epoll|--epoll-wait|--pselect|--signalfd\n" ++
                     "Linux:     musl-test [--signals|--entropy|--threads|--futex|--lifecycle], busybox sh -c 'command', busybox echo|cat|ls|cp [args]\n" ++
                     "Dynamic:   dynamic-test [--threads|--futex|--lifecycle], /usr/bin/busybox sh -c 'command'\n" ++

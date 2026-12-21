@@ -51,6 +51,44 @@ pub inline fn currentThread() *Thread {
     return @ptrCast(@alignCast(ptr));
 }
 
+/// Observe a pinned user thread, including a running interval on another
+/// hart. The caller retains the thread until its home queue is released.
+pub fn usage(t: *Thread) @import("runtime.zig").Counters {
+    const rq = &run_queues[t.home_cpu];
+    const guard = rq.lock.lock();
+    defer rq.lock.unlock(guard);
+    return t.runtime.snapshot(time.uptimeUs());
+}
+
+fn changeMode(user: bool) void {
+    const t = currentThread();
+    const rq = &run_queues[t.home_cpu];
+    const guard = rq.lock.lock();
+    defer rq.lock.unlock(guard);
+    t.runtime.enter(user, time.uptimeUs());
+}
+
+/// Charge user time before handling any trap from userspace, including
+/// timer interrupts. Nested kernel interrupts leave the mode unchanged.
+pub fn enterKernel() void {
+    changeMode(false);
+}
+
+/// Begin a user interval only after all deferred kernel work has finished.
+pub fn resumeUser() void {
+    changeMode(true);
+}
+
+/// Count a resolved user fault once, distinguishing actual storage reads.
+pub fn recordFault(from_storage: bool) void {
+    const t = currentThread();
+    const rq = &run_queues[t.home_cpu];
+    const guard = rq.lock.lock();
+    defer rq.lock.unlock(guard);
+    const totals = &t.runtime.totals;
+    if (from_storage) totals.major_faults +|= 1 else totals.minor_faults +|= 1;
+}
+
 /// Spawns a new guard-paged kernel thread and schedules it on `target_cpu` (or round-robin across online CPUs).
 pub fn spawn(
     name: []const u8,
@@ -439,6 +477,11 @@ fn switchToNextLocked(cpu: *percpu.PerCpu, rq: *RunQueue, prev: *Thread, ticket:
         return;
     }
 
+    if (prev.user_context != null or next.user_context != null) {
+        const now = time.uptimeUs();
+        if (prev.user_context != null) prev.runtime.pause(prev.state == .ready, now);
+        if (next.user_context != null) next.runtime.enter(false, now);
+    }
     next.state = .running;
     next.slice_remaining = thread_mod.default_time_slice;
     next.on_cpu.store(true, .release);
