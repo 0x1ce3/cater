@@ -33,6 +33,7 @@ pub const VfsError = error{
     WouldBlock,
     NotSupported,
     SocketPath,
+    NoTerminal,
     OutOfMemory,
     PermissionDenied,
 };
@@ -119,8 +120,13 @@ pub const VnodeOps = struct {
     poll_scope: ?*const fn () u64 = null,
     /// Anonymous nodes have one open description shared by all descriptor aliases.
     nonblocking: ?*const fn (*Vnode) *std.atomic.Value(bool) = null,
+    /// Resolve a device path to a retained instance after allocating the
+    /// description. A failed open must leave no visible side effects.
+    open_instance: ?*const fn (*Vnode, u32) VfsError!*Vnode = null,
     /// Shared devices get the nonblocking state of this open description.
     read_stream: ?*const fn (*Vnode, []u8, bool) VfsError!usize = null,
+    /// Stream writers use the same description-local status flags as reads.
+    write_stream: ?*const fn (*Vnode, []const u8, bool) VfsError!usize = null,
     read: ?*const fn (node: *Vnode, offset: u64, buf: []u8) VfsError!usize = null,
     write: ?*const fn (node: *Vnode, offset: u64, data: []const u8) VfsError!usize = null,
     /// Check the ceiling and commit the allowed prefix under the file lock.
