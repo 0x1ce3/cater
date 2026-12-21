@@ -98,7 +98,7 @@ pub fn main(_: []const [:0]const u8) u8 {
                     "Terminal:  Ctrl-C interrupts, Ctrl-Z stops, Ctrl-D ends input. Try busybox stty -a\n" ++
                     "Commands:  ls, cat, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, timeout, time, ps, setsid, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
                     "UDP:       udp [--info] [--ttl 1-255] [--tos 0-255] host port message [timeout-ms]\n" ++
-                    "Events:    events [samples [period-ms]], timeout [-g] [-v] [-k grace] duration command [args...]\n" ++
+                    "Events:    events [samples [period-ms]], timeout [--cpu] [-g] [-v] [-k grace] duration command [args...]\n" ++
                     "Processes: ps [-t] [-p pid | -g pgid | -s sid], setsid [-f] [-w] command [args...]\n" ++
                     "Timing:    time [-p|-v] command [args...]\n" ++
                     "Probes:    musl-test or dynamic-test --eventfd|--timerfd|--epoll|--epoll-wait|--pselect|--signalfd\n" ++

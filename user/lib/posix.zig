@@ -92,7 +92,51 @@ pub fn eventfd(initial: u32, flags: u32) i64 {
     return syscall2(posix.Sys.eventfd2, initial, flags);
 }
 
-/// Open a disarmed timer.
+/// Query the process's real, virtual or profiling interval timer.
+pub fn getitimer(which: u32, current: *posix.ItimerVal) i64 {
+    return syscall2(posix.Sys.getitimer, which, @intFromPtr(current));
+}
+
+/// Replace an interval timer. A null or zero initial value disarms it.
+pub fn setitimer(which: u32, next: ?*const posix.ItimerVal, old: ?*posix.ItimerVal) i64 {
+    return syscall3(posix.Sys.setitimer, which, @intFromPtr(next), @intFromPtr(old));
+}
+
+/// Schedule SIGALRM and return the previous alarm's remaining whole
+/// seconds rounded upward, or a negative errno.
+pub fn alarm(seconds: u32) i64 {
+    var old: posix.ItimerVal = undefined;
+    const rc = setitimer(posix.ITIMER_REAL, &.{ .value = .{ .tv_sec = seconds } }, &old);
+    if (rc < 0) return rc;
+    return old.value.tv_sec + @as(i64, @intFromBool(old.value.tv_usec != 0));
+}
+
+/// Allocate a disarmed process timer. A null event requests SIGALRM.
+pub fn timerCreate(clock: u32, event: ?*const posix.SigEvent, id: *u32) i64 {
+    return syscall3(posix.Sys.timer_create, clock, @intFromPtr(event), @intFromPtr(id));
+}
+
+/// Exchange a relative or absolute POSIX timer schedule.
+pub fn timerSettime(id: u32, flags: u32, next: *const posix.ItimerSpec, old: ?*posix.ItimerSpec) i64 {
+    return syscall4(posix.Sys.timer_settime, id, flags, @intFromPtr(next), @intFromPtr(old));
+}
+
+/// Query the relative time remaining and the repeat interval.
+pub fn timerGettime(id: u32, current: *posix.ItimerSpec) i64 {
+    return syscall2(posix.Sys.timer_gettime, id, @intFromPtr(current));
+}
+
+/// Read the additional expirations in the last delivered signal.
+pub fn timerGetoverrun(id: u32) i64 {
+    return syscall1(posix.Sys.timer_getoverrun, id);
+}
+
+/// Cancel and release a timer owned by the calling process.
+pub fn timerDelete(id: u32) i64 {
+    return syscall1(posix.Sys.timer_delete, id);
+}
+
+/// Open a disarmed timer descriptor.
 pub fn timerfdCreate(clock: u32, flags: u32) i64 {
     return syscall2(posix.Sys.timerfd_create, clock, flags);
 }
@@ -478,6 +522,12 @@ pub fn uname(uts: *posix.UtsName) i64 {
 /// Read elapsed or CPU time in seconds and nanoseconds.
 pub fn clockGettime(clk_id: u32, ts: *posix.Timespec) i64 {
     return syscall2(posix.Sys.clock_gettime, clk_id, @intFromPtr(ts));
+}
+
+/// Wait for an elapsed or CPU clock deadline. Relative waits can report
+/// the unslept time if interrupted by a signal.
+pub fn clockNanosleep(clock: u32, flags: u32, req: *const posix.Timespec, remaining: ?*posix.Timespec) i64 {
+    return syscall4(posix.Sys.clock_nanosleep, clock, flags, @intFromPtr(req), @intFromPtr(remaining));
 }
 
 /// Query the resolution of an elapsed or CPU clock.
