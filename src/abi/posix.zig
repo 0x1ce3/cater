@@ -52,6 +52,8 @@ pub const Sys = struct {
     pub const ppoll: u64 = 73;
     /// Open or reconfigure a descriptor for queued signals.
     pub const signalfd4: u64 = 74;
+    /// Read the target of a descriptor or working-directory link.
+    pub const readlinkat: u64 = 78;
     pub const fstatat: u64 = 79;
     pub const fstat: u64 = 80;
     /// Persist file data and metadata.
@@ -654,6 +656,8 @@ pub const S_IFREG: u32 = 0o100000;
 pub const SIGHUP = 1;
 /// Terminal interrupt.
 pub const SIGINT = 2;
+/// Terminal quit.
+pub const SIGQUIT = 3;
 /// Illegal instruction.
 pub const SIGILL: i32 = 4;
 /// Breakpoint trap.
@@ -794,6 +798,8 @@ pub fn signalBit(sig: u32) u64 {
 /// Signals immune to changes in disposition or the blocked set.
 pub const unmaskable = signalBit(SIGKILL) | signalBit(SIGSTOP);
 
+/// Additional terminal requests, modes and control character indexes.
+pub const tty = @import("terminal.zig");
 /// Linux terminal size query.
 pub const TIOCGWINSZ: u32 = 0x5413;
 

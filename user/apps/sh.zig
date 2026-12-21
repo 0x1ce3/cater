@@ -1,6 +1,7 @@
 //! Interactive Cater U-mode Shell (`/bin/sh`).
 //!
-//! Runs commands and single-stage pipelines with optional stdout redirection.
+//! The shell owns a foreground group and a bounded table of background
+//! jobs. A command or two-command pipeline can redirect its final stdout.
 //! External programs install their own descriptors after fork. Built-ins
 //! temporarily save stdout and restore it before printing the next prompt.
 
@@ -11,21 +12,29 @@ const posix = cater.abi.posix;
 
 const parser = @import("shell_parser.zig");
 const Output = parser.Output;
-const Builtin = enum { exit, help, pwd, cd, mkdir, rmdir, rm, mv, sync, sysinfo, clear, poweroff };
+const Builtin = enum { exit, help, jobs, fg, bg, wait, kill, pwd, cd, mkdir, rmdir, rm, mv, sync, sysinfo, clear, poweroff };
 
 /// Interactive shell entry point.
 pub fn main(_: []const [:0]const u8) u8 {
     var line_buf: [parser.max_line]u8 = undefined;
     var cwd_buf: [4096]u8 = undefined;
 
+    var manager: @import("shell_jobs.zig").Manager = .{};
+    manager.start() catch |err| {
+        cater.io.eprint("sh: job control setup failed ({s})\n", .{@errorName(err)});
+        return 1;
+    };
+    defer manager.finish();
     while (true) {
         const cwd_len = cater.posix.getcwd(&cwd_buf);
         const cwd_str: []const u8 = if (cwd_len > 1) cwd_buf[0..@intCast(cwd_len - 1)] else "?";
-        cater.io.writeAll(1, "cater:");
-        cater.io.writeAll(1, cwd_str);
-        cater.io.writeAll(1, "$ ");
+        if (manager.shell != 0) {
+            cater.io.writeAll(1, "cater:");
+            cater.io.writeAll(1, cwd_str);
+            cater.io.writeAll(1, "$ ");
+        }
 
-        const raw_line = cater.io.readLine(&line_buf) orelse return 0;
+        const raw_line = manager.readLine(&line_buf) orelse return 0;
         const line = mem.trim(u8, raw_line, " \t\r\n");
         if (line.len == 0) continue;
 
@@ -34,22 +43,23 @@ pub fn main(_: []const [:0]const u8) u8 {
             switch (err) {
                 error.UnclosedQuote => cater.io.eprint("sh: unclosed quote\n", .{}),
                 error.TooManyArguments => cater.io.eprint("sh: too many arguments\n", .{}),
-                else => cater.io.eprint("sh: expected command [| command] [> file or >> file]\n", .{}),
+                else => cater.io.eprint("sh: expected command [| command] [> file or >> file] [&]\n", .{}),
             }
             continue;
         };
         const output = parsed.output;
         const tokens = parsed.left.args();
         const argc = tokens.len;
-        if (parsed.right.count != 0) {
-            runPipeline(tokens, parsed.right.args(), output);
-            continue;
-        }
-
-        const cmd = std.meta.stringToEnum(Builtin, tokens[0]) orelse {
-            runExternal(tokens, output);
+        const maybe_cmd = if (parsed.right.count == 0) std.meta.stringToEnum(Builtin, tokens[0]) else null;
+        const cmd = maybe_cmd orelse {
+            manager.launch(line, &parsed, execCommandOrDie) catch |err|
+                cater.io.eprint("sh: cannot launch job ({s})\n", .{@errorName(err)});
             continue;
         };
+        if (parsed.background) {
+            cater.io.eprint("sh: shell built-ins cannot run in the background\n", .{});
+            continue;
+        }
 
         var saved: i32 = -1;
         if (output) |target| {
@@ -70,10 +80,22 @@ pub fn main(_: []const [:0]const u8) u8 {
 
         switch (cmd) {
             .exit => return 0,
+            .jobs, .fg, .bg, .wait, .kill => manager.builtin(tokens) catch |err|
+                cater.io.eprint("sh: {s}: {s}\n", .{ tokens[0], switch (err) {
+                    error.ExpectedJob, error.NoSuchJob => "expected an existing job such as %1",
+                    error.Usage => "invalid arguments (see help)",
+                    error.ExpectedPid => "expected a positive PID or %job",
+                    error.InvalidSignal => "unknown signal",
+                    error.AlreadyRunning => "job is already running",
+                    error.Interrupted => "interrupted",
+                    else => @errorName(err),
+                } }),
             .help => cater.io.writeAll(
                 1,
                 "Built-ins: help, cd [dir], pwd, mkdir dir, rmdir dir, rm file\n" ++
                     "           mv [-n] old new, sync path, sysinfo, clear, poweroff, exit\n" ++
+                    "Jobs:      command &, jobs, fg [%job], bg [%job], wait [%job], kill [-SIGNAL] %job|pid\n" ++
+                    "Terminal:  Ctrl-C interrupts, Ctrl-Z stops, Ctrl-D ends input. Try busybox stty -a\n" ++
                     "Commands:  ls, cat, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, timeout, ps, setsid, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
                     "UDP:       udp [--info] [--ttl 1-255] [--tos 0-255] host port message [timeout-ms]\n" ++
                     "Events:    events [samples [period-ms]], timeout [-g] [-v] [-k grace] duration command [args...]\n" ++
@@ -206,60 +228,11 @@ fn runSysInfo() void {
     );
 }
 
-fn runExternal(args: []const [:0]const u8, output: ?Output) void {
-    const pid = cater.posix.fork();
-    if (pid < 0) {
-        cater.io.eprint("sh: fork failed ({d})\n", .{pid});
-        return;
-    }
-    if (pid == 0) {
-        execCommandOrDie(args, output);
-    }
-
-    var wstatus: i32 = 0;
-    _ = cater.posix.wait4(@intCast(pid), &wstatus, 0);
-    const sig = wstatus & 0x7F;
-    if (sig != 0) {
-        cater.io.eprint("sh: process {d} terminated by signal {d}\n", .{ pid, sig });
-    }
-}
-
-fn runPipeline(left: []const [:0]const u8, right: []const [:0]const u8, output: ?Output) void {
-    var fds: [2]i32 = .{ -1, -1 };
-    if (cater.posix.pipe2(&fds, 0) < 0) {
-        cater.io.eprint("sh: pipe2 failed\n", .{});
-        return;
-    }
-
-    const left_pid = cater.posix.fork();
-    if (left_pid == 0) {
-        _ = cater.posix.dup3(fds[1], 1, 0);
-        _ = cater.posix.close(fds[0]);
-        _ = cater.posix.close(fds[1]);
-        execCommandOrDie(left, null);
-    }
-
-    const right_pid = cater.posix.fork();
-    if (right_pid == 0) {
-        _ = cater.posix.dup3(fds[0], 0, 0);
-        _ = cater.posix.close(fds[0]);
-        _ = cater.posix.close(fds[1]);
-        execCommandOrDie(right, output);
-    }
-
-    _ = cater.posix.close(fds[0]);
-    _ = cater.posix.close(fds[1]);
-
-    var st: i32 = 0;
-    if (left_pid > 0) _ = cater.posix.wait4(@intCast(left_pid), &st, 0);
-    if (right_pid > 0) _ = cater.posix.wait4(@intCast(right_pid), &st, 0);
-}
-
 fn execCommandOrDie(args: []const [:0]const u8, output: ?Output) noreturn {
     if (output) |target| {
         if (!installOutput(target)) cater.posix.exitGroup(1);
     }
-    const envp = [_:null]?[*:0]const u8{"PATH=/bin"};
+    const envp = [_:null]?[*:0]const u8{ "PATH=/bin", "TERM=ansi" };
     const result = cater.command.exec(args, &envp);
     if (result == posix.negErrno(.ENAMETOOLONG)) {
         cater.io.eprint("sh: command name too long\n", .{});

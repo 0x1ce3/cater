@@ -15,15 +15,8 @@ pub const Options = struct {
     command: usize,
 };
 
-fn decimal(bytes: []const u8) !u64 {
-    if (bytes.len == 0) return error.InvalidNumber;
-    var value: u64 = 0;
-    for (bytes) |c| {
-        if (!std.ascii.isDigit(c)) return error.InvalidNumber;
-        value = try std.math.add(u64, try std.math.mul(u64, value, 10), c - '0');
-    }
-    return value;
-}
+const decimal = @import("signal_arg.zig").decimal;
+const signal = @import("signal_arg.zig").signal;
 
 fn duration(arg: []const u8) !u64 {
     var value = arg;
@@ -43,16 +36,6 @@ fn duration(arg: []const u8) !u64 {
     const sub = @as(u128, try decimal(fraction)) * scale;
     if (sub % divisor != 0) return error.InvalidNumber;
     return std.math.add(u64, try std.math.mul(u64, whole, scale), @intCast(sub / divisor));
-}
-
-fn signal(arg: []const u8) !u32 {
-    const name = if (mem.startsWith(u8, arg, "SIG")) arg[3..] else arg;
-    for ([_][]const u8{ "HUP", "INT", "QUIT", "KILL", "USR1", "USR2", "TERM" }, [_]u32{ 1, 2, 3, 9, 10, 12, 15 }) |s, n| {
-        if (mem.eql(u8, name, s)) return n;
-    }
-    const n = try decimal(arg);
-    if (n == 0 or n > 64) return error.InvalidSignal;
-    return @intCast(n);
 }
 
 /// Parse options through the duration. Leave command arguments untouched.

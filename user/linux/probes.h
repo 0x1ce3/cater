@@ -28,6 +28,8 @@ int group_after_exec(const char *ready, const char *release, const char *sid);
 int test_groups(const char *image);
 int test_waitid(void);
 int test_job_signals(void);
+int test_terminal(void);
+int test_terminal_jobs(void);
 int test_unix(void);
 int test_local(void);
 int test_rights(void);
@@ -55,6 +57,8 @@ static int run_probe(int argc, char **argv, const char *image, int (*dso_add)(in
     if (argc == 2 && !strcmp(argv[1], "--groups")) return test_groups(image);
     if (argc == 2 && !strcmp(argv[1], "--waitid")) return test_waitid();
     if (argc == 2 && !strcmp(argv[1], "--job-signals")) return test_job_signals();
+    if (argc == 2 && !strcmp(argv[1], "--terminal")) return test_terminal();
+    if (argc == 2 && !strcmp(argv[1], "--terminal-jobs")) return test_terminal_jobs();
     if (argc == 2 && !strcmp(argv[1], "--unix")) return test_unix();
     if (argc == 2 && !strcmp(argv[1], "--local")) return test_local();
     if (argc == 2 && !strcmp(argv[1], "--rights")) return test_rights();

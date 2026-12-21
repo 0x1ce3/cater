@@ -45,6 +45,12 @@ The volume mutex also protects the reverse mapping from file offsets to address 
 
 Unmap synchronizes the affected range and detaches its resident entries before changing the VMA. If the VMA split fails, the original range can fault back in. Exec and exit detach all translations before releasing their backing references. Exit performs writeback with interrupts enabled before publishing the zombie. Vnode destructors perform no disk I/O.
 
+### Terminal ownership and job control
+
+The rank-3 process lifecycle lock protects the [terminal](../src/subsystems/tty/console.zig) session, foreground group, window, modes and input queue. The PLIC routes UART input to the boot hart. A control character selects all recipients under the same lifecycle lock that serializes foreground changes, fork, session detachment and exit. Echo runs after unlocking. Long word erasure emits a bounded cursor operation instead of holding the CPU for a full input buffer of repeated backspaces.
+
+A reader registers an I/O waiter before taking the lifecycle lock. It rechecks the foreground group on every wake and starts a new read timer after a mode change or flush. No copy to userspace, console write or blocking wait holds the lifecycle lock. Group membership changes wake readers to revalidate access. An interrupted timed sleep can enter the usual stop transition, atomically drop the lifecycle lock on the child wait queue and continue against its original deadline.
+
 ### I/O waits and deadlines
 
 The [I/O waiter](../src/ke/sync/io_wait.zig) links one stack node per call under a rank-4 IRQ lock. Its keys are object addresses used only for equality. A `ppoll` scan registers the descriptor table and at most two keys per entry before sampling state. Closing or replacing a file wakes the table subscribers. Each new scan looks up the current file again. Reusing an address may force an extra scan, but the subscriber never follows a stale pointer.

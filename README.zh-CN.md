@@ -35,7 +35,7 @@ zig build test
 # 3. 编译内核 ELF、32 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 75 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 79 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -133,7 +133,7 @@ dynamic-test --timeout
 ps
 ps -p 1
 ps -g 0
-setsid ps -s 0
+setsid -w ps -s 0
 setsid -f -w echo done
 timeout -g -v -k 100ms 400ms busybox sh -c '(trap "" TERM; exec /bin/busybox sleep 5) & wait'
 ```
@@ -141,6 +141,37 @@ timeout -g -v -k 100ms 400ms busybox sh -c '(trap "" TERM; exec /bin/busybox sle
 [`ps`](user/apps/ps.zig) 按 PID 排序显示进程号、父进程号、进程组、会话、线程数、状态和命令。用 `-p`、`-g`、`-s` 分别按进程、进程组、会话筛选，参数为零时取 `ps` 自身的对应编号。`running` 包括等待输入的进程，`stopped` 表示暂停，`zombie` 表示已退出、等待父进程回收。
 
 [`setsid`](user/apps/setsid.zig) 让命令在新会话里运行。如果当前进程是组长或指定了 `-f`，它会先创建子进程。加 `-w` 可等待子进程并返回其退出码。最后一行示例中，shell 收到 `TERM` 退出，工作进程忽略 `TERM`，宽限期结束后收到 `KILL`。另建会话的后代会离开受监控的进程组。详见[进程组和子进程等待接口](docs/userspace-and-syscalls.md#process-groups-and-child-waits)。
+
+## 终端和作业控制
+
+运行 `zig build run`，在 QEMU 串口终端输入 `cat | cat`，按 **Ctrl+Z** 暂停整条管道。把下面的 `%1` 换成 shell 显示的作业编号。
+
+```sh
+jobs
+bg %1
+wait %1
+fg %1
+```
+
+第一个 `cat` 在后台尝试读终端时，整条管道会再次暂停。用 `fg` 把它调回前台，输入一行，再按 **Ctrl+C** 中断管道。**Ctrl+\** 发送退出信号。输入为空时，**Ctrl+D** 结束本次读取。如果此时位于 shell 提示符，PID 1 会在 shell 退出后重新启动它。
+
+```sh
+busybox sleep 60 &
+jobs
+kill -STOP %1
+wait %1
+bg %1
+kill %1
+wait %1
+busybox tty
+busybox stty -a
+musl-test --terminal
+dynamic-test --terminal-jobs
+```
+
+在命令或管道末尾加上未被引号包围的 `&`，即可在后台运行外部程序。[shell](user/apps/shell_jobs.zig) 可同时管理 16 个作业，每条管道最多两个命令。省略编号时，`fg` 和 `bg` 选择最近启动且尚未结束的作业。`wait` 不带参数时等待各作业结束或暂停。按 **Ctrl+C** 中断等待会保留后台作业。`kill` 接受正整数 PID 或带 `%` 前缀的作业编号，默认发送 `TERM`。
+
+**退格键** 删除一个字符，**Ctrl+W** 删除一个单词，**Ctrl+U** 清空当前行，**Ctrl+V** 原样输入下一个字节。shell 的命令行上限为 256 字节。暂停的程序重新回到前台时会恢复自己的[终端设置](docs/userspace-and-syscalls.md#terminal-control)。程序被中断后，shell 会恢复输入和回显。可用 `timeout -g 30 cat` 体验限时交互。
 
 ## 本地套接字
 

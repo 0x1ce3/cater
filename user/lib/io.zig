@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const posix = @import("posix.zig");
+const abi = @import("cater_abi").posix;
 
 /// Writes all bytes of `str` to file descriptor `fd`.
 pub fn writeAll(fd: i32, str: []const u8) void {
@@ -36,10 +37,35 @@ pub fn eprint(comptime fmt: []const u8, args: anytype) void {
     writeAll(2, w.buffered());
 }
 
-/// Reads a serial line with UTF-8 backspace handling. An oversized line is
+// A terminal read can be a full line, a partial line terminated by EOF,
+// or an empty EOF. Read the whole kernel record before enforcing the
+// smaller command limit so no suffix can execute as a second command.
+fn canonicalLine(buf: []u8) ?[]const u8 {
+    var record: [4096]u8 = undefined;
+    const n = posix.read(0, &record);
+    if (n == abi.negErrno(.EINTR)) return buf[0..0];
+    if (n <= 0) return null;
+    const line = std.mem.trimEnd(u8, record[0..@intCast(n)], "\n\r");
+    if (line.len > buf.len) {
+        eprint("line too long (limit {d} bytes)\n", .{buf.len});
+        return buf[0..0];
+    }
+    if (!std.unicode.utf8ValidateSlice(line) or std.mem.indexOfScalar(u8, line, 0) != null) {
+        eprint("invalid command input\n", .{});
+        return buf[0..0];
+    }
+    @memcpy(buf[0..line.len], line);
+    return buf[0..line.len];
+}
+
+/// Read a canonical terminal line or edit a byte stream locally. An oversized line is
 /// discarded in full so a truncated path cannot become a redirection target.
 /// Returns null on EOF and an empty slice for a rejected line.
 pub fn readLine(buf: []u8) ?[]const u8 {
+    var modes: abi.tty.Termios = undefined;
+    const terminal = posix.tcgetattr(0, &modes) == 0;
+    if (terminal and modes.canonical()) return canonicalLine(buf);
+    const echo = terminal and modes.lflag & abi.tty.ECHO == 0;
     var len: usize = 0;
     var overflow = false;
     var ch_buf: [1]u8 = undefined;
@@ -52,7 +78,7 @@ pub fn readLine(buf: []u8) ?[]const u8 {
         }
         const ch = ch_buf[0];
         if (ch == '\r' or ch == '\n') {
-            writeAll(1, "\n");
+            if (echo) writeAll(1, "\n");
             break;
         }
         if (overflow) continue;
@@ -60,7 +86,7 @@ pub fn readLine(buf: []u8) ?[]const u8 {
             if (len > 0) {
                 len -= 1;
                 while (len > 0 and buf[len] & 0xc0 == 0x80) len -= 1;
-                writeAll(1, "\x08 \x08");
+                if (echo) writeAll(1, "\x08 \x08");
             }
         } else if (ch >= 0x20 or ch == '\t') {
             if (len == buf.len) {
@@ -69,7 +95,7 @@ pub fn readLine(buf: []u8) ?[]const u8 {
             }
             buf[len] = ch;
             len += 1;
-            writeAll(1, &.{ch});
+            if (echo) writeAll(1, &.{ch});
         }
     }
     if (overflow) {

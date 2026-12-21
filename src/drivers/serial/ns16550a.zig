@@ -2,13 +2,11 @@
 //!
 //! Implements `serial.SerialDevice` and supports runtime virtual base remapping
 //! when Cater switches from Limine's boot page tables to its own kernel MMIO
-//! mapping in Milestone 4.
+//! mapping. The PLIC routes RX to a single hart. The interrupt caller owns
+//! the input consumer and the driver never calls it with a lock held.
 
-const io_wait = @import("../../ke/sync/io_wait.zig");
 const addr = @import("../../mm/addr.zig");
 const serial = @import("serial.zig");
-const ring_buffer = @import("../../lib/ring_buffer.zig");
-const spinlock = @import("../../ke/sync/spinlock.zig");
 
 const reg_rbr_thr: usize = 0; // Receiver Buffer (R) / Transmitter Holding (W)
 const reg_ier: usize = 1; // Interrupt Enable
@@ -20,7 +18,7 @@ const ier_rx_data_avail: u8 = 1 << 0;
 const lsr_data_ready: u8 = 1 << 0;
 const lsr_tx_empty: u8 = 1 << 5;
 
-/// NS16550A MMIO serial controller instance with interrupt-driven RX buffering.
+/// NS16550A MMIO serial controller instance with interrupt-driven RX.
 pub const Ns16550a = struct {
     phys_base: addr.PhysAddr = addr.PhysAddr.fromInt(0),
     virt_base: usize = 0,
@@ -28,9 +26,6 @@ pub const Ns16550a = struct {
     irq_num: ?u32 = null,
     discovered: bool = false,
     initialized: bool = false,
-    /// Rank-4 lock protecting the RX ring.
-    rx_lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.ipc_channel),
-    rx_ring: ring_buffer.RingBuffer(u8, 1024) = .{},
 
     /// Records the discovered FDT physical MMIO region without touching hardware before MMU mapping.
     pub fn discover(phys_base: addr.PhysAddr, mmio_size: u64, irq_num: ?u32) Ns16550a {
@@ -77,45 +72,11 @@ pub const Ns16550a = struct {
         self.writeReg(reg_ier, ier_rx_data_avail);
     }
 
-    /// Top-half PLIC interrupt handler draining hardware RX FIFO into `rx_ring` and waking readers.
-    pub fn handleIrq(self: *Ns16550a) void {
+    /// Pass each byte to the registered console discipline. A bounded
+    /// burst leaves other pending interrupt sources a chance to run.
+    pub fn handleIrq(self: *Ns16550a, comptime receive: fn (u8) void) void {
         if (!self.initialized) return;
-        const guard = self.rx_lock.lock();
-        var got_any = false;
-        while (self.getByte()) |b| {
-            self.rx_ring.pushOverwrite(b);
-            got_any = true;
-        }
-        self.rx_lock.unlock(guard);
-        if (got_any) io_wait.notify(self);
-    }
-
-    /// Tests both buffered and pre-interrupt RX data without consuming a byte.
-    pub fn readable(self: *Ns16550a) bool {
-        const guard = self.rx_lock.lock();
-        defer self.rx_lock.unlock(guard);
-        return !self.rx_ring.isEmpty() or (self.initialized and self.readReg(reg_lsr) & lsr_data_ready != 0);
-    }
-
-    /// Non-blocking pop of a single received byte from the interrupt-fed ring buffer.
-    pub fn tryReadByte(self: *Ns16550a) ?u8 {
-        const guard = self.rx_lock.lock();
-        defer self.rx_lock.unlock(guard);
-        if (self.rx_ring.pop()) |b| return b;
-        // Fallback poll in case a byte arrived before PLIC dispatch.
-        return self.getByte();
-    }
-
-    /// Subscribe before checking the ring. A signal may interrupt this wait.
-    pub fn readByteBlocking(self: *Ns16550a) error{Interrupted}!u8 {
-        while (true) {
-            var keys: [2]usize = undefined;
-            var waiter = io_wait.Waiter{ .keys = &keys };
-            waiter.watch(self);
-            defer waiter.cancel();
-            if (self.tryReadByte()) |b| return b;
-            try waiter.waitInterruptible(@import("std").math.maxInt(u64));
-        }
+        for (0..64) |_| receive(self.getByte() orelse break);
     }
 
     /// Reads one byte from the receiver FIFO if data is ready, or returns `null`.

@@ -18,6 +18,7 @@ const tool = support.tool;
 
 /// PID 1 `/bin/utest` entry point.
 pub fn main(args: []const [:0]const u8) u8 {
+    if (args.len == 2 and mem.eql(u8, args[1], "--terminal-worker")) return @import("terminal_tests.zig").worker();
     if (args.len == 3 and mem.eql(u8, args[1], "--socket-child")) return socketChild(args[2]);
     cater.io.writeAll(1, "\n[UTEST] === Starting Cater U-Mode Integration Suite (PID 1) ===\n");
 
@@ -61,6 +62,7 @@ pub fn main(args: []const [:0]const u8) u8 {
     @import("local_tests.zig").run();
     @import("event_tests.zig").run();
     @import("process_tests.zig").run();
+    @import("terminal_tests.zig").run();
 
     cater.io.writeAll(1, "[UTEST] === All " ++ std.fmt.comptimePrint("{d}", .{support.count}) ++ " U-Mode Integration Suites Passed ===\n");
     cater.io.writeAll(1, "[KTEST] ALL TESTS PASSED\n");
@@ -1963,6 +1965,10 @@ fn suite30Moves() void {
         assert(api.stat(src, &st) == neg(.ENOENT) and api.stat(moved_path, &st) == 0, "suite30: publication");
         const ino = st.st_ino;
         assert(api.fstat(fd, &st) == 0 and st.st_ino == ino, "suite30: source identity");
+        var link: [32]u8 = undefined;
+        const fd_name = std.fmt.bufPrintSentinel(&link, "/proc/self/fd/{d}", .{fd}, 0) catch unreachable;
+        var name: [128]u8 = undefined;
+        assert(api.readlinkat(cwd, fd_name.ptr, &name) == moved_path.len and mem.eql(u8, name[0..moved_path.len], moved_path), "suite30: moved descriptor link");
         assert(api.write(fd, "!") == 1 and api.fdatasync(fd) == 0 and api.close(fd) == 0, "suite30: live write");
         const dir: i32 = @intCast(api.open(archive, posix.O_RDONLY | posix.O_DIRECTORY, 0));
         assert(dir >= 0 and api.fsync(dir) == 0 and api.close(dir) == 0, "suite30: directory sync");

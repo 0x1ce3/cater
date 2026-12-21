@@ -132,6 +132,8 @@ pub fn sleep(p: *Process, clock: u64, flags: u64, request: u64, remaining: u64) 
         var waiter = io_wait.Waiter{ .keys = &key };
         defer waiter.cancel();
         waiter.waitInterruptible(deadline) catch {
+            waiter.cancel();
+            if (signal.resumeTimedWait(p)) continue;
             if (flags == 0 and remaining != 0) {
                 const us = deadline -| time.uptimeUs();
                 const left = abi.Timespec{ .tv_sec = @intCast(us / 1_000_000), .tv_nsec = @intCast(us % 1_000_000 * 1000) };
@@ -181,7 +183,7 @@ pub fn finish(p: *Process, nr: u64, args: [6]u64, result: i64) void {
                 }
                 proc.currentTask().restart_arg = args[0];
             },
-            abi.Sys.wait4, abi.Sys.waitid => proc.currentTask().restart_arg = args[0],
+            abi.Sys.ioctl, abi.Sys.wait4, abi.Sys.waitid => proc.currentTask().restart_arg = args[0],
             else => {},
         }
     }

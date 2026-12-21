@@ -193,6 +193,7 @@ const Node = struct {
     };
 
     const file_ops = vnode.VnodeOps{
+        .parent = parent,
         .read = read,
         .write = write,
         .append = append,
@@ -246,7 +247,7 @@ const Node = struct {
         defer fs.lock.unlock();
         if (fs.volume.failed) return error.IoError;
         const record = self.record orelse return error.NotFound;
-        if (entry) |out| out.* = vnode.DirEntry.init(node.ino, .directory, record.name);
+        if (entry) |out| out.* = vnode.DirEntry.init(node.ino, node.kind, record.name);
         if (record.parent.owner) |owner| return fsNode(fs, try fs.volume.allocator.create(Node), owner);
         fs.root.vnode.retain();
         return &fs.root.vnode;

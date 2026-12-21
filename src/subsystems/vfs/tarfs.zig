@@ -183,7 +183,7 @@ fn tarRead(v: *Vnode, offset: u64, buf: []u8) VfsError!usize {
 fn tarParent(v: *Vnode, entry: ?*DirEntry) VfsError!*Vnode {
     const self = TarNode.fromVnode(v);
     const parent = self.parent orelse return error.NotFound;
-    if (entry) |out| out.* = DirEntry.init(v.ino, .directory, self.name);
+    if (entry) |out| out.* = DirEntry.init(v.ino, v.kind, self.name);
     parent.vnode.retain();
     return &parent.vnode;
 }

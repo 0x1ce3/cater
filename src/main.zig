@@ -312,7 +312,7 @@ fn handleExternalIrq() void {
     while (ctrl.claim(hart_id)) |irq_id| {
         if (ns16550a.primary.irq_num) |uart_irq| {
             if (irq_id == uart_irq) {
-                ns16550a.primary.handleIrq();
+                ns16550a.primary.handleIrq(subsystems.terminal.receive);
                 ctrl.complete(hart_id, irq_id);
                 continue;
             }
