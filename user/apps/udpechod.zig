@@ -30,23 +30,14 @@ pub fn main(args: []const [:0]const u8) u8 {
     if (bound < 0) return fail("bind", bound);
     const timeout = api.setReceiveTimeout(fd, 0);
     if (timeout < 0) return fail("timeout", timeout);
+    const Datagram = @import("echo_loop.zig").Datagram;
+    const prepared = Datagram.prepare(fd);
+    if (prepared < 0) return fail("packet info", prepared);
     cater.io.print("udpechod: listening on 0.0.0.0:{d}\n", .{port});
-    var remaining = limit;
-    while (true) {
-        var source: p.SockAddrIn = undefined;
-        var payload: [cater.abi.native.udp_max_payload]u8 = undefined;
-        var vectors = [_]p.IoVec{p.IoVec.output(&payload)};
-        var msg = p.MsgHdr.init(&vectors);
-        msg.msg_name = @intFromPtr(&source);
-        msg.msg_namelen = @sizeOf(p.SockAddrIn);
-        const n = api.recvmsg(fd, &msg, 0);
-        if (n < 0 or msg.msg_flags != 0) return fail("receive", n);
-        vectors[0].iov_len = @intCast(n);
-        const sent = api.sendmsg(fd, &msg, 0);
-        if (sent != n) return fail("send", sent);
-        if (limit != 0) {
-            remaining -= 1;
-            if (remaining == 0) return 0;
-        }
+    var packet: Datagram = .{};
+    while (limit == 0 or packet.replies < limit) {
+        const result = packet.service(fd);
+        if (result < 0) return fail("echo", result);
     }
+    return 0;
 }
