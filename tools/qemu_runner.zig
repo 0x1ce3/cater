@@ -57,7 +57,9 @@ pub fn main(init: std.process.Init) !void {
     var executable: []const u8 = "qemu-system-riscv64";
     var headless: bool = false;
     var expect_marker: []const u8 = "[KTEST] ALL TESTS PASSED";
-    var timeout_sec: u64 = 60;
+    // The complete debug guest can spend over a minute booting firmware
+    // and exercising the serial, storage and four-core workload suites.
+    var timeout_sec: u64 = 120;
     var echo_port: ?u16 = null;
     var udp_port: ?u16 = null;
 
@@ -665,11 +667,17 @@ fn runTestBoot(
         done: std.atomic.Value(bool) = .init(false),
         timed_out: std.atomic.Value(bool) = .init(false),
         timeout_sec: u64,
+        started: Io.Timestamp,
+
+        fn elapsedMs(ctx: *const @This()) u64 {
+            const period = ctx.started.durationTo(Io.Timestamp.now(ctx.io, .awake));
+            return @intCast(@max(0, period.toMilliseconds()));
+        }
 
         fn run(ctx: *@This()) void {
-            var elapsed_ms: u64 = 0;
-            const limit_ms = ctx.timeout_sec * 1000;
-            while (elapsed_ms < limit_ms) : (elapsed_ms += 100) {
+            // Scheduler delays and timer granularity make a loop counter
+            // a poor measure of elapsed time, especially on Windows.
+            while (ctx.elapsedMs() / 1000 < ctx.timeout_sec) {
                 if (ctx.done.load(.acquire)) return;
                 ctx.io.sleep(.fromMilliseconds(100), .awake) catch return;
             }
@@ -684,6 +692,7 @@ fn runTestBoot(
         .child = &child,
         .io = io,
         .timeout_sec = timeout_sec,
+        .started = Io.Timestamp.now(io, .awake),
     };
     var captured: std.ArrayList(u8) = .empty;
     {
@@ -726,6 +735,7 @@ fn runTestBoot(
         return error.QemuTimeout;
     }
     const term = try child.wait(io);
+    std.debug.print("[qemu_runner] {s} boot completed in {d} ms\n", .{ @tagName(boot), watchdog.elapsedMs() });
     const found_marker = script.missing() == null and completeSuites(captured.items, boot == .first, rng) and mem.indexOf(u8, captured.items, expect_marker) != null;
     const recovered = mem.indexOf(u8, captured.items, "FAT32 recovery completed (replay)") != null;
     const storage_ok = recovered == (boot == .second) and mem.indexOf(u8, captured.items, storage_marker) != null;
