@@ -5,6 +5,7 @@
 //! through bounds-checked Zig types without touching raw C pointers.
 
 const std = @import("std");
+const routing = @import("../irq/layout.zig");
 const addr = @import("../../mm/addr.zig");
 
 // Force linkage of the freestanding C string shim alongside libfdt.
@@ -52,11 +53,10 @@ pub const DeviceTree = struct {
         };
     }
 
-    /// Finds the first node matching any compatible string in `compat_list`.
+    /// Finds the first enabled node matching any compatible string in `compat_list`.
     pub fn findFirstCompatible(self: DeviceTree, compat_list: []const [:0]const u8) ?c_int {
         for (compat_list) |compat| {
-            const off = fdt_node_offset_by_compatible(self.blob, -1, compat.ptr);
-            if (off >= 0) return off;
+            if (self.nextCompatible(null, compat)) |off| return off;
         }
         return null;
     }
@@ -67,9 +67,7 @@ pub const DeviceTree = struct {
         while (true) {
             node = fdt_node_offset_by_compatible(self.blob, node, compatible.ptr);
             if (node < 0) return null;
-            const status = self.getProperty(node, "status") orelse return node;
-            const value = std.mem.sliceTo(status, 0);
-            if (std.mem.eql(u8, value, "okay") or std.mem.eql(u8, value, "ok")) return node;
+            if (self.enabled(node)) return node;
         }
     }
 
@@ -90,6 +88,16 @@ pub const DeviceTree = struct {
 
     /// Parses the first `(address, size)` tuple from a node's `reg` property respecting parent cell sizes.
     pub fn readFirstReg(self: DeviceTree, node_offset: c_int) FdtError!RegRange {
+        return self.regRange(node_offset, false);
+    }
+
+    /// Controllers that support only one contiguous region must reject
+    /// extra groups instead of computing destinations in the wrong range.
+    pub fn readSingleReg(self: DeviceTree, node_offset: c_int) FdtError!RegRange {
+        return self.regRange(node_offset, true);
+    }
+
+    fn regRange(self: DeviceTree, node_offset: c_int, single_range: bool) FdtError!RegRange {
         const parent = fdt_parent_offset(self.blob, node_offset);
         const addr_cells: usize = if (parent >= 0) blk: {
             const c = fdt_address_cells(self.blob, parent);
@@ -102,7 +110,8 @@ pub const DeviceTree = struct {
 
         const prop = self.getProperty(node_offset, "reg") orelse return error.NotFound;
         const entry_bytes = (addr_cells + size_cells) * 4;
-        if (prop.len < entry_bytes) return error.InvalidProperty;
+        if (prop.len < entry_bytes or (single_range and
+            (prop.len != entry_bytes or addr_cells > 2 or size_cells > 2))) return error.InvalidProperty;
 
         const base = readBeCells(prop[0 .. addr_cells * 4], addr_cells);
         const size = readBeCells(prop[addr_cells * 4 .. entry_bytes], size_cells);
@@ -122,9 +131,47 @@ pub const DeviceTree = struct {
         return null;
     }
 
-    /// Reads the first interrupt ID cell from a node's `interrupts` property.
-    pub fn readFirstInterrupt(self: DeviceTree, node_offset: c_int) ?u32 {
-        return self.readU32Property(node_offset, "interrupts");
+    fn enabled(self: DeviceTree, node: c_int) bool {
+        const status = self.getProperty(node, "status") orelse return true;
+        const value = std.mem.sliceTo(status, 0);
+        return std.mem.eql(u8, value, "okay") or std.mem.eql(u8, value, "ok");
+    }
+
+    /// Read exactly one 32-bit property without accepting a cell list.
+    pub fn single(self: DeviceTree, node: c_int, name: [:0]const u8) ?u32 {
+        const bytes = self.getProperty(node, name) orelse return null;
+        if (bytes.len != 4) return null;
+        return std.mem.readInt(u32, bytes[0..4], .big);
+    }
+
+    /// Resolve the CPU-local controller by its parent hart's hardware ID.
+    pub fn cpuInterruptHandle(self: DeviceTree, hart: u64, require_aia: bool) ?u32 {
+        var cursor: ?c_int = null;
+        var result: ?u32 = null;
+        while (self.nextCompatible(cursor, "riscv,cpu-intc")) |node| {
+            cursor = node;
+            const cpu = fdt_parent_offset(self.blob, node);
+            if (cpu < 0 or !self.enabled(cpu)) continue;
+            const reg = self.getProperty(cpu, "reg") orelse continue;
+            if (reg.len != 4 and reg.len != 8) continue;
+            if (readBeCells(reg, reg.len / 4) != hart) continue;
+            if (result != null or self.single(node, "#interrupt-cells") != 1 or
+                self.getProperty(node, "interrupt-controller") == null) return null;
+            if (require_aia and !routing.hasSupervisorAia(self.getProperty(cpu, "riscv,isa-extensions"), self.getProperty(cpu, "riscv,isa"))) return null;
+            result = self.single(node, "phandle") orelse return null;
+        }
+        return result;
+    }
+
+    /// Decode a single wired source against the selected supervisor domain.
+    pub fn readInterrupt(self: DeviceTree, node: c_int, domain: routing.Routing) ?u32 {
+        const spec = self.getProperty(node, "interrupts") orelse return null;
+        var current = node;
+        while (current >= 0) : (current = fdt_parent_offset(self.blob, current)) {
+            if (self.getProperty(current, "interrupt-parent") != null)
+                return domain.decode(self.single(current, "interrupt-parent") orelse return null, spec);
+        }
+        return null;
     }
 };
 

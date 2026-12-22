@@ -10,9 +10,9 @@ Cater is a 64-bit operating system kernel written in Zig 0.17.1. It runs on RISC
 
 - The **preemptive scheduler** runs across four harts by default. User programs can use a subset of the Linux RISC-V syscall ABI or the native Cater API for capability handles, shared memory and channel IPC.
 - The **virtual filesystem** provides a read-only boot archive at `/`, temporary storage at `/tmp`, devices at `/dev`, process and system statistics at `/proc` and a separate FAT32 disk at `/data`.
-- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `truncate`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci`, `threads`, `fdcat`, `events`, `timeout`, `time`, `date`, `touch`, `stat`, `prlimit`, `taskset`, `nice`, `renice`, `chrt`, `tty`, `script`, `scriptreplay`, `ps`, `pfiles`, `top`, `free`, `uptime`, `vmstat`, `setsid` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
+- The **userspace** image includes `init`, `sh`, `ls`, `cp`, `cmp`, `find`, `cat`, `mmap`, `truncate`, `echo`, `ping`, `netinfo`, `netstat`, `nslookup`, `httpget`, `echod`, `muxd`, `tcp`, `udp`, `udpechod`, `lspci`, `irqstat`, `threads`, `fdcat`, `events`, `timeout`, `time`, `date`, `touch`, `stat`, `prlimit`, `taskset`, `nice`, `renice`, `chrt`, `tty`, `script`, `scriptreplay`, `ps`, `pfiles`, `top`, `free`, `uptime`, `vmstat`, `setsid` and `utest`. The shell supports pipelines, output redirection, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `mv`, `sync` and `sysinfo`.
 - A **buddy allocator** manages physical frames and a slab allocator backs the kernel heap. Each process has its own page tables with copy-on-write support, W^X mappings and user copies that keep `SUM=0`.
-- **Limine** supplies boot information. The kernel discovers the UART, PLIC, PCIe host and VirtIO-MMIO devices through the device tree and uses Flanterm for framebuffer output. The HAL isolates CPU-specific code.
+- **Limine** supplies boot information. The kernel discovers the UART, interrupt controllers, PCIe host and VirtIO-MMIO devices through the device tree and uses Flanterm for framebuffer output. The HAL isolates CPU-specific code.
 
 ## Prerequisites
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 49 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 50 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 212 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 214 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -395,6 +395,26 @@ busybox head -c 16 /dev/urandom | busybox od -An -tx1
 
 Use `zig build test-qemu -Dvirtio-rng=false` to check boot without the device. In that configuration the kernel omits `AT_RANDOM` and both random device files. See [entropy and startup data](docs/userspace-and-syscalls.md#entropy-and-startup-data) for the supported flags and failure cases.
 
+## Interrupts
+
+Cater defaults to the PLIC. On [QEMU virt](https://www.qemu.org/docs/master/system/riscv/virt.html) with AIA support, try direct APLIC delivery or route wired interrupts through per-hart IMSIC files. The host options select hardware. The same kernel discovers the controller and its supervisor contexts from the device tree.
+
+```sh
+zig build run -Dirq=aplic
+zig build run -Dirq=imsic -Dimsic-guests=3 -Dvirtio-pci=true
+```
+
+Inside Cater, compare the NIC's claim count before and after a gateway ping. IRQ 10 is the serial port on QEMU.
+
+```sh
+irqstat
+ping
+irqstat -i 10 -d 250ms -n 4
+cat /proc/interrupts
+```
+
+[`irqstat`](user/apps/irqstat.zig) shows each source once with the destination CPU, hardware hart, controller context and attached devices. `-i` selects a decimal source. `-d` alone takes two samples. `-n` includes the first sample, whose delta is zero. A shared line can wake multiple devices. The `EXT` row counts external trap entries, each of which may drain several sources. See [interrupt routing](docs/vfs-and-drivers.md#interrupt-routing) for details.
+
 ## PCIe devices
 
 By default, the disks, network adapter and entropy source use VirtIO-MMIO. To attach them as modern PCI devices, run the following command on the host.
@@ -751,7 +771,7 @@ find /data/backup -name note.txt
 - [docs/concurrency-and-smp.md](docs/concurrency-and-smp.md) — Per-CPU state, 7-rank lock hierarchy & SMP scheduler
 - [docs/object-and-ipc.md](docs/object-and-ipc.md) — Reference-counted objects, capability handles & Channel IPC
 - [docs/userspace-and-syscalls.md](docs/userspace-and-syscalls.md) — U-mode isolation, CoW/`SUM=0` `usercopy`, ELF64 loader & dual syscall tables
-- [docs/vfs-and-drivers.md](docs/vfs-and-drivers.md) — VFS (`FileObject`, `tarfs`/`ramfs`/`devfs`/`fatfs`/`pipe`), initrd & PLIC UART RX
+- [docs/vfs-and-drivers.md](docs/vfs-and-drivers.md) — VFS (`FileObject`, `tarfs`/`ramfs`/`devfs`/`fatfs`/`pipe`), initrd and interrupt delivery
 - [docs/coding-style-and-git.md](docs/coding-style-and-git.md) — Zig style conventions, comments & Git branching workflow
 
 ## License

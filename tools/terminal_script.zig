@@ -117,6 +117,7 @@ const offline_steps = routing_steps ++ [_]Step{
     .{ .expect = prompt, .send = "netinfo -r 192.0.2.1\n" },
     .{ .expect = prompt, .send = "netinfo -r 224.0.0.1\n" },
     .{ .expect = prompt, .send = "busybox ip addr show dev lo\n" },
+    .{ .expect = prompt, .send = "irqstat\n" },
     .{ .expect = prompt, .send = "/usr/bin/busybox ip -6 route show table all\n" },
     .{ .expect = prompt, .send = "poweroff\n" },
 };
@@ -153,6 +154,8 @@ const link_steps = [_]Step{
     .{ .expect = prompt, .send = "/usr/bin/busybox ip route show dev eth1\n" },
     .{ .expect = prompt, .send = "busybox ip -6 route get fec1::2\n" },
     .{ .expect = prompt, .send = "busybox ip neigh\n" },
+    .{ .expect = prompt, .send = "irqstat -n 2 -d 10ms\n" },
+    .{ .expect = prompt, .send = "cat /proc/interrupts\n" },
     .{ .expect = prompt, .send = "netstat -6t\n" },
     .{ .expect = prompt, .send = "poweroff\n" },
 };

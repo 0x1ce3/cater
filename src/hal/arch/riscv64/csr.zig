@@ -23,7 +23,7 @@ pub const Sie = struct {
     pub const ssie: usize = 1 << 1;
     /// Supervisor Timer Interrupt (bit 5).
     pub const stie: usize = 1 << 5;
-    /// Supervisor External Interrupt (PLIC, bit 9).
+    /// Supervisor External Interrupt (bit 9).
     pub const seie: usize = 1 << 9;
 };
 

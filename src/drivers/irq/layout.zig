@@ -1,0 +1,142 @@
+//! Layer 3 external interrupt routing. Firmware properties are borrowed
+//! during boot. Only validated line numbers, context indices and typed
+//! address ranges survive device discovery. No MMIO or CSR access here.
+
+const std = @import("std");
+const addr = @import("../../mm/addr.zig");
+const Kind = @import("../../abi/native.zig").IrqKind;
+const cell = std.mem.readInt;
+
+/// Shared device tree interrupt domain for UART, VirtIO and PCI INTx.
+pub const Routing = struct {
+    phandle: u32 = 0,
+    sources: u16 = 0,
+    cells: u8 = 0,
+
+    /// Accept only the declared domain and supported high-level wires.
+    pub fn decode(self: Routing, parent: u32, spec: []const u8) ?u32 {
+        if (self.phandle == 0 or self.phandle == 0xffffffff or parent != self.phandle or (self.cells != 1 and self.cells != 2)) return null;
+        if (spec.len != @as(usize, self.cells) * 4) return null;
+        if (self.cells == 2 and cell(u32, spec[4..8], .big) != 4) return null;
+        const id = cell(u32, spec[0..4], .big);
+        return if (id > 0 and id <= self.sources) id else null;
+    }
+};
+
+/// Match the CPU-local controller phandle with supervisor external
+/// interrupt 9. Disabled machine-mode entries still occupy a context.
+pub fn context(extended: []const u8, handle: u32) ?u16 {
+    if (handle == 0 or handle == 0xffffffff or extended.len % 8 != 0) return null;
+    var found: ?u16 = null;
+    var pos: usize = 0;
+    while (pos < extended.len) : (pos += 8) {
+        const target = cell(u32, extended[pos..][0..4], .big);
+        const code = cell(u32, extended[pos + 4 ..][0..4], .big);
+        if (target != handle or code != 9) continue;
+        if (found != null or pos / 8 > 0x3fff) return null;
+        found = @intCast(pos / 8);
+    }
+    return found;
+}
+
+/// Recognize the supervisor interrupt architecture as a distinct ISA token.
+pub fn hasSupervisorAia(extensions: ?[]const u8, isa: ?[]const u8) bool {
+    var tokens = if (extensions) |names|
+        std.mem.tokenizeScalar(u8, names, 0)
+    else
+        std.mem.tokenizeScalar(u8, std.mem.sliceTo(isa orelse return false, 0), '_');
+    while (tokens.next()) |name| if (std.mem.eql(u8, name, "ssaia")) return true;
+    return false;
+}
+
+/// Required bytes from the start of a controller through the highest
+/// register accessed for this firmware-defined supervisor context.
+pub fn extent(kind: Kind, index: u16, sources: u32) ?u64 {
+    if (sources == 0 or sources > 1023 or index > 0x3fff) return null;
+    return switch (kind) {
+        .plic => 0x20_0000 + @as(u64, index) * 0x1000 + 8,
+        .aplic => 0x4000 + @as(u64, index) * 32 + 32,
+        .imsic => 0x3004 + @as(u64, sources) * 4,
+    };
+}
+
+/// Supervisor message files in one contiguous hart group. Each hart's
+/// guest files follow its supervisor page and affect the address stride.
+pub const Files = struct {
+    handle: u32,
+    base: addr.PhysAddr,
+    size: u64,
+    guest_bits: u8,
+    identities: u16,
+
+    /// Check the guest stride and the complete page before forming an MSI address.
+    pub fn page(self: Files, index: u16) ?addr.PhysAddr {
+        if (self.handle == 0 or self.handle == 0xffffffff or self.guest_bits > 6 or index > 0x3fff or
+            self.identities < 63 or self.identities > 2047 or self.identities & 63 != 63) return null;
+        const stride = @as(u64, 4096) << @intCast(self.guest_bits);
+        if (!self.base.isAligned(stride) or self.size < stride or self.size % stride != 0 or
+            self.base.value > std.math.maxInt(u64) - (self.size - 1)) return null;
+        const offset = stride * index;
+        if (offset > self.size - stride) return null;
+        return self.base.add(offset);
+    }
+};
+
+const t = std.testing;
+
+fn cells(comptime len: usize, values: [len]u32) [4 * len]u8 {
+    var result: [4 * len]u8 = undefined;
+    for (values, 0..) |value, i| std.mem.writeInt(u32, result[i * 4 ..][0..4], value, .big);
+    return result;
+}
+
+test "external wires require the declared line width, parent and trigger" {
+    const legacy: Routing = .{ .phandle = 9, .cells = 1, .sources = 95 };
+    const aia: Routing = .{ .phandle = 12, .cells = 2, .sources = 96 };
+    const serial = cells(2, .{ 10, 4 });
+    try t.expectEqual(10, legacy.decode(9, serial[0..4]).?);
+    try t.expectEqual(10, aia.decode(12, &serial).?);
+    try t.expect(legacy.decode(9, &serial) == null);
+    try t.expect(aia.decode(12, serial[0..4]) == null);
+    try t.expect(aia.decode(10, &serial) == null);
+    try t.expect(aia.decode(12, &cells(2, .{ 10, 1 })) == null);
+    try t.expect(aia.decode(12, &cells(2, .{ 0, 4 })) == null);
+    try t.expect(aia.decode(12, &cells(2, .{ 97, 4 })) == null);
+    try t.expectEqual(96, aia.decode(12, &cells(2, .{ 96, 4 })).?);
+}
+
+test "supervisor context order is independent of hart IDs and disabled entries" {
+    const mixed = cells(8, .{ 6, 0xffffffff, 6, 9, 8, 11, 8, 9 });
+    try t.expectEqual(3, context(&mixed, 8).?);
+    try t.expectEqual(1, context(&mixed, 6).?);
+    try t.expect(context(mixed[0..30], 6) == null);
+    try t.expect(context(&mixed, 7) == null);
+    try t.expect(context(&cells(2, .{ 0xffffffff, 9 }), 0xffffffff) == null);
+    try t.expect(context(&cells(4, .{ 6, 9, 6, 9 }), 6) == null);
+    try t.expect(context(&cells(2, .{ 6, 11 }), 6) == null);
+    try t.expectEqual(0x203008, extent(.plic, 3, 95).?);
+    try t.expectEqual(0x4080, extent(.aplic, 3, 96).?);
+    try t.expectEqual(0x3184, extent(.imsic, 3, 96).?);
+    try t.expect(extent(.aplic, 0, 1024) == null);
+    try t.expect(extent(.imsic, 0, 0) == null);
+}
+
+test "supervisor interrupt files account for guest pages and reject address wrap" {
+    var files: Files = .{ .handle = 9, .base = .fromInt(0x40000000), .size = 0x10000, .guest_bits = 2, .identities = 255 };
+    try t.expectEqual(0x4000c000, files.page(3).?.value);
+    try t.expect(files.page(4) == null);
+    files.handle = 0xffffffff;
+    try t.expect(files.page(0) == null);
+    files.handle = 9;
+    files.guest_bits = 0;
+    try t.expectEqual(0x40003000, files.page(3).?.value);
+    files.identities = 65;
+    try t.expect(files.page(0) == null);
+    files.identities = 2047;
+    files.base = .fromInt(0xfffffffffffff000);
+    try t.expect(files.page(0) == null);
+    try t.expect(hasSupervisorAia("i\x00ssaia\x00sstc\x00", null));
+    try t.expect(hasSupervisorAia(null, "rv64imac_ssaia_sstc\x00"));
+    try t.expect(!hasSupervisorAia(null, "rv64imac_smaia_xssaia"));
+    try t.expect(!hasSupervisorAia("i\x00smaia\x00", "rv64i_ssaia"));
+}

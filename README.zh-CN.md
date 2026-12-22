@@ -10,9 +10,9 @@ Cater 是用 Zig 0.17.1 编写的 64 位操作系统内核，目前运行在 QEM
 
 - 内核默认在四个硬件线程上进行**抢占式调度**。用户程序可以使用 Linux RISC-V 系统调用子集，也可以通过 Cater 原生接口使用能力句柄、共享内存和通道 IPC。
 - **根文件系统** `/` 来自只读启动归档，`/tmp` 使用内存，`/dev` 提供控制台等设备，`/proc` 提供进程和系统统计，`/data` 挂载独立的 FAT32 数据盘。
-- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci`、`threads`、`fdcat`、`events`、`timeout`、`time`、`date`、`touch`、`stat`、`prlimit`、`taskset`、`nice`、`renice`、`chrt`、`tty`、`script`、`scriptreplay`、`ps`、`pfiles`、`top`、`free`、`uptime`、`vmstat`、`setsid` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
+- **用户态程序**位于 `/bin`，包括 `init`、`sh`、`ls`、`cp`、`cmp`、`find`、`cat`、`mmap`、`truncate`、`echo`、`ping`、`netinfo`、`netstat`、`nslookup`、`httpget`、`echod`、`muxd`、`tcp`、`udp`、`udpechod`、`lspci`、`irqstat`、`threads`、`fdcat`、`events`、`timeout`、`time`、`date`、`touch`、`stat`、`prlimit`、`taskset`、`nice`、`renice`、`chrt`、`tty`、`script`、`scriptreplay`、`ps`、`pfiles`、`top`、`free`、`uptime`、`vmstat`、`setsid` 和 `utest`。Shell 支持管道、输出重定向、`cd`、`pwd`、`mkdir`、`rmdir`、`rm`、`mv`、`sync` 和 `sysinfo`。
 - **伙伴分配器和 Slab 分配器**分别管理物理页和内核堆。进程拥有独立的页表，支持写时复制、W^X 和保持 `SUM=0` 的用户内存拷贝。
-- **Limine** 提供启动信息。内核通过设备树发现串口、PLIC、PCIe 主桥和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
+- **Limine** 提供启动信息。内核通过设备树发现串口、中断控制器、PCIe 主桥和 VirtIO-MMIO 设备，通过 Flanterm 输出图形控制台。架构相关代码集中在 HAL 中。
 
 ## 环境依赖
 
@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、49 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、50 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 212 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 214 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -395,6 +395,26 @@ busybox head -c 16 /dev/urandom | busybox od -An -tx1
 
 在宿主机运行 `zig build test-qemu -Dvirtio-rng=false` 可验证没有该设备时的启动流程。此时内核会省略 `AT_RANDOM` 和两个随机数设备文件。支持的参数和错误处理见[随机数与进程启动](docs/userspace-and-syscalls.md#entropy-and-startup-data)。
 
+## 中断
+
+Cater 默认使用 PLIC。如果 [QEMU virt](https://www.qemu.org/docs/master/system/riscv/virt.html) 支持 AIA，可以让 APLIC 直接投递中断，也可以通过各个硬件线程的 IMSIC 投递。下面的选项切换模拟硬件，同一份内核会从设备树识别控制器和监管态上下文。
+
+```sh
+zig build run -Dirq=aplic
+zig build run -Dirq=imsic -Dimsic-guests=3 -Dvirtio-pci=true
+```
+
+在 Cater 中执行下面的命令，可以比较网关应答前后的网卡中断计数。QEMU 的 IRQ 10 对应串口。
+
+```sh
+irqstat
+ping
+irqstat -i 10 -d 250ms -n 4
+cat /proc/interrupts
+```
+
+[`irqstat`](user/apps/irqstat.zig) 按中断源列出目标 CPU、硬件线程、控制器上下文和所有共享设备。`-i` 指定十进制中断号。只给 `-d` 时采样两次，`-n` 包含第一次采样，首次增量为零。一次共享中断可能唤醒多个设备。`EXT` 统计外部中断陷入次数，一次陷入可以处理多个中断源。详见[中断路由](docs/vfs-and-drivers.md#interrupt-routing)。
+
 ## PCIe 设备
 
 默认启动时，两个磁盘、网卡和随机数设备使用 VirtIO-MMIO。要改用 VirtIO-PCI，在宿主机运行以下命令。
@@ -751,7 +771,7 @@ find /data/backup -name note.txt
 - [docs/concurrency-and-smp.md](docs/concurrency-and-smp.md) — Per-CPU 状态、7 级锁层级与 SMP 调度器设计
 - [docs/object-and-ipc.md](docs/object-and-ipc.md) — 统一引用计数对象、能力句柄表与 Channel IPC 设计
 - [docs/userspace-and-syscalls.md](docs/userspace-and-syscalls.md) — U-Mode 隔离、CoW/`SUM=0` `usercopy`、ELF64 加载与两套系统调用表
-- [docs/vfs-and-drivers.md](docs/vfs-and-drivers.md) — VFS（`FileObject`、`tarfs`/`ramfs`/`devfs`/`fatfs`/`pipe`）、Initrd 与 PLIC 串口中断
+- [docs/vfs-and-drivers.md](docs/vfs-and-drivers.md) — VFS（`FileObject`、`tarfs`/`ramfs`/`devfs`/`fatfs`/`pipe`）、Initrd 与中断分发
 - [docs/coding-style-and-git.md](docs/coding-style-and-git.md) — Zig 代码规范、注释原则与 Git 分支工作流
 
 ## 许可证

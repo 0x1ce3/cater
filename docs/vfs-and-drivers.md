@@ -42,10 +42,28 @@ Boot registers each mounted root and its containing directory. Descending throug
 
 ---
 
-## 4. PLIC Interrupt-Driven NS16550A Console
+## 4. External interrupts and the console
 
-- **Discovery & Routing**: `src/drivers/bus/fdt.zig` reads the UART MMIO base and `interrupts` cell (IRQ 10 on QEMU `virt`) from the Flattened Device Tree. After `mm/kernel_space.zig` maps UART and PLIC MMIO ranges, `main.zig` enables NS16550A Receiver Data Available interrupts (`IER.ERBFI = 0x01`) and configures PLIC S-mode context `hart_id * 2 + 1` on the BSP.
-- **Interrupt delivery.** `main.zig` claims the PLIC interrupt and passes the [terminal receiver](../src/subsystems/tty/console.zig) to the UART. The [driver](../src/drivers/serial/ns16550a.zig) drains at most 64 bytes per claim. It invokes the callback without holding a device lock. The PLIC handler completes each claim before checking for another interrupt.
+### Interrupt routing
+
+[Device discovery](../src/drivers/irq/discovery.zig) matches each active hardware hart to its enabled `riscv,cpu-intc` node. Supervisor external interrupt 9 in `interrupts-extended` determines the context index. Disabled machine entries still occupy positions. Cater checks the register extent and requires exactly one supervisor destination per CPU. Drivers only accept the selected domain's phandle, valid nonzero source numbers and the correct interrupt cell count. APLIC inputs must specify an active-high level.
+
+The [QEMU machine options](https://www.qemu.org/docs/master/system/riscv/virt.html) select one of three hardware paths.
+
+| Build option | Hardware delivery | Completion |
+| --- | --- | --- |
+| `-Dirq=plic` (default) | A priority and enable bit route a wire to the BSP's supervisor context. | Write the claimed source back to that context. |
+| `-Dirq=aplic` | Each enabled source points at a direct supervisor delivery context. | Reading `CLAIMI` consumes the interrupt. The device clears the level. |
+| `-Dirq=imsic` | The APLIC's `msi-parent` identifies the supervisor [IMSIC](https://github.com/riscv/riscv-aia/blob/main/src/IMSIC.adoc). Each source uses its own number as message identity. | The HAL claims through `stopei`. After all owners acknowledge, [resample the wire](https://github.com/torvalds/linux/blob/master/drivers/irqchip/irq-riscv-aplic-msi.c) to catch a level that remained high. |
+
+Cater supports one contiguous supervisor file group with `Ssaia` on every hart. `-Dimsic-guests=0` through `7` vary the spacing between the supervisor files. The driver validates the guest stride, identity range and page bounds. Firmware supplies the parent domain's MSI address configuration. The HAL masks interrupts while changing indirect CSR selectors. Each CPU initializes only its own file or context.
+
+The boot CPU publishes [controller state](../src/drivers/irq/platform.zig) after initialization. It registers clients with local interrupts masked. The first client programs the hardware. Further clients add ownership bits to the existing route. The common handler checks the UART, all matching NICs and entropy before completing a claim. Atomic counters feed [`irqstat`](../README.md#interrupts) and [`/proc/interrupts`](userspace-and-syscalls.md). One external trap may process several claims. The data disk uses polling. IRQ migration, hotplug and multiple interrupt domains remain open.
+
+### NS16550A console
+
+- **Discovery.** The [device tree](../src/drivers/bus/fdt.zig) supplies the UART register range and RX interrupt. On QEMU `virt` this is IRQ 10. After mapping the registers the BSP sets `IER.ERBFI` and enables the source.
+- **Interrupt delivery.** The [driver](../src/drivers/serial/ns16550a.zig) drains at most 64 bytes per claim. It invokes the [terminal receiver](../src/subsystems/tty/console.zig) without holding a device lock.
 - **Input and output.** The serial [line discipline](../src/subsystems/tty/line.zig) owns all received bytes. The controlling alias shares this queue while associated with the serial console. `read` and readiness waits subscribe before checking committed records, mode and timeouts. No reader polls UART hardware directly. The kernel mirrors output to the NS16550A and Flanterm. Userspace writes expand LF to CR LF when both output processing and newline mapping are enabled.
 - **Terminal identity.** Device lookup, enumeration and reverse traversal use the same device list. The reverse walk retains the vnode through the [descriptor name query](userspace-and-syscalls.md#terminal-control), including across a concurrent close. A renamed FAT file reports its new path through the original descriptor.
 
@@ -132,7 +150,7 @@ The QEMU launcher attaches `virtio-net-device` or `virtio-net-pci` to a [user-mo
 
 `src/drivers/bus/virtio.zig` supplies both the block and network drivers with feature negotiation, queue setup and DMA ordering. The network driver follows [VirtIO 1.2 section 5.1](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html). It negotiates the MAC feature, disables offloads and uses separate descriptors for the header and Ethernet frame. The legacy header spans 10 bytes and the modern header spans 12 bytes.
 
-Each NIC owns two eight-entry split queues in pinned memory. Four receive buffers stay posted. The PLIC handler acknowledges completions and signals a rank-4 wait queue. A worker copies received frames, returns descriptors and handles up to 16 packets per pass. A rank-1 mutex serializes protocol state and DMA submission. TX uses one synchronous request at a time with a 100 ms timeout. Invalid completions or TX timeouts disable transfers and leave DMA memory pinned.
+Each NIC owns two eight-entry split queues in pinned memory. Four receive buffers stay posted. The external interrupt handler acknowledges completions and signals a rank-4 wait queue. A worker copies received frames, returns descriptors and handles up to 16 packets per pass. A rank-1 mutex serializes protocol state and DMA submission. TX uses one synchronous request at a time with a 100 ms timeout. Invalid completions or TX timeouts disable transfers and leave DMA memory pinned.
 
 The BSP publishes the inventory and enables each interrupt before signaling the workers. Until an IPv4 address is assigned, the protocol timer acknowledges any pending device notification once per second and asks the worker to check its receive ring. This can recover a queued DHCP reply after a missed wakeup. Only the hardware interrupt path increments the IRQ counter. Once configured, reception relies on interrupts.
 
@@ -295,13 +313,13 @@ The [resource planner](../src/drivers/bus/pci_resources.zig) reserves existing B
 
 The BSP allocates a register journal before changing any assignments. It disables decoding and DMA on affected functions, writes and verifies each [configuration register](https://github.com/torvalds/linux/blob/master/include/uapi/linux/pci_regs.h), then restores commands from children to parents with memory forwarding and [upstream DMA](https://codebrowser.dev/linux/linux/drivers/pci/pci.c.html#2042) enabled on the forwarding bridges. The endpoint driver controls its own bus mastering. A rejected update triggers reverse-order rollback. If placement runs out of space or a verified rollback restores a usable configuration, only endpoints with fully routed firmware assignments can bind. Invalid topology, conflicting spans or failed rollback prevent PCI driver handoff.
 
-Before secondary CPUs start, the BSP publishes a [read-only inventory](userspace-and-syscalls.md) with sizes, widths and ownership. `lspci -v` shows which slots and windows changed. The driver uses `pci_layout.zig` to translate BARs, reject cyclic capability lists and check lengths, alignment and notification offsets. PCI interrupt pins are swizzled at each bridge. The root slot and pin select a PLIC source through `interrupt-map-mask` and `interrupt-map`.
+Before secondary CPUs start, the BSP publishes a [read-only inventory](userspace-and-syscalls.md) with sizes, widths and ownership. `lspci -v` shows which slots and windows changed. The driver uses `pci_layout.zig` to translate BARs, reject cyclic capability lists and check lengths, alignment and notification offsets. PCI interrupt pins are swizzled at each bridge. The root slot and pin select a [wired interrupt](#interrupt-routing) through `interrupt-map-mask` and `interrupt-map`.
 
 ### Transport
 
 The [VirtIO PCI transport](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html) in `virtio_pci.zig` recognizes modern device IDs `1af4:1041` (Ethernet), `1af4:1042` (block) and `1af4:1044` (entropy). The common configuration, notification and ISR capabilities are mandatory. Ethernet and block devices also require device-specific configuration space. Each queue gets a 16-bit notification register selected by its offset and the device multiplier. Bus mastering starts after queue setup. The NIC and entropy source each acknowledge INTx by reading their ISR byte. The IRQ dispatcher checks both devices before completing a shared line. Block completions remain polled.
 
-The current target is QEMU `virt` with coherent identity DMA, a single ECAM host and a PLIC. Hotplug, legacy PCI I/O ports, MSI and MSI-X remain unsupported.
+The current target is QEMU `virt` with coherent identity DMA, a single ECAM host and a PLIC or APLIC. Hotplug, legacy PCI I/O ports, MSI and MSI-X remain unsupported.
 
 ### Verification
 

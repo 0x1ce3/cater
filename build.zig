@@ -24,6 +24,10 @@ pub fn build(b: *std.Build) void {
     const qemu = b.option([]const u8, "qemu", "Override the QEMU executable used for run and test-qemu");
     const udp_port = b.option(u16, "udp-port", "Forward a host loopback UDP port to guest port 2223");
     const echo_port = b.option(u16, "echo-port", "Forward a host loopback TCP port to guest port 2222");
+    const irq = b.option(@import("tools/irq_mode.zig").Mode, "irq", "External interrupt controller (plic, aplic or imsic)") orelse .plic;
+    const guests = b.option(u8, "imsic-guests", "Guest interrupt files per hart for -Dirq=imsic (0 to 7)") orelse 0;
+    if (guests > 7 or (irq != .imsic and guests != 0)) @panic("invalid IMSIC guest file count");
+    const irq_args: []const []const u8 = &.{ "--irq", @tagName(irq), "--imsic-guests", b.fmt("{d}", .{guests}) };
     const virtio_pci = b.option(bool, "virtio-pci", "Use modern PCI VirtIO devices instead of MMIO in QEMU") orelse false;
     const net_links = b.option(u8, "net-links", "Ethernet adapters in the interactive guest (1 to 4)") orelse 1;
     if (net_links < 1 or net_links > 4) @panic("-Dnet-links must be in 1..4");
@@ -122,6 +126,7 @@ pub fn build(b: *std.Build) void {
     // Interactive QEMU run step.
     const run_step = b.step("run", "Boot Cater in interactive QEMU (Flanterm + serial)");
     const run_qemu = b.addRunArtifact(qemu_runner_exe);
+    run_qemu.addArgs(irq_args);
     run_qemu.addArg("--image");
     run_qemu.addFileArg(normal_img.disk_img);
     run_qemu.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}) });
@@ -146,6 +151,7 @@ pub fn build(b: *std.Build) void {
         else
             b.step("test-qemu", "Run headless SMP, storage and network tests across two QEMU boots");
         const runner = b.addRunArtifact(qemu_runner_exe);
+        runner.addArgs(irq_args);
         runner.addArg("--image");
         runner.addFileArg(image.disk_img);
         runner.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}), "--test", "--clock", @tagName(clock) });
@@ -166,6 +172,7 @@ pub fn build(b: *std.Build) void {
     }) |fixture| {
         const step = b.step("test-" ++ fixture[0], fixture[1]);
         const runner = b.addRunArtifact(qemu_runner_exe);
+        runner.addArgs(irq_args);
         runner.addArg("--image");
         runner.addFileArg(interactive);
         runner.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}), "--" ++ fixture[0] });

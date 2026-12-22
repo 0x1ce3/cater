@@ -133,6 +133,11 @@ pub fn pciResources(index: u64, info: *native.PciResources) i64 {
     return posix_wrap.syscall2(native.Sys.pci_resources, index, @intFromPtr(info));
 }
 
+/// Read one active interrupt route in registration order. Zero ends the list.
+pub fn irqInfo(index: u64, info: *native.IrqInfo) i64 {
+    return posix_wrap.syscall2(native.Sys.irq_info, index, @intFromPtr(info));
+}
+
 /// Reads network configuration and counters for the primary interface.
 pub fn netInfo(info: *native.NetInfo) i64 {
     return posix_wrap.syscall1(native.Sys.net_info, @intFromPtr(info));

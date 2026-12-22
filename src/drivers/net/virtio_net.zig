@@ -1,5 +1,5 @@
 //! Layer 3 VirtIO Ethernet driver for coherent, identity-addressed DMA.
-//! The interface mutex serializes ring access. The PLIC handler only acks.
+//! The interface mutex serializes ring access. The IRQ handler only acknowledges completions.
 //! Never free or reuse pinned buffers after a device error or TX timeout.
 
 const std = @import("std");

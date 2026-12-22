@@ -125,7 +125,7 @@ export fn riscvDispatchIrq(frame: *const TrapFrame) callconv(.c) void {
             if (active_hooks.on_timer_irq) |cb| cb();
         },
         9 => {
-            // Supervisor External Interrupt (PLIC).
+            // Supervisor External Interrupt.
             if (active_hooks.on_external_irq) |cb| cb();
         },
         else => {

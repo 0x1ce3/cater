@@ -73,6 +73,8 @@ pub const Sys = struct {
     pub const pci_info: u64 = syscall_base + 0x60;
     /// Copy the memory resources for one PCI inventory entry.
     pub const pci_resources: u64 = syscall_base + 0x61;
+    /// Copy a live external interrupt route and claim count.
+    pub const irq_info: u64 = syscall_base + 0x62;
     /// Copy the IPv6 interface configuration and counters.
     pub const ipv6_info: u64 = syscall_base + 0x68;
     /// Copy the IPv6 neighbor cache under the interface mutex.
@@ -221,6 +223,69 @@ pub const SysInfo = extern struct {
     free_frames: u64 = 0,
     active_processes: u32 = 0,
     _pad: u32 = 0,
+};
+
+/// Boot controller delivering an enabled external interrupt.
+pub const IrqKind = enum(u8) {
+    plic,
+    aplic,
+    imsic,
+
+    /// Controller name shared by procfs and diagnostics.
+    pub fn name(self: IrqKind) []const u8 {
+        return switch (self) {
+            .plic => "PLIC",
+            .aplic => "APLIC",
+            .imsic => "APLIC-IMSIC",
+        };
+    }
+};
+
+/// Maximum number of external sources at boot.
+pub const irq_capacity = 2 + @import("net_link.zig").capacity;
+
+/// One active interrupt route. The delivery count is per hardware claim,
+/// including shared lines. The physical register addresses stay private.
+pub const IrqInfo = extern struct {
+    deliveries: u64,
+    hart: u64,
+    cpu: u32,
+    source: u32,
+    context: u16,
+    wired_limit: u16,
+    message_limit: u16,
+    kind: IrqKind,
+    owners: u8,
+
+    /// The serial input handler is attached.
+    pub const serial: u8 = 1;
+    /// The entropy queue is attached.
+    pub const entropy: u8 = 2;
+    /// First network interface. Higher bits identify later adapters.
+    pub const ethernet: u8 = 4;
+
+    /// Number of adapters checked when the controller claims this line.
+    pub fn networkCount(self: IrqInfo) u8 {
+        return @popCount(self.owners / ethernet);
+    }
+
+    /// Number of independent devices attached to the interrupt.
+    pub fn clients(self: IrqInfo) u8 {
+        return @popCount(self.owners);
+    }
+
+    /// Emit the same device names for procfs and interrupt diagnostics.
+    pub fn writeClients(self: IrqInfo, writer: *std.Io.Writer) !void {
+        const names = [_][]const u8{ "uart", "virtio-rng", "eth0", "eth1", "eth2", "eth3" };
+        comptime std.debug.assert(names.len == irq_capacity);
+        var first = true;
+        for (names, 0..) |label, i| {
+            if (self.owners & (@as(u8, 1) << @intCast(i)) == 0) continue;
+            if (!first) try writer.writeByte(',');
+            try writer.writeAll(label);
+            first = false;
+        }
+    }
 };
 
 /// Firmware-discovered PCI function. IRQ zero means no routed INTx line.
@@ -496,6 +561,7 @@ pub const ChannelRecvMsg = extern struct {
 };
 
 comptime {
+    std.debug.assert(@sizeOf(IrqInfo) == 32);
     std.debug.assert(@sizeOf(PciInfo) == 16);
     std.debug.assert(@sizeOf(PciResources) == 80);
     std.debug.assert(@sizeOf(EndpointInfo) == 24);

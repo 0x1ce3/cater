@@ -159,3 +159,45 @@ test "balanced CPU rounding sums to a hundred even when every share is fractiona
     try t.expectEqual([4]u32{ 0, 0, 0, 0 }, shares(@splat(0), 100));
     try t.expectEqual([4]u32{ 25, 25, 25, 25 }, shares(@splat(std.math.maxInt(u64)), 100));
 }
+
+/// Select one wired source or all registered devices.
+pub const IrqOptions = struct {
+    source: ?u32 = null,
+    count: u32 = 1,
+    delay_ms: u32 = 1000,
+};
+
+/// Require explicit iteration counts so a pipeline always terminates.
+pub fn parseIrq(argv: []const [:0]const u8) !IrqOptions {
+    var source: ?u32 = null;
+    var delay: ?u32 = null;
+    var count: ?u32 = null;
+    var i: usize = 1;
+    while (i < argv.len) : (i += 2) {
+        const flag = argv[i];
+        if (i + 1 == argv.len) return error.Usage;
+        const value = argv[i + 1];
+        if (mem.eql(u8, flag, "-i") and source == null) {
+            source = try positive(value);
+            if (source.? > 2047) return error.Usage;
+        } else if (mem.eql(u8, flag, "-d") and delay == null) {
+            delay = try interval(value);
+        } else if (mem.eql(u8, flag, "-n") and count == null) {
+            count = try positive(value);
+        } else return error.Usage;
+    }
+    return .{ .source = source, .count = count orelse if (delay != null) @as(u32, 2) else 1, .delay_ms = delay orelse 1000 };
+}
+
+test "IRQ sampling rejects duplicate, incomplete and out-of-range operands" {
+    const t = std.testing;
+    const opts = try parseIrq(&.{ "irqstat", "-i", "10", "-n", "3", "-d", "0.05" });
+    try t.expectEqual(10, opts.source.?);
+    try t.expectEqual(50, opts.delay_ms);
+    try t.expectEqual(3, opts.count);
+    try t.expectEqual(2, (try parseIrq(&.{ "irqstat", "-d", "100ms" })).count);
+    try t.expectError(error.Usage, parseIrq(&.{ "irqstat", "-i", "0" }));
+    try t.expectError(error.Usage, parseIrq(&.{ "irqstat", "-i", "2048" }));
+    try t.expectError(error.Usage, parseIrq(&.{ "irqstat", "-n", "1", "-n", "2" }));
+    try t.expectError(error.Usage, parseIrq(&.{ "irqstat", "-d" }));
+}

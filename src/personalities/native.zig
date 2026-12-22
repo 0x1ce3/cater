@@ -40,6 +40,7 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
         native.Sys.local_unlink => localUnlink(proc, args[0]),
         native.Sys.pci_info => pciInfo(proc, args[0], args[1]),
         native.Sys.pci_resources => pciResources(proc, args[0], args[1]),
+        native.Sys.irq_info => irqInfo(proc, args[0], args[1]),
         native.Sys.threads => threadInfo(proc, args[0], args[1], args[2]),
         native.Sys.terminals => terminalInfo(proc, args[0], args[1]),
         native.Sys.process_memory => processMemory(proc, args[0], args[1]),
@@ -138,6 +139,12 @@ fn localUnlink(proc: *Process, raw: u64) i64 {
 fn pciInfo(proc: *Process, index: u64, info_va: u64) i64 {
     const entry = pci.info(index) orelse return 0;
     mm_usercopy.writeUserValue(native.PciInfo, proc.image.space, info_va, &entry) catch |err| return mapNativeError(err);
+    return 1;
+}
+
+fn irqInfo(proc: *Process, index: u64, info_va: u64) i64 {
+    const row = @import("../drivers/irq/platform.zig").info(index) orelse return 0;
+    mm_usercopy.writeUserValue(native.IrqInfo, proc.image.space, info_va, &row) catch |err| return mapNativeError(err);
     return 1;
 }
 

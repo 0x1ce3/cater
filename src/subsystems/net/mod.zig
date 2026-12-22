@@ -405,7 +405,7 @@ fn prepare(network: *Network, device: ?net.Device, allocator: std.mem.Allocator)
 
 /// Publish the complete boot inventory before enabling reception. The
 /// loopback owner also runs on machines without an Ethernet device.
-pub fn start(devices: []net.Device, allocator: std.mem.Allocator, controller: @import("../../drivers/irq/controller.zig").IrqController, hart_id: u32) !void {
+pub fn start(devices: []net.Device, allocator: std.mem.Allocator, controller: ?@import("../../drivers/irq/controller.zig").IrqController, hart_id: u32) !void {
     const network = try allocator.create(Network);
     errdefer allocator.destroy(network);
     network.* = .{};
@@ -418,9 +418,9 @@ pub fn start(devices: []net.Device, allocator: std.mem.Allocator, controller: @i
     }
     if (network.count == 0) try prepare(network, null, allocator);
     registry.store(network, .release);
-    for (network.all()) |iface| {
+    for (network.all(), 0..) |iface, slot| {
         const nic = iface.device orelse continue;
-        controller.enableIrq(hart_id, nic.irq, 1);
+        controller.?.enableIrq(hart_id, nic.irq, 1, .{ .ethernet = @intCast(slot) });
         iface.signal();
         log.info(.net, "{s} up, requesting an IPv4 lease", .{links.name(iface.index).?});
     }
