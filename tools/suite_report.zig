@@ -275,6 +275,18 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Linux transfer interruption",
         "Linux transfer concurrency",
         "Linux TCP splice",
+        "Record lock SDK",
+        "Description lock SDK",
+        "Lock commands",
+        "Persistent advisory locks",
+        "Linux record ranges",
+        "Linux process locks",
+        "Linux description locks",
+        "Linux lock waits",
+        "Linux lock interruption",
+        "Concurrent file locking",
+        "Lock table capacity",
+        "Linux lock lifetime",
     };
     return check(output, &titles);
 }
