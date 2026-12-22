@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const monitor = @import("../../abi/monitor.zig");
+const native = @import("../../abi/native.zig");
 const ticks = @import("../../abi/usage.zig").ticks;
 const Writer = std.Io.Writer;
 const System = monitor.System;
@@ -81,6 +82,20 @@ pub fn interrupts(w: *Writer, cpus: []const Cpu) !void {
     }
 }
 
+/// Leave room for every per-hart counter even when all have twenty digits.
+pub fn interruptCapacity(cpu_count: usize) usize {
+    return (4 + native.irq_capacity) * (96 + 22 * cpu_count);
+}
+
+/// One claimed source per row, even if several devices share the line.
+pub fn interruptLine(w: *Writer, cpus: []const Cpu, route: native.IrqInfo) !void {
+    try w.print("{d:>8}:", .{route.source});
+    for (cpus) |cpu| try w.print(" {d:>11}", .{if (cpu.id == route.cpu) route.deliveries else @as(u64, 0)});
+    try w.print("  {s}  ", .{route.kind.name()});
+    try route.writeClients(w);
+    try w.writeByte('\n');
+}
+
 /// Report discovered hardware IDs and the counter frequency. A timebase
 /// is not a CPU frequency, and build flags do not describe the hardware ISA.
 pub fn processor(w: *Writer, id: u32, hardware_id: u64, machine: []const u8, hz: u64) !void {
@@ -140,4 +155,15 @@ test "memory units are KiB and mapped pages are not free" {
         try t.expectEqualStrings("kB", words.next().?);
     }
     try t.expect(words.next() == null);
+}
+
+test "interrupt rows count a shared claim once on the specified CPU" {
+    var buf: [interruptCapacity(2)]u8 = undefined;
+    var w = Writer.fixed(&buf);
+    const cpus = [_]Cpu{ .{ .id = 2 }, .{ .id = 6 } };
+    const route: native.IrqInfo = .{ .deliveries = 89, .hart = 4, .cpu = 6, .source = 33, .context = 3, .wired_limit = 96, .message_limit = 255, .kind = .imsic, .owners = 14 };
+    try interruptLine(&w, &cpus, route);
+    try std.testing.expectEqualStrings("      33:           0          89  APLIC-IMSIC  virtio-rng,eth0,eth1\n", w.buffered());
+    try std.testing.expectEqual(2, route.networkCount());
+    try std.testing.expectEqual(3, route.clients());
 }

@@ -135,7 +135,8 @@ fn open(node: *Vnode, flags: u32) Error!*Vnode {
         // space for complete 64-bit counters rather than truncating rows.
         const capacity = switch (self.key.kind) {
             .dev, .route, .arp, .if_inet6, .ipv6_route => network.capacity,
-            .system_stat, .cpuinfo, .interrupts => @max(2048, 512 + 144 * percpu.totalCount()),
+            .system_stat, .cpuinfo => @max(2048, 512 + 144 * percpu.totalCount()),
+            .interrupts => system.interruptCapacity(percpu.totalCount()),
             else => 2048,
         };
         const storage = try allocator().alloc(u8, capacity);
@@ -170,7 +171,12 @@ noinline fn renderSystem(key: Key, w: *Writer) (Error || Writer.Error)!void {
     const n = telemetry.sample(&info, rows);
     switch (key.kind) {
         .system_stat => try system.stat(w, &info, rows[0..n], @import("../../ke/time.zig").epochUs() / 1_000_000),
-        .interrupts => try system.interrupts(w, rows[0..n]),
+        .interrupts => {
+            try system.interrupts(w, rows[0..n]);
+            var index: u64 = 0;
+            while (@import("../../drivers/irq/platform.zig").info(index)) |route| : (index += 1)
+                try system.interruptLine(w, rows[0..n], route);
+        },
         .meminfo => try system.meminfo(w, &info),
         .loadavg => try system.loadavg(w, &info),
         .uptime => try system.uptime(w, &info),
