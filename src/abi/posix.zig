@@ -58,6 +58,12 @@ pub const Sys = struct {
     pub const ppoll: u64 = 73;
     /// Open or reconfigure a descriptor for queued signals.
     pub const signalfd4: u64 = 74;
+    /// Transfer a userspace vector to or from a pipe.
+    pub const vmsplice: u64 = 75;
+    /// Move a byte range through at least one pipe.
+    pub const splice: u64 = 76;
+    /// Copy a pipe prefix to a second pipe without consuming input.
+    pub const tee: u64 = 77;
     /// Read the target of a descriptor or working-directory link.
     pub const readlinkat: u64 = 78;
     pub const fstatat: u64 = 79;
@@ -247,6 +253,8 @@ pub const Sys = struct {
     pub const renameat2: u64 = 276;
     /// Request bytes from the system entropy source.
     pub const getrandom: u64 = 278;
+    /// Copy between regular files with independent optional offsets.
+    pub const copy_file_range: u64 = 285;
     /// Positional vector read with per-call flags.
     pub const preadv2: u64 = 286;
     /// Positional vector write with per-call flags.
@@ -303,6 +311,8 @@ pub const Errno = enum(u16) {
     ENOTEMPTY = 39,
     /// A queued descriptor would create a reference cycle.
     ELOOP = 40,
+    /// A request would wrap a 64-bit file position.
+    EOVERFLOW = 75,
     ENOTSOCK = 88,
     EDESTADDRREQ = 89,
     EMSGSIZE = 90,
@@ -1310,6 +1320,20 @@ pub const F_GETFL: u32 = 3;
 pub const F_SETFL: u32 = 4;
 /// Duplicate a descriptor and set close-on-exec.
 pub const F_DUPFD_CLOEXEC: u32 = 1030;
+/// Resize the shared pipe buffer and return the resulting capacity.
+pub const F_SETPIPE_SZ: u32 = 1031;
+/// Return the current capacity of either pipe endpoint.
+pub const F_GETPIPE_SZ: u32 = 1032;
+/// Writes up to this size are atomic with respect to other pipe writers.
+pub const PIPE_BUF: usize = 4096;
+/// Permit page moves when available.
+pub const SPLICE_F_MOVE: u32 = 1;
+/// Never wait for pipe space or data on this operation.
+pub const SPLICE_F_NONBLOCK: u32 = 2;
+/// More data may follow this transfer.
+pub const SPLICE_F_MORE: u32 = 4;
+/// A vector submitted to the kernel may be treated as a gift.
+pub const SPLICE_F_GIFT: u32 = 8;
 /// Close this descriptor at the next successful exec.
 pub const FD_CLOEXEC: u32 = 1;
 
@@ -1797,4 +1821,15 @@ test "Linux IPv6 names and per-message packet information" {
     try t.expectEqual(0xabcd, address.portValue());
     try t.expectEqual(20, @sizeOf(In6PktInfo));
     try t.expectEqual(20, @sizeOf(Ipv6Mreq));
+}
+
+test "Linux splice family and range copy use the generic syscall table" {
+    const t = std.testing;
+    try t.expectEqual(75, Sys.vmsplice);
+    try t.expectEqual(76, Sys.splice);
+    try t.expectEqual(77, Sys.tee);
+    try t.expectEqual(285, Sys.copy_file_range);
+    try t.expectEqual(1031, F_SETPIPE_SZ);
+    try t.expectEqual(1032, F_GETPIPE_SZ);
+    try t.expectEqual(15, SPLICE_F_MOVE | SPLICE_F_NONBLOCK | SPLICE_F_MORE | SPLICE_F_GIFT);
 }

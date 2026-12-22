@@ -538,14 +538,38 @@ const FaultAllocator = struct {
 noinline fn testDescriptorPublication() !void {
     const FdTable = @import("subsystems/proc/fd_table.zig").FdTable;
     const pipe = @import("subsystems/vfs/pipe.zig");
-    // An allocation error at either end must release each earlier allocation once.
-    for (0..6) |index| {
+    // Count the actual constructor allocations. The backing store is now
+    // independent of the pipe ends and may also fail during a resize.
+    var probe = FaultAllocator{ .remaining = std.math.maxInt(usize) };
+    const allocations = blk: {
+        const sample = try pipe.createPair(probe.allocator(), 0);
+        defer sample.read_file.release();
+        defer sample.write_file.release();
+        const count = std.math.maxInt(usize) - probe.remaining;
+        if (count == 0) return error.UnexpectedAllocation;
+        if (try sample.write_file.write("abc") != 3) return error.ShortPipeWrite;
+        var buf: [3]u8 = undefined;
+        const node = sample.read_file.vnode;
+        var prefix = try pipe.borrow(node, &buf, true) orelse return error.MissingPipeData;
+        defer prefix.finish();
+        probe.remaining = 0;
+        if (pipe.capacity(node, 8192) != error.OutOfMemory) return error.MissingResizeFailure;
+        if (try pipe.capacity(node, null) != posix_abi.PIPE_BUF or pipe.snapshot(node).?.bytes != 3)
+            return error.DamagedPipe;
+        probe.remaining = 1;
+        if (try pipe.capacity(sample.write_file.vnode, 8192) != 8192) return error.WrongPipeCapacity;
+        if (!std.mem.eql(u8, prefix.bytes, "abc")) return error.DamagedPipe;
+        prefix.accepted = 1;
+        break :blk count;
+    };
+    if (probe.live != 0 or probe.bytes != 0) return error.UnbalancedAllocations;
+    for (0..allocations) |index| {
         var failure = FaultAllocator{ .remaining = index };
         if (pipe.createPair(failure.allocator(), 0)) |pair| {
             pair.read_file.release();
             pair.write_file.release();
-            if (index != 5) return error.UnexpectedAllocation;
-        } else |err| if (err != error.OutOfMemory or index == 5) return err;
+            return error.UnexpectedAllocation;
+        } else |err| if (err != error.OutOfMemory) return err;
         if (failure.bytes != 0 or failure.live != 0)
             return error.UnbalancedAllocations;
     }

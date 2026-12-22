@@ -217,6 +217,8 @@ fn render(path: *const Node, w: *Writer) (Error || Writer.Error)!void {
             var flags = desc.file.statusFlags();
             if (desc.cloexec) flags |= abi.O_CLOEXEC;
             try w.print("pos:\t{d}\nflags:\t0{o:0>7}\nino:\t{d}\n", .{ desc.file.cursorPosition(), flags, desc.file.vnode.ino });
+            if (@import("../vfs/pipe.zig").snapshot(desc.file.vnode)) |info|
+                try w.print("pipe-bytes:\t{d}\npipe-size:\t{d}\n", .{ info.bytes, info.capacity });
         },
         .limits => try (try observe.limits(key)).write(w),
         else => return error.NotFound,

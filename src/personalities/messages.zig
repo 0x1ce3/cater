@@ -24,6 +24,7 @@ const sockets = @import("sockets.zig");
 const nl = @import("../abi/netlink.zig");
 const max_query = @import("../subsystems/net/rtnetlink.zig").max_request;
 const events = @import("events.zig");
+const pipe_io = @import("pipe_io.zig");
 const local = @import("../subsystems/net/local.zig");
 const controls_local = @import("local_controls.zig");
 const readAddress = sockets.readAddress;
@@ -33,6 +34,8 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
     const fd = castFd(args[0]) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
     defer file.release();
+    if (file.vnode.kind == .fifo and (nr == posix.Sys.read or nr == posix.Sys.write))
+        return pipe_io.transfer(proc, file, nr == posix.Sys.write, &.{.{ .iov_base = args[1], .iov_len = args[2] }}, null);
     if (file.vnode.kind == .anonymous and (nr == posix.Sys.read or nr == posix.Sys.write))
         return events.transfer(proc, file, nr == posix.Sys.write, &.{.{ .iov_base = args[1], .iov_len = args[2] }});
     return switch (nr) {
@@ -304,7 +307,7 @@ noinline fn sysRead(proc: *Process, file: *vfs.FileObject, buf_va: u64, count: u
         if (file.vnode.kind != .file) return negErrno(.ESPIPE);
     }
     if (count == 0) return 0;
-    // Validate that the target user buffer is writable BEFORE potentially blocking on console/pipe I/O.
+    // Probe the first byte before a potentially blocking device read.
     const check_end = std.math.add(u64, buf_va, count) catch return negErrno(.EFAULT);
     if (buf_va < mm_as.user_va_min or check_end > mm_as.user_va_max) return negErrno(.EFAULT);
     const first_pa = proc.image.space.pinUserPageForCopy(buf_va, true) orelse return negErrno(.EFAULT);
@@ -483,6 +486,7 @@ noinline fn vectorIo(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u6
     if (vectors.len != 0) {
         mm_usercopy.copyFromUser(proc.image.space, mem.sliceAsBytes(vectors), msg.msg_iov) catch |err| return mapError(err);
     } else if (!message) return 0;
+    if (file.vnode.kind == .fifo) return pipe_io.transfer(proc, file, writing, vectors, null);
     if (file.vnode.kind == .anonymous) return events.transfer(proc, file, writing, vectors);
     if (socket != null) {
         const flags = if (message) args[2] else 0;
@@ -508,7 +512,7 @@ noinline fn vectorIo(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u6
     var total: i64 = 0;
     for (vectors) |vec| {
         if (vec.iov_len == 0) continue;
-        // Do not sleep on a second pipe read after making progress.
+        // Do not sleep on a second stream read after making progress.
         if (!writing and total > 0) {
             if (file.vnode.ops.poll) |ready| {
                 if (ready(file.vnode, null) & posix.POLLIN == 0) break;

@@ -844,6 +844,36 @@ pub fn sendfile(out: i32, in: i32, offset: ?*i64, count: usize) i64 {
     return syscall4(posix.Sys.sendfile, @bitCast(@as(i64, out)), @bitCast(@as(i64, in)), @intFromPtr(offset), count);
 }
 
+/// Copy a regular-file range. Null positions use the shared cursors.
+pub fn copyFileRange(in: i32, src: ?*i64, out: i32, dst: ?*i64, count: usize, flags: u32) i64 {
+    return syscall6(posix.Sys.copy_file_range, @bitCast(@as(i64, in)), @intFromPtr(src), @bitCast(@as(i64, out)), @intFromPtr(dst), count, flags);
+}
+
+/// Transfer a range through a pipe. A pipe offset must be null.
+pub fn splice(in: i32, src: ?*i64, out: i32, dst: ?*i64, count: usize, flags: u32) i64 {
+    return syscall6(posix.Sys.splice, @bitCast(@as(i64, in)), @intFromPtr(src), @bitCast(@as(i64, out)), @intFromPtr(dst), count, flags);
+}
+
+/// Duplicate input into a different pipe while leaving the input readable.
+pub fn tee(in: i32, out: i32, count: usize, flags: u32) i64 {
+    return syscall4(posix.Sys.tee, @bitCast(@as(i64, in)), @bitCast(@as(i64, out)), count, flags);
+}
+
+/// Submit or receive vectors through the specified pipe end.
+pub fn vmsplice(fd: i32, vectors: []const posix.IoVec, flags: u32) i64 {
+    return syscall4(posix.Sys.vmsplice, @bitCast(@as(i64, fd)), @intFromPtr(vectors.ptr), vectors.len, flags);
+}
+
+/// Query or resize the buffer shared by both pipe ends.
+pub fn pipeCapacity(fd: i32, bytes: ?u32) i64 {
+    return fcntl(fd, if (bytes == null) posix.F_GETPIPE_SZ else posix.F_SETPIPE_SZ, bytes orelse 0);
+}
+
+/// Return the current queued byte count using FIONREAD.
+pub fn bytesAvailable(fd: i32, result: *i32) i64 {
+    return ioctl(fd, posix.tty.FIONREAD, @intFromPtr(result));
+}
+
 /// Exchange the permission mask applied to new files and directories.
 pub fn umask(mask: u32) i64 {
     return syscall1(posix.Sys.umask, mask);

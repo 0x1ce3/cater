@@ -231,3 +231,26 @@ pub const Vnode = struct {
         }
     }
 };
+
+/// Calculate the whole permitted range before splitting it into I/O pages.
+/// Different opens can refer to the same inode, including after a rename.
+pub fn copyLength(src: u64, dst: u64, requested: u64, size: u64, ceiling: u64, same: bool) error{ FileOffsetOverflow, InvalidArgument, FileSizeLimit }!usize {
+    const max = std.math.maxInt(i64);
+    if (src > max or dst > max or requested > max - @max(src, dst)) return error.FileOffsetOverflow;
+    const n = try writePrefix(dst, @min(requested, size -| src), ceiling);
+    if (same and @max(src, dst) - @min(src, dst) < n) return error.InvalidArgument;
+    return n;
+}
+
+test "copy ranges reject overlap beyond a page and accept adjacent intervals" {
+    const t = std.testing;
+    const max = std.math.maxInt(i64);
+    try t.expectError(error.InvalidArgument, copyLength(0, 4096, 4097, 8192, max, true));
+    try t.expectError(error.InvalidArgument, copyLength(4096, 0, 4097, 8193, max, true));
+    try t.expectEqual(4096, try copyLength(0, 4096, 4097, 4096, max, true));
+    try t.expectEqual(4, try copyLength(0, 4, 10, 10, 8, true));
+    try t.expectEqual(12, try copyLength(0, 0, 12, 14, max, false));
+    try t.expectEqual(0, try copyLength(35, 35, 7, 35, max, true));
+    try t.expectError(error.FileOffsetOverflow, copyLength(0, max - 1, 2, 7, max, false));
+    try t.expectError(error.FileOffsetOverflow, copyLength(max, 0, 1, 7, max, false));
+}

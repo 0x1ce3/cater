@@ -449,24 +449,31 @@ pub const Socket = struct {
 
     fn write(node: *Vnode, _: u64, data: []const u8) VfsError!usize {
         const self: *Socket = @fieldParentPtr("node", node);
+        return self.sendBytes(data, false);
+    }
+
+    /// Use the existing send path for a pipe prefix without changing the
+    /// nonblocking state of this socket or any of its aliases.
+    pub fn sendBytes(self: *Socket, data: []const u8, force_nonblocking: bool) VfsError!usize {
+        const no_wait = force_nonblocking or self.nonblocking.load(.monotonic);
         if (self.routing()) |ep| {
             const pid = if (process.current()) |p| p.pid else 0;
             return ep.send(pid, .{}, data) catch |err| ioError(err);
         }
         if (self.localEndpoint()) |ep| {
             const pid = if (process.current()) |p| p.pid else 0;
-            return ep.send(data, .{}, .{ .pid = @intCast(pid) }, self.nonblocking.load(.monotonic), self.send_timeout.load(.monotonic), null, null) catch |err| ioError(err);
+            return ep.send(data, .{}, .{ .pid = @intCast(pid) }, no_wait, self.send_timeout.load(.monotonic), null, null) catch |err| ioError(err);
         }
         if (self.asDatagram6()) |d| {
             const tx = self.ipOptions().transmit6("") catch unreachable;
-            d.send(null, data, tx, self.nonblocking.load(.monotonic)) catch |err| return ioError(err);
+            d.send(null, data, tx, no_wait) catch |err| return ioError(err);
             return data.len;
         }
         if (self.asDatagram()) |d| {
-            d.send(null, data, self.ipOptions().tx, self.nonblocking.load(.monotonic)) catch |err| return ioError(err);
+            d.send(null, data, self.ipOptions().tx, no_wait) catch |err| return ioError(err);
             return data.len;
         }
-        return self.sendStream(data, self.nonblocking.load(.monotonic)) catch |err| return ioError(err);
+        return self.sendStream(data, no_wait) catch |err| return ioError(err);
     }
 
     fn ioError(err: anyerror) VfsError {

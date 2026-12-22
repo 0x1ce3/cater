@@ -171,15 +171,25 @@ pub const FileObject = struct {
         return n;
     }
 
-    /// Copy one chunk from a regular file, advancing only by the written prefix.
-    /// Opposite transfers acquire the two open descriptions in address order.
-    pub fn transferTo(self: *FileObject, dst: *FileObject, offset: ?u64, buf: []u8, ceiling: u64) VfsError!usize {
-        if (self.vnode.kind != .file or self.vnode == dst.vnode) return error.NotSupported;
+    /// Explicit positions bypass the corresponding cursor. Only a range
+    /// copy accepts two non-overlapping intervals in the same file.
+    pub const Transfer = struct {
+        input: ?u64 = null,
+        output: ?u64 = null,
+        requested: u64,
+        ceiling: u64,
+        range: bool = false,
+    };
+
+    /// Acquire at most one mutex per description in address order. Never
+    /// wait for pipe space with a source cursor locked. A retry reselects
+    /// both the starting position and the prefix from the current file.
+    pub fn transferTo(self: *FileObject, dst: *FileObject, buf: []u8, op: Transfer) (VfsError || error{ InvalidArgument, FileOffsetOverflow })!usize {
+        if (self.vnode.kind != .file) return error.NotSupported;
         if (self.flags & posix_abi.O_ACCMODE == posix_abi.O_WRONLY) return error.PermissionDenied;
         const read_fn = self.vnode.ops.read orelse return error.NotSupported;
-        // An explicit offset is independent of the input file position.
-        const lock_src = offset == null;
-        const lock_dst = dst.vnode.kind == .file;
+        const lock_src = op.input == null;
+        const lock_dst = dst.vnode.kind == .file and op.output == null and !(self == dst and lock_src);
         const dst_first = lock_dst and @intFromPtr(dst) < @intFromPtr(self);
         if (dst_first) dst.cursor_lock.lock();
         defer if (dst_first) dst.cursor_lock.unlock();
@@ -188,9 +198,20 @@ pub const FileObject = struct {
         if (lock_dst and !dst_first) dst.cursor_lock.lock();
         defer if (lock_dst and !dst_first) dst.cursor_lock.unlock();
 
-        const n = try read_fn(self.vnode, offset orelse self.offset, buf);
+        const start = op.input orelse self.offset;
+        const same = self.vnode.ino == dst.vnode.ino;
+        if (!op.range and same) return error.InvalidArgument;
+        const count = if (op.range)
+            try vnode_mod.copyLength(start, op.output orelse dst.offset, op.requested, self.stat().size, op.ceiling, same)
+        else
+            op.requested;
+        if (count == 0) return 0;
+        const n = try read_fn(self.vnode, start, buf[0..@min(buf.len, count)]);
         if (n == 0) return 0;
-        const written = try dst.writeLocked(buf[0..n], .{ .ceiling = ceiling });
+        const written = if (dst.vnode.kind == .fifo)
+            try @import("pipe.zig").offer(dst.vnode, buf[0..n], false)
+        else
+            try dst.writeLocked(buf[0..n], .{ .position = op.output, .ceiling = op.ceiling });
         if (lock_src) self.offset += written;
         return written;
     }

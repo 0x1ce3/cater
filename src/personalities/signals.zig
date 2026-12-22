@@ -198,13 +198,13 @@ pub fn finish(p: *Process, nr: u64, args: [6]u64, result: i64) void {
                 }
                 proc.currentTask().restart_arg = args[0];
             },
-            abi.Sys.ioctl, abi.Sys.wait4, abi.Sys.waitid => proc.currentTask().restart_arg = args[0],
+            abi.Sys.ioctl, abi.Sys.wait4, abi.Sys.waitid, abi.Sys.vmsplice => proc.currentTask().restart_arg = args[0],
             else => {},
         }
     }
     if (result != neg(.EPIPE)) return;
     const flags = switch (nr) {
-        abi.Sys.write, abi.Sys.writev, abi.Sys.sendfile => 0,
+        abi.Sys.write, abi.Sys.writev, abi.Sys.sendfile, abi.Sys.splice, abi.Sys.tee, abi.Sys.vmsplice => 0,
         abi.Sys.sendto, abi.Sys.sendmmsg => args[3],
         abi.Sys.sendmsg => args[2],
         else => return,

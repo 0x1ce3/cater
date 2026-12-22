@@ -49,6 +49,8 @@ pub const Descriptor = struct {
     pos: u64,
     flags: u32,
     ino: u64,
+    pipe_bytes: ?u64 = null,
+    pipe_size: ?u64 = null,
 
     /// Decode the required fdinfo fields in any order. Additional fields
     /// such as Linux mount IDs do not change the interpretation.
@@ -56,6 +58,8 @@ pub const Descriptor = struct {
         var pos: ?u64 = null;
         var flags: ?u32 = null;
         var ino: ?u64 = null;
+        var used: ?u64 = null;
+        var capacity: ?u64 = null;
         var lines = std.mem.tokenizeScalar(u8, bytes, '\n');
         while (lines.next()) |line| {
             const end = std.mem.indexOfScalar(u8, line, ':') orelse return error.InvalidRecord;
@@ -70,9 +74,18 @@ pub const Descriptor = struct {
             } else if (std.mem.eql(u8, key, "ino")) {
                 if (ino != null) return error.InvalidRecord;
                 ino = std.fmt.parseInt(u64, value, 10) catch return error.InvalidRecord;
+            } else if (std.mem.eql(u8, key, "pipe-bytes")) {
+                if (used != null) return error.InvalidRecord;
+                used = std.fmt.parseInt(u64, value, 10) catch return error.InvalidRecord;
+            } else if (std.mem.eql(u8, key, "pipe-size")) {
+                if (capacity != null) return error.InvalidRecord;
+                capacity = std.fmt.parseInt(u64, value, 10) catch return error.InvalidRecord;
             }
         }
+        if ((used == null) != (capacity == null) or (used orelse 0) > (capacity orelse 0)) return error.InvalidRecord;
         return .{
+            .pipe_bytes = used,
+            .pipe_size = capacity,
             .pos = pos orelse return error.InvalidRecord,
             .flags = flags orelse return error.InvalidRecord,
             .ino = ino orelse return error.InvalidRecord,
