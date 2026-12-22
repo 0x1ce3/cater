@@ -22,8 +22,8 @@ pub fn main(args: []const [:0]const u8) u8 {
     @import("core.zig").checkUmodeFaultContainment();
     @import("core.zig").checkCaterNativeCapabilities();
     const first_boot = @import("storage.zig").checkStorage();
-    @import("tcp.zig").checkNetwork();
-    @import("tcp.zig").checkDns();
+    @import("ethernet.zig").checkNetwork();
+    @import("ethernet.zig").checkDns();
     @import("tcp.zig").checkTcp();
     @import("tcp.zig").checkSockets();
     @import("udp.zig").checkDatagrams();

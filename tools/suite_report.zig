@@ -382,3 +382,30 @@ test "kernel reports require all eight markers in order before PID 1" {
     try t.expectEqual(2, kernelMismatch(a ++ "[ktest] [PASS 2/9] Buddy PMM\n").?);
     try t.expectEqual(9, kernelMismatch(a ++ b ++ rest ++ "[UTEST]" ++ end).?);
 }
+
+// Require actual pipelining without imposing a host-dependent speed threshold.
+fn multipleSegments(output: []const u8) bool {
+    const marker = "KiB/s each way, peak=";
+    const start = mem.indexOf(u8, output, marker) orelse return false;
+    const rest = output[start + marker.len ..];
+    const end = mem.indexOfScalar(u8, rest, ' ') orelse return false;
+    const peak = std.fmt.parseInt(u16, rest[0..end], 10) catch return false;
+    return peak > 1460;
+}
+
+/// Verify the boot-specific lease, echo traffic, polling and pipelining.
+pub fn networkMatches(output: []const u8, lease_marker: []const u8) bool {
+    return mem.indexOf(u8, output, "Recv-Q Send-Q Local address") != null and
+        mem.indexOf(u8, output, "us retransmits=") != null and
+        mem.indexOf(u8, output, "ESTABLISHED") != null and
+        mem.indexOf(u8, output, "idle 120 ms, 64 fds, scans=2 sleeps=1 signals=0 timeouts=1") != null and
+        mem.indexOf(u8, output, "muxd: streams=2 datagrams=3 sleeps=") != null and
+        mem.indexOf(u8, output, "tcp: 4 streams, 262156 sent, 262156 verified,") != null and
+        multipleSegments(output) and
+        mem.indexOf(u8, output, "CONNECTED") != null and
+        mem.indexOf(u8, output, "udpechod: listening on 0.0.0.0:2223") != null and
+        mem.indexOf(u8, output, "echod: listening on 0.0.0.0:2222 (epoll)") != null and
+        mem.indexOf(u8, output, "(fork)") != null and
+        mem.indexOf(u8, output, "LISTEN") != null and
+        mem.indexOf(u8, output, lease_marker) != null;
+}
