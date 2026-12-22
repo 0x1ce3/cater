@@ -97,6 +97,8 @@ pub fn main(args: []const [:0]const u8) u8 {
 
     @import("pci_tests.zig").run();
 
+    @import("irq_tests.zig").run();
+
     cater.io.writeAll(1, "[UTEST] === All " ++ std.fmt.comptimePrint("{d}", .{support.count}) ++ " U-Mode Integration Suites Passed ===\n");
     cater.io.writeAll(1, "[KTEST] ALL TESTS PASSED\n");
     cater.native.debugPoweroff(0);
