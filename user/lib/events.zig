@@ -6,6 +6,40 @@ const std = @import("std");
 const api = @import("posix.zig");
 const p = @import("cater_abi").posix;
 
+fn now() !u64 {
+    var t: p.Timespec = .{};
+    if (api.clockGettime(p.CLOCK_MONOTONIC, &t) != 0 or t.tv_sec < 0 or t.tv_nsec < 0) return error.ClockFailed;
+    return @as(u64, @intCast(t.tv_sec)) *| std.time.ns_per_s +| @as(u64, @intCast(t.tv_nsec));
+}
+
+/// Monotonic timeout shared by nonblocking readers. Retrying an
+/// interrupted poll or a competing read does not extend its deadline.
+pub const Deadline = struct {
+    until: ?u64,
+
+    /// A null interval waits indefinitely. Zero never waits.
+    pub fn init(timeout_ns: ?u64) !Deadline {
+        return .{ .until = if (timeout_ns) |ns| if (ns == 0) 0 else try now() +| ns else null };
+    }
+
+    /// Wait for a change on any descriptor. Callers inspect revents.
+    pub fn wait(self: Deadline, fds: []p.PollFd) !bool {
+        while (true) {
+            var remaining: p.Timespec = .{};
+            if (self.until) |deadline| {
+                if (deadline == 0) return false;
+                const left = deadline -| try now();
+                if (left == 0) return false;
+                remaining = .{ .tv_sec = @intCast(left / std.time.ns_per_s), .tv_nsec = @intCast(left % std.time.ns_per_s) };
+            }
+            const ready = api.ppoll(fds, if (self.until == null) null else &remaining);
+            if (ready == p.negErrno(.EINTR)) continue;
+            if (ready < 0) return error.PollFailed;
+            return ready != 0;
+        }
+    }
+};
+
 /// Add a 64-bit value to an eventfd. Report zero on a complete write.
 pub fn signal(fd: i32, value: u64) i64 {
     const n = api.write(fd, std.mem.asBytes(&value));

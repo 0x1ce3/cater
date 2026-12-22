@@ -12,6 +12,8 @@ pub const posix = @import("posix.zig");
 pub const events = @import("events.zig");
 /// Buffered file and directory watches with optional timeouts.
 pub const notify = @import("notify.zig");
+/// Kernel log readers, local datagrams and syslog priorities.
+pub const logs = @import("logs.zig");
 /// Joinable freestanding user threads with guarded stacks.
 pub const Thread = @import("thread.zig").Thread;
 /// Unix98 pseudoterminals and controlling-session launch.
