@@ -76,7 +76,7 @@ pub fn parse(args: []const [:0]const u8) !Plan {
             if (option(arg, "-E", "--conflict-exit-code")) {
                 result.conflict = try number(u8, args[i]);
             } else if (option(arg, "-w", "--wait") or eq(u8, arg, "--timeout")) {
-                result.timeout = try @import("timeout_args.zig").duration(args[i]);
+                result.timeout = try @import("duration.zig").parse(args[i]);
             } else if (eq(u8, arg, "--start") or eq(u8, arg, "--length")) {
                 result.ofd = true;
                 const n = try number(i64, args[i]);

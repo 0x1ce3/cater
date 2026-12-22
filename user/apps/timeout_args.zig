@@ -18,18 +18,7 @@ pub const Options = struct {
 
 const signal = @import("signal_arg.zig").signal;
 
-/// Parse an elapsed duration into nanoseconds without rounding down.
-pub fn duration(arg: []const u8) !u64 {
-    var value = arg;
-    var scale: u64 = std.time.ns_per_s;
-    for ([_][]const u8{ "ms", "s", "m", "h" }, [_]u64{ std.time.ns_per_ms, std.time.ns_per_s, std.time.ns_per_min, std.time.ns_per_hour }) |unit, ns| {
-        if (!mem.endsWith(u8, value, unit)) continue;
-        value = value[0 .. value.len - unit.len];
-        scale = ns;
-        break;
-    }
-    return @import("decimal.zig").scaled(value, scale);
-}
+const duration = @import("duration.zig").parse;
 
 /// Parse options through the duration. Leave command arguments untouched.
 pub fn parse(args: []const [:0]const u8) !Options {
@@ -62,19 +51,6 @@ pub fn parse(args: []const [:0]const u8) !Options {
     result.duration = try duration(args[i]);
     result.command = i + 1;
     return result;
-}
-
-test "deadline units and fractions are exact without floating point" {
-    const t = std.testing;
-    try t.expectEqual(0, try duration("0"));
-    try t.expectEqual(1, try duration("0.000000001s"));
-    try t.expectEqual(10_500_000, try duration("10.5ms"));
-    try t.expectEqual(500_000_000, try duration(".5"));
-    try t.expectEqual(75_000_000_000, try duration("1.25m"));
-    try t.expectEqual(5_400_000_000_000, try duration("1.5h"));
-    try t.expectEqual(std.math.maxInt(u64), try duration("18446744073.709551615"));
-    try t.expectError(error.Overflow, duration("18446744073.709551616"));
-    try t.expectError(error.Overflow, duration("18446744074s"));
 }
 
 test "timeout preserves the child's arguments and accepts signal names" {

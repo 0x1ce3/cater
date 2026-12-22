@@ -323,17 +323,31 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
     return check(output, &titles);
 }
 
+/// Match the kernel report before PID 1 takes over the console.
+pub fn kernelMismatch(output: []const u8) ?usize {
+    const titles = [_][]const u8{
+        "SMP topology",    "Buddy PMM", "8 preemptive workers", "ObjectHeader",
+        "Per-process CoW", "VFS (",     "Hardware U-mode",      "Dual syscall personalities",
+    };
+    const boundary = mem.indexOf(u8, output, "[UTEST]") orelse output.len;
+    return matchReport(output[0..boundary], &titles, "[ktest]", "Kernel");
+}
+
 fn check(output: []const u8, titles: []const []const u8) ?usize {
+    return matchReport(output, titles, "[UTEST]", "U-Mode");
+}
+
+fn matchReport(output: []const u8, titles: []const []const u8, comptime tag: []const u8, comptime mode: []const u8) ?usize {
     var tail = output;
     var buffer: [128]u8 = undefined;
     for (titles, 1..) |title, index| {
-        const at = mem.indexOf(u8, tail, "[UTEST] [PASS ") orelse return index;
-        const marker = std.fmt.bufPrint(&buffer, "[UTEST] [PASS {d}/{d}] {s}", .{ index, titles.len, title }) catch unreachable;
+        const at = mem.indexOf(u8, tail, tag ++ " [PASS ") orelse return index;
+        const marker = std.fmt.bufPrint(&buffer, tag ++ " [PASS {d}/{d}] {s}", .{ index, titles.len, title }) catch unreachable;
         if (!mem.startsWith(u8, tail[at..], marker)) return index;
         tail = tail[at + marker.len ..];
     }
-    const summary = std.fmt.bufPrint(&buffer, "[UTEST] === All {d} U-Mode Integration Suites Passed ===", .{titles.len}) catch unreachable;
-    if (mem.indexOf(u8, tail, "[UTEST] [PASS ") != null or mem.indexOf(u8, tail, summary) == null)
+    const summary = std.fmt.bufPrint(&buffer, tag ++ " === All {d} " ++ mode ++ " Integration Suites Passed ===", .{titles.len}) catch unreachable;
+    if (mem.indexOf(u8, tail, tag ++ " [PASS ") != null or mem.indexOf(u8, tail, summary) == null)
         return titles.len + 1;
     return null;
 }
@@ -351,4 +365,47 @@ test "suite reports reject skips, duplicates, wrong totals, incorrect titles and
     try t.expectEqual(2, check(a ++ "[UTEST] [PASS 2/2] wrong\n" ++ end, &titles).?);
     try t.expectEqual(3, check(a ++ b, &titles).?);
     try t.expectEqual(3, check(a ++ b ++ b ++ end, &titles).?);
+}
+
+test "kernel reports require all eight markers in order before PID 1" {
+    const t = std.testing;
+    const a = "[ktest] [PASS 1/8] SMP topology\n";
+    const b = "[ktest] [PASS 2/8] Buddy PMM\n";
+    const rest = "[ktest] [PASS 3/8] 8 preemptive workers\n[ktest] [PASS 4/8] ObjectHeader\n" ++
+        "[ktest] [PASS 5/8] Per-process CoW\n[ktest] [PASS 6/8] VFS (\n" ++
+        "[ktest] [PASS 7/8] Hardware U-mode\n[ktest] [PASS 8/8] Dual syscall personalities\n";
+    const end = "[ktest] === All 8 Kernel Integration Suites Passed ===\n";
+    try t.expect(kernelMismatch(a ++ b ++ rest ++ end ++ "[UTEST] start") == null);
+    try t.expectEqual(1, kernelMismatch(b ++ a ++ rest ++ end).?);
+    try t.expectEqual(2, kernelMismatch(a ++ a ++ b ++ rest ++ end).?);
+    try t.expectEqual(2, kernelMismatch(a ++ rest ++ end).?);
+    try t.expectEqual(2, kernelMismatch(a ++ "[ktest] [PASS 2/9] Buddy PMM\n").?);
+    try t.expectEqual(9, kernelMismatch(a ++ b ++ rest ++ "[UTEST]" ++ end).?);
+}
+
+// Require actual pipelining without imposing a host-dependent speed threshold.
+fn multipleSegments(output: []const u8) bool {
+    const marker = "KiB/s each way, peak=";
+    const start = mem.indexOf(u8, output, marker) orelse return false;
+    const rest = output[start + marker.len ..];
+    const end = mem.indexOfScalar(u8, rest, ' ') orelse return false;
+    const peak = std.fmt.parseInt(u16, rest[0..end], 10) catch return false;
+    return peak > 1460;
+}
+
+/// Verify the boot-specific lease, echo traffic, polling and pipelining.
+pub fn networkMatches(output: []const u8, lease_marker: []const u8) bool {
+    return mem.indexOf(u8, output, "Recv-Q Send-Q Local address") != null and
+        mem.indexOf(u8, output, "us retransmits=") != null and
+        mem.indexOf(u8, output, "ESTABLISHED") != null and
+        mem.indexOf(u8, output, "idle 120 ms, 64 fds, scans=2 sleeps=1 signals=0 timeouts=1") != null and
+        mem.indexOf(u8, output, "muxd: streams=2 datagrams=3 sleeps=") != null and
+        mem.indexOf(u8, output, "tcp: 4 streams, 262156 sent, 262156 verified,") != null and
+        multipleSegments(output) and
+        mem.indexOf(u8, output, "CONNECTED") != null and
+        mem.indexOf(u8, output, "udpechod: listening on 0.0.0.0:2223") != null and
+        mem.indexOf(u8, output, "echod: listening on 0.0.0.0:2222 (epoll)") != null and
+        mem.indexOf(u8, output, "(fork)") != null and
+        mem.indexOf(u8, output, "LISTEN") != null and
+        mem.indexOf(u8, output, lease_marker) != null;
 }

@@ -17,7 +17,7 @@ fn layer(path: []const u8) !Layer {
     const name = fields.next() orelse return error.UnknownTree;
     // The offline FAT inspector shares Layer 3 decoders with VFS tests.
     if (mem.eql(u8, name, "fat_check.zig")) return .executive;
-    if (mem.endsWith(u8, name, ".zig")) return .root;
+    if (mem.endsWith(u8, name, ".zig") or mem.eql(u8, name, "ktest")) return .root;
     const groups = [_][]const []const u8{
         &.{ "lib", "abi", "hal", "boot" },
         &.{"ke"},
@@ -29,6 +29,11 @@ fn layer(path: []const u8) !Layer {
         for (group) |dir| if (mem.eql(u8, name, dir)) return @fromBackingInt(@intCast(index));
     }
     return error.UnknownLayer;
+}
+
+fn isGuestTest(path: []const u8) bool {
+    var parts = mem.tokenizeAny(u8, path, "/\\");
+    return mem.eql(u8, parts.next() orelse "", "user") and mem.eql(u8, parts.next() orelse "", "tests");
 }
 
 fn checkPath(path: []const u8, from: Layer, name: []const u8) !void {
@@ -45,6 +50,7 @@ fn checkPath(path: []const u8, from: Layer, name: []const u8) !void {
     defer testing.allocator.free(dest);
     const to = try layer(dest);
     if ((from == .user) != (to == .user)) return error.KernelImport;
+    if (from == .user and !isGuestTest(path) and isGuestTest(dest)) return error.TestImport;
     if (@backingInt(to) > @backingInt(from)) return error.UpwardImport;
 }
 
@@ -102,6 +108,15 @@ test "production sources respect kernel layering and userspace isolation" {
 }
 
 test "reject upward imports and CPU switches but ignore comments and strings" {
+    try testing.expectError(error.TestImport, checkFile("user/apps/cat.zig",
+        \\const runner = @import("../tests/support.zig");
+    ));
+    try checkFile("src/ktest/io.zig",
+        \\const vfs = @import("../subsystems/vfs/mod.zig");
+    );
+    try testing.expectError(error.UpwardImport, checkFile("src/ke/time.zig",
+        \\const suite = @import("../ktest/mod.zig");
+    ));
     try checkFile("src/personalities/native.zig",
         \\const exit = @import("../drivers/system/sifive_test.zig");
     );

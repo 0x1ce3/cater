@@ -286,7 +286,7 @@ fn buildInitrd(
         const keep_symbols = if (symbols) |name| std.mem.eql(u8, name, app_name) else false;
         matched = matched or keep_symbols;
         const app_mod = b.createModule(.{
-            .root_source_file = b.path(b.fmt("user/apps/{s}.zig", .{app_name})),
+            .root_source_file = b.path(if (std.mem.eql(u8, app_name, "utest")) "user/tests/utest.zig" else b.fmt("user/apps/{s}.zig", .{app_name})),
             .target = user_target,
             .optimize = optimize,
             .code_model = .medany,
@@ -357,7 +357,7 @@ fn buildInitrd(
         "user/linux/clock.c",        "user/linux/file_times.c",   "user/linux/loopback.c",
         "user/linux/groups.c",       "user/linux/ipv6.c",         "user/linux/links.c",
         "user/linux/netlink.c",      "user/linux/transfers.c",    "user/linux/locks.c",
-        "user/linux/notify.c",       "user/linux/logs.c",
+        "user/linux/notify.c",       "user/linux/logs.c",         "user/linux/probes.c",
     };
     probe.root_module.addCSourceFiles(.{ .files = &([_][]const u8{ "user/linux/musl_test.c", "user/linux/signals.c" } ++ shared_probes), .flags = warnings });
     run_mktar.addArg("--file");

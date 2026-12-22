@@ -2,94 +2,98 @@ name: CI
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
-    branches:
-      - main
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  format-and-unit-tests:
-    name: Format & Host Unit Tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  plan:
+    name: Repository checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      scope: ${{ steps.changes.outputs.scope }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check documentation and maintenance scripts
+        run: |
+          python3 -B scripts/test_checks.py
+          python3 scripts/check_docs.py
+      - name: Check commits and select tests
+        id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          export BASE=HEAD^1
+          if [[ "$EVENT" == pull_request ]]; then
+            python3 scripts/check_commits.py --range "$BASE..HEAD^2"
+          elif [[ "$EVENT" == push ]]; then
+            if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then BASE="$BEFORE"; fi
+            python3 scripts/check_commits.py --range "$BASE..HEAD"
+          fi
+          python3 scripts/ci_scope.py | tee -a "$GITHUB_OUTPUT"
+
+  host:
+    name: Host tests (${{ matrix.os }})
+    needs: plan
+    if: needs.plan.outputs.scope != 'docs'
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Zig 0.17.1
-        uses: mlugg/setup-zig@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: 0.17.1
-
-      - name: Check Zig formatting
+      - name: Check formatting
+        if: runner.os == 'Linux'
         run: zig build fmt-check
-
       - name: Run host unit tests
-        run: zig build test
+        run: zig build test -j2 --summary all
 
-  qemu-riscv64-selftest:
-    name: QEMU RISC-V 64 SMP Self-Test
+  guest:
+    needs: plan
+    if: needs.plan.outputs.scope == 'integration' || needs.plan.outputs.scope == 'full'
+    uses: ./.github/workflows/qemu.yml
+    with:
+      full: ${{ needs.plan.outputs.scope == 'full' }}
+
+  result:
+    name: CI result
+    needs: [plan, host, guest]
+    if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 2
+    env:
+      PLAN: ${{ needs.plan.result }}
+      SCOPE: ${{ needs.plan.outputs.scope }}
+      HOST: ${{ needs.host.result }}
+      GUEST: ${{ needs.guest.result }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Zig 0.17.1
-        uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.1
-
-      - name: Install QEMU RISC-V and EDK2 firmware
+      - name: Require every selected job
         run: |
-          # All three packages are in Ubuntu. Third-party feeds on the hosted
-          # runner can fail independently of the distribution archive.
-          sources=/etc/apt/sources.list.d/ubuntu.sources
-          if [[ ! -s "$sources" ]]; then sources=/etc/apt/sources.list; fi
-          test -s "$sources"
-          apt_options=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o Acquire::Retries=3)
-          sudo apt-get "${apt_options[@]}" update
-          # QEMU loads the Bochs display ROM even with headless serial output.
-          sudo apt-get "${apt_options[@]}" install -y qemu-system-riscv qemu-efi-riscv64 seabios
-          qemu-system-riscv64 --version
-
-      - name: Check Zig formatting
-        run: zig build fmt-check
-
-      - name: Build kernel image and run 4-hart QEMU self-test
-        run: zig build test-qemu
-
-      - name: Check optimized syscall stack usage under QEMU
-        run: zig build test-qemu -Doptimize=safe
-
-      - name: Verify PCI storage and direct and bridged VirtIO networking
-        run: zig build test-qemu -Dvirtio-pci=true
-
-      - name: Recover PCI bus numbers and memory ranges through a switch
-        run: zig build test-pci
-
-      - name: Check direct APLIC delivery on VirtIO MMIO
-        run: zig build test-qemu -Dirq=aplic
-
-      - name: Verify dedicated messages and shared pins on four PCI adapters
-        run: zig build test-msix
-
-      - name: Recover PCI resources with supervisor IMSIC delivery
-        run: zig build test-pci -Dirq=imsic -Dimsic-guests=3
-
-      - name: Verify PCI fallback when devices have no MSI-X capability
-        run: zig build test-links -Dirq=imsic -Dvirtio-pci=true -Dmsix=false
-
-      - name: Verify broadcast and multicast on a private Ethernet link
-        run: zig build test-groups
-
-      - name: Verify IPv6 discovery, routing, transport, DNS and HTTP on a private Ethernet link
-        run: zig build test-ipv6
-
-      - name: Check loopback and multiple Ethernet links over MMIO
-        run: zig build test-links
-
-      - name: Check routing sockets and shared PCI interrupts
-        run: zig build test-links -Dvirtio-pci=true
+          echo "Scope $SCOPE, repository $PLAN, host $HOST, guest $GUEST"
+          [[ "$PLAN" == success ]]
+          case "$SCOPE" in
+            docs) [[ "$HOST" == skipped && "$GUEST" == skipped ]] ;;
+            host) [[ "$HOST" == success && "$GUEST" == skipped ]] ;;
+            integration|full) [[ "$HOST" == success && "$GUEST" == success ]] ;;
+            *) exit 1 ;;
+          esac

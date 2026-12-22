@@ -1,0 +1,121 @@
+# Files and persistent storage
+
+## Saving files
+
+On the first `zig build run`, the launcher creates `cater-data.img` in the project root. Try these commands in the shell.
+
+```sh
+mkdir "/data/Project Notes"
+cd "/data/Project Notes"
+mkdir archive
+echo hello > "archive/My report.txt"
+echo Cater >> "archive/My report.txt"
+poweroff
+```
+
+Run `zig build run` again. The first three commands below list the saved file and print both lines. The remaining commands remove the example file and its empty directories.
+
+```sh
+cd "/data/Project Notes"
+ls archive
+cat "archive/My report.txt"
+rm "archive/My report.txt"
+rmdir archive
+cd /data
+rmdir "Project Notes"
+```
+
+Use single or double quotes around paths containing spaces. Each file or directory name can contain up to 128 UTF-8 bytes. ASCII letters match regardless of case. Directories grow as entries are added.
+
+M13 data images work without reformatting. Back up `cater-data.img` with QEMU shut down before using new features. M13 kernels cannot mount images containing subdirectories or long names. Automated tests use a temporary disk and keep the boot image read-only.
+
+### Checking a data disk
+
+Shut down the guest and stop other writers first. Run on the host from the project root. The default input is `cater-data.img`. The checker accepts unpartitioned Cater data disks. The GPT/UEFI boot image has a different layout.
+
+```sh
+zig build fatcheck
+zig build fatcheck -- --json cater-data.img
+```
+
+`zig build` also installs `zig-out/bin/fatcheck` (`fatcheck.exe` on Windows). Run the executable directly to preserve its exit code in scripts. The Zig build runner treats any nonzero exit as a failed step.
+
+| Exit | Result | Next action |
+| --- | --- | --- |
+| 0 | `clean` | The supported metadata checks passed. |
+| 1 | `rollback` or `replay` | Save a backup. Let a journal-aware Cater kernel mount a copy, shut down and check that copy again. |
+| 2 | `corrupt` | Preserve the original. Inspect the reported sector, directory slot or cluster on a copy. |
+| 3 | Usage or host error | Check the path, file size, permissions and whether a writer is active. |
+
+The [offline checker](../subsystems/filesystem.md#offline-integrity-checks) never repairs the image. It checks the file's SHA-256 before and after inspection. This confirms that the two reads agree. It cannot tell whether arbitrary file contents match their intended values.
+
+### Moving and editing files
+
+In Cater, create a file on the data disk, move it to a new name and overwrite the first five bytes.
+
+```sh
+cd /data
+echo hello > draft.txt
+mv -n draft.txt "Final note.txt"
+mmap "Final note.txt" 0 Cater
+sync "Final note.txt"
+mmap "Final note.txt"
+```
+
+The final command prints `Cater`. After `poweroff` and another `zig build run`, try `cat "/data/Final note.txt"`. Use a fresh name for another run. `mv -n` refuses an existing destination. Plain `mv` can replace a closed file. Both paths must belong to the same writable mount, either `/data` or `/tmp`. Moving an ancestor updates the shell prompt and `pwd`. Give the exact destination path, including the filename.
+
+`mmap file` prints a snapshot. `mmap file byte-offset text` writes within the existing size and waits for `msync`. Offsets count bytes from zero. `sync path` flushes that file or directory. The [recovery log](../subsystems/filesystem.md#write-ordering-and-failures) protects individual metadata operations and writes of up to 4096 bytes per transaction. A larger update can leave a completed prefix. Use a temporary file, sync it and rename it to publish a complete replacement.
+
+### File timestamps
+
+```sh
+touch -d 2000-02-29T00:00:01.123456789Z /tmp/example
+stat /tmp/example
+cp -p /tmp/example /data/example
+stat -c '%n %X %Y %W' /tmp/example /data/example
+date -r /data/example -I
+ls -l /data
+```
+
+[`touch`](../../user/apps/touch.zig) sets the access and modification times. Use `-a` or `-m` to change only one field, `-r FILE` to copy a reference pair and `-c` to skip missing targets. [`stat`](../../user/apps/stat.zig) shows UTC times. `%X`, `%Y`, `%Z` and `%W` print Unix seconds for access, modification, metadata change and birth. A missing birth time appears as `-` or zero seconds. `stat -L` follows the final link. `ls -lu` and `ls -lc` select access and change times. `date -r FILE` formats the last modification.
+
+`/tmp` keeps nanosecond fields. [FAT32](../subsystems/filesystem.md#file-times) stores access dates, two-second modification times and hundredths for creation, all in UTC. The example's modification time becomes `00:00:00` on `/data`. Change time is separate while mounted and uses the last modification time on remount.
+
+### Resizing and probing files
+
+Use a fresh path on the data disk. This example creates a 12345-byte file, edits its third page and checks what happens after shrinking and growing it again.
+
+```sh
+cd /data
+truncate -s 12345 "test file"
+mmap --probe "test file" 9000
+mmap "test file" 9000 Cater
+mmap --probe "test file" 9000
+truncate -s 8999 "test file"
+truncate -s 12345 "test file"
+mmap --probe "test file" 9000
+rm "test file"
+```
+
+The three probes show `0x00`, `0x43` (the letter `C`) and `0x00`. Each probe opens a fresh shared view. `pages=4 resident=0->1` means the view spans four pages and touching one byte installed one translation. The count applies to the process's view. Other processes can share the underlying data.
+
+`truncate -s bytes file` creates a missing file or sets its exact length on `/data` or `/tmp`. It discards bytes above a smaller length. Growth exposes zeros. [Shared mappings](../userspace/files.md#changing-the-file-size) and `mmap --probe` require `/data`. Touching a page entirely beyond EOF terminates the accessing process with `SIGBUS`.
+
+### Copying and comparing trees
+
+Run this in the guest with a fresh destination. The last command prints `/data/backup/sub/note.txt`. The backup survives a reboot.
+
+```sh
+mkdir /tmp/notes
+mkdir /tmp/notes/sub
+echo hello > /tmp/notes/sub/note.txt
+cp -r /tmp/notes /data/backup
+cmp /tmp/notes/sub/note.txt /data/backup/sub/note.txt
+find /data/backup -name note.txt
+```
+
+- `cp [-rnp] source destination` copies binary files between mounts. Use `-r` for a directory and `-n` to reject an existing file. `-p` or `--preserve=timestamps` preserves access and modification times for files and directories within the target filesystem's precision. An existing destination directory receives the source basename. Copying a tree into itself fails.
+- `cmp first second` is silent on equality. It reports the first differing byte starting at 1 or the shorter file's length. Exit codes are 0 for equality, 1 for a difference and 2 for an error.
+- `find [path] [-name basename]` defaults to `.` and uses an exact, case-sensitive name. The [walker](../../user/lib/directory.zig) handles up to 24 directory levels including the starting directory, subject to available descriptors.
+
+`cp` writes each regular file to a temporary name in the destination directory, synchronizes it, closes it and renames it into place. A failed copy can leave earlier files and directories in the tree. An interrupted process or power loss can also leave a temporary file. The tool copies contents and directory structure only.
