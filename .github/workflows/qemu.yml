@@ -1,0 +1,110 @@
+name: QEMU
+
+on:
+  workflow_call:
+    inputs:
+      full:
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  riscv64:
+    name: RISC-V 64 (${{ matrix.group }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        group: ${{ fromJSON(inputs.full && '["base","hardware"]' || '["base"]') }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.17.1
+      - name: Install QEMU RISC-V and EDK2 firmware
+        run: |
+          # All three packages are in Ubuntu. Third-party feeds on the hosted
+          # runner can fail independently of the distribution archive.
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          if [[ ! -s "$sources" ]]; then sources=/etc/apt/sources.list; fi
+          test -s "$sources"
+          apt_options=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o Acquire::Retries=3)
+          sudo apt-get "${apt_options[@]}" update
+          # QEMU loads the Bochs display ROM even with headless serial output.
+          sudo apt-get "${apt_options[@]}" install -y qemu-system-riscv qemu-efi-riscv64 seabios
+          qemu-system-riscv64 --version
+
+      - name: Build kernel image and run 4-hart QEMU self-test
+        if: matrix.group == 'base'
+        shell: bash
+        run: zig build -j2 test-qemu 2>&1 | tee qemu.log
+
+      - name: Check optimized syscall stack usage under QEMU
+        if: inputs.full && matrix.group == 'base'
+        shell: bash
+        run: zig build -j2 test-qemu -Doptimize=safe 2>&1 | tee qemu.log
+
+      - name: Verify PCI storage and direct and bridged VirtIO networking
+        if: inputs.full && matrix.group == 'base'
+        shell: bash
+        run: zig build -j2 test-qemu -Dvirtio-pci=true 2>&1 | tee qemu.log
+
+      - name: Verify broadcast and multicast on a private Ethernet link
+        if: inputs.full && matrix.group == 'base'
+        shell: bash
+        run: zig build -j2 test-groups 2>&1 | tee qemu.log
+
+      - name: Verify IPv6 discovery, routing, transport, DNS and HTTP on a private Ethernet link
+        if: inputs.full && matrix.group == 'base'
+        shell: bash
+        run: zig build -j2 test-ipv6 2>&1 | tee qemu.log
+
+      - name: Recover PCI bus numbers and memory ranges through a switch
+        if: matrix.group == 'hardware'
+        shell: bash
+        run: zig build -j2 test-pci 2>&1 | tee qemu.log
+
+      - name: Check direct APLIC delivery on VirtIO MMIO
+        if: matrix.group == 'hardware'
+        shell: bash
+        run: zig build -j2 test-qemu -Dirq=aplic 2>&1 | tee qemu.log
+
+      - name: Verify dedicated messages and shared pins on four PCI adapters
+        if: matrix.group == 'hardware'
+        shell: bash
+        run: zig build -j2 test-msix 2>&1 | tee qemu.log
+
+      - name: Recover PCI resources with supervisor IMSIC delivery
+        if: matrix.group == 'hardware'
+        shell: bash
+        run: zig build -j2 test-pci -Dirq=imsic -Dimsic-guests=3 2>&1 | tee qemu.log
+
+      - name: Verify PCI fallback when devices have no MSI-X capability
+        if: matrix.group == 'hardware'
+        shell: bash
+        run: zig build -j2 test-links -Dirq=imsic -Dvirtio-pci=true -Dmsix=false 2>&1 | tee qemu.log
+
+      - name: Check loopback and multiple Ethernet links over MMIO
+        if: matrix.group == 'hardware'
+        shell: bash
+        run: zig build -j2 test-links 2>&1 | tee qemu.log
+
+      - name: Check routing sockets and shared PCI interrupts
+        if: matrix.group == 'hardware'
+        shell: bash
+        run: zig build -j2 test-links -Dvirtio-pci=true 2>&1 | tee qemu.log
+
+      - name: Keep failed serial output
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: qemu-${{ matrix.group }}
+          path: qemu.log
+          retention-days: 7
+          if-no-files-found: ignore
