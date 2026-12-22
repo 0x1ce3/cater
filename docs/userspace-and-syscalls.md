@@ -94,7 +94,7 @@ The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `A
 - BusyBox queried IDs and previously attempted credential changes after missing ID calls. Real and effective UID and GID now match the single zero-valued identity in `stat` and the auxiliary vector. There are no credential changes or permission checks based on separate users. `umask` starts at `0022` and affects ramfs file and directory creation. FAT32 retains its fixed modes.
 - `rt_sigprocmask` operates on an eight-byte kernel set, never blocks `SIGKILL` or `SIGSTOP`, and supports a null input to query the current mask. The creation and signal masks survive fork and exec. See [signal delivery](#signal-delivery) for disposition and wait semantics.
 - musl and `ls` use `ioctl(TIOCGWINSZ)` for terminal detection. The [serial console](#terminal-control) starts at 80 columns and 24 rows. [Pseudoterminals](#pseudoterminals) have their own window sizes. Pipes, nonterminal devices and unknown requests return `ENOTTY`. A bad descriptor returns `EBADF`.
-- `cat` and `cp` probed `sendfile` and fell back to `read` and `write` before the syscall was available. Each call can move up to 4096 bytes from a regular file. A supplied signed offset advances independently of the descriptor. With a null offset, duplicates and fork share the input position. Only bytes accepted by the destination advance it. Callers loop on short results. A nonregular source, a self-copy, an append destination or a negative offset returns `EINVAL`. An invalid offset pointer gives `EFAULT` before output.
+- BusyBox `cat` and `cp` can use [`sendfile` and range copies](#file-and-pipe-transfers). The Cater tools also exercise in-kernel transfers.
 
 Suites 36–133 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
 
@@ -224,7 +224,7 @@ A soft limit above the hard limit gives `EINVAL`. Raising the hard limit gives `
 | --- | --- |
 | `NICE` | The soft limit starts at zero and the hard limit at 20. A boost to nice N needs at least `20 - N`. Leaving idle also requires permission for the old nice value. See [scheduling](#scheduling-and-priority). |
 | `NOFILE` | The next descriptor number must be below the soft limit, initially 64. Duplicates, pipe ends, sockets and received descriptors share this rule. A new [local socket](https://man7.org/linux/man-pages/man7/unix.7.html) descriptor transfer fails with `ETOOMANYREFS` if the shared user's outstanding count already exceeds the sender's limit. Peeking leaves the references in flight. |
-| `FSIZE` | Regular file writes, append, positional I/O, `sendfile` and growth by truncation use a byte ceiling. A crossing write can return a short count. Starting at the ceiling or growing beyond it by truncation gives `EFBIG` and `SIGXFSZ`. Shortening a file is allowed. |
+| `FSIZE` | Regular file writes, append, positional I/O, `sendfile`, `copy_file_range`, `splice` and growth by truncation use a byte ceiling. A crossing write can return a short count. Starting at the ceiling or growing beyond it by truncation gives `EFBIG` and `SIGXFSZ`. Shortening a file is allowed. |
 | `CPU` | The 100 Hz timer checks CPU seconds across all threads. The soft limit delivers `SIGXCPU`, repeated once per additional consumed second. The hard limit delivers `SIGKILL` and takes precedence. Child clocks start from zero. |
 | `NPROC` | The shared real UID accounts for live tasks, creations in progress and unreaped leaders. A new process or thread can fail with `EAGAIN`. |
 | `SIGPENDING` | The shared real UID accounts for queued real-time signals and POSIX timer reservations. A pending timer signal consumes its existing reservation. Standard signals coalesce. Exhaustion gives `EAGAIN`. |
@@ -395,7 +395,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `eventfd2` | `19` | Open an [event counter or semaphore](#event-descriptors) |
 | `epoll_create1` / `epoll_ctl` / `epoll_pwait` | `20` / `21` / `22` | Create, change or wait on an interest set |
 | `dup` / `dup3` | `23` / `24` | Duplicate POSIX file descriptors with optional `O_CLOEXEC` |
-| `fcntl` | `25` | Duplicate descriptors, control close-on-exec and change socket or pipe blocking mode |
+| `fcntl` | `25` | Duplicate descriptors, control close-on-exec and change socket or pipe blocking mode, query or resize pipes |
 | `ioctl` | `29` | Read or change the [terminal session, foreground job, line modes and window](#terminal-control) or manage [pseudoterminals](#pseudoterminals), or read the [hardware clock](#wall-clock-and-deadlines) |
 | `mkdirat` / `unlinkat` | `34` / `35` | Create or unlink files and empty directories on writable mounts |
 | `truncate` / `ftruncate` | `45` / `46` | Resize a regular file by path or writable descriptor |
@@ -413,6 +413,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `sendfile` | `71` | Copy a regular file to an output descriptor with an optional input offset |
 | `pselect6` / `ppoll` | `72` / `73` | Wait on descriptor sets or a poll array with a temporary signal mask |
 | `signalfd4` | `74` | Open or update a [signal descriptor](#signal-descriptors) |
+| `vmsplice` / `splice` / `tee` | `75` / `76` / `77` | Move or duplicate a [pipe prefix](#file-and-pipe-transfers) |
 | `readlinkat` | `78` | Inspect a [procfs link](#process-inspection) relative to a directory descriptor or by absolute path |
 | `fstatat` / `fstat` | `79` / `80` | Populate the 128-byte Linux [file record](#file-timestamps) |
 | `timerfd_create` / `timerfd_settime` / `timerfd_gettime` | `85` / `86` / `87` | Open, arm, disarm or query a pollable timer |
@@ -463,9 +464,26 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `rt_tgsigqueueinfo` | `240` | Queue a signal value for a specified thread of a process |
 | `prlimit64` | `261` | Exchange a process's soft and hard limits |
 | `sched_setattr` / `sched_getattr` | `274` / `275` | Set or read [extended scheduling attributes](#scheduling-and-priority) |
+| `copy_file_range` | `285` | Copy between regular files with independent optional offsets |
 | `preadv2` / `pwritev2` | `286` / `287` | Use [positional vectors](#resource-limits) with a cursor option and write append flags |
 | `statx` | `291` | Read [extended metadata](#file-timestamps) and optional birth time |
 | `epoll_pwait2` | `441` | Wait with a relative timespec and an optional signal mask |
+
+### File and pipe transfers
+
+The [SDK](../user/lib/posix.zig) exposes the Linux calls directly. Callers loop on short transfers. Each successful [transfer](../src/personalities/transfers.zig) accepts at most 4096 bytes. Non-null offsets are signed 64-bit values and must be writable. They advance by the accepted count with no change to the corresponding open description. A null offset selects the shared cursor for a regular file. A bad offset pointer fails before delivery. Concurrent unmapping during the final copy back can still produce `EFAULT` after data has moved.
+
+| Call | Sources and destinations | Important cases |
+| --- | --- | --- |
+| [`copy_file_range`](https://man7.org/linux/man-pages/man2/copy_file_range.2.html) | Regular files including RAM and FAT32 | Flags must be zero. Append destinations return `EBADF`. For a shared inode, the entire range after EOF and file size clipping must be disjoint, including bytes beyond this call's buffer. |
+| [`sendfile`](https://man7.org/linux/man-pages/man2/sendfile.2.html) | A regular input, optional input offset and writable destination | Self-copy, append and negative offsets fail with `EINVAL`. An output pipe can take a short prefix. |
+| [`splice`](https://man7.org/linux/man-pages/man2/splice.2.html) | At least one anonymous pipe. The other end may be a different pipe, a regular file, `/dev/null`, `/dev/zero`, a local stream or TCP over IPv4 or IPv6. | Offsets on streams return `ESPIPE`. The input retains any unaccepted bytes. |
+| [`tee`](https://man7.org/linux/man-pages/man2/tee.2.html) | Two distinct pipes | Duplicate a prefix and leave the input readable. The caller must arrange to consume that prefix before duplicating the next one. |
+| [`vmsplice`](https://man7.org/linux/man-pages/man2/vmsplice.2.html) | Up to 64 vectors, with direction selected by the pipe end | Gather on the write end and scatter on the read end. Invalid payloads do not consume a reservation. |
+
+`SPLICE_F_NONBLOCK` applies to a single call and leaves the descriptor flags intact. `SPLICE_F_MOVE`, `SPLICE_F_MORE` and `SPLICE_F_GIFT` are accepted as hints. All paths copy through bounded buffers. User pages remain owned by their mappings. Blocking calls honor interruptions and [signal restart rules](#signal-delivery). A broken output pipe can raise `SIGPIPE`. Regular file writes also observe [`RLIMIT_FSIZE`](#resource-limits).
+
+Use `fcntl(F_GETPIPE_SZ)` or `fcntl(F_SETPIPE_SZ)` on either end to read or change the [shared pipe capacity](vfs-and-drivers.md#anonymous-pipes). The SDK provides `pipeCapacity` and `bytesAvailable`. The latter uses `ioctl(FIONREAD)`. `/proc/PID/fdinfo/N` reports `pipe-bytes` and `pipe-size` together. [Suites 217–228](../user/apps/transfer_tests.zig) include both [musl clients](../user/linux/transfers.c), independent and shared cursors, invalid vectors, socket backpressure, threaded resize and cross-boot comparisons.
 
 ### File timestamps
 

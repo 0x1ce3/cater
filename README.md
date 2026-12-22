@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 50 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 51 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 216 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 228 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -46,7 +46,7 @@ zig build run
 
 The default initrd omits debug information from the Cater apps. Use `zig build -Duser-symbols=timeout` to keep it for one named app. The kernel's debug settings and runtime safety checks are independent of this option.
 
-After builds and QEMU stop, use `zig build prune -- --dry-run` to preview obsolete files and `zig build prune` to remove them. Under `.zig-cache/o` the tool keeps at least the two newest copies per image, initrd, kernel, app and host tool. It reserves as many test executables as test roots and protects all compiler outputs still referenced by Zig's manifests. A discarded program takes only its matching objects and debug files with it. Obsolete archives lose their matching run manifests so Zig can rebuild them. The installed image, interactive disk and downloaded dependencies stay in place.
+After builds and QEMU stop, use `zig build prune -- --dry-run` to preview obsolete files and `zig build prune` to remove them. Under `.zig-cache/o` the tool keeps at least the two newest copies per image, initrd, kernel, app and host tool. This includes Zig's `configurer` and the `prune` tool. Both `test` and `root` executable names reserve as many copies as there are test roots. The running cleaner and compiler outputs still referenced by Zig's manifests are protected. A discarded program takes only its matching objects and debug files with it. Obsolete archives lose their matching run manifests so Zig can rebuild them. The installed image, interactive disk and downloaded dependencies stay in place.
 
 ## Static Linux programs
 
@@ -349,7 +349,7 @@ musl-test --terminal
 dynamic-test --terminal-jobs
 ```
 
-A final unquoted `&` starts an external command or pipeline in the background. The [shell](user/apps/shell_jobs.zig) tracks 16 jobs with up to two commands each. `fg` and `bg` default to the most recently launched active job. `wait` without arguments waits for each job to finish or stop. Interrupting `wait` leaves those jobs intact. `kill` accepts a positive PID or a job number prefixed with `%`. It sends `TERM` unless you specify a signal.
+A final unquoted `&` starts an external command or pipeline in the background. The [shell](user/apps/shell_jobs.zig) tracks 16 jobs with up to eight commands each. `fg` and `bg` default to the most recently launched active job. `wait` without arguments waits for each job to finish or stop. Interrupting `wait` leaves those jobs intact. `kill` accepts a positive PID or a job number prefixed with `%`. It sends `TERM` unless you specify a signal.
 
 **Backspace** deletes a character, **Ctrl+W** erases a word, **Ctrl+U** clears the line and **Ctrl+V** quotes the next byte. The shell accepts up to 256 bytes per command line. A stopped application gets its [terminal modes](docs/userspace-and-syscalls.md#terminal-control) back on `fg`. The shell restores its own settings after an interrupt. Use `timeout -g 30 cat` to set a deadline or `time -v cat` to measure the session.
 
@@ -653,6 +653,23 @@ zig build run -Decho-port=53536 -Dudp-port=53537
 Run `muxd` in Cater. Try the [TCP](#tcp-echo-server) and [UDP](#udp-client-and-server) clients above against the same guest. The service listens on TCP 2222 and UDP 2223 and accepts up to eight streams. Each stream keeps its own pending output so a slow reader leaves the other clients free to make progress.
 
 Press `q` in Cater or close the service's input pipe to stop accepting clients. Active streams can finish and close, with a 30-second idle limit. On exit, `muxd` reports connections, datagrams and [wait counters](docs/userspace-and-syscalls.md#descriptor-flags-and-readiness). Use `muxd tcp-port udp-port` to select other guest ports. The built-in QEMU forwards always target 2222 and 2223.
+
+## File and pipe transfers
+
+Run these commands in the interactive shell. The first prints `Cater` once and writes two matching files. The third appends a second line to just one copy.
+
+```sh
+echo Cater | tee /tmp/original | cat | tee /tmp/mirror | cat
+cmp /tmp/original /tmp/mirror
+echo saved | tee -a /tmp/mirror
+pfiles -v | cat
+musl-test --transfer-vectors
+dynamic-test --transfer-tcp
+```
+
+[`tee`](user/apps/tee.zig) copies its input to standard output and up to 32 files. Use `-a` to append, `-i` to ignore SIGINT and `--` before a path starting with a dash. If one file fails, the other outputs continue. A private intermediate pipe keeps competing readers from changing the bytes sent to the file. The tool checks for the same input file before truncating a destination. [`cat`](user/apps/cat.zig) accepts `-` for standard input and uses `splice` on supported pipe paths. [`cp`](user/apps/cp.zig) uses `copy_file_range` and retains the buffered path for generated files.
+
+The shell groups up to eight stages in one job and applies output redirection to the last command. Use `pfiles -v` to see queued bytes and capacity on either end of a pipe. The [transfer calls](docs/userspace-and-syscalls.md#file-and-pipe-transfers) move up to 4096 bytes per call. They use kernel buffers and allow short results.
 
 ## Saving files
 

@@ -29,7 +29,13 @@ Boot registers each mounted root and its containing directory. Descending throug
 | `/dev` | `devfs` (`src/subsystems/vfs/devfs.zig`) | `/dev/null`, `/dev/zero`, `/dev/console`, `/dev/tty`, [pseudoterminals](#pseudoterminal-lifetime), optional [random devices](#8-virtio-entropy) and the optional [hardware clock](userspace-and-syscalls.md#wall-clock-and-deadlines). |
 | `/proc` | [`procfs`](../src/subsystems/procfs/mod.zig) | Read-only [process and thread records](userspace-and-syscalls.md#process-inspection), live links and descriptor inspection. |
 | `/data` | `fatfs` (`src/subsystems/vfs/fatfs.zig`) | Writable FAT32 volume on an optional VirtIO disk. |
-| *(anonymous)* | `pipe` (`src/subsystems/vfs/pipe.zig`) | Connected `(read_file, write_file)` `FileObject` pair backed by a 4 KiB `RingBuffer` and paired `WaitQueue`s under a Rank-4 `IrqSpinLock` (`.ipc_channel < .scheduler_rq`). Delivers immediate EOF when all writers close and `error.BrokenPipe` (`-EPIPE`) when all readers close. |
+| *(anonymous)* | [`pipe`](../src/subsystems/vfs/pipe.zig) | Two directions share an inode, capacity and queue. Closing the last writer gives EOF after draining. Closing the last reader breaks subsequent writes. |
+
+### Anonymous pipes
+
+A [circular buffer](../src/subsystems/vfs/pipe_buffer.zig) starts with one page. The actual allocation is a power of two between 4096 and 65536 bytes. A larger request fails with `EPERM`. Shrinking below the occupied size fails with `EBUSY`. Creation and resize have separate allocation rollback tests. Readers can sample queue length and capacity in a single [descriptor record](userspace-and-syscalls.md#process-inspection).
+
+`write` and `writev` publish requests of at most `PIPE_BUF` (4096 bytes) as one unit. An interrupted wait or a vector fault before publication leaves no partial record. Larger writes may interleave and return short counts. [Pipe transfers](userspace-and-syscalls.md#file-and-pipe-transfers) may accept just the available space. The [reservation protocol](concurrency-and-smp.md#pipe-reservations) lets a reader release the ring lock during usercopy or a blocked socket send.
 
 ---
 
