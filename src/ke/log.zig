@@ -1,4 +1,4 @@
-//! Structured dual-sink kernel logger.
+//! Layer 1 console logger and bounded diagnostic history.
 //!
 //! Formats leveled, subsystem-tagged log lines (`[INFO ][cpu0][boot] ...`) to
 //! both the active Serial sink (early console -> FDT-discovered MMIO UART) and
@@ -7,6 +7,8 @@
 
 const std = @import("std");
 const spinlock = @import("sync/spinlock.zig");
+const history = @import("log_history.zig");
+const k = @import("../abi/kmsg.zig");
 
 /// Log severity levels ordered from most verbose to most critical.
 pub const Level = enum(u8) {
@@ -78,6 +80,12 @@ const Sink = struct {
 
 var fb_sink: ?Sink = null;
 var min_level: Level = .debug;
+const slots = 256;
+var ring: history.History(slots) = .{};
+var changed = std.atomic.Value(bool).init(false);
+
+/// Upper bound for a complete classic snapshot.
+pub const capacity = slots * k.record_limit;
 
 // A timer must not switch from the idle thread to a console writer while
 // the idle thread owns the sink. The writer could spin forever on this CPU.
@@ -180,12 +188,14 @@ fn logMessage(level: Level, scope: Scope, comptime fmt: []const u8, args: anytyp
         "[{d:>4}.{d:0>6}] {s}[{s}]\x1b[0m [cpu{d}] [{s}] ",
         .{ secs, frac, level.ansiColor(), level.tag(), cpu_id, @tagName(scope) },
     ) catch {};
+    const begin = w.buffered().len;
     w.print(fmt, args) catch {};
+    const body = w.buffered()[begin..];
     w.writeAll("\r\n") catch {};
 
-    const guard = acquireLogLock();
-    defer if (guard) |g| log_lock.unlock(g);
-    writeSinksLocked(w.buffered());
+    // Preserve raw panic output even if a different hart owns the ring.
+    if (panic_bypass.load(.acquire)) return writeSinksLocked(w.buffered());
+    publishKernel(level, cpu_id, scope, us, body, w.buffered());
 }
 
 fn acquireLogLock() ?spinlock.IrqGuard {
@@ -200,4 +210,99 @@ fn writeSinksLocked(bytes: []const u8) void {
         }
     }
     if (fb_sink) |sink| sink.write(sink.context, bytes);
+}
+
+// Format and escape before acquiring the leaf lock. Loggers can run
+// while holding any lower-ranked lock, including a scheduler queue.
+noinline fn publishKernel(level: Level, cpu: u32, scope: Scope, stamp: u64, text: []const u8, line: []const u8) void {
+    const priority: u16 = switch (level) {
+        .debug => 7,
+        .info => 6,
+        .warn => 4,
+        .err => 3,
+        .fatal => 0,
+    };
+    var bytes: [k.text_limit]u8 = undefined;
+    const prefix = std.fmt.bufPrint(&bytes, "[cpu{d}] [{s}] ", .{ cpu, @tagName(scope) }) catch unreachable;
+    const rest = bytes[prefix.len..];
+    const used = history.encode(rest, text, true) catch blk: {
+        const marker = "[message too long]";
+        @memcpy(rest[0..marker.len], marker);
+        break :blk marker.len;
+    };
+    const guard = acquireLogLock() orelse return writeSinksLocked(line);
+    defer log_lock.unlock(guard);
+    ring.push(priority, stamp, bytes[0 .. prefix.len + used]);
+    changed.store(true, .release);
+    if (priority < ring.level) writeSinksLocked(line);
+}
+
+/// The timer drains this flag outside the log lock. A producer never
+/// takes the rank-4 wait list lock from a kernel logging path.
+pub fn takeChange() bool {
+    if (!changed.load(.acquire)) return false;
+    return changed.swap(false, .acq_rel);
+}
+
+/// Append one already copied userspace message. Never pass its bytes to
+/// a console or accept a kernel facility on behalf of an application.
+pub fn submit(bytes: []const u8) error{InvalidArgument}!void {
+    if (bytes.len > k.text_limit) return error.InvalidArgument;
+    const parsed = k.userMessage(bytes);
+    var escaped: [k.text_limit]u8 = undefined;
+    const n = history.encode(&escaped, parsed.text, false) catch return error.InvalidArgument;
+    const stamp = if (uptime_us_fn) |f| f() else 0;
+    const guard = log_lock.lock();
+    defer log_lock.unlock(guard);
+    ring.push(parsed.priority, stamp, escaped[0..n]);
+}
+
+/// Snapshot sequence boundaries and unread legacy byte count.
+pub fn stats() history.Stats {
+    const guard = log_lock.lock();
+    defer log_lock.unlock(guard);
+    return ring.stats();
+}
+
+/// Select a prefix-free tail window with complete records only.
+pub fn select(limit: usize) history.Window {
+    const guard = log_lock.lock();
+    defer log_lock.unlock(guard);
+    return ring.window(limit);
+}
+
+/// Clear through the sampled end, never through a later writer.
+pub fn clear(end: u64) void {
+    const guard = log_lock.lock();
+    defer log_lock.unlock(guard);
+    ring.clear(end);
+}
+
+/// Render a single record to kernel-owned temporary storage.
+pub fn copyRecord(seq: u64, extended: bool, buf: *[k.record_limit]u8) error{Overrun}!?usize {
+    const guard = log_lock.lock();
+    defer log_lock.unlock(guard);
+    return ring.copy(seq, extended, buf);
+}
+
+/// Sample the shared reader and copy its record under one lock.
+pub fn peek(cursor: *history.Cursor, buf: *[k.record_limit]u8) ?usize {
+    const guard = log_lock.lock();
+    defer log_lock.unlock(guard);
+    cursor.* = ring.reader;
+    return ring.copy(cursor.seq, false, buf) catch unreachable;
+}
+
+/// Commit shared bytes after a successful transfer to the reader.
+pub fn consume(cursor: history.Cursor, n: usize) void {
+    const guard = log_lock.lock();
+    defer log_lock.unlock(guard);
+    ring.consume(cursor, n);
+}
+
+/// Change the threshold of structured kernel console messages.
+pub fn console(action: k.Action, value: u32) error{InvalidArgument}!void {
+    const guard = log_lock.lock();
+    defer log_lock.unlock(guard);
+    return ring.console(action, value);
 }

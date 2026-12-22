@@ -2,6 +2,8 @@
 //! Devices synchronize their own data and readiness notifications.
 //!
 //! Exposes core pseudo-devices and hardware console endpoints:
+//!   - `/dev/log` accepts a local socket binding while other names stay fixed
+//!   - `/dev/kmsg` exposes independent structured log readers
 //!   - `/dev/ptmx` allocates a pair with a numbered slave in `/dev/pts`
 //!   - `/dev/tty` refers to the calling process's controlling terminal
 //!   - `/dev/console`: Interrupt-driven NS16550A RX + dual serial/Flanterm TX
@@ -31,6 +33,7 @@ const DevKind = enum {
     zero_dev,
     random,
     rtc,
+    kmsg,
 };
 
 const DevNode = struct {
@@ -48,6 +51,9 @@ const dev_vnode_ops = VnodeOps{
     .poll = devPoll,
     .write = devWrite,
     .lookup = devLookup,
+    .create_socket = createSocket,
+    .unlink_socket = unlinkSocket,
+    .unlink = unlink,
     .readdir = devReaddir,
     .stat = devStat,
     .destroy = devDestroyNoop,
@@ -69,6 +75,13 @@ const ptmx_ops = VnodeOps{
 fn openMaster(path: *Vnode, _: u32) VfsError!*Vnode {
     return pty.openMaster(path, &pts_node.vnode);
 }
+
+const kmsg_ops = VnodeOps{
+    .open_instance = @import("log_stream.zig").Stream.device,
+    .parent = devParent,
+    .stat = devStat,
+    .destroy = devDestroyNoop,
+};
 
 const rtc_ops = VnodeOps{
     .parent = devParent,
@@ -94,6 +107,7 @@ var null_node: DevNode = undefined;
 var zero_node: DevNode = undefined;
 var random_node: DevNode = undefined;
 var urandom_node: DevNode = undefined;
+var kmsg_node: DevNode = undefined;
 var rtc_node: DevNode = undefined;
 var rtc0_node: DevNode = undefined;
 var devfs_initialized: bool = false;
@@ -125,6 +139,7 @@ pub fn rootVnode() *Vnode {
         };
         random_node = .{ .vnode = Vnode.init(.char_dev, 0o444, &random_ops), .dev_kind = .random };
         urandom_node = .{ .vnode = Vnode.init(.char_dev, 0o444, &random_ops), .dev_kind = .random };
+        kmsg_node = .{ .vnode = Vnode.init(.char_dev, 0o600, &kmsg_ops), .dev_kind = .kmsg };
         rtc_node = .{ .vnode = Vnode.init(.char_dev, 0o444, &rtc_ops), .dev_kind = .rtc };
         rtc0_node = .{ .vnode = Vnode.init(.char_dev, 0o444, &rtc_ops), .dev_kind = .rtc };
         devfs_initialized = true;
@@ -169,7 +184,7 @@ fn devRead(v: *Vnode, buf: []u8, nonblocking: bool) VfsError!usize {
 
     return switch (dev.dev_kind) {
         .root_dir, .pts => error.IsADirectory,
-        .ptmx, .rtc => unreachable,
+        .ptmx, .rtc, .kmsg => unreachable,
         .null_dev => 0,
         .random => entropy.read(buf, if (nonblocking) .nonblocking else .stream) catch |err| switch (err) {
             error.NoDevice => return error.IoError,
@@ -187,7 +202,7 @@ fn devWrite(v: *Vnode, _: u64, data: []const u8) VfsError!usize {
     const dev = DevNode.fromVnode(v);
     return switch (dev.dev_kind) {
         .root_dir, .pts => error.IsADirectory,
-        .ptmx, .rtc => unreachable,
+        .ptmx, .rtc, .kmsg => unreachable,
         .null_dev, .zero_dev => data.len,
         .random => error.PermissionDenied,
         .console => terminal.write(data),
@@ -224,6 +239,7 @@ const devices = [_]Device{
     .{ .name = "urandom", .node = &urandom_node },
     .{ .name = "rtc", .node = &rtc_node },
     .{ .name = "rtc0", .node = &rtc0_node },
+    .{ .name = "kmsg", .node = &kmsg_node },
 };
 
 fn devParent(v: *Vnode, entry: ?*DirEntry) VfsError!*Vnode {
@@ -236,7 +252,88 @@ fn devParent(v: *Vnode, entry: ?*DirEntry) VfsError!*Vnode {
     return error.NotFound;
 }
 
+// /dev/log is optional. Give each successful bind a fresh inode even
+// when userspace still holds the old socket or a reference to its name.
+const SocketName = struct {
+    var lock = @import("../../ke/sync/spinlock.zig").IrqSpinLock.init(.object_handle);
+    var current: ?*Vnode = null;
+    const ops = VnodeOps{
+        .parent = parent,
+        .stat = devStat,
+        .destroy = destroy,
+    };
+
+    fn destroy(node: *Vnode) void {
+        @import("../../mm/slab.zig").allocator().destroy(node);
+    }
+
+    fn parent(node: *Vnode, entry: ?*DirEntry) VfsError!*Vnode {
+        const guard = lock.lock();
+        defer lock.unlock(guard);
+        if (current != node) return error.NotFound;
+        if (entry) |out| out.* = DirEntry.init(node.ino, .socket, "log");
+        root_node.vnode.retain();
+        return &root_node.vnode;
+    }
+
+    fn lookup() VfsError!*Vnode {
+        const guard = lock.lock();
+        defer lock.unlock(guard);
+        const node = current orelse return error.NotFound;
+        node.retain();
+        return node;
+    }
+
+    fn remove(ino: ?u64, directory: bool) VfsError!void {
+        const node = blk: {
+            const guard = lock.lock();
+            defer lock.unlock(guard);
+            const found = current orelse return error.NotFound;
+            if (ino) |expected| if (expected != found.ino) return error.NotFound;
+            if (directory) return error.NotADirectory;
+            current = null;
+            break :blk found;
+        };
+        node.release();
+    }
+
+    fn currentEntry() ?DirEntry {
+        const guard = lock.lock();
+        defer lock.unlock(guard);
+        const found = current orelse return null;
+        return DirEntry.init(found.ino, .socket, "log");
+    }
+};
+
+fn socketName(dir: *Vnode, name: []const u8) bool {
+    return dir == &root_node.vnode and mem.eql(u8, name, "log");
+}
+
+fn createSocket(dir: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode {
+    if (!socketName(dir, name)) return error.ReadOnlyFs;
+    const node = try @import("../../mm/slab.zig").allocator().create(Vnode);
+    node.* = Vnode.init(.socket, mode, &SocketName.ops);
+    errdefer node.release();
+    const guard = SocketName.lock.lock();
+    defer SocketName.lock.unlock(guard);
+    if (SocketName.current != null) return error.AlreadyExists;
+    SocketName.current = node;
+    node.retain();
+    return node;
+}
+
+fn unlink(dir: *Vnode, name: []const u8, directory: bool) VfsError!void {
+    if (!socketName(dir, name)) return error.ReadOnlyFs;
+    try SocketName.remove(null, directory);
+}
+
+fn unlinkSocket(dir: *Vnode, name: []const u8, ino: u64) VfsError!void {
+    if (!socketName(dir, name)) return error.NotFound;
+    try SocketName.remove(ino, false);
+}
+
 fn devLookup(dir: *Vnode, name: []const u8) VfsError!*Vnode {
+    if (socketName(dir, name)) return SocketName.lookup();
     if (dir == &pts_node.vnode) return pty.lookup(name);
     if (dir != &root_node.vnode) return error.NotADirectory;
     for (devices) |dev| {
@@ -256,7 +353,7 @@ fn devReaddir(dir: *Vnode, index: usize) VfsError!?DirEntry {
         if (i == 0) return dev.entry();
         i -= 1;
     }
-    return null;
+    return if (i == 0) SocketName.currentEntry() else null;
 }
 
 fn devStat(v: *Vnode) NodeStat {

@@ -39,6 +39,7 @@ pub const Kind = enum(u8) {
     if_inet6,
     ipv6_route,
     locks,
+    kmsg,
 
     /// Supply directory types even when a target disappears later.
     pub fn typeOf(self: Kind) v.NodeKind {
@@ -55,7 +56,7 @@ pub const Kind = enum(u8) {
     /// Static names precede the dynamic directory snapshot.
     pub fn fixed(self: Kind) []const Kind {
         return switch (self) {
-            .root => &.{ .self_link, .thread_self, .system_stat, .meminfo, .uptime, .loadavg, .interrupts, .cpuinfo, .locks, .version, .net },
+            .root => &.{ .self_link, .thread_self, .system_stat, .meminfo, .uptime, .loadavg, .interrupts, .cpuinfo, .locks, .kmsg, .version, .net },
             .net => &.{ .dev, .route, .arp, .if_inet6, .ipv6_route },
             .process => &process_files,
             .thread => &details,
@@ -99,7 +100,7 @@ pub const Key = struct {
         const owner: Kind = if (self.tid == 0) .process else .thread;
         return switch (self.kind) {
             .root => null,
-            .process, .self_link, .thread_self, .system_stat, .meminfo, .uptime, .loadavg, .interrupts, .cpuinfo, .locks, .version => .{},
+            .process, .self_link, .thread_self, .system_stat, .meminfo, .uptime, .loadavg, .interrupts, .cpuinfo, .locks, .kmsg, .version => .{},
             .thread => .{ .kind = .task, .pid = self.pid },
             .net => if (self.pid == 0) .{} else self.child(owner),
             .dev, .route, .arp, .if_inet6, .ipv6_route => self.child(.net),

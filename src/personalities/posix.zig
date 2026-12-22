@@ -46,7 +46,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.sendfile, posix.Sys.copy_file_range, posix.Sys.splice, posix.Sys.vmsplice, posix.Sys.tee => @import("transfers.zig").dispatch(proc, nr, args),
         posix.Sys.kill...posix.Sys.rt_sigreturn, posix.Sys.rt_tgsigqueueinfo => signals.dispatch(proc, frame, nr, args),
         posix.Sys.ppoll, posix.Sys.pselect6 => @import("multiplex.zig").dispatch(proc, nr, args),
-        posix.Sys.inotify_init1, posix.Sys.inotify_add_watch, posix.Sys.inotify_rm_watch, posix.Sys.signalfd4, posix.Sys.epoll_create1, posix.Sys.epoll_ctl, posix.Sys.epoll_pwait, posix.Sys.epoll_pwait2, posix.Sys.eventfd2, posix.Sys.timerfd_create, posix.Sys.timerfd_settime, posix.Sys.timerfd_gettime => @import("events.zig").dispatch(proc, nr, args),
+        posix.Sys.syslog, posix.Sys.inotify_init1, posix.Sys.inotify_add_watch, posix.Sys.inotify_rm_watch, posix.Sys.signalfd4, posix.Sys.epoll_create1, posix.Sys.epoll_ctl, posix.Sys.epoll_pwait, posix.Sys.epoll_pwait2, posix.Sys.eventfd2, posix.Sys.timerfd_create, posix.Sys.timerfd_settime, posix.Sys.timerfd_gettime => @import("events.zig").dispatch(proc, nr, args),
         posix.Sys.socket,
         posix.Sys.socketpair,
         posix.Sys.getsockname,
@@ -476,6 +476,10 @@ fn sysLseek(proc: *Process, fd_raw: u64, offset_raw: u64, whence_raw: u64) i64 {
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
     defer file.release();
 
+    if (@import("../subsystems/vfs/log_stream.zig").Stream.from(file.vnode)) |stream| {
+        const target = stream.seek(@bitCast(offset_raw), @truncate(whence_raw)) catch |err| return mapError(err);
+        return @intCast(target);
+    }
     const new_off = file.seek(@bitCast(offset_raw), @truncate(whence_raw)) catch |e| return mapError(e);
     return @intCast(new_off);
 }
@@ -614,7 +618,7 @@ fn sysMmap(
     const fd = castFd(fd_raw) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
     defer file.release();
-    if (file.vnode.kind != .file) return negErrno(.ENODEV);
+    if (!file.vnode.hasByteOffsets()) return negErrno(.ENODEV);
     const mode = file.flags & posix.O_ACCMODE;
     if (mode != posix.O_RDONLY and mode != posix.O_RDWR) return negErrno(.EACCES);
     if (shared) {

@@ -50,22 +50,23 @@ const Request = struct {
         const b = dst.vnode;
         if (self.nr == abi.Sys.copy_file_range) {
             if (a.kind == .directory or b.kind == .directory) return error.IsADirectory;
-            if (a.kind != .file or b.kind != .file) return error.InvalidArgument;
+            if (!a.hasByteOffsets() or !b.hasByteOffsets()) return error.InvalidArgument;
             if (dst.flags & abi.O_APPEND != 0) return error.BadFd;
             return;
         }
         if (dst.flags & abi.O_APPEND != 0) return error.InvalidArgument;
         if (self.nr == abi.Sys.sendfile) {
-            if (a.kind != .file or b.kind == .anonymous or a.ino == b.ino) return error.InvalidArgument;
+            if (!a.hasByteOffsets() or b.kind == .anonymous or a.ino == b.ino) return error.InvalidArgument;
             return;
         }
         if (self.nr == abi.Sys.tee and (a.kind != .fifo or b.kind != .fifo)) return error.InvalidArgument;
         if (a.kind != .fifo and b.kind != .fifo) return error.InvalidArgument;
         if (a.ino == b.ino) return error.InvalidArgument;
-        if ((a.kind != .file and self.input != 0) or (b.kind != .file and self.output != 0)) return error.InvalidSeek;
+        if ((!a.hasByteOffsets() and self.input != 0) or (!b.hasByteOffsets() and self.output != 0)) return error.InvalidSeek;
         for ([_]*vfs.FileObject{ src, dst }) |file| {
             switch (file.vnode.kind) {
-                .fifo, .file => {},
+                .fifo => {},
+                .file => if (!file.vnode.hasByteOffsets()) return error.InvalidArgument,
                 .socket => {
                     const socket = Socket.fromFile(file) orelse return error.InvalidArgument;
                     if (socket.socketType() != abi.SOCK_STREAM) return error.InvalidArgument;

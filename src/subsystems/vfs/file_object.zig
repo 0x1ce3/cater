@@ -91,7 +91,7 @@ pub const FileObject = struct {
             return read_stream(self.vnode, buf, self.stream_nonblocking.load(.monotonic));
         const read_fn = self.vnode.ops.read orelse return error.NotSupported;
 
-        if (self.vnode.kind != .file) return read_fn(self.vnode, 0, buf);
+        if (!self.vnode.hasByteOffsets()) return read_fn(self.vnode, 0, buf);
         self.cursor_lock.lock();
         defer self.cursor_lock.unlock();
         const n = try read_fn(self.vnode, self.offset, buf);
@@ -105,7 +105,7 @@ pub const FileObject = struct {
     pub fn readAt(self: *FileObject, offset: u64, buf: []u8) VfsError!usize {
         if (self.flags & posix_abi.O_ACCMODE == posix_abi.O_WRONLY) return error.PermissionDenied;
         if (self.vnode.kind == .directory) return error.IsADirectory;
-        if (self.vnode.kind != .file) return error.InvalidSeek;
+        if (!self.vnode.hasByteOffsets()) return error.InvalidSeek;
         const read_fn = self.vnode.ops.read orelse return error.NotSupported;
         const n = try read_fn(self.vnode, offset, buf);
         if (n != 0) notify.activity(self.vnode, event.IN_ACCESS);
@@ -146,7 +146,7 @@ pub const FileObject = struct {
     /// An explicit position leaves the shared cursor intact. A Linux
     /// append description still writes at EOF for a positional write.
     pub fn writeBounded(self: *FileObject, data: []const u8, options: WriteOptions) VfsError!usize {
-        const regular = self.vnode.kind == .file;
+        const regular = self.vnode.hasByteOffsets();
         const position = options.position;
         if (position != null and !regular) return error.InvalidSeek;
         if (regular and position == null) self.cursor_lock.lock();
@@ -162,7 +162,7 @@ pub const FileObject = struct {
         if (self.vnode.ops.write_stream) |stream|
             return stream(self.vnode, data, self.stream_nonblocking.load(.monotonic));
         const write_fn = self.vnode.ops.write orelse return error.ReadOnlyFs;
-        if (self.vnode.kind != .file) return write_fn(self.vnode, 0, data);
+        if (!self.vnode.hasByteOffsets()) return write_fn(self.vnode, 0, data);
         if (data.len == 0) return 0;
         if (options.append orelse (self.flags & posix_abi.O_APPEND != 0)) {
             const append = self.vnode.ops.append orelse return error.NotSupported;
@@ -193,11 +193,11 @@ pub const FileObject = struct {
     /// wait for pipe space with a source cursor locked. A retry reselects
     /// both the starting position and the prefix from the current file.
     pub fn transferTo(self: *FileObject, dst: *FileObject, buf: []u8, op: Transfer) (VfsError || error{ InvalidArgument, FileOffsetOverflow })!usize {
-        if (self.vnode.kind != .file) return error.NotSupported;
+        if (!self.vnode.hasByteOffsets()) return error.NotSupported;
         if (self.flags & posix_abi.O_ACCMODE == posix_abi.O_WRONLY) return error.PermissionDenied;
         const read_fn = self.vnode.ops.read orelse return error.NotSupported;
         const lock_src = op.input == null;
-        const lock_dst = dst.vnode.kind == .file and op.output == null and !(self == dst and lock_src);
+        const lock_dst = dst.vnode.hasByteOffsets() and op.output == null and !(self == dst and lock_src);
         const dst_first = lock_dst and @intFromPtr(dst) < @intFromPtr(self);
         if (dst_first) dst.cursor_lock.lock();
         defer if (dst_first) dst.cursor_lock.unlock();
@@ -235,7 +235,7 @@ pub const FileObject = struct {
     /// Return the shared regular-file offset or directory cursor without
     /// changing it. Streams have no seek position or cursor dependency.
     pub fn cursorPosition(self: *FileObject) u64 {
-        if (self.vnode.kind != .file and self.vnode.kind != .directory) return 0;
+        if (!self.vnode.hasByteOffsets() and self.vnode.kind != .directory) return 0;
         self.cursor_lock.lock();
         defer self.cursor_lock.unlock();
         return if (self.vnode.kind == .directory) self.dir_cursor else self.offset;
@@ -243,7 +243,7 @@ pub const FileObject = struct {
 
     /// Repositions a regular file or restores a directory entry offset.
     pub fn seek(self: *FileObject, delta: i64, whence: u32) VfsError!u64 {
-        if (self.vnode.kind != .file and self.vnode.kind != .directory) {
+        if (!self.vnode.hasByteOffsets() and self.vnode.kind != .directory) {
             return error.InvalidSeek;
         }
         self.cursor_lock.lock();
@@ -279,7 +279,7 @@ pub const FileObject = struct {
 
     /// Exports this file's contents as a retained `VmObject` for `mmap` and `file_as_vmo`.
     pub fn asVmo(self: *FileObject) VfsError!*mm_vmo.VmObject {
-        if (self.vnode.kind != .file) return error.NotSupported;
+        if (!self.vnode.hasByteOffsets()) return error.NotSupported;
         if (self.flags & posix_abi.O_ACCMODE == posix_abi.O_WRONLY) return error.PermissionDenied;
         const vmo_fn = self.vnode.ops.asVmo orelse return error.NotSupported;
         return vmo_fn(self.vnode, self.allocator);

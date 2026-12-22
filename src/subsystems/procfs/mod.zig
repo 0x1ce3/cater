@@ -116,6 +116,7 @@ fn readdir(dir: *Vnode, index: usize) Error!?v.DirEntry {
 fn open(node: *Vnode, flags: u32) Error!*Vnode {
     if (flags & (abi.O_ACCMODE | abi.O_TRUNC) != abi.O_RDONLY) return error.ReadOnlyFs;
     const path = Node.from(node);
+    if (path.key.kind == .kmsg) return @import("../vfs/log_stream.zig").Stream.procFile(node, flags);
     if (path.data != null) {
         // Reopening our own retained snapshot through a descriptor link
         // starts a new cursor over precisely the bytes that were opened.
