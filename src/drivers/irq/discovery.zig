@@ -15,10 +15,14 @@ pub const Probe = struct {
     reg: fdt.RegRange,
     contexts: [percpu.max_cpus]u16 = @splat(0),
     files: ?layout.Files = null,
+    redistributor: ?fdt.RegRange = null,
+    timer: ?u32 = null,
+    edge: std.bit_set.Static(1024) = .empty,
 
     /// Match only enabled CPU-local supervisor targets. Device tree order
     /// can differ from both Limine CPU order and hardware identifiers.
     pub fn discover(tree: fdt.DeviceTree) ?Probe {
+        if (@import("../../hal/hal.zig").Gic != void) return @import("gicv3.zig").discover(tree);
         for ([_][:0]const u8{ "riscv,plic0", "sifive,plic-1.0.0", "riscv,aplic" }) |compat| {
             var cursor: ?c_int = null;
             while (tree.nextCompatible(cursor, compat)) |node| {

@@ -12,11 +12,19 @@ pub const Routing = struct {
     phandle: u32 = 0,
     sources: u16 = 0,
     cells: u8 = 0,
+    address_cells: u8 = 0,
 
     /// Accept only the declared domain and supported high-level wires.
     pub fn decode(self: Routing, parent: u32, spec: []const u8) ?u32 {
-        if (self.phandle == 0 or self.phandle == 0xffffffff or parent != self.phandle or (self.cells != 1 and self.cells != 2)) return null;
+        if (self.phandle == 0 or self.phandle == 0xffffffff or parent != self.phandle or self.cells < 1 or self.cells > 3) return null;
         if (spec.len != @as(usize, self.cells) * 4) return null;
+        if (self.cells == 3) {
+            if (cell(u32, spec[0..4], .big) != 0) return null;
+            const spi = cell(u32, spec[4..8], .big);
+            const trigger = cell(u32, spec[8..12], .big);
+            if ((trigger != 1 and trigger != 4) or spi > 987 or spi + 32 > self.sources) return null;
+            return spi + 32;
+        }
         if (self.cells == 2 and cell(u32, spec[4..8], .big) != 4) return null;
         const id = cell(u32, spec[0..4], .big);
         return if (id > 0 and id <= self.sources) id else null;
@@ -54,6 +62,7 @@ pub fn hasSupervisorAia(extensions: ?[]const u8, isa: ?[]const u8) bool {
 pub fn extent(kind: Kind, index: u16, sources: u32) ?u64 {
     if (sources == 0 or sources > 1023 or index > 0x3fff) return null;
     return switch (kind) {
+        .gicv3 => 0x10000,
         .plic => 0x20_0000 + @as(u64, index) * 0x1000 + 8,
         .aplic => 0x4000 + @as(u64, index) * 32 + 32,
         .imsic => 0x3004 + @as(u64, sources) * 4,

@@ -36,7 +36,9 @@ pub fn build(b: *std.Build) void {
     const qemu = b.option([]const u8, "qemu", "Override the QEMU executable used for run and test-qemu");
     const udp_port = b.option(u16, "udp-port", "Forward a host loopback UDP port to guest port 2223");
     const echo_port = b.option(u16, "echo-port", "Forward a host loopback TCP port to guest port 2222");
-    const irq = b.option(@import("tools/irq_mode.zig").Mode, "irq", "External interrupt controller (plic, aplic or imsic)") orelse .plic;
+    const irq = b.option(@import("tools/irq_mode.zig").Mode, "irq", "External interrupt controller (plic, aplic, imsic or gicv3)") orelse
+        (if (arch == .aarch64) @as(@import("tools/irq_mode.zig").Mode, .gicv3) else .plic);
+    if ((irq == .gicv3) != (arch == .aarch64)) @panic("invalid interrupt controller for the selected CPU");
     const guests = b.option(u8, "imsic-guests", "Guest interrupt files per hart for -Dirq=imsic (0 to 7)") orelse 0;
     if (guests > 7 or (irq != .imsic and guests != 0)) @panic("invalid IMSIC guest file count");
     const msix = b.option(bool, "msix", "Expose MSI-X on PCI network and entropy devices") orelse true;
@@ -140,7 +142,7 @@ pub fn build(b: *std.Build) void {
     b.step("initrd", "Install only the selected guest userland").dependOn(&install_initrd.step);
 
     // Build normal kernel image (`zig build` / `zig build run`) and ktest image (`zig build test-qemu`).
-    const normal_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, if (ktest) .selftest else .normal, clock);
+    const normal_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, guest_mod, arch, optimize, if (ktest) .selftest else .normal, clock);
     const install_img = b.addInstallFile(normal_img.disk_img, b.fmt("img/{s}", .{arch.image(b, false)}));
     b.getInstallStep().dependOn(&install_img.step);
     b.installArtifact(normal_img.kernel_exe);
@@ -167,7 +169,7 @@ pub fn build(b: *std.Build) void {
     // Only the dedicated PCI fixture image can reset firmware assignments.
     inline for (.{ BootMode.selftest, BootMode.pci_assignment }) |mode| {
         const assignment = mode == .pci_assignment;
-        const image = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, mode, clock);
+        const image = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, guest_mod, arch, optimize, mode, clock);
         const step = if (assignment)
             b.step("test-pci", "Restore PCI bus numbers, memory BARs and bridge windows across two test boots")
         else
@@ -186,7 +188,7 @@ pub fn build(b: *std.Build) void {
         step.dependOn(&runner.step);
     }
 
-    const interactive = if (ktest) buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, .normal, clock).disk_img else normal_img.disk_img;
+    const interactive = if (ktest) buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, guest_mod, arch, optimize, .normal, clock).disk_img else normal_img.disk_img;
     inline for (.{
         .{ "msix", "Check dedicated messages and shared PCI pins on four Ethernet links" },
         .{ "links", "Verify offline routing, two Ethernet adapters, Linux queries and concurrent traffic" },
@@ -429,6 +431,7 @@ fn buildKernelAndImage(
     mkimage_exe: *std.Build.Step.Compile,
     initrd_tar: std.Build.LazyPath,
     abi_mod: *std.Build.Module,
+    guest_mod: *std.Build.Module,
     arch: Arch,
     optimize: std.lang.Optimize,
     mode: BootMode,
@@ -460,7 +463,7 @@ fn buildKernelAndImage(
     });
     kernel_mod.addImport("cater_abi", abi_mod);
     kernel_mod.addOptions("build_options", opts);
-    kernel_mod.addImport("guest", abi_mod.import_table.get("guest").?);
+    kernel_mod.addImport("guest", guest_mod);
 
     kernel_mod.addAssemblyFile(b.path(b.fmt("src/boot/entry_{s}.S", .{@tagName(arch)})));
     for ([_][]const u8{ "trap_entry.S", "context.S", "ap_entry.S" }) |source| {
@@ -486,12 +489,10 @@ fn buildKernelAndImage(
 
     // Compile official dtc/libfdt with our freestanding libfdt_env.h pre-included so its
     // LIBFDT_ENV_H include guard supersedes dtc/libfdt/libfdt_env.h without modifying upstream files.
-    const libfdt_c_flags = b.allocator.alloc([]const u8, freestanding_c_flags.len + 2) catch @panic("out of memory");
-    @memcpy(libfdt_c_flags[0..freestanding_c_flags.len], freestanding_c_flags);
-    @memcpy(libfdt_c_flags[freestanding_c_flags.len..], &[_][]const u8{
-        "-include",
-        "src/lib/fdt_env/libfdt_env.h",
-    });
+    const libfdt_c_flags = std.mem.concat(b.allocator, []const u8, &.{
+        freestanding_c_flags,
+        &.{ "-include", "src/lib/fdt_env/libfdt_env.h" },
+    }) catch @panic("out of memory");
     kernel_mod.addIncludePath(b.path("src/lib/fdt_env"));
     kernel_mod.addIncludePath(dtc_dep.path("libfdt"));
     kernel_mod.addCSourceFiles(.{

@@ -78,7 +78,7 @@ pub fn testUserAddressSpaceCowAndUsercopy() void {
     parent_as.mapSegmentZeroed(ro_va, mm_frame.page_size, .{ .read = true, .write = false, .execute = false }, false, .{}) catch
         @panic("ktest[5]: mapSegmentZeroed ro failed");
 
-    // 1. Cross-page SUM=0 usercopy write + read round-trip.
+    // 1. Cross-page HHDM usercopy write + read round-trip.
     const payload = "Cater-SUM0-CrossPage-Copy-Verification-Payload-2026";
     const cross_va = rw_va + mm_frame.page_size - 11;
     mm_usercopy.copyToUser(parent_as, cross_va, payload) catch @panic("ktest[5]: copyToUser failed");
@@ -143,7 +143,7 @@ pub fn testUserAddressSpaceCowAndUsercopy() void {
         @panic("ktest[5]: AddressSpace destroy leaked physical frames");
     }
 
-    log.info(.ktest, "[PASS 5/8] Per-process CoW AddressSpace, SUM=0 usercopy & zero-leak teardown (free={d})", .{
+    log.info(.ktest, "[PASS 5/8] Per-process CoW AddressSpace, HHDM usercopy & zero-leak teardown (free={d})", .{
         after_free,
     });
 }

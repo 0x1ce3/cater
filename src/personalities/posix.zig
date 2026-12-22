@@ -64,6 +64,10 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.dup => sysDup(proc, args[0]),
         posix.Sys.dup3 => sysDup3(proc, args[0], args[1], args[2]),
         posix.Sys.mkdirat => sysMkdirat(proc, args[0], args[1], args[2]),
+        posix.Sys.renameat => if (posix.Sys.has_renameat)
+            sysRenameat2(proc, .{ args[0], args[1], args[2], args[3], 0, 0 })
+        else
+            negErrno(.ENOSYS),
         posix.Sys.renameat2 => sysRenameat2(proc, args),
         posix.Sys.truncate, posix.Sys.ftruncate => sysResize(proc, nr, args[0], args[1]),
         posix.Sys.fsync, posix.Sys.fdatasync => sysFsync(proc, args[0]),

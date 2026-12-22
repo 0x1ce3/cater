@@ -120,17 +120,18 @@ pub fn translate(ranges: []const u8, base: u64, size: u64) ?addr.PhysAddr {
 const Routing = @import("../irq/layout.zig").Routing;
 
 /// Resolve one masked INTx pin in a host whose wired interrupt parents
-/// all use the selected domain with no parent unit address cells.
+/// all use the selected domain and declare their parent address width.
 pub fn route(map: []const u8, mask: []const u8, domain: Routing, bdf: Bdf, pin: u8) ?u32 {
-    if (domain.cells != 1 and domain.cells != 2) return null;
-    const width = 20 + @as(usize, domain.cells) * 4;
+    if (domain.cells < 1 or domain.cells > 3 or domain.address_cells > 2) return null;
+    const start = 20 + @as(usize, domain.address_cells) * 4;
+    const width = start + @as(usize, domain.cells) * 4;
     if (map.len % width != 0 or mask.len != 16 or pin < 1 or pin > 4) return null;
     const key = [_]u32{ bdf.high(), 0, 0, pin };
     var pos: usize = 0;
     var result: ?u32 = null;
     while (pos < map.len) : (pos += width) {
         const row = map[pos..][0..width];
-        const irq = domain.decode(cell(row[16..]), row[20..]) orelse return null;
+        const irq = domain.decode(cell(row[16..]), row[start..]) orelse return null;
         for (key, 0..) |value, i| {
             if ((value ^ cell(row[i * 4 ..])) & cell(mask[i * 4 ..]) != 0) break;
         } else {
@@ -463,4 +464,17 @@ test "MSI-X bounds include the last vector and the entire pending bit array" {
     try testing.expect(Msix.parse(buf[0..11], 0x50) == null);
     buf[3] |= 0x80;
     try testing.expect(Msix.parse(&buf, 0x50) == null);
+}
+
+test "GIC INTx skips the declared unit address and rejects private interrupts" {
+    const domain: Routing = .{ .phandle = 99, .sources = 287, .address_cells = 2, .cells = 3 };
+    const bdf: Bdf = .{ .bus = 0, .slot = 0, .function = 0 };
+    const mask = encode(4, .{ 0x1800, 0, 0, 7 });
+    const entry = encode(10, .{ 0, 0, 0, 1, 99, 0, 0, 0, 3, 4 });
+    try testing.expectEqual(35, route(&entry, &mask, domain, bdf, 1).?);
+    try testing.expect(route(entry[0..36], &mask, domain, bdf, 1) == null);
+    try testing.expect(domain.decode(99, &encode(3, .{ 1, 11, 4 })) == null);
+    try testing.expect(domain.decode(99, &encode(3, .{ 0, 256, 4 })) == null);
+    try testing.expect(domain.decode(99, &encode(3, .{ 0, 3, 8 })) == null);
+    try testing.expectEqual(48, domain.decode(99, &encode(3, .{ 0, 16, 1 })).?);
 }

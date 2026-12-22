@@ -66,23 +66,23 @@ pub fn init(info: *const boot_info.BootInfo, dtb_size: u64) !void {
             .reserved, .bad_memory => false,
         };
         if (!should_map) continue;
-        try mapHhdmRange(root, info.hhdm_offset, region.base, region.length);
+        try mapHhdmRange(root, info.hhdm_offset, region.base, region.length, region.kind == .framebuffer);
     }
 
     // Explicitly ensure the linear framebuffer and DTB stay mapped in HHDM even if firmware classified them reserved.
     if (info.framebuffer) |fb| {
         const fb_bytes = fb.height * fb.pitch;
         if (fb_bytes > 0) {
-            try mapHhdmRange(root, info.hhdm_offset, fb.phys_base, fb_bytes);
+            try mapHhdmRange(root, info.hhdm_offset, fb.phys_base, fb_bytes, true);
         }
     }
     if (info.dtb_phys) |dtb_pa| {
         const len = if (dtb_size > 0) dtb_size else 64 * 1024;
-        try mapHhdmRange(root, info.hhdm_offset, dtb_pa, len);
+        try mapHhdmRange(root, info.hhdm_offset, dtb_pa, len, false);
     }
     for (info.modules) |mod| {
         if (mod.size > 0) {
-            try mapHhdmRange(root, info.hhdm_offset, mod.phys_base, mod.size);
+            try mapHhdmRange(root, info.hhdm_offset, mod.phys_base, mod.size, false);
         }
     }
 
@@ -182,7 +182,10 @@ fn mapHhdmRange(
     hhdm_offset: u64,
     phys_start: PhysAddr,
     length: u64,
+    framebuffer: bool,
 ) !void {
+    var flags = PageFlags.kernel_rw;
+    flags.framebuffer = framebuffer;
     var pa = phys_start.alignDown(page_size).value;
     const pa_end = PhysAddr.fromInt(phys_start.value + length).alignUp(page_size).value;
 
@@ -199,7 +202,7 @@ fn mapHhdmRange(
                 VirtAddr.fromInt(va),
                 PhysAddr.fromInt(pa),
                 .size_2m,
-                PageFlags.kernel_rw,
+                flags,
                 frame.allocZeroedPage,
             )) {
                 pa += size_2m;
@@ -215,7 +218,7 @@ fn mapHhdmRange(
                 VirtAddr.fromInt(va),
                 PhysAddr.fromInt(pa),
                 .size_4k,
-                PageFlags.kernel_rw,
+                flags,
                 frame.allocZeroedPage,
             );
         }

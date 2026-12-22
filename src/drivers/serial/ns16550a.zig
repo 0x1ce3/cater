@@ -72,13 +72,6 @@ pub const Ns16550a = struct {
         self.writeReg(reg_ier, ier_rx_data_avail);
     }
 
-    /// Pass each byte to the registered console discipline. A bounded
-    /// burst leaves other pending interrupt sources a chance to run.
-    pub fn handleIrq(self: *Ns16550a, comptime receive: fn (u8) void) void {
-        if (!self.initialized) return;
-        for (0..64) |_| receive(self.getByte() orelse break);
-    }
-
     /// Reads one byte from the receiver FIFO if data is ready, or returns `null`.
     pub fn getByte(self: *const Ns16550a) ?u8 {
         if (!self.initialized) return null;
@@ -97,9 +90,15 @@ pub const Ns16550a = struct {
     }
 
     const vtable = serial.SerialDevice.VTable{
+        .enableRx = enableRxThunk,
         .writeByte = writeByteThunk,
         .readByte = readByteThunk,
     };
+
+    fn enableRxThunk(ctx: *anyopaque) void {
+        const self: *Ns16550a = @ptrCast(@alignCast(ctx));
+        self.enableRxInterrupt();
+    }
 
     fn writeByteThunk(ctx: *anyopaque, byte: u8) void {
         const self: *Ns16550a = @ptrCast(@alignCast(ctx));
@@ -111,11 +110,3 @@ pub const Ns16550a = struct {
         return self.getByte();
     }
 };
-
-/// Global primary UART singleton populated by platform FDT discovery.
-pub var primary: Ns16550a = .{};
-
-/// Static sink adapter suitable for passing directly to `ke.log.setSerialSink`.
-pub fn primaryWriteByte(byte: u8) void {
-    primary.putByte(byte);
-}

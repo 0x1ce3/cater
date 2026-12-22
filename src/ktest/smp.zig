@@ -41,11 +41,11 @@ pub fn testSmpAndIpi() void {
         hal.Smp.sendIpi(percpu.byId(cid).arch_id);
         const deadline = time.uptimeUs() + 500_000;
         while (percpu.byId(cid).ipi_count.load(.acquire) == before) {
-            if (time.uptimeUs() > deadline) @panic("ktest[1]: SBI IPI delivery timeout");
+            if (time.uptimeUs() > deadline) @panic("ktest[1]: IPI delivery timeout");
             hal.Cpu.pause();
         }
     }
-    log.info(.ktest, "[PASS 1/8] SMP topology ({d}/{d} CPUs online), guarded IRQ stacks & cross-hart SBI IPI", .{
+    log.info(.ktest, "[PASS 1/8] SMP topology ({d}/{d} CPUs online), guarded IRQ stacks & cross-CPU IPI", .{
         percpu.onlineCount(),
         total,
     });

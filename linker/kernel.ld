@@ -46,6 +46,7 @@ SECTIONS
     .data : {
         *(.data .data.*)
         *(.sdata .sdata.*)
+        *(.got .got.*)
     } :data
     PROVIDE(__data_end = .);
 

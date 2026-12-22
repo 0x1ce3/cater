@@ -17,10 +17,14 @@ const max_memmap_entries: usize = 256;
 const max_cpus: usize = 64;
 const max_modules: usize = 8;
 
-/// RISC-V 64 Limine MP info record (matches `include/limine.h` revision 0).
-pub const LimineMpInfo = extern struct {
-    processor_id: u64,
-    hartid: u64,
+const arch = @import("build_options").arch;
+const paging_mode: u64 = if (arch == .riscv64) 1 else 0;
+
+// RISC-V has a 64-bit processor ID. ARM stores a 32-bit processor ID
+// and padding in this unused first word. Both place the CPU ID at byte 8.
+const LimineMpInfo = extern struct {
+    processor: u64,
+    arch_id: u64,
     reserved: u64,
     goto_address: ?*const fn (*LimineMpInfo) callconv(.c) noreturn,
     extra_argument: u64,
@@ -69,9 +73,9 @@ const LiminePagingModeRequest = extern struct {
     id: [4]u64 = .{ common_magic_0, common_magic_1, 0x95c1a0edab0944cb, 0xa4e5cb3842f7488a },
     revision: u64 = 1,
     response: ?*LiminePagingModeResponse = null,
-    mode: u64 = 1, // RISCV_SV48
-    max_mode: u64 = 1, // RISCV_SV48
-    min_mode: u64 = 0, // RISCV_SV39
+    mode: u64 = paging_mode,
+    max_mode: u64 = paging_mode,
+    min_mode: u64 = 0,
 };
 
 const LimineMemmapEntry = extern struct {
@@ -168,6 +172,28 @@ const LimineRsdpRequest = extern struct {
     response: ?*LimineRsdpResponse = null,
 };
 
+const EfiTableRequest = extern struct {
+    id: [4]u64 = .{ common_magic_0, common_magic_1, 0x5ceba5163eaaf6d6, 0x0a6981610cf65fcc },
+    revision: u64 = 0,
+    response: ?*Response = null,
+
+    const Response = extern struct { revision: u64, address: ?*const anyopaque };
+};
+
+const EfiMapRequest = extern struct {
+    id: [4]u64 = .{ common_magic_0, common_magic_1, 0x7df62a431d6872d5, 0xa4fcdfb3e57306c8 },
+    revision: u64 = 0,
+    response: ?*Response = null,
+
+    const Response = extern struct {
+        revision: u64,
+        data: ?[*]const u8,
+        length: u64,
+        stride: u64,
+        version: u64,
+    };
+};
+
 const LimineFramebuffer = extern struct {
     address: ?[*]u8,
     width: u64,
@@ -203,7 +229,7 @@ const LimineFramebufferRequest = extern struct {
 const LimineMpResponse = extern struct {
     revision: u64,
     flags: u64,
-    bsp_hartid: u64,
+    bsp_id: u64,
     cpu_count: u64,
     cpus: [*]*LimineMpInfo,
 };
@@ -217,7 +243,7 @@ const LimineMpRequest = extern struct {
 
 const LimineRiscvBspHartIdResponse = extern struct {
     revision: u64,
-    bsp_hartid: u64,
+    bsp_id: u64,
 };
 
 const LimineRiscvBspHartIdRequest = extern struct {
@@ -237,7 +263,7 @@ export var limine_requests_start_marker: [4]u64 linksection(".limine_requests_st
 export var limine_base_revision: [3]u64 linksection(".limine_requests") = .{
     0xf9562b2d5c95a6c8,
     0x6a7b384944536bdc,
-    3,
+    if (arch == .riscv64) 3 else 6,
 };
 
 export var bootloader_info_req: LimineBootloaderInfoRequest linksection(".limine_requests") = .{};
@@ -252,7 +278,22 @@ export var dtb_req: LimineDtbRequest linksection(".limine_requests") = .{};
 export var rsdp_req: LimineRsdpRequest linksection(".limine_requests") = .{};
 export var fb_req: LimineFramebufferRequest linksection(".limine_requests") = .{};
 export var mp_req: LimineMpRequest linksection(".limine_requests") = .{};
-export var bsp_hartid_req: LimineRiscvBspHartIdRequest linksection(".limine_requests") = .{};
+export var bsp_id_req: LimineRiscvBspHartIdRequest linksection(".limine_requests") = .{};
+
+var efi_ranges: [max_memmap_entries]boot_info.FirmwareClock.Range = undefined;
+const FirmwareRequests = struct {
+    export var efi_table_req: EfiTableRequest linksection(".limine_requests") = .{};
+    export var efi_map_req: EfiMapRequest linksection(".limine_requests") = .{};
+};
+
+fn firmwareClock() ?boot_info.FirmwareClock {
+    if (arch != .aarch64) return null;
+    const table = @as(*const volatile EfiTableRequest, &FirmwareRequests.efi_table_req).response orelse return null;
+    const map = @as(*const volatile EfiMapRequest, &FirmwareRequests.efi_map_req).response orelse return null;
+    const data = map.data orelse return null;
+    if (map.version != 1 or map.length > 1024 * 1024) return null;
+    return @import("efi.zig").clock(table.address orelse return null, data[0..map.length], map.stride, &efi_ranges);
+}
 
 export var limine_requests_end_marker: [2]u64 linksection(".limine_requests_end") = .{
     0xadc0e0531bb10d03,
@@ -269,23 +310,28 @@ extern fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn;
 /// Wakes a secondary CPU described by `desc` using Limine's atomic `goto_address` handoff.
 pub fn wakeSecondaryCpu(
     desc: boot_info.BootCpuDescriptor,
-    entry: *const fn (*LimineMpInfo) callconv(.c) noreturn,
+    comptime entry: *const fn (usize) callconv(.c) noreturn,
     arg: u64,
 ) bool {
     const raw = desc.mp_token orelse return false;
     const mp_info: *LimineMpInfo = @ptrCast(@alignCast(raw));
+    const Adapter = struct {
+        fn start(info: *LimineMpInfo) callconv(.c) noreturn {
+            entry(info.extra_argument);
+        }
+    };
     mp_info.extra_argument = arg;
     // Release store guarantees `extra_argument` is visible before the AP jumps.
     @atomicStore(
         ?*const fn (*LimineMpInfo) callconv(.c) noreturn,
         &mp_info.goto_address,
-        entry,
+        Adapter.start,
         .release,
     );
     return true;
 }
 
-/// C-ABI entry invoked by `entry_riscv64.S:_start`.
+/// C-ABI entry invoked with interrupts masked on the boot CPU.
 export fn limineBootEntry() callconv(.c) noreturn {
     // Reference markers and requests via volatile reads so LTO/DCE never strips them.
     _ = @as(*const volatile [4]u64, &limine_requests_start_marker).*;
@@ -303,6 +349,10 @@ export fn limineBootEntry() callconv(.c) noreturn {
 
     const paging_levels: u8 = blk: {
         if ((@as(*const volatile LiminePagingModeRequest, &paging_mode_req)).response) |pm| {
+            if (arch != .riscv64) {
+                if (pm.mode != 0) haltForever();
+                break :blk 4;
+            }
             break :blk switch (pm.mode) {
                 0 => 3, // Sv39
                 1 => 4, // Sv48
@@ -403,23 +453,24 @@ export fn limineBootEntry() callconv(.c) noreturn {
     }
 
     // Populate SMP CPU descriptors with the BSP placed deterministically at logical index 0.
-    var bsp_hartid: u64 = 0;
-    if ((@as(*const volatile LimineRiscvBspHartIdRequest, &bsp_hartid_req)).response) |h| {
-        bsp_hartid = h.bsp_hartid;
+    var bsp_id: u64 = 0;
+    if (arch == .riscv64) {
+        if ((@as(*const volatile LimineRiscvBspHartIdRequest, &bsp_id_req)).response) |h|
+            bsp_id = h.bsp_id;
     }
 
     var cpu_count: usize = 0;
     if ((@as(*const volatile LimineMpRequest, &mp_req)).response) |mp_resp| {
-        bsp_hartid = mp_resp.bsp_hartid;
+        bsp_id = mp_resp.bsp_id;
         const total = @min(@as(usize, @intCast(mp_resp.cpu_count)), max_cpus);
 
         // Place BSP first so `cpu_id == 0` always refers to the bootstrap CPU.
         for (0..total) |i| {
             const c = mp_resp.cpus[i];
-            if (c.hartid == bsp_hartid) {
+            if (c.arch_id == bsp_id) {
                 cpu_storage[0] = .{
                     .cpu_id = 0,
-                    .arch_id = c.hartid,
+                    .arch_id = c.arch_id,
                     .is_bsp = true,
                     .mp_token = @ptrCast(c),
                 };
@@ -430,7 +481,7 @@ export fn limineBootEntry() callconv(.c) noreturn {
         if (cpu_count == 0) {
             cpu_storage[0] = .{
                 .cpu_id = 0,
-                .arch_id = bsp_hartid,
+                .arch_id = bsp_id,
                 .is_bsp = true,
                 .mp_token = null,
             };
@@ -439,11 +490,11 @@ export fn limineBootEntry() callconv(.c) noreturn {
 
         for (0..total) |i| {
             const c = mp_resp.cpus[i];
-            if (c.hartid == bsp_hartid) continue;
+            if (c.arch_id == bsp_id) continue;
             if (cpu_count >= max_cpus) break;
             cpu_storage[cpu_count] = .{
                 .cpu_id = @intCast(cpu_count),
-                .arch_id = c.hartid,
+                .arch_id = c.arch_id,
                 .is_bsp = false,
                 .mp_token = @ptrCast(c),
             };
@@ -452,7 +503,7 @@ export fn limineBootEntry() callconv(.c) noreturn {
     } else {
         cpu_storage[0] = .{
             .cpu_id = 0,
-            .arch_id = bsp_hartid,
+            .arch_id = bsp_id,
             .is_bsp = true,
             .mp_token = null,
         };
@@ -464,7 +515,8 @@ export fn limineBootEntry() callconv(.c) noreturn {
         .bootloader_version = bl_version,
         .boot_timestamp = if ((@as(*const volatile LimineDateAtBootRequest, &date_at_boot_req)).response) |date| date.timestamp else null,
         .cmdline = cmdline,
-        .arch_bsp_id = bsp_hartid,
+        .firmware_clock = firmwareClock(),
+        .arch_bsp_id = bsp_id,
         .hhdm_offset = hhdm_offset,
         .paging_levels = paging_levels,
         .kernel_phys_base = addr.PhysAddr.fromInt(exec_addr_resp.physical_base),

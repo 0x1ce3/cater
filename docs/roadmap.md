@@ -33,21 +33,37 @@ ownership, test reports, documentation, commit checks and CI selection.
 This work does not extend the guest ABI. Architecture ports, device hotplug
 and additional Linux compatibility remain separate projects.
 
+## M69 in progress
+
+**AArch64 on QEMU virt.** The port now boots four CPUs through Limine, runs
+EL0 programs with the native and Linux interfaces and discovers a GICv3,
+PL011, RTC, VirtIO MMIO and PCI devices. The page walker is shared with
+RISC-V. Each HAL owns its descriptors, exception frames and context switches.
+
+**Local checks.** Both targets built and passed host tests. Each completed
+two default boots with all eight kernel and 272 guest suites, recovery and an
+unchanged boot image. AArch64 PCI INTx also passed with the firmware clock.
+Repeat acceptance after the CPU initialization cleanup and MSI-X work.
+Hosted CI has not run on this branch.
+
+**Remaining work.** Verify PCI assignments, MSI-X translation, terminal
+input, multiple networks and negative fixtures. Document the platform
+requirements and run the existing RISC-V device matrix before merging.
+
 ## Open work
 
-No next feature milestone has been assigned. These items are unscheduled.
+The following items remain outside M69.
 
 - **Userspace compatibility.** Track [Linux ABI gaps](userspace/overview.md#system-calls-used-by-the-fixtures), including priority-inheritance futexes and additional C runtimes.
 - **PCIe.** Add conventional MSI and hotplug while preserving INTx fallback.
-- **Architecture ports.** Bring up x86_64 and AArch64 with the shared `BootInfo` contract. LoongArch64 remains a longer-term HAL target.
+- **Architecture ports.** Bring up x86_64 after AArch64 acceptance with the shared `BootInfo` contract. LoongArch64 remains a longer-term HAL target.
 
 ### Proposed next milestone
 
-Consider conventional PCI MSI as a bounded first step toward the PCIe backlog.
-Implement capability validation, vector allocation and rollback, expose the
-selected mode through `lspci` and `irqstat`, and document fallback behavior.
-Verify host fixtures, QEMU interrupt counts and both MSI-X and INTx regressions.
-Hotplug would follow separately.
+M70 would extend the same functionality to x86_64. Add CPU initialization,
+platform discovery, user and kernel ABIs, pinned Linux fixtures and image
+support. Verify host tests, both boots, recovery and device fixtures across
+all three architectures.
 
 ## Verification
 

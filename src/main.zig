@@ -17,7 +17,7 @@ const percpu = @import("ke/percpu.zig");
 const scheduler = @import("ke/sched/scheduler.zig");
 const FbConsole = @import("drivers/video/fb_console.zig").FbConsole;
 const fdt = @import("drivers/bus/fdt.zig");
-const ns16550a = @import("drivers/serial/ns16550a.zig");
+const serial = @import("drivers/serial/console.zig");
 const pci = @import("drivers/bus/pci.zig");
 const virtio_mmio = @import("drivers/bus/virtio_mmio.zig");
 const virtio_pci = @import("drivers/bus/virtio_pci.zig");
@@ -82,7 +82,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     }
 
     // 3. Discover platform hardware topology via Flattened Device Tree (`libfdt`).
-    var timebase_hz: u64 = 10_000_000;
+    var timebase_hz = hal.Time.frequency();
     var dtb_total_size: u64 = 0;
     var device_tree: ?fdt.DeviceTree = null;
     var irq_probe: ?interrupts.Probe = null;
@@ -98,7 +98,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
                 timebase_hz = hz;
             }
             irq_probe = interrupts.Probe.discover(dt);
-            discoverPlatformDevices(dt, irq_probe);
+            discoverPlatformDevices(dt);
         } else |e| {
             log.err(.fdt, "Failed to validate DTB at 0x{x:0>16}: {s}", .{ dtb_phys.value, @errorName(e) });
         }
@@ -125,12 +125,14 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     };
 
     // 6. Map FDT-discovered MMIO devices into kernel VMAR and activate UART, interrupt controller and SiFive Test.
-    activatePlatformMmioDevices(irq_probe) catch |e| {
+    activatePlatformMmioDevices(device_tree, irq_probe) catch |e| {
         log.err(.fdt, "Failed to map platform MMIO devices: {s}", .{@errorName(e)});
     };
 
     const rtc_ns = if (build_options.clock == .auto and device_tree != null) blk: {
-        const clock = @import("drivers/system/goldfish_rtc.zig").probe(device_tree.?) orelse break :blk null;
+        const clock = @import("drivers/system/goldfish_rtc.zig").probe(device_tree.?) orelse
+            @import("drivers/system/pl031.zig").probe(device_tree.?) orelse
+            @import("drivers/system/firmware_clock.zig").probe(info.firmware_clock) orelse break :blk null;
         break :blk @import("subsystems/rtc.zig").start(clock);
     } else null;
     const source = time.initWall(rtc_ns, if (build_options.clock == .uptime) null else info.boot_timestamp);
@@ -283,20 +285,7 @@ fn parseInitPath(cmdline: []const u8) []const u8 {
     return "/bin/init";
 }
 
-fn discoverPlatformDevices(dt: fdt.DeviceTree, probe: ?interrupts.Probe) void {
-    const uart_compat = [_][:0]const u8{ "ns16550a", "ns16550" };
-    if (dt.findFirstCompatible(&uart_compat)) |node| {
-        if (dt.readFirstReg(node)) |reg| {
-            const irq = if (probe) |selected| dt.readInterrupt(node, selected.domain) else null;
-            ns16550a.primary = ns16550a.Ns16550a.discover(reg.phys_base, reg.size, irq);
-            log.info(.fdt, "Discovered NS16550A UART phys=0x{x:0>16} size=0x{x} irq={any}", .{
-                reg.phys_base.value,
-                reg.size,
-                irq,
-            });
-        } else |_| {}
-    }
-
+fn discoverPlatformDevices(dt: fdt.DeviceTree) void {
     const test_compat = [_][:0]const u8{ "sifive,test1", "sifive,test0" };
     if (dt.findFirstCompatible(&test_compat)) |node| {
         if (dt.readFirstReg(node)) |reg| {
@@ -309,12 +298,14 @@ fn discoverPlatformDevices(dt: fdt.DeviceTree, probe: ?interrupts.Probe) void {
     }
 }
 
-fn activatePlatformMmioDevices(irq_probe: ?interrupts.Probe) !void {
-    if (ns16550a.primary.discovered) {
-        const va = try mm_kernel.mapMmio(ns16550a.primary.phys_base, ns16550a.primary.mmio_size);
-        ns16550a.primary.activateMmio(va);
-        log.setSerialSink(ns16550a.primaryWriteByte);
-        log.info(.fdt, "Activated MMIO NS16550A UART at virt=0x{x:0>16}", .{va.value});
+fn activatePlatformMmioDevices(tree: ?fdt.DeviceTree, irq_probe: ?interrupts.Probe) !void {
+    if (tree) |dt| {
+        const domain = if (irq_probe) |probe| probe.domain else @as(@import("drivers/irq/layout.zig").Routing, .{});
+        if (try serial.activate(dt, domain)) |name| {
+            log.setSerialSink(serial.writeByte);
+            if (@hasDecl(hal.Console, "drain")) hal.Console.drain(serial.writeByte);
+            log.info(.fdt, "Activated MMIO {s} UART", .{name});
+        }
     }
     if (sifive_test.primary.discovered) {
         const va = try mm_kernel.mapMmio(sifive_test.primary.phys_base, sifive_test.primary.mmio_size);
@@ -322,22 +313,19 @@ fn activatePlatformMmioDevices(irq_probe: ?interrupts.Probe) !void {
         log.info(.fdt, "Activated MMIO SiFive Test Finisher at virt=0x{x:0>16}", .{va.value});
     }
     if (irq_probe) |probe| {
-        interrupts.activate(probe, mm_slab.allocator()) catch |err| {
+        const resolved = interrupts.activate(probe, mm_slab.allocator()) catch |err| {
             log.err(.irq, "Cannot activate {s} ({s})", .{ probe.kind.name(), @errorName(err) });
             return;
         };
         const cpu = percpu.current();
         const hart: u32 = @intCast(cpu.arch_id);
         log.info(.irq, "IRQ controller {s} sources={d} cpus={d} hart={d} context={d} messages={d}", .{
-            probe.kind.name(),                                          probe.domain.sources, percpu.totalCount(), hart, probe.contexts[cpu.cpu_id],
-            if (probe.files) |files| files.identities else @as(u16, 0),
+            resolved.kind.name(),                                          resolved.domain.sources, percpu.totalCount(), hart, resolved.contexts[cpu.cpu_id],
+            if (resolved.files) |files| files.identities else @as(u16, 0),
         });
-        if (ns16550a.primary.initialized) {
-            if (ns16550a.primary.irq_num) |uart_irq| {
-                ns16550a.primary.enableRxInterrupt();
-                interrupts.controller().?.enableIrq(hart, uart_irq, 1, .serial);
-                log.info(.irq, "Enabled UART RX interrupt IRQ {d} on BSP hart {d}", .{ uart_irq, hart });
-            }
+        if (serial.enableRx()) |uart_irq| {
+            interrupts.controller().?.enableIrq(hart, uart_irq, 1, .serial);
+            log.info(.irq, "Enabled UART RX interrupt IRQ {d} on BSP hart {d}", .{ uart_irq, hart });
         }
     } else log.warn(.irq, "No supported supervisor interrupt controller", .{});
 }
@@ -366,12 +354,28 @@ fn returnToUser(frame: *anyopaque) void {
 }
 
 fn handleExternalIrq() void {
-    _ = percpu.current().external_count.fetchAdd(1, .monotonic);
     const ctrl = interrupts.controller() orelse return;
     const hart_id: u32 = @intCast(percpu.current().arch_id);
+    var counted = false;
     while (ctrl.claim(hart_id)) |irq_id| {
-        const serial_irq = ns16550a.primary.irq_num == irq_id;
-        if (serial_irq) ns16550a.primary.handleIrq(subsystems.terminal.receive);
+        switch (interrupts.classify(irq_id)) {
+            .timer_irq => {
+                time.onTimerIrq();
+                ctrl.complete(hart_id, irq_id);
+                continue;
+            },
+            .software_ipi => {
+                ctrl.complete(hart_id, irq_id);
+                scheduler.onSoftwareIpi();
+                continue;
+            },
+            else => {},
+        }
+        if (!counted) {
+            _ = percpu.current().external_count.fetchAdd(1, .monotonic);
+            counted = true;
+        }
+        const serial_irq = serial.handleIrq(irq_id, subsystems.terminal.receive);
         // PCI INTx lines can be shared. Acknowledge all matching devices
         // before completing the interrupt at the controller.
         const net_irq = subsystems.net.handleIrq(irq_id);

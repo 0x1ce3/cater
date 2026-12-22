@@ -70,6 +70,20 @@ pub const BootModule = struct {
     }
 };
 
+/// Firmware-owned pages needed by a physical-mode clock service.
+/// The private service root maps only these ranges, never user memory.
+pub const FirmwareClock = struct {
+    /// The firmware only describes page-aligned physical ranges.
+    pub const Range = struct {
+        base: PhysAddr,
+        pages: usize,
+        kind: enum { code, data, device },
+    };
+    ranges: []const Range,
+    entry: VirtAddr,
+    sample: *const fn (VirtAddr) ?u64,
+};
+
 /// Unified bootloader handoff structure passed once to `kernelMain`.
 pub const BootInfo = struct {
     /// Bootloader human-readable identifier (e.g., "Limine").
@@ -78,6 +92,8 @@ pub const BootInfo = struct {
     bootloader_version: []const u8,
     /// Optional Unix time at boot in whole seconds.
     boot_timestamp: ?i64 = null,
+    /// Optional live clock service, distinct from the one-time boot timestamp.
+    firmware_clock: ?FirmwareClock = null,
     /// Optional kernel command-line string supplied by bootloader configuration.
     cmdline: []const u8 = "",
     /// Hardware ID of the bootstrap CPU.

@@ -29,6 +29,14 @@ const Registers = struct {
         return value;
     }
 
+    /// The distributor requires a single aligned affinity write.
+    pub fn write64(self: Registers, offset: usize, value: u64) void {
+        const ptr: *volatile u64 = self.base.add(offset).toPtr(u64);
+        hal.Cpu.ioBarrier();
+        ptr.* = value;
+        hal.Cpu.ioBarrier();
+    }
+
     /// Order the device acknowledgment before a completion or resample.
     pub fn write(self: Registers, offset: usize, value: u32) void {
         const ptr: *volatile u32 = self.base.add(offset).toPtr(u32);
@@ -45,7 +53,9 @@ const Line = struct {
     masked: bool = false,
 };
 
-const Hardware = union(enum) {
+const Hardware = if (hal.Gic != void) union(enum) {
+    gic: @import("gicv3.zig").Gic(Registers, hal.Gic),
+} else union(enum) {
     plic: Plic,
     aplic: Aplic,
 };
@@ -148,26 +158,29 @@ const Fabric = struct {
 var active = std.atomic.Value(?*Fabric).init(null);
 
 /// Map exactly the selected supervisor domain and set up the boot CPU.
-pub fn activate(probe: Probe, allocator: std.mem.Allocator) !void {
+pub fn activate(probe: Probe, allocator: std.mem.Allocator) !*const Probe {
     const state = try allocator.create(Fabric);
     errdefer allocator.destroy(state);
     const registers: Registers = .{ .base = try kernel.mapMmio(probe.reg.phys_base, probe.reg.size) };
+    var resolved = probe;
     const sources = probe.domain.sources;
-    state.* = .{
-        .probe = probe,
-        .target = percpu.currentCpuId(),
-        .hardware = switch (probe.kind) {
-            .plic => .{ .plic = .{ .regs = registers, .sources = sources } },
-            .aplic, .imsic => .{ .aplic = .{
-                .regs = registers,
-                .sources = sources,
-                .identities = if (probe.files) |files| files.identities else 0,
-            } },
-        },
+    const hardware: Hardware = if (hal.Gic != void) blk: {
+        if (probe.kind != .gicv3) return error.UnsupportedController;
+        break :blk .{ .gic = try @import("gicv3.zig").Gic(Registers, hal.Gic).init(registers, &resolved) };
+    } else switch (probe.kind) {
+        .gicv3 => return error.UnsupportedController,
+        .plic => .{ .plic = .{ .regs = registers, .sources = sources } },
+        .aplic, .imsic => .{ .aplic = .{
+            .regs = registers,
+            .sources = sources,
+            .identities = if (probe.files) |files| files.identities else 0,
+        } },
     };
-    if (state.hardware == .aplic) try state.hardware.aplic.init();
+    state.* = .{ .probe = resolved, .target = percpu.currentCpuId(), .hardware = hardware };
+    if (hal.InterruptFile != void and state.hardware == .aplic) try state.hardware.aplic.init();
     state.initializeLocal();
     active.store(state, .release);
+    return &state.probe;
 }
 
 /// Initialize the current secondary CPU before unmasking its interrupts.
@@ -181,6 +194,17 @@ pub fn initSecondary(hart: u64) void {
 pub fn controller() ?IrqController {
     const state = active.load(.acquire) orelse return null;
     return .{ .ctx = state, .vtable = &Fabric.vtable };
+}
+
+/// Identify private sources on platforms with one shared interrupt vector.
+pub fn classify(id: u32) hal.trap_types.TrapKind {
+    if (hal.Gic != void) {
+        if (id == hal.Gic.ipi) return .software_ipi;
+        if (active.load(.acquire)) |state| {
+            if (state.probe.timer == id) return .timer_irq;
+        }
+    }
+    return .external_irq;
 }
 
 /// Only a successfully activated domain can route PCI or MMIO devices.

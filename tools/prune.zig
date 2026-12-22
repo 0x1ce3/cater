@@ -14,8 +14,8 @@ const Output = struct {
     archive: bool = false,
 };
 
+const archive_names = [_][]const u8{ "cater-riscv64.img", "cater-riscv64-ktest.img", "cater-aarch64.img", "cater-aarch64-ktest.img", "initrd.tar" };
 const outputs = blk: {
-    const archive_names = [_][]const u8{ "cater-riscv64.img", "cater-riscv64-ktest.img", "initrd.tar" };
     const target_names = artifacts.user_apps ++ [_][]const u8{ "cater.elf", "cater-ktest.elf", "musl-test", "dynamic-test", "libplugin.so", "libcounter.so" };
     const tools = [_][]const u8{ "qemu-runner", "fatcheck", "mktar", "mkimage", "test", "root", "configurer", "prune" };
     var list: [archive_names.len + target_names.len + 2 * tools.len]Output = undefined;
@@ -222,14 +222,14 @@ test "keep two builds per output and ignore data disks, tools and nested paths" 
     for ([_][]const u8{ first, "11111111111111111111111111111111", "22222222222222222222222222222222", "33333333333333333333333333333333", "m16-qemu", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }) |hash| {
         const dir = try tmp.dir.createDirPathOpen(io, hash, .{});
         defer dir.close(io);
-        for (outputs[0..3]) |output| try dir.writeFile(io, .{ .sub_path = output.name, .data = "boot" });
+        for (archive_names) |name| try dir.writeFile(io, .{ .sub_path = name, .data = "boot" });
         try dir.writeFile(io, .{ .sub_path = "cater-data.img", .data = "keep" });
     }
     try tmp.dir.createDirPath(io, first ++ "/nested");
     try tmp.dir.writeFile(io, .{ .sub_path = first ++ "/nested/initrd.tar", .data = "keep" });
     const preview = try prune(io, t.allocator, tmp.dir, null, .{ .dry = true });
-    try t.expectEqual(6, preview.files);
-    try t.expectEqual(24, preview.bytes);
+    try t.expectEqual(2 * archive_names.len, preview.files);
+    try t.expectEqual(8 * archive_names.len, preview.bytes);
     try t.expectEqual(preview, try prune(io, t.allocator, tmp.dir, null, .{}));
     try t.expectEqual(0, (try prune(io, t.allocator, tmp.dir, null, .{})).files);
     for ([_][]const u8{ first ++ "/cater-data.img", first ++ "/nested/initrd.tar", "m16-qemu/initrd.tar" }) |path| {

@@ -88,16 +88,21 @@ pub const DeviceTree = struct {
 
     /// Parses the first `(address, size)` tuple from a node's `reg` property respecting parent cell sizes.
     pub fn readFirstReg(self: DeviceTree, node_offset: c_int) FdtError!RegRange {
-        return self.regRange(node_offset, false);
+        return self.regRange(node_offset, 0, false);
+    }
+
+    /// Read a specific region from a multi-range device such as a GIC.
+    pub fn readReg(self: DeviceTree, node: c_int, index: usize) FdtError!RegRange {
+        return self.regRange(node, index, false);
     }
 
     /// Controllers that support only one contiguous region must reject
     /// extra groups instead of computing destinations in the wrong range.
     pub fn readSingleReg(self: DeviceTree, node_offset: c_int) FdtError!RegRange {
-        return self.regRange(node_offset, true);
+        return self.regRange(node_offset, 0, true);
     }
 
-    fn regRange(self: DeviceTree, node_offset: c_int, single_range: bool) FdtError!RegRange {
+    fn regRange(self: DeviceTree, node_offset: c_int, index: usize, single_range: bool) FdtError!RegRange {
         const parent = fdt_parent_offset(self.blob, node_offset);
         const addr_cells: usize = if (parent >= 0) blk: {
             const c = fdt_address_cells(self.blob, parent);
@@ -110,11 +115,11 @@ pub const DeviceTree = struct {
 
         const prop = self.getProperty(node_offset, "reg") orelse return error.NotFound;
         const entry_bytes = (addr_cells + size_cells) * 4;
-        if (prop.len < entry_bytes or (single_range and
-            (prop.len != entry_bytes or addr_cells > 2 or size_cells > 2))) return error.InvalidProperty;
-
-        const base = readBeCells(prop[0 .. addr_cells * 4], addr_cells);
-        const size = readBeCells(prop[addr_cells * 4 .. entry_bytes], size_cells);
+        if (addr_cells > 2 or size_cells > 2 or prop.len % entry_bytes != 0 or
+            index >= prop.len / entry_bytes or (single_range and prop.len != entry_bytes)) return error.InvalidProperty;
+        const row = prop[index * entry_bytes ..][0..entry_bytes];
+        const base = readBeCells(row[0 .. addr_cells * 4], addr_cells);
+        const size = readBeCells(row[addr_cells * 4 ..], size_cells);
         return .{
             .phys_base = addr.PhysAddr.fromInt(base),
             .size = size,

@@ -232,6 +232,7 @@ pub const IrqKind = enum(u8) {
     plic,
     aplic,
     imsic,
+    gicv3,
 
     /// Controller name shared by procfs and diagnostics.
     pub fn name(self: IrqKind) []const u8 {
@@ -239,6 +240,7 @@ pub const IrqKind = enum(u8) {
             .plic => "PLIC",
             .aplic => "APLIC",
             .imsic => "APLIC-IMSIC",
+            .gicv3 => "GICv3",
         };
     }
 };

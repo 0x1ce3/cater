@@ -17,7 +17,8 @@ pub const PageFlags = packed struct(u16) {
     global: bool = false,
     device: bool = false,
     cow: bool = false,
-    _reserved: u9 = 0,
+    framebuffer: bool = false,
+    _reserved: u8 = 0,
 
     /// Standard kernel read+execute code mapping.
     pub const kernel_rx: PageFlags = .{ .readable = true, .executable = true, .global = true };

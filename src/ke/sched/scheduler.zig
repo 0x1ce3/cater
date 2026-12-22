@@ -581,6 +581,7 @@ fn secondaryCpuMain(cpu_id: u32) noreturn {
     std.debug.assert(cpu.cpu_id == cpu_id);
 
     resources.get().init_secondary(cpu.arch_id);
+    hal.Cpu.enableCoreInterruptSources();
     initCurrentCpu() catch @panic("AP scheduler init failed");
     percpu.markCurrentOnline();
 

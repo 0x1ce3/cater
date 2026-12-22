@@ -8,11 +8,13 @@ pub const Mode = enum {
     plic,
     aplic,
     imsic,
+    gicv3,
 
     /// Build a complete machine argument without accepting arbitrary options.
     pub fn machine(self: Mode, allocator: std.mem.Allocator, guests: u8) ![]const u8 {
         if (guests > 7 or (guests != 0 and self != .imsic)) return error.InvalidGuestCount;
         return switch (self) {
+            .gicv3 => "virt,acpi=off,gic-version=3",
             .plic => "virt,acpi=off",
             .aplic => "virt,acpi=off,aia=aplic",
             .imsic => try std.fmt.allocPrint(allocator, "virt,acpi=off,aia=aplic-imsic,aia-guests={d}", .{guests}),
@@ -22,6 +24,7 @@ pub const Mode = enum {
     /// Match whole controller names so a direct test cannot pass in MSI mode.
     pub fn marker(self: Mode) []const u8 {
         return switch (self) {
+            .gicv3 => "IRQ controller GICv3 ",
             .plic => "IRQ controller PLIC ",
             .aplic => "IRQ controller APLIC ",
             .imsic => "IRQ controller APLIC-IMSIC ",

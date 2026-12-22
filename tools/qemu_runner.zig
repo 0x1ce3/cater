@@ -1,6 +1,6 @@
-//! Cross-platform QEMU RISC-V 64 launcher and headless self-test runner.
+//! Cross-platform QEMU launcher and headless self-test runner.
 //!
-//! Automatically discovers EDK2 RISC-V 64 UEFI firmware across Windows and
+//! Automatically discovers EDK2 UEFI firmware across Windows and
 //! Linux installations, prepares a writable NVRAM vars copy, launches QEMU
 //! with `-machine virt,acpi=off` (ensuring EDK2 supplies the Flattened Device
 //! Tree to Limine). In test mode two independent boots share one temporary
@@ -15,9 +15,17 @@ const mem = std.mem;
 const IrqOptions = @import("irq_mode.zig").Options;
 const IrqMode = @import("irq_mode.zig").Mode;
 
-const pflash_size: usize = 32 * 1024 * 1024;
+const arch = @import("guest").arch;
+const machine = @tagName(arch);
+const pflash_size: usize = (if (arch == .aarch64) 64 else 32) * 1024 * 1024;
 
-const default_code_candidates = [_][]const u8{
+const default_code_candidates = if (arch == .aarch64) [_][]const u8{
+    "C:\\Program Files\\qemu\\share\\edk2-aarch64-code.fd",
+    "/usr/share/AAVMF/AAVMF_CODE.fd",
+    "/usr/share/qemu/edk2-aarch64-code.fd",
+    "/usr/share/edk2/aarch64/QEMU_EFI-pflash.fd",
+    "/opt/homebrew/share/qemu/edk2-aarch64-code.fd",
+} else [_][]const u8{
     "C:\\Program Files\\qemu\\share\\edk2-riscv64-code.fd",
     "/usr/share/qemu-efi-riscv64/RISCV_VIRT_CODE.fd",
     "/usr/share/qemu/edk2-riscv64-code.fd",
@@ -25,7 +33,13 @@ const default_code_candidates = [_][]const u8{
     "/opt/homebrew/share/qemu/edk2-riscv64-code.fd",
 };
 
-const default_vars_candidates = [_][]const u8{
+const default_vars_candidates = if (arch == .aarch64) [_][]const u8{
+    "C:\\Program Files\\qemu\\share\\edk2-aarch64-vars.fd",
+    "/usr/share/AAVMF/AAVMF_VARS.fd",
+    "/usr/share/qemu/edk2-aarch64-vars.fd",
+    "/usr/share/edk2/aarch64/QEMU_EFI-vars.fd",
+    "/opt/homebrew/share/qemu/edk2-aarch64-vars.fd",
+} else [_][]const u8{
     "C:\\Program Files\\qemu\\share\\edk2-riscv64-vars.fd",
     "/usr/share/qemu-efi-riscv64/RISCV_VIRT_VARS.fd",
     "/usr/share/qemu/edk2-riscv64-vars.fd",
@@ -49,7 +63,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     var image_path: ?[]const u8 = null;
-    var vars_out_path: []const u8 = "zig-out/firmware/edk2-riscv64-vars.fd";
+    var vars_out_path: []const u8 = "zig-out/firmware/edk2-" ++ machine ++ "-vars.fd";
     var fw_code_override: ?[]const u8 = null;
     var fw_vars_override: ?[]const u8 = null;
     var irq: IrqOptions = .{};
@@ -65,7 +79,7 @@ pub fn main(init: std.process.Init) !void {
     var pci_assignment = false;
     var rng = true;
     var ethernet = true;
-    var executable: []const u8 = "qemu-system-riscv64";
+    var executable: []const u8 = "qemu-system-" ++ machine;
     var headless: bool = false;
     var expect_marker: []const u8 = "[KTEST] ALL TESTS PASSED";
     // The complete debug guest can spend over a minute booting firmware
@@ -170,7 +184,7 @@ pub fn main(init: std.process.Init) !void {
     };
 
     const fw_code = findFirmware(io, fw_code_override, &default_code_candidates) orelse {
-        std.debug.print("qemu_runner: could not locate edk2-riscv64-code.fd; pass -Dfw-code=<path>\n", .{});
+        std.debug.print("qemu_runner: could not locate edk2-" ++ machine ++ "-code.fd; pass -Dfw-code=<path>\n", .{});
         return error.FirmwareNotFound;
     };
     const fw_vars_src = findFirmware(io, fw_vars_override, &default_vars_candidates);
@@ -203,7 +217,7 @@ pub fn main(init: std.process.Init) !void {
         "-machine",
         try irq.controller.machine(arena, irq.guests),
         "-cpu",
-        "rv64",
+        if (arch == .aarch64) "cortex-a76" else "rv64",
         "-smp",
         smp_str,
         "-m",
