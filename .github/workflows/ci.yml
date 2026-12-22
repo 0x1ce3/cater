@@ -70,6 +70,18 @@ jobs:
       - name: Recover PCI bus numbers and memory ranges through a switch
         run: zig build test-pci
 
+      - name: Check direct APLIC delivery on VirtIO MMIO
+        run: zig build test-qemu -Dirq=aplic
+
+      - name: Verify dedicated messages and shared pins on four PCI adapters
+        run: zig build test-msix
+
+      - name: Recover PCI resources with supervisor IMSIC delivery
+        run: zig build test-pci -Dirq=imsic -Dimsic-guests=3
+
+      - name: Verify PCI fallback when devices have no MSI-X capability
+        run: zig build test-links -Dirq=imsic -Dvirtio-pci=true -Dmsix=false
+
       - name: Verify broadcast and multicast on a private Ethernet link
         run: zig build test-groups
 

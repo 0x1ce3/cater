@@ -261,6 +261,8 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "PCI bus ownership",
         "Interrupt routes",
         "Interrupt diagnostics",
+        "PCI interrupt bindings",
+        "PCI interrupt diagnostics",
     };
     return check(output, &titles);
 }

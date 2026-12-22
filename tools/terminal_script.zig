@@ -111,6 +111,18 @@ const routing_steps = [_]Step{
     .{ .expect = prompt, .send = "dynamic-test --netlink-routes\n" },
 };
 
+const msix_steps = [_]Step{
+    .{ .expect = prompt, .send = "lspci -v\n" },
+    .{ .expect = prompt, .send = "irqstat\n" },
+    .{ .expect = prompt, .send = "ping -I eth0\n" },
+    .{ .expect = prompt, .send = "ping -I eth1\n" },
+    .{ .expect = prompt, .send = "ping -I eth2\n" },
+    .{ .expect = prompt, .send = "ping -I eth3\n" },
+    .{ .expect = prompt, .send = "irqstat\n" },
+    .{ .expect = prompt, .send = "cat /proc/interrupts\n" },
+    .{ .expect = prompt, .send = "poweroff\n" },
+};
+
 const offline_steps = routing_steps ++ [_]Step{
     .{ .expect = prompt, .send = "netinfo -a\n" },
     .{ .expect = prompt, .send = "netinfo -a -r\n" },
@@ -154,6 +166,7 @@ const link_steps = [_]Step{
     .{ .expect = prompt, .send = "/usr/bin/busybox ip route show dev eth1\n" },
     .{ .expect = prompt, .send = "busybox ip -6 route get fec1::2\n" },
     .{ .expect = prompt, .send = "busybox ip neigh\n" },
+    .{ .expect = prompt, .send = "lspci -v\n" },
     .{ .expect = prompt, .send = "irqstat -n 2 -d 10ms\n" },
     .{ .expect = prompt, .send = "cat /proc/interrupts\n" },
     .{ .expect = prompt, .send = "netstat -6t\n" },
@@ -180,6 +193,11 @@ pub const Script = struct {
     /// Verify routing and interface enumeration with no Ethernet device.
     pub fn offlineTest() Script {
         return .{ .plan = &offline_steps };
+    }
+
+    /// Compare two shared pins with two devices using independent messages.
+    pub fn msixTest() Script {
+        return .{ .plan = &msix_steps };
     }
 
     /// Check independent address domains and simultaneous socket traffic.

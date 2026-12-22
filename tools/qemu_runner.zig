@@ -11,6 +11,7 @@ const Io = std.Io;
 const mkimage = @import("mkimage.zig");
 const inspect_disk = @import("inspect_disk.zig");
 const mem = std.mem;
+const IrqOptions = @import("irq_mode.zig").Options;
 const IrqMode = @import("irq_mode.zig").Mode;
 
 const pflash_size: usize = 32 * 1024 * 1024;
@@ -50,13 +51,13 @@ pub fn main(init: std.process.Init) !void {
     var vars_out_path: []const u8 = "zig-out/firmware/edk2-riscv64-vars.fd";
     var fw_code_override: ?[]const u8 = null;
     var fw_vars_override: ?[]const u8 = null;
-    var irq: IrqMode = .plic;
-    var guests: u8 = 0;
+    var irq: IrqOptions = .{};
     var smp_str: []const u8 = "4";
     var memory_str: []const u8 = "256M";
     var test_mode: bool = false;
     var private: ?Link = null;
     var links_test = false;
+    var mixed = false;
     var net_links: usize = 1;
     var clock: @import("suite_report.zig").Clock = .auto;
     var pci = false;
@@ -80,10 +81,12 @@ pub fn main(init: std.process.Init) !void {
             image_path = args[idx];
         } else if (mem.eql(u8, arg, "--irq") and idx + 1 < args.len) {
             idx += 1;
-            irq = std.meta.stringToEnum(IrqMode, args[idx]) orelse return error.InvalidController;
+            irq.controller = std.meta.stringToEnum(IrqMode, args[idx]) orelse return error.InvalidController;
         } else if (mem.eql(u8, arg, "--imsic-guests") and idx + 1 < args.len) {
             idx += 1;
-            guests = try std.fmt.parseInt(u8, args[idx], 10);
+            irq.guests = try std.fmt.parseInt(u8, args[idx], 10);
+        } else if (mem.eql(u8, arg, "--no-msix")) {
+            irq.msix = false;
         } else if (mem.eql(u8, arg, "--clock") and idx + 1 < args.len) {
             idx += 1;
             clock = std.meta.stringToEnum(@TypeOf(clock), args[idx]) orelse return error.InvalidClock;
@@ -127,6 +130,10 @@ pub fn main(init: std.process.Init) !void {
             ethernet = false;
         } else if (mem.eql(u8, arg, "--no-rng")) {
             rng = false;
+        } else if (mem.eql(u8, arg, "--msix")) {
+            if (mixed) return error.InvalidArguments;
+            mixed = true;
+            headless = true;
         } else if (mem.eql(u8, arg, "--links")) {
             if (links_test) return error.InvalidArguments;
             links_test = true;
@@ -151,7 +158,8 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (pci_assignment and (!pci or !test_mode)) return error.InvalidArguments;
-    if (links_test and (private != null or test_mode or !ethernet or udp_port != null or echo_port != null)) return error.InvalidArguments;
+    if (mixed and (links_test or !pci or !irq.directMessages() or net_links != 1)) return error.InvalidArguments;
+    if ((mixed or links_test) and (private != null or test_mode or !ethernet or udp_port != null or echo_port != null)) return error.InvalidArguments;
     if (net_links != 1 and (links_test or test_mode or private != null or !ethernet)) return error.InvalidArguments;
     if (!ethernet and (test_mode or udp_port != null or echo_port != null)) return error.InvalidArguments;
     if (private != null and (test_mode or !ethernet or udp_port != null or echo_port != null)) return error.InvalidArguments;
@@ -170,7 +178,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Test boots share only their own scratch disk. Interactive data lives
     // outside the build cache so installing a new kernel preserves user files.
-    const data_path = if (test_mode or private != null or links_test) blk: {
+    const data_path = if (test_mode or private != null or links_test or mixed) blk: {
         var nonce: u64 = undefined;
         io.random(mem.asBytes(&nonce));
         const path = try std.fmt.allocPrint(arena, "zig-out/img/ktest-{x}.img", .{nonce});
@@ -181,7 +189,7 @@ pub fn main(init: std.process.Init) !void {
         if (!fileExists(io, path)) try mkimage.createDataDisk(io, arena, path);
         break :blk path;
     };
-    defer if (test_mode or private != null or links_test) Io.Dir.cwd().deleteFile(io, data_path) catch {};
+    defer if (test_mode or private != null or links_test or mixed) Io.Dir.cwd().deleteFile(io, data_path) catch {};
 
     const pflash0 = try std.fmt.allocPrint(arena, "if=pflash,format=raw,unit=0,readonly=on,file={s}", .{fw_code});
     const pflash1 = try std.fmt.allocPrint(arena, "if=pflash,format=raw,unit=1,file={s}", .{vars_out_path});
@@ -192,7 +200,7 @@ pub fn main(init: std.process.Init) !void {
     try argv.appendSlice(arena, &.{
         executable,
         "-machine",
-        try irq.machine(arena, guests),
+        try irq.controller.machine(arena, irq.guests),
         "-cpu",
         "rv64",
         "-smp",
@@ -224,6 +232,10 @@ pub fn main(init: std.process.Init) !void {
 
     // Use a reproducible leap day only on scratch-disk test boots.
     if (test_mode) try argv.appendSlice(arena, &.{ "-rtc", "base=2024-02-29T12:00:00" });
+    if (pci and !irq.msix) {
+        if (ethernet) try argv.appendSlice(arena, &.{ "-global", "virtio-net-pci.vectors=0" });
+        if (rng) try argv.appendSlice(arena, &.{ "-global", "virtio-rng-pci.vectors=0" });
+    }
     const rng_index = argv.items.len + 1;
     if (rng) try argv.appendSlice(arena, &.{ "-device", if (pci) "virtio-rng-pci,disable-legacy=on" else "virtio-rng-device" });
     const mmio_net = "virtio-net-device,netdev=net0,mac=52:54:00:ca:7e:15";
@@ -259,8 +271,19 @@ pub fn main(init: std.process.Init) !void {
     const common_len = argv.items.len;
     // Put the direct adapter four slots before the root port. The PCI
     // interrupt map then routes both INTx pins to the same wired input.
+    if (mixed) {
+        try argv.appendSlice(arena, &.{ "-device", pci_net ++ ",addr=5,vectors=0" });
+        try extraLinks(arena, &argv, true, 4, .mixed);
+        var script = @import("terminal_script.zig").Script.msixTest();
+        const result = try captureBoot(io, arena, argv.items, timeout_sec, "msix", &script);
+        if (!result.term.success() or script.missing() != null) return error.LinkTestFailed;
+        if (mem.indexOf(u8, result.captured.items, irq.controller.marker()) == null) return error.WrongInterruptController;
+        try @import("irq_mode.zig").verifyMixed(result.captured.items, rng);
+        std.debug.print("[qemu_runner] PASS: four adapters, shared INTx, single-vector MSI-X and independent messages\n", .{});
+        return;
+    }
     if (ethernet) try argv.appendSlice(arena, &.{ "-device", if (links_test and pci) pci_net ++ ",addr=5" else if (pci) pci_net else mmio_net });
-    if (links_test or net_links > 1) try extraLinks(arena, &argv, pci, if (links_test) 2 else net_links, links_test);
+    if (links_test or net_links > 1) try extraLinks(arena, &argv, pci, if (links_test) 2 else net_links, if (links_test) .bridged else .normal);
     if (links_test) return runLinks(io, arena, argv.items, timeout_sec, pci, irq);
     if (!test_mode) {
         var child = try std.process.spawn(io, .{
@@ -720,7 +743,7 @@ fn completeSuites(output: []const u8, first: bool, rng: bool) bool {
 
 // Extra SLIRP instances have separate DHCP, router and DNS records.
 // Their MAC addresses sort in slot order even if firmware scans backwards.
-fn extraLinks(arena: mem.Allocator, argv: *std.ArrayList([]const u8), pci: bool, count: usize, bridge: bool) !void {
+fn extraLinks(arena: mem.Allocator, argv: *std.ArrayList([]const u8), pci: bool, count: usize, topology: enum { normal, bridged, mixed }) !void {
     const backend = [_][]const u8{
         "user,id=net1,ipv4=on,ipv6=on,net=10.42.0.0/16,host=10.42.0.2,dns=10.42.0.3,dhcpstart=10.42.1.42,ipv6-net=fec1::/64,ipv6-host=fec1::2,ipv6-dns=fec1::3",
         "user,id=net2,ipv4=on,ipv6=on,net=10.43.0.0/16,host=10.43.0.2,dns=10.43.0.3,dhcpstart=10.43.1.43,ipv6-net=fec2::/64,ipv6-host=fec2::2,ipv6-dns=fec2::3",
@@ -728,9 +751,13 @@ fn extraLinks(arena: mem.Allocator, argv: *std.ArrayList([]const u8), pci: bool,
     };
     if (count < 1 or count > backend.len + 1) return error.InvalidArguments;
     for (backend[0 .. count - 1], 1..) |net, id| {
-        const bridged = bridge and pci and id == 1;
+        const bridged = topology != .normal and pci and id == 1;
         if (bridged) try argv.appendSlice(arena, &.{ "-device", "pcie-root-port,id=netport,addr=9,chassis=1" });
-        const driver = if (pci) "virtio-net-pci,disable-legacy=on" else "virtio-net-device";
+        const driver: []const u8 = if (topology == .mixed and id == 1)
+            "virtio-net-pci,disable-legacy=on,vectors=0"
+        else if (topology == .mixed and id == 2)
+            "virtio-net-pci,disable-legacy=on,vectors=1"
+        else if (pci) "virtio-net-pci,disable-legacy=on" else "virtio-net-device";
         const device = try std.fmt.allocPrint(arena, "{s},netdev=net{d},mac=52:54:00:ca:7e:{x:0>2}{s}", .{ driver, id, 0x15 + id, if (bridged) @as([]const u8, ",bus=netport,addr=0") else "" });
         try argv.appendSlice(arena, &.{ "-netdev", net, "-device", device });
     }
@@ -756,11 +783,11 @@ fn verifyRouting(log: []const u8, markers: []const []const u8) !void {
         if (mem.indexOf(u8, log, failure) != null) return error.LinkTestFailed;
 }
 
-fn runOffline(io: Io, arena: mem.Allocator, argv: []const []const u8, timeout_sec: u64, irq: IrqMode) !void {
+fn runOffline(io: Io, arena: mem.Allocator, argv: []const []const u8, timeout_sec: u64, irq: IrqOptions) !void {
     var script = @import("terminal_script.zig").Script.offlineTest();
     const result = try captureBoot(io, arena, argv, timeout_sec, "offline", &script);
     if (!result.term.success() or script.missing() != null) return error.LinkTestFailed;
-    if (mem.indexOf(u8, result.captured.items, irq.marker()) == null) return error.WrongInterruptController;
+    if (mem.indexOf(u8, result.captured.items, irq.controller.marker()) == null) return error.WrongInterruptController;
     const log = result.captured.items;
     if (mem.indexOf(u8, log, "VirtIO Ethernet (") != null or mem.indexOf(u8, log, " dev eth") != null) return error.LinkTestFailed;
     if (mem.indexOf(u8, log, "DELTA  DEVICES") == null or mem.indexOf(u8, log, "  uart") == null) return error.InterruptReportMissing;
@@ -776,7 +803,7 @@ fn runOffline(io: Io, arena: mem.Allocator, argv: []const []const u8, timeout_se
     std.debug.print("[qemu_runner] PASS: loopback-only route queries and Linux interface enumeration\n", .{});
 }
 
-fn runLinks(io: Io, arena: mem.Allocator, argv: []const []const u8, timeout_sec: u64, pci: bool, irq: IrqMode) !void {
+fn runLinks(io: Io, arena: mem.Allocator, argv: []const []const u8, timeout_sec: u64, pci: bool, irq: IrqOptions) !void {
     const address: Io.net.IpAddress = .{ .ip4 = .loopback(53535) };
     const echo = try address.bind(io, .{ .mode = .dgram, .protocol = .udp });
     defer echo.close(io);
@@ -789,7 +816,7 @@ fn runLinks(io: Io, arena: mem.Allocator, argv: []const []const u8, timeout_sec:
     var script = @import("terminal_script.zig").Script.linksTest();
     const result = try captureBoot(io, arena, argv, timeout_sec, "links", &script);
     if (!result.term.success() or script.missing() != null) return error.LinkTestFailed;
-    if (mem.indexOf(u8, result.captured.items, irq.marker()) == null) return error.WrongInterruptController;
+    if (mem.indexOf(u8, result.captured.items, irq.controller.marker()) == null) return error.WrongInterruptController;
     const log = result.captured.items;
     try verifyRouting(log, &.{
         "192.0.2.1 via 10.42.0.2 dev eth1 src 10.42.1.42 metric 1",
@@ -806,9 +833,16 @@ fn runLinks(io: Io, arena: mem.Allocator, argv: []const []const u8, timeout_sec:
         "fe80::2 dev eth1 lladdr ",
     });
     if (mem.count(u8, log, "DELTA  DEVICES") != 2 or mem.indexOf(u8, log, "  uart") == null or
-        mem.indexOf(u8, log, "EXT:") == null or mem.indexOf(u8, log, "  eth0") == null or
-        (pci and mem.count(u8, log, "eth0,eth1") < 3)) return error.InterruptReportMissing;
-    if (pci and (mem.count(u8, log, "VirtIO Ethernet (PCI, IRQ 33)") != 2 or mem.indexOf(u8, log, "01:00.0 1af4:1041") == null)) return error.SharedInterruptMissing;
+        mem.indexOf(u8, log, "EXT:") == null or mem.indexOf(u8, log, "  eth0") == null) return error.InterruptReportMissing;
+    if (pci) {
+        if (mem.indexOf(u8, log, "01:00.0 1af4:1041") == null) return error.BridgedDeviceMissing;
+        if (irq.directMessages()) {
+            if (mem.count(u8, log, "  INTx 33 disabled") != 2 or mem.indexOf(u8, log, "eth0,eth1") != null or
+                mem.count(u8, log, "MSI-X  eth0") != 1 or mem.count(u8, log, "MSI-X  eth1") != 1)
+                return error.DedicatedInterruptMissing;
+        } else if (mem.count(u8, log, "VirtIO Ethernet (PCI, IRQ 33)") != 2 or
+            mem.count(u8, log, "eth0,eth1") < 3 or mem.count(u8, log, "  INTx IRQ 33 (") != 2) return error.SharedInterruptMissing;
+    }
     for ([_][]const u8{ "links inventory passed", "links binding passed", "links routing passed", "links isolation passed", "links parallel passed", "links records passed" }) |marker| {
         if (mem.count(u8, log, marker) != 2) {
             std.debug.print("[links] expected both musl clients to report {s}\n", .{marker});
@@ -837,7 +871,7 @@ fn runLinks(io: Io, arena: mem.Allocator, argv: []const []const u8, timeout_sec:
 
 const Link = enum { groups, ipv6 };
 
-fn runLink(comptime mode: Link, io: Io, arena: mem.Allocator, argv: []const []const u8, socket: Io.net.Socket, timeout_sec: u64, irq: IrqMode) !void {
+fn runLink(comptime mode: Link, io: Io, arena: mem.Allocator, argv: []const []const u8, socket: Io.net.Socket, timeout_sec: u64, irq: IrqOptions) !void {
     const Script = @import("terminal_script.zig").Script;
     const Peer = switch (mode) {
         .groups => @import("group_link.zig").Peer,
@@ -855,7 +889,7 @@ fn runLink(comptime mode: Link, io: Io, arena: mem.Allocator, argv: []const []co
     };
     try peer.verify();
     if (!result.term.success() or script.missing() != null) return error.LinkTestFailed;
-    if (mem.indexOf(u8, result.captured.items, irq.marker()) == null) return error.WrongInterruptController;
+    if (mem.indexOf(u8, result.captured.items, irq.controller.marker()) == null) return error.WrongInterruptController;
     const log = result.captured.items;
     switch (mode) {
         .groups => {
@@ -992,7 +1026,7 @@ fn runTestBoot(
     pci: bool,
     pci_assignment: bool,
     rng: bool,
-    irq: IrqMode,
+    irq: IrqOptions,
     clock: @import("suite_report.zig").Clock,
     boot: enum { first, second },
 ) !void {
@@ -1003,7 +1037,7 @@ fn runTestBoot(
     const result = try captureBoot(io, arena, argv, timeout_sec, @tagName(boot), &script);
     const term = result.term;
     const captured = result.captured;
-    if (mem.indexOf(u8, captured.items, irq.marker()) == null) return error.WrongInterruptController;
+    if (mem.indexOf(u8, captured.items, irq.controller.marker()) == null) return error.WrongInterruptController;
     const found_marker = script.missing() == null and completeSuites(captured.items, boot == .first, rng) and mem.indexOf(u8, captured.items, expect_marker) != null;
     const recovered = mem.indexOf(u8, captured.items, "FAT32 recovery completed (replay)") != null;
     const storage_ok = recovered == (boot == .second) and mem.indexOf(u8, captured.items, storage_marker) != null;
@@ -1028,20 +1062,29 @@ fn runTestBoot(
         (if (boot == .second) "PCI inventory: disks=2 nics=1 bridged=true" else "PCI inventory: disks=2 nics=1 bridged=false")
     else
         "PCI inventory: disks=0 nics=0 bridged=false";
+    const messages = pci and irq.directMessages();
+    const producers: u8 = if (!pci) 0 else if (rng) 2 else 1;
+    const bindings = try std.fmt.allocPrint(arena, "PCI interrupts msix={d} intx={d} polling={d} pin=", .{
+        if (messages) producers else 0, if (messages) 0 else producers, @intFromBool(pci),
+    });
+    if (mem.count(u8, captured.items, bindings) != 1) return error.WrongInterruptBinding;
     if (pci_assignment) {
-        const bars: u8 = if (rng) 8 else 6;
+        const bars = irq.assignedBars(rng);
         const ports: u8 = if (boot == .second) 3 else 0;
+        // Without a table BAR, only the prefetchable VirtIO aperture
+        // needs forwarding at each of the three switches.
+        const windows = if (irq.msix) ports * 2 else ports;
         const initial = try std.fmt.allocPrint(arena, "PCI fixture cleared={d} ports={d}", .{ bars, ports });
-        const final = try std.fmt.allocPrint(arena, "PCI memory assigned={d} windows={d} pending=0", .{ bars, ports * 2 });
+        const final = try std.fmt.allocPrint(arena, "PCI memory assigned={d} windows={d} pending=0", .{ bars, windows });
         const bridges: u8 = if (boot == .second) 4 else 0;
         const paths = if (boot == .second) "PCI paths assigned=3 retained=1 nics=1 depth=3" else "PCI paths assigned=0 retained=0 nics=1 depth=0";
         const bus_state = if (boot == .second) "PCI buses assigned=3 retained=1" else "PCI buses assigned=0 retained=0";
-        const report = try std.fmt.allocPrint(arena, "PCI resources assigned={d} windows={d} bridges={d} ", .{ bars, ports * 2, bridges });
+        const report = try std.fmt.allocPrint(arena, "PCI resources assigned={d} windows={d} bridges={d} ", .{ bars, windows, bridges });
         if (mem.indexOf(u8, captured.items, initial) == null or mem.indexOf(u8, captured.items, final) == null or
             mem.indexOf(u8, captured.items, paths) == null or
             mem.indexOf(u8, captured.items, bus_state) == null or mem.indexOf(u8, captured.items, report) == null or
             (boot == .second and (mem.indexOf(u8, captured.items, "03:00.0 1af4:1041") == null or
-                mem.indexOf(u8, captured.items, "VirtIO Ethernet (PCI, IRQ 35)") == null))) return error.PciAssignmentFailed;
+                mem.indexOf(u8, captured.items, if (messages) "polling=1 pin=35 nic=" else "polling=1 pin=35 nic=35") == null))) return error.PciAssignmentFailed;
     } else if (mem.indexOf(u8, captured.items, "PCI paths assigned=0 ") == null or
         mem.indexOf(u8, captured.items, "PCI buses assigned=0 ") == null or
         mem.indexOf(u8, captured.items, "PCI memory assigned=0 windows=0 pending=0") == null or
