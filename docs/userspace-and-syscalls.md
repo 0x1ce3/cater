@@ -829,6 +829,7 @@ A receive writes only the control bytes that fit and reports their length in `ms
 | `udp_groups` | `0xCA7E_005D` | Copy up to `a1` [UDP group records](#broadcast-and-multicast) of 84 bytes to `a0` and return the count, at most 16 |
 | `group_stats` | `0xCA7E_005E` | Copy 80 bytes of broadcast, multicast, local delivery and IGMP counters to `a0` |
 | `pci_info` | `0xCA7E_0060` | Copy one 16-byte `PciInfo` entry at index `a0` to user address `a1` |
+| `pci_resources` | `0xCA7E_0061` | Copy the 80-byte `PciResources` entry at index `a0` to user address `a1` |
 | `ipv6_info` | `0xCA7E_0068` | Copy the 248-byte address, lifetime and counter snapshot to `a0`. |
 | `neighbors6` | `0xCA7E_0069` | Copy up to `a1` 32-byte neighbor records to `a0` and return the count, at most 16. |
 | `ping6` | `0xCA7E_006A` | Send an echo to the 16 address bytes at `a0` with zone `a1`. Return elapsed microseconds after resolution. |
@@ -842,6 +843,10 @@ A receive writes only the control bytes that fit and reports their length in `ms
 | `debug_poweroff` | `0xCA7E_00FF` | Controlled QEMU/platform shutdown via SiFive Test Finisher |
 
 `pci_info` returns 1 for an entry, 0 at the end of the boot inventory and `-EFAULT` for an invalid output buffer when an entry exists. The read-only record contains the bus, slot, function, vendor and device IDs, class, subclass, programming interface, revision, header type and routed INTx IRQ. A zero IRQ means no route was found. The ABI exposes no configuration writes, BAR addresses or DMA mappings.
+
+`pci_resources` uses the same inventory indexes, return values and error handling. The SDK exposes `native.pciResources` and `lspci -v` displays the result. The six `bars` entries contain sizes in bytes. Only the low slot of a 64-bit BAR has a size. The `wide`, `prefetch`, `assigned` and `pending` masks use one bit per low slot. The last two identify [kernel placement](vfs-and-drivers.md#enumeration-and-resource-ownership) and an outstanding request respectively. Other populated slots retain firmware assignments.
+
+`rom` gives the reserved expansion ROM size. A bridge reports its secondary and subordinate bus numbers and the byte counts in `memory_window` and `prefetch_window`. Bit 0 of `flags` indicates successful resource validation. Bits 1 and 2 identify changes to the ordinary and prefetchable windows. Bit 3 indicates a 64-bit prefetchable window. A clear validation bit means that only the basic inventory can be trusted.
 
 IPv4 addresses are unsigned 32-bit integers with the first octet in bits 31–24. For example, `10.0.2.2` is `0x0a000202`. The kernel copies the interface snapshot through `usercopy`. The ping call accepts one local or remote unicast address and returns a signed result. A negative result reports `ENODEV` for a missing interface, `EINVAL` for an invalid target, `EBUSY` for a concurrent probe, `ETIMEDOUT` for an unanswered request or `EIO` for a failed device.
 
