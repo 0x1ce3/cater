@@ -4,6 +4,14 @@ const std = @import("std");
 const posix = @import("posix.zig");
 const abi = @import("cater_abi").posix;
 
+/// Reject feedback into the same file or pipe. Terminal and socket
+/// directions can legitimately share their device or endpoint identity.
+pub fn feedsInput(input: *const abi.Stat, output: *const abi.Stat) bool {
+    const kind = input.st_mode & abi.S_IFMT;
+    return (kind == abi.S_IFREG or kind == abi.S_IFIFO) and
+        kind == output.st_mode & abi.S_IFMT and input.st_dev == output.st_dev and input.st_ino == output.st_ino;
+}
+
 /// Writes all bytes of `str` to file descriptor `fd`.
 pub fn writeAll(fd: i32, str: []const u8) void {
     writeFully(fd, str) catch {

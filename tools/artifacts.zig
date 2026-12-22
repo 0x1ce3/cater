@@ -8,7 +8,7 @@ pub const user_apps = [_][]const u8{
     "udp",          "udpechod", "lspci",   "utest",   "threads",  "fdcat",   "events", "timeout", "ps",
     "setsid",       "time",     "prlimit", "taskset", "nice",     "renice",  "chrt",   "tty",     "script",
     "scriptreplay", "pfiles",   "free",    "uptime",  "vmstat",   "top",     "date",   "stat",    "touch",
-    "irqstat",
+    "irqstat",      "tee",
 };
 
 /// Host test roots. Zig caches their executables under a common name.

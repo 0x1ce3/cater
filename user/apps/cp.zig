@@ -54,6 +54,14 @@ fn ensureDirectory(parent: i32, name: [:0]const u8, forbidden: u64) !i32 {
 }
 
 fn transfer(input: i32, output: i32, stamps: Copy.DirectoryState) !void {
+    // Preserve the staging and fsync contract across short in-kernel copies.
+    // Generated procfs records can report a zero size while still readable.
+    while (true) {
+        const n = api.copyFileRange(input, null, output, null, 1024 * 1024, 0);
+        if (n == abi.negErrno(.EINTR)) continue;
+        if (n == 0 or n == abi.negErrno(.EXDEV) or n == abi.negErrno(.EOPNOTSUPP)) break;
+        if (n < 0) return error.CopyFailed;
+    }
     var buf: [4096]u8 = undefined;
     while (true) {
         const n = api.read(input, &buf);
