@@ -1,4 +1,4 @@
-//! Layer 3 PCIe discovery on a generic FDT ECAM host. The BSP completes
+//! Layer 3 PCIe discovery on a firmware-described ECAM host. The BSP completes
 //! enumeration and verifies every MMIO decoder before binding any driver.
 //! Other CPUs can only read an immutable, address-free inventory.
 
@@ -76,7 +76,7 @@ pub const Endpoint = struct {
     device: u16,
     irq: ?u32,
     binding: *native.PciInterrupt,
-    ranges: []const u8,
+    windows: []const layout.Window,
     bars: [6]?layout.Bar,
 
     /// Reads conventional configuration space only, using aligned accesses.
@@ -131,11 +131,16 @@ const Function = struct {
 pub const Host = struct {
     ecam: addr.PhysAddr,
     topology: layout.Topology,
-    ranges: []const u8,
-    interrupt_map: []const u8,
-    interrupt_mask: []const u8,
-    domain: @import("../irq/layout.zig").Routing,
-    msi_parent: ?u32,
+    windows: []const layout.Window,
+    routes: union(enum) {
+        dt: struct {
+            map: []const u8,
+            mask: []const u8,
+            domain: @import("../irq/layout.zig").Routing,
+        },
+        pins: *const layout.InterruptPins,
+    },
+    msi_parent: ?u32 = null,
     allocator: std.mem.Allocator,
     bus_pages: []?addr.VirtAddr = &.{},
     devices: std.ArrayList(Function) = .empty,
@@ -155,10 +160,12 @@ pub const Host = struct {
             .allocator = allocator,
             .ecam = reg.phys_base,
             .topology = .{ .buses = buses },
-            .ranges = dt.getProperty(node, "ranges") orelse return null,
-            .interrupt_map = dt.getProperty(node, "interrupt-map") orelse &.{},
-            .interrupt_mask = dt.getProperty(node, "interrupt-map-mask") orelse &.{},
-            .domain = domain,
+            .windows = layout.parseWindows(allocator, dt.getProperty(node, "ranges") orelse return null) catch return null,
+            .routes = .{ .dt = .{
+                .map = dt.getProperty(node, "interrupt-map") orelse &.{},
+                .mask = dt.getProperty(node, "interrupt-map-mask") orelse &.{},
+                .domain = domain,
+            } },
             .msi_parent = if (dt.getProperty(node, "iommu-map") != null or dt.getProperty(node, "msi-map-mask") != null)
                 null
             else if (dt.getProperty(node, "msi-map")) |map|
@@ -172,6 +179,7 @@ pub const Host = struct {
     /// discard private MMIO addresses before the BSP starts other CPUs.
     pub fn publish(self: *Host) void {
         defer self.devices.deinit(self.allocator);
+        defer self.allocator.free(self.windows);
         const result = self.allocator.create(Inventory) catch return;
         result.* = Inventory.initCapacity(self.allocator, self.devices.items.len) catch {
             self.allocator.destroy(result);
@@ -189,7 +197,10 @@ pub const Host = struct {
             pin = (pin - 1 + bdf.slot) % 4 + 1;
             bdf = bridge;
         }
-        return layout.route(self.interrupt_map, self.interrupt_mask, self.domain, bdf, pin);
+        return switch (self.routes) {
+            .dt => |dt| layout.route(dt.map, dt.mask, dt.domain, bdf, pin),
+            .pins => |pins| if (pins[bdf.slot][pin - 1] != 0) pins[bdf.slot][pin - 1] else null,
+        };
     }
 
     fn scanBus(self: *Host, bus: u8) !void {
@@ -233,7 +244,7 @@ pub const Host = struct {
             const entry = device.entry;
             if (entry.info.header_type > 1) return error.UnknownHeader;
             var measured: [7]planner.Resource = undefined;
-            const rows = try config_io.measure(device.config, i, entry.info.bus, entry.info.header_type == 1, entry.resources.secondary, self.ranges, &measured);
+            const rows = try config_io.measure(device.config, i, entry.info.bus, entry.info.header_type == 1, entry.resources.secondary, self.windows, &measured);
             try list.appendSlice(self.allocator, rows);
         }
     }
@@ -279,19 +290,12 @@ pub const Host = struct {
             if (device.bus_before != null) assigned_buses += 1 else retained_buses += 1;
         }
         log.info(.pci, "PCI buses assigned={d} retained={d}", .{ assigned_buses, retained_buses });
-        var windows: std.ArrayList(layout.Window) = .empty;
-        defer windows.deinit(self.allocator);
-        if (self.ranges.len % 28 != 0) return error.InvalidWindow;
-        var pos: usize = 0;
-        while (pos < self.ranges.len) : (pos += 28) {
-            if (try layout.Window.parse(self.ranges[pos..][0..28])) |w| try windows.append(self.allocator, w);
-        }
         var list: std.ArrayList(planner.Resource) = .empty;
         defer list.deinit(self.allocator);
         try self.collect(&list);
         const plan = planner.Plan{
             .root = self.topology.buses.first,
-            .windows = windows.items,
+            .windows = self.windows,
             .resources = list.items,
         };
         plan.prepare() catch |err| switch (err) {
@@ -341,7 +345,7 @@ pub const Host = struct {
                 .device = f.entry.info.device,
                 .irq = if (irq == 0) null else irq,
                 .binding = &f.entry.interrupt,
-                .ranges = self.ranges,
+                .windows = self.windows,
                 .bars = f.bars,
             };
         }

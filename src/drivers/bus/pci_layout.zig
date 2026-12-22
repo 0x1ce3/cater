@@ -131,12 +131,25 @@ pub const Window = struct {
     }
 };
 
-/// Translates one contiguous memory BAR through a PCI host's ranges property.
-pub fn translate(ranges: []const u8, base: u64, size: u64) ?addr.PhysAddr {
-    if (ranges.len % 28 != 0) return null;
+/// One APIC input per root slot and conventional PCI interrupt pin.
+/// Zero is reserved for a missing route.
+pub const InterruptPins = [32][4]u8;
+
+/// Normalize the FDT cells once before probing any device or ROM.
+pub fn parseWindows(allocator: std.mem.Allocator, ranges: []const u8) ![]Window {
+    if (ranges.len % 28 != 0) return error.InvalidWindow;
+    var windows: std.ArrayList(Window) = .empty;
+    errdefer windows.deinit(allocator);
     var pos: usize = 0;
     while (pos < ranges.len) : (pos += 28) {
-        const window = (Window.parse(ranges[pos..][0..28]) catch return null) orelse continue;
+        if (try Window.parse(ranges[pos..][0..28])) |window| try windows.append(allocator, window);
+    }
+    return windows.toOwnedSlice(allocator);
+}
+
+/// Translate one contiguous BAR using the same windows as the planner.
+pub fn translate(windows: []const Window, base: u64, size: u64) ?addr.PhysAddr {
+    for (windows) |window| {
         if (window.map(base, size)) |phys| return phys;
     }
     return null;
@@ -367,11 +380,13 @@ test "PCI validates ECAM extent and routes INTx using the masked root BDF" {
 
 test "PCI translates assigned 32-bit and 64-bit BARs without crossing windows" {
     const ranges = encode(14, .{ 0x01000000, 0, 0, 0, 0, 0, 65536, 0x03000000, 1, 0, 4, 0, 0, 0x8000 });
-    try testing.expect(translate(&ranges, 0x1000, 8) == null);
-    try testing.expectEqual(0x400004000, translate(&ranges, 0x100004000, 0x4000).?.value);
-    try testing.expect(translate(&ranges, 0x100004000, 0x4001) == null);
-    try testing.expect(translate(&ranges, std.math.maxInt(u64), 2) == null);
-    try testing.expect(translate(ranges[0..55], 0x100004000, 4) == null);
+    const windows = try parseWindows(testing.allocator, &ranges);
+    defer testing.allocator.free(windows);
+    try testing.expect(translate(windows, 0x1000, 8) == null);
+    try testing.expectEqual(0x400004000, translate(windows, 0x100004000, 0x4000).?.value);
+    try testing.expect(translate(windows, 0x100004000, 0x4001) == null);
+    try testing.expect(translate(windows, std.math.maxInt(u64), 2) == null);
+    try testing.expectError(error.InvalidWindow, parseWindows(testing.allocator, ranges[0..55]));
     try testing.expectEqual(0x1000, Bar.decode(0x80000000, 0xfffff000).?.size);
     const bar = Bar.decode(0x10000400c, 0xffffffffffffc00c).?;
     try testing.expectEqual(0x100004000, bar.base);
