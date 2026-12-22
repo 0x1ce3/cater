@@ -314,7 +314,7 @@ fn buildInitrd(
         });
         entry_mod.addImport("cater", user_sdk_mod);
         entry_mod.addImport("app", app_mod);
-        entry_mod.addAssemblyFile(b.path("user/lib/crt0.S"));
+        entry_mod.addAssemblyFile(b.path("user/lib/crt0_riscv64.S"));
 
         const app_exe = b.addExecutable(.{
             .name = app_name,
@@ -489,7 +489,7 @@ fn buildKernelAndImage(
         .name = if (ktest) "cater-ktest.elf" else "cater.elf",
         .root_module = kernel_mod,
     });
-    kernel_exe.setLinkerScript(b.path("linker/riscv64.ld"));
+    kernel_exe.setLinkerScript(b.path("linker/kernel.ld"));
     kernel_exe.bundle_compiler_rt = true;
     kernel_exe.entry = .{ .symbol_name = "_start" };
     kernel_exe.link_gc_sections = false;

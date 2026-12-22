@@ -1,4 +1,4 @@
-//! Common U-mode process entry runtime linking `crt0.S` to each user application's `main`.
+//! Common U-mode process entry runtime linking `crt0_riscv64.S` to each user application's `main`.
 //!
 //! Unpacks the Linux RISC-V ELF psABI stack (`argc`, `argv[]`, `envp[]`), installs a
 //! freestanding `std.debug.FullPanic` handler writing to stderr, invokes
@@ -16,7 +16,7 @@ fn userPanic(msg: []const u8, ret_addr: ?usize) noreturn {
     cater.posix.exitGroup(127);
 }
 
-/// C-ABI startup entry invoked by `user/lib/crt0.S:_start` with the initial psABI stack pointer.
+/// C-ABI startup entry invoked by `user/lib/crt0_riscv64.S:_start` with the initial psABI stack pointer.
 export fn _cater_user_entry(raw_sp: [*]const usize) callconv(.c) noreturn {
     const argc = raw_sp[0];
     const max_args: usize = 32;

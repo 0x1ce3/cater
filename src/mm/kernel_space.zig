@@ -24,7 +24,7 @@ pub const page_size = addr.page_size;
 
 const size_2m: usize = 2 * 1024 * 1024;
 
-// Linker-script exported higher-half section boundaries (`linker/riscv64.ld`).
+// Linker-script exported higher-half section boundaries (`linker/kernel.ld`).
 extern const __text_start: u8;
 extern const __text_end: u8;
 extern const __rodata_start: u8;
