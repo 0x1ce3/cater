@@ -23,15 +23,15 @@ fn report(options: args.IrqOptions) !void {
             if (options.source) |id| if (id != row.source) continue;
             if (!found) {
                 try out.print("Controller {s}  wires {d}  messages {d}\n", .{ row.kind.name(), row.wired_limit, row.message_limit });
-                try out.print(" IRQ  CPU HART  CTX         CLAIMS      DELTA  DEVICES\n", .{});
+                try out.print(" IRQ  CPU HART  CTX   PATH         CLAIMS      DELTA  DEVICES\n", .{});
                 found = true;
             }
             var buf: [80]u8 = undefined;
             var w = std.Io.Writer.fixed(&buf);
             try row.writeClients(&w);
             const delta = if (sample == 0) 0 else row.deliveries -| previous[index];
-            try out.print("{d:>4} {d:>4} {d:>4} {d:>4} {d:>14} {d:>10}  {s}\n", .{
-                row.source, row.cpu, row.hart, row.context, row.deliveries, delta, w.buffered(),
+            try out.print("{d:>4} {d:>4} {d:>4} {d:>4} {s:>6} {d:>14} {d:>10}  {s}\n", .{
+                row.source, row.cpu, row.hart, row.context, if (row.isMessage()) @as([]const u8, "MSI-X") else "wired", row.deliveries, delta, w.buffered(),
             });
             previous[index] = row.deliveries;
         }

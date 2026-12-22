@@ -35,7 +35,7 @@ zig build test
 # 3. 编译内核 ELF、50 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 214 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 216 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -414,6 +414,18 @@ cat /proc/interrupts
 ```
 
 [`irqstat`](user/apps/irqstat.zig) 按中断源列出目标 CPU、硬件线程、控制器上下文和所有共享设备。`-i` 指定十进制中断号。只给 `-d` 时采样两次，`-n` 包含第一次采样，首次增量为零。一次共享中断可能唤醒多个设备。`EXT` 统计外部中断陷入次数，一次陷入可以处理多个中断源。详见[中断路由](docs/vfs-and-drivers.md#interrupt-routing)。
+
+### PCI 中断模式
+
+同时使用 `-Dirq=imsic` 和 `-Dvirtio-pci=true` 时，网卡接收队列和随机数队列可以各自向目标硬件线程发送 MSI-X 消息。`lspci -v` 显示实际中断号、队列、向量、表容量和已停用的 INTx 引脚。回退到 INTx 的设备会显示原因。`irqstat` 用 `MSI-X` 和 `wired` 区分两条路径。数据盘和网卡发送队列继续轮询。
+
+```sh
+zig build test-msix
+zig build test-pci -Dirq=imsic -Dimsic-guests=3
+zig build test-links -Dirq=imsic -Dvirtio-pci=true -Dmsix=false
+```
+
+`test-msix` 使用固定的[四网卡配置](docs/vfs-and-drivers.md#pci-message-interrupts)。两张网卡共享一个引脚，一张只提供一个 MSI-X 向量，另一张提供多个向量。测试要求四个网关都有应答，且对应中断计数增长。其他测试和交互启动可以加 `-Dmsix=false`，让 PCI 网卡和随机数设备不提供 MSI-X 能力。
 
 ## PCIe 设备
 

@@ -133,6 +133,11 @@ pub fn pciResources(index: u64, info: *native.PciResources) i64 {
     return posix_wrap.syscall2(native.Sys.pci_resources, index, @intFromPtr(info));
 }
 
+/// Query the transport, vector and queue selected at probe time.
+pub fn pciInterrupt(index: u64, info: *native.PciInterrupt) i64 {
+    return posix_wrap.syscall2(native.Sys.pci_interrupt, index, @intFromPtr(info));
+}
+
 /// Read one active interrupt route in registration order. Zero ends the list.
 pub fn irqInfo(index: u64, info: *native.IrqInfo) i64 {
     return posix_wrap.syscall2(native.Sys.irq_info, index, @intFromPtr(info));

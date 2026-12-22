@@ -176,19 +176,68 @@ pub const Region = struct {
     offset: u32,
     length: u32,
 
+    fn overlaps(self: Region, other: Region) bool {
+        return self.bar == other.bar and self.offset < @as(u64, other.offset) + other.length and
+            other.offset < @as(u64, self.offset) + self.length;
+    }
+
     /// Checks the complete capability extent, including unused trailing bytes.
     pub fn fits(self: Region, bar: Bar) bool {
         return @as(u64, self.offset) + self.length <= bar.size;
     }
 };
 
-/// Modern VirtIO capabilities required for split queues and INTx.
+/// Conventional MSI-X capability. Decode the entire table and pending
+/// array even though this driver only maps the first table entry.
+pub const Msix = struct {
+    control: u8,
+    vectors: u16,
+    table: Region,
+    pending: Region,
+
+    fn window(raw: u32, length: u32) Region {
+        return .{ .bar = @intCast(raw & 7), .offset = raw & ~@as(u32, 7), .length = length };
+    }
+
+    fn parse(cap: []const u8, offset: usize) ?Msix {
+        if (cap.len < 12) return null;
+        const control = mem.readInt(u16, cap[2..4], .little);
+        // Do not take over a live message configuration from firmware.
+        if (control & 0x8000 != 0) return null;
+        const n = (control & 0x7ff) + 1;
+        return .{
+            .control = @intCast(offset + 2),
+            .vectors = n,
+            .table = window(mem.readInt(u32, cap[4..8], .little), @as(u32, n) * 16),
+            .pending = window(mem.readInt(u32, cap[8..12], .little), ((@as(u32, n) + 63) / 64) * 8),
+        };
+    }
+
+    fn conflicts(self: Msix, other: Region) bool {
+        return self.table.overlaps(other) or self.pending.overlaps(other);
+    }
+
+    /// Only assigned low memory slots are present in the validated BAR list.
+    /// Reject aliases with the transport even if the first entry would fit.
+    pub fn usable(self: Msix, bars: *const [6]?Bar, caps: *const Capabilities) bool {
+        if (self.table.overlaps(self.pending)) return false;
+        for ([_]Region{ self.table, self.pending }) |r| {
+            if (r.bar >= bars.len or !r.fits(bars[r.bar] orelse return false)) return false;
+        }
+        if (self.conflicts(caps.common) or self.conflicts(caps.isr) or self.conflicts(caps.notify)) return false;
+        if (caps.device) |r| if (self.conflicts(r)) return false;
+        return true;
+    }
+};
+
+/// Modern VirtIO capabilities for split queues, INTx and optional MSI-X.
 pub const Capabilities = struct {
     common: Region,
     notify: Region,
     isr: Region,
     device: ?Region,
     multiplier: u32,
+    msix: ?Msix = null,
 
     /// Follows the conventional PCI list with cycle and extent checks. The
     /// first instance of each supported type wins, regardless of list order.
@@ -198,11 +247,29 @@ pub const Capabilities = struct {
         var regions: [4]?Region = @splat(null);
         var seen = std.bit_set.Static(64).empty;
         var multiplier: u32 = 0;
+        var msix: ?Msix = null;
         while (offset != 0) {
             if (offset < 0x40 or offset & 3 != 0 or seen.isSet(offset / 4)) return null;
-            seen.set(offset / 4);
+            const here = offset;
             const cap = cfg[offset..];
+            // The next pointer can refer to a preceding header. Check the
+            // entire descriptor so no header can alias a control field.
+            const bytes: usize = switch (cap[0]) {
+                0x11 => 12,
+                9 => @max(4, cap[2]),
+                else => 4,
+            };
+            if (bytes > cap.len) return null;
+            for (here / 4..(here + bytes + 3) / 4) |i| {
+                if (seen.isSet(i)) return null;
+                seen.set(i);
+            }
             offset = cap[1];
+            if (cap[0] == 0x11) {
+                if (msix != null) return null;
+                msix = Msix.parse(cap, here) orelse return null;
+            }
+            if (cap[0] == 5 and cap[2] & 1 != 0) return null;
             if (cap[0] != 9) continue;
             const kind = cap[3];
             if (kind == 0 or kind > 4) continue;
@@ -231,6 +298,7 @@ pub const Capabilities = struct {
             .isr = regions[2] orelse return null,
             .device = if (device_bytes == 0) null else regions[3] orelse return null,
             .multiplier = multiplier,
+            .msix = msix,
         };
     }
 
@@ -305,6 +373,26 @@ test "VirtIO PCI capabilities check length, alignment, cycles, and doorbell boun
         mem.writeInt(u32, cfg[off + 12 ..][0..4], 4096, .little);
     }
     cfg[0x64] = 4;
+    // The capability list can start after the MSI-X descriptor and wrap
+    // back to a lower offset. Its control word must not alias another cap.
+    var with_msi = cfg;
+    with_msi[0x34] = 0x90;
+    with_msi[0x90] = 0x11;
+    with_msi[0x91] = 0x40;
+    with_msi[0x92] = 2;
+    with_msi[0x94] = 1;
+    with_msi[0x98] = 1;
+    with_msi[0x99] = 8;
+    try testing.expectEqual(3, Capabilities.parse(&with_msi, 8).?.msix.?.vectors);
+    with_msi[0x91] = 0x94;
+    try testing.expect(Capabilities.parse(&with_msi, 8) == null);
+    with_msi[0x91] = 0x40;
+    with_msi[0x7d] = 0xa0;
+    with_msi[0xa0] = 0x11;
+    try testing.expect(Capabilities.parse(&with_msi, 8) == null);
+    with_msi[0xa0] = 5;
+    with_msi[0xa2] = 1;
+    try testing.expect(Capabilities.parse(&with_msi, 8) == null);
     const caps = Capabilities.parse(&cfg, 8).?;
     try testing.expectEqual(4092, caps.doorbell(1023).?);
     try testing.expect(caps.doorbell(1024) == null);
@@ -341,4 +429,38 @@ test "PCI bridge paths stay within ancestors and exclude overlapping siblings" {
     try testing.expectEqual(child, topology.upstream[9].?);
     try testing.expectEqual(parent, topology.upstream[6].?);
     try testing.expectEqual(sibling, topology.upstream[13].?);
+}
+
+test "MSI-X bounds include the last vector and the entire pending bit array" {
+    var buf: [12]u8 = @splat(0);
+    mem.writeInt(u32, buf[4..8], 1, .little);
+    mem.writeInt(u32, buf[8..12], 2, .little);
+    var bars: [6]?Bar = @splat(null);
+    bars[1] = .{ .base = 0x1_0000_0000, .size = 32768 };
+    bars[2] = .{ .base = 0x2000, .size = 256 };
+    const area: Region = .{ .bar = 4, .offset = 0, .length = 128 };
+    const caps = Capabilities{ .common = area, .notify = area, .isr = area, .device = null, .multiplier = 4 };
+    for (1..2049) |size| {
+        mem.writeInt(u16, buf[2..4], @intCast(size - 1), .little);
+        const desc = Msix.parse(&buf, 0x50).?;
+        try testing.expectEqual(size, desc.vectors);
+        try testing.expectEqual(size * 16, desc.table.length);
+        try testing.expectEqual((size + 63) / 64 * 8, desc.pending.length);
+        try testing.expect(desc.usable(&bars, &caps));
+    }
+    const all = Msix.parse(&buf, 0x50).?;
+    bars[2].?.size = 128;
+    try testing.expect(!all.usable(&bars, &caps));
+    bars[2].?.size = 256;
+    bars[1].?.size = 16384;
+    try testing.expect(!all.usable(&bars, &caps));
+    bars[1].?.size = 32768;
+    bars[4] = bars[1];
+    for ([_]u32{ 1, 4, 5, 6, 7, 0xfffffff9 }) |bad| {
+        mem.writeInt(u32, buf[8..12], bad, .little);
+        try testing.expect(!Msix.parse(&buf, 0x50).?.usable(&bars, &caps));
+    }
+    try testing.expect(Msix.parse(buf[0..11], 0x50) == null);
+    buf[3] |= 0x80;
+    try testing.expect(Msix.parse(&buf, 0x50) == null);
 }

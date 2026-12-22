@@ -27,7 +27,9 @@ pub fn build(b: *std.Build) void {
     const irq = b.option(@import("tools/irq_mode.zig").Mode, "irq", "External interrupt controller (plic, aplic or imsic)") orelse .plic;
     const guests = b.option(u8, "imsic-guests", "Guest interrupt files per hart for -Dirq=imsic (0 to 7)") orelse 0;
     if (guests > 7 or (irq != .imsic and guests != 0)) @panic("invalid IMSIC guest file count");
-    const irq_args: []const []const u8 = &.{ "--irq", @tagName(irq), "--imsic-guests", b.fmt("{d}", .{guests}) };
+    const msix = b.option(bool, "msix", "Expose MSI-X on PCI network and entropy devices") orelse true;
+    const irq_options = [_][]const u8{ "--irq", @tagName(irq), "--imsic-guests", b.fmt("{d}", .{guests}), "--no-msix" };
+    const irq_args = irq_options[0..if (msix) 4 else 5];
     const virtio_pci = b.option(bool, "virtio-pci", "Use modern PCI VirtIO devices instead of MMIO in QEMU") orelse false;
     const net_links = b.option(u8, "net-links", "Ethernet adapters in the interactive guest (1 to 4)") orelse 1;
     if (net_links < 1 or net_links > 4) @panic("-Dnet-links must be in 1..4");
@@ -166,18 +168,22 @@ pub fn build(b: *std.Build) void {
 
     const interactive = if (ktest) buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, .normal, clock).disk_img else normal_img.disk_img;
     inline for (.{
+        .{ "msix", "Check dedicated messages and shared PCI pins on four Ethernet links" },
         .{ "links", "Verify offline routing, two Ethernet adapters, Linux queries and concurrent traffic" },
         .{ "groups", "Verify IPv4 broadcast, multicast and IGMP on an isolated Ethernet link" },
         .{ "ipv6", "Verify IPv6 discovery, routing, UDP and MLD on an isolated Ethernet link" },
     }) |fixture| {
         const step = b.step("test-" ++ fixture[0], fixture[1]);
         const runner = b.addRunArtifact(qemu_runner_exe);
-        runner.addArgs(irq_args);
+        const mixed = comptime std.mem.eql(u8, fixture[0], "msix");
+        if (mixed) {
+            runner.addArgs(&.{ "--irq", "imsic", "--imsic-guests", "7" });
+        } else runner.addArgs(irq_args);
         runner.addArg("--image");
         runner.addFileArg(interactive);
         runner.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}), "--" ++ fixture[0] });
         if (qemu) |path| runner.addArgs(&.{ "--qemu", path });
-        if (virtio_pci) runner.addArg("--virtio-pci");
+        if (mixed or virtio_pci) runner.addArg("--virtio-pci");
         if (!virtio_rng) runner.addArg("--no-rng");
         if (fw_code) |p| runner.addArgs(&.{ "--fw-code", p });
         if (fw_vars) |p| runner.addArgs(&.{ "--fw-vars", p });

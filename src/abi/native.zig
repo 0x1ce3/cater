@@ -75,6 +75,8 @@ pub const Sys = struct {
     pub const pci_resources: u64 = syscall_base + 0x61;
     /// Copy a live external interrupt route and claim count.
     pub const irq_info: u64 = syscall_base + 0x62;
+    /// Read the active transport and MSI-X binding for this PCI index.
+    pub const pci_interrupt: u64 = syscall_base + 0x63;
     /// Copy the IPv6 interface configuration and counters.
     pub const ipv6_info: u64 = syscall_base + 0x68;
     /// Copy the IPv6 neighbor cache under the interface mutex.
@@ -264,6 +266,11 @@ pub const IrqInfo = extern struct {
     /// First network interface. Higher bits identify later adapters.
     pub const ethernet: u8 = 4;
 
+    /// A dedicated device message bypasses all wired gateways.
+    pub fn isMessage(self: IrqInfo) bool {
+        return self.kind == .imsic and self.source > self.wired_limit and self.source <= self.message_limit;
+    }
+
     /// Number of adapters checked when the controller claims this line.
     pub fn networkCount(self: IrqInfo) u8 {
         return @popCount(self.owners / ethernet);
@@ -302,6 +309,41 @@ pub const PciInfo = extern struct {
     revision: u8,
     header_type: u8,
     irq: u32,
+};
+
+/// Transport selected by the driver at boot. The legacy PciInfo IRQ
+/// remains the physical INTx route even when MSI-X is in use.
+pub const PciInterrupt = extern struct {
+    source: u32 = 0,
+    vectors: u16 = 0,
+    vector: u16 = unmapped,
+    queue: u16 = unmapped,
+    mode: Mode = .unbound,
+    fallback: Fallback = .none,
+
+    /// No queue or table slot is bound.
+    pub const unmapped = 0xffff;
+    /// Effective interrupt path of a function claimed by Cater.
+    pub const Mode = enum(u8) { unbound, polling, intx, msix };
+    /// Reason for routing a VirtIO interrupt over the wired pin.
+    pub const Fallback = enum(u8) {
+        none,
+        absent,
+        unavailable,
+        invalid,
+        rejected,
+
+        /// Stable diagnostic text shared by inventory readers.
+        pub fn name(self: Fallback) []const u8 {
+            return switch (self) {
+                .none => "none",
+                .absent => "no MSI-X capability",
+                .unavailable => "no IMSIC target",
+                .invalid => "unusable MSI-X table",
+                .rejected => "MSI-X setup refused",
+            };
+        }
+    };
 };
 
 /// Per-function memory resource summary. No physical or bus addresses
@@ -562,6 +604,7 @@ pub const ChannelRecvMsg = extern struct {
 
 comptime {
     std.debug.assert(@sizeOf(IrqInfo) == 32);
+    std.debug.assert(@sizeOf(PciInterrupt) == 12);
     std.debug.assert(@sizeOf(PciInfo) == 16);
     std.debug.assert(@sizeOf(PciResources) == 80);
     std.debug.assert(@sizeOf(EndpointInfo) == 24);

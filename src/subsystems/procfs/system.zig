@@ -91,7 +91,7 @@ pub fn interruptCapacity(cpu_count: usize) usize {
 pub fn interruptLine(w: *Writer, cpus: []const Cpu, route: native.IrqInfo) !void {
     try w.print("{d:>8}:", .{route.source});
     for (cpus) |cpu| try w.print(" {d:>11}", .{if (cpu.id == route.cpu) route.deliveries else @as(u64, 0)});
-    try w.print("  {s}  ", .{route.kind.name()});
+    try w.print("  {s}  ", .{if (route.isMessage()) @as([]const u8, "MSI-X") else route.kind.name()});
     try route.writeClients(w);
     try w.writeByte('\n');
 }

@@ -35,7 +35,7 @@ zig build test
 # 3. Build kernel ELF, 50 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 214 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 216 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -414,6 +414,18 @@ cat /proc/interrupts
 ```
 
 [`irqstat`](user/apps/irqstat.zig) shows each source once with the destination CPU, hardware hart, controller context and attached devices. `-i` selects a decimal source. `-d` alone takes two samples. `-n` includes the first sample, whose delta is zero. A shared line can wake multiple devices. The `EXT` row counts external trap entries, each of which may drain several sources. See [interrupt routing](docs/vfs-and-drivers.md#interrupt-routing) for details.
+
+### PCI interrupt modes
+
+When `-Dirq=imsic` and `-Dvirtio-pci=true` are selected together, the Ethernet receive queue and the entropy queue can each send an MSI-X message directly to the destination hart. Use `lspci -v` to see the active IRQ, queue, vector, table size and disabled INTx pin. A device that uses INTx reports the reason for fallback. `irqstat` distinguishes `MSI-X` from `wired`. The writable disk and network transmit queue use polling.
+
+```sh
+zig build test-msix
+zig build test-pci -Dirq=imsic -Dimsic-guests=3
+zig build test-links -Dirq=imsic -Dvirtio-pci=true -Dmsix=false
+```
+
+`test-msix` selects its own [mixed configuration](docs/vfs-and-drivers.md#pci-message-interrupts). Two NICs share a pin, one exposes a single MSI-X vector and one offers several. All four must receive gateway replies and increase their claim counts. For other tests and interactive boots, `-Dmsix=false` removes the capability on PCI network and entropy devices.
 
 ## PCIe devices
 

@@ -83,7 +83,8 @@ const Fabric = struct {
         defer hal.Cpu.restoreIrq(saved);
         const index = self.localIndex(hart);
         std.debug.assert(self.target == percpu.currentCpuId());
-        std.debug.assert(id != 0 and id <= self.probe.domain.sources and priority > 0 and priority < 8);
+        const last = if (self.probe.files) |files| files.identities else self.probe.domain.sources;
+        std.debug.assert(id != 0 and id <= last and priority > 0 and priority < 8);
         const owner: u8 = switch (client) {
             .serial => native.IrqInfo.serial,
             .entropy => native.IrqInfo.entropy,
@@ -186,6 +187,13 @@ pub fn controller() ?IrqController {
 pub fn routing() layout.Routing {
     const state = active.load(.acquire) orelse return .{};
     return state.probe.domain;
+}
+
+/// Build one private identity pool for the BSP's boot-time PCI scan.
+pub fn messages(parent: ?u32) layout.Messages {
+    const state = active.load(.acquire) orelse return .{};
+    std.debug.assert(state.target == percpu.currentCpuId());
+    return .init(state.probe.files orelse return .{}, parent orelse return .{}, state.probe.contexts[state.target], state.probe.domain.sources);
 }
 
 /// Read a single line without touching the controller or consuming an IRQ.

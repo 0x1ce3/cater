@@ -140,3 +140,57 @@ test "supervisor interrupt files account for guest pages and reject address wrap
     try t.expect(!hasSupervisorAia(null, "rv64imac_smaia_xssaia"));
     try t.expect(!hasSupervisorAia("i\x00smaia\x00", "rv64i_ssaia"));
 }
+
+/// A device writes an interrupt identity to the target supervisor page.
+/// The boot CPU retains this address inside the PCI transport.
+pub const Message = struct {
+    address: addr.PhysAddr,
+    id: u32,
+};
+
+/// Single-owner boot allocator. Wired APLIC identities occupy the lower
+/// range. One successfully attached device consumes exactly one identity.
+pub const Messages = struct {
+    address: ?addr.PhysAddr = null,
+    next: u32 = 0,
+    limit: u32 = 0,
+
+    /// Accept only the supervisor domain actually selected for this host.
+    pub fn init(files: Files, parent: u32, index: u16, wired: u16) Messages {
+        if (files.handle != parent or wired == 0 or wired >= files.identities) return .{};
+        return .{
+            .address = files.page(index) orelse return .{},
+            .next = @as(u32, wired) + 1,
+            .limit = files.identities,
+        };
+    }
+
+    /// Offer the same address and identity until the endpoint is live.
+    pub fn offer(self: Messages) ?Message {
+        if (self.next > self.limit) return null;
+        return .{ .address = self.address orelse return null, .id = self.next };
+    }
+
+    /// Polling, INTx and rejected probes keep the offered identity free.
+    pub fn commit(self: *Messages, active: u32) void {
+        if (self.offer()) |item| {
+            if (item.id == active) self.next += 1;
+        }
+    }
+};
+
+test "PCI messages use the matching supervisor file after the last wired identity" {
+    const files = Files{ .handle = 10, .base = .fromInt(0x28000000), .size = 0x10000, .guest_bits = 2, .identities = 127 };
+    try t.expect(Messages.init(files, 11, 3, 96).offer() == null);
+    try t.expect(Messages.init(files, 10, 4, 96).offer() == null);
+    try t.expect(Messages.init(files, 10, 3, 127).offer() == null);
+    var pool = Messages.init(files, 10, 3, 96);
+    pool.commit(33);
+    for (97..128) |id| {
+        const dest = pool.offer().?;
+        try t.expectEqual(id, dest.id);
+        try t.expectEqual(0x2800c000, dest.address.value);
+        pool.commit(dest.id);
+    }
+    try t.expect(pool.offer() == null);
+}

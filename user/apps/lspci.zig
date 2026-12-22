@@ -29,6 +29,19 @@ fn usage() u8 {
     return 2;
 }
 
+fn showInterrupt(info: PciInfo, irq: cater.abi.native.PciInterrupt) void {
+    switch (irq.mode) {
+        .unbound => return,
+        .polling => cater.io.writeAll(1, "  Interrupts disabled (polling)\n"),
+        .intx => cater.io.print("  INTx IRQ {d} ({s})\n", .{ irq.source, irq.fallback.name() }),
+        .msix => {
+            cater.io.print("  MSI-X IRQ {d} queue {d} vector {d} of {d}", .{ irq.source, irq.queue, irq.vector, irq.vectors });
+            if (info.irq != 0) cater.io.print("  INTx {d} disabled", .{info.irq});
+            cater.io.writeAll(1, "\n");
+        },
+    }
+}
+
 fn showResources(index: u64, info: PciInfo) bool {
     const Resources = cater.abi.native.PciResources;
     var res: Resources = .{};
@@ -97,12 +110,22 @@ pub fn main(args: []const [:0]const u8) u8 {
         }
         if (filter) |location| if (!location.matches(info)) continue;
         found = true;
+        var irq: cater.abi.native.PciInterrupt = .{};
+        if (cater.native.pciInterrupt(index, &irq) != 1) {
+            cater.io.writeAll(2, "lspci: interrupt query failed\n");
+            return 1;
+        }
         cater.io.print("{x:0>2}:{x:0>2}.{d}  {x:0>4}:{x:0>4}  {s}", .{
             info.bus, info.slot, info.function, info.vendor, info.device, describe(info),
         });
-        if (info.irq != 0) cater.io.print("  IRQ {d}", .{info.irq});
+        if (irq.source != 0) {
+            cater.io.print("  IRQ {d}", .{irq.source});
+        } else if (info.irq != 0) cater.io.print("  Pin IRQ {d}", .{info.irq});
         cater.io.writeAll(1, "\n");
-        if (verbose and !showResources(index, info)) ok = false;
+        if (verbose) {
+            showInterrupt(info, irq);
+            if (!showResources(index, info)) ok = false;
+        }
     }
     if (!found and filter != null) {
         cater.io.eprint("lspci: device not found\n", .{});
