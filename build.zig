@@ -286,7 +286,7 @@ fn buildInitrd(
         const keep_symbols = if (symbols) |name| std.mem.eql(u8, name, app_name) else false;
         matched = matched or keep_symbols;
         const app_mod = b.createModule(.{
-            .root_source_file = b.path(b.fmt("user/apps/{s}.zig", .{app_name})),
+            .root_source_file = b.path(if (std.mem.eql(u8, app_name, "utest")) "user/tests/utest.zig" else b.fmt("user/apps/{s}.zig", .{app_name})),
             .target = user_target,
             .optimize = optimize,
             .code_model = .medany,
