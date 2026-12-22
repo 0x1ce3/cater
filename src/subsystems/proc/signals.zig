@@ -274,7 +274,8 @@ pub const State = struct {
         self.actions[sig - 1] = .{
             .handler = action.handler,
             .mask = action.mask & ~abi.unmaskable,
-            .flags = action.flags & (abi.SA_NOCLDSTOP | abi.SA_NOCLDWAIT | abi.SA_SIGINFO | abi.SA_ONSTACK | abi.SA_RESTART | abi.SA_NODEFER | abi.SA_RESETHAND),
+            .restorer = action.restorer,
+            .flags = action.flags & (abi.SA_RESTORER | abi.SA_NOCLDSTOP | abi.SA_NOCLDWAIT | abi.SA_SIGINFO | abi.SA_ONSTACK | abi.SA_RESTART | abi.SA_NODEFER | abi.SA_RESETHAND),
         };
         if (self.ignores(sig)) self.queue.discard(sig);
     }

@@ -1,73 +1,40 @@
-//! Standalone U-mode Linux RISC-V 64 POSIX syscall wrappers.
-//!
-//! Imports ONLY `std` and `cater_abi` (zero kernel internals). Issues raw
-//! RISC-V `ecall` instructions following the Linux `asm-generic/unistd.h` ABI.
+//! Linux and native user calls. The SDK marshals integer arguments only.
+//! Target startup assembly owns the syscall register convention and memory boundary.
 
 const abi = @import("cater_abi");
+/// Wire constants for the selected guest.
 pub const posix = abi.posix;
 
-/// Invokes a 0-argument syscall (`a7 = nr`).
+extern fn _cater_syscall(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, nr: u64) callconv(.c) i64;
+
+/// Issue a system call with 0 arguments and preserve signed errors.
 pub inline fn syscall0(nr: u64) i64 {
-    return asm volatile ("ecall"
-        : [ret] "={x10}" (-> i64),
-        : [nr] "{x17}" (nr),
-        : .{ .memory = true });
+    return _cater_syscall(0, 0, 0, 0, 0, 0, nr);
 }
 
-/// Invokes a 1-argument syscall (`a7 = nr, a0`).
+/// Issue a system call with 1 arguments and preserve signed errors.
 pub inline fn syscall1(nr: u64, a0: u64) i64 {
-    return asm volatile ("ecall"
-        : [ret] "={x10}" (-> i64),
-        : [a0] "{x10}" (a0),
-          [nr] "{x17}" (nr),
-        : .{ .memory = true });
+    return _cater_syscall(a0, 0, 0, 0, 0, 0, nr);
 }
 
-/// Invokes a 2-argument syscall (`a7 = nr, a0..a1`).
+/// Issue a system call with 2 arguments and preserve signed errors.
 pub inline fn syscall2(nr: u64, a0: u64, a1: u64) i64 {
-    return asm volatile ("ecall"
-        : [ret] "={x10}" (-> i64),
-        : [a0] "{x10}" (a0),
-          [a1] "{x11}" (a1),
-          [nr] "{x17}" (nr),
-        : .{ .memory = true });
+    return _cater_syscall(a0, a1, 0, 0, 0, 0, nr);
 }
 
-/// Invokes a 3-argument syscall (`a7 = nr, a0..a2`).
+/// Issue a system call with 3 arguments and preserve signed errors.
 pub inline fn syscall3(nr: u64, a0: u64, a1: u64, a2: u64) i64 {
-    return asm volatile ("ecall"
-        : [ret] "={x10}" (-> i64),
-        : [a0] "{x10}" (a0),
-          [a1] "{x11}" (a1),
-          [a2] "{x12}" (a2),
-          [nr] "{x17}" (nr),
-        : .{ .memory = true });
+    return _cater_syscall(a0, a1, a2, 0, 0, 0, nr);
 }
 
-/// Invokes a 4-argument syscall (`a7 = nr, a0..a3`).
+/// Issue a system call with 4 arguments and preserve signed errors.
 pub inline fn syscall4(nr: u64, a0: u64, a1: u64, a2: u64, a3: u64) i64 {
-    return asm volatile ("ecall"
-        : [ret] "={x10}" (-> i64),
-        : [a0] "{x10}" (a0),
-          [a1] "{x11}" (a1),
-          [a2] "{x12}" (a2),
-          [a3] "{x13}" (a3),
-          [nr] "{x17}" (nr),
-        : .{ .memory = true });
+    return _cater_syscall(a0, a1, a2, a3, 0, 0, nr);
 }
 
-/// Invokes a 6-argument syscall (`a7 = nr, a0..a5`).
+/// Issue a system call with 6 arguments and preserve signed errors.
 pub inline fn syscall6(nr: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) i64 {
-    return asm volatile ("ecall"
-        : [ret] "={x10}" (-> i64),
-        : [a0] "{x10}" (a0),
-          [a1] "{x11}" (a1),
-          [a2] "{x12}" (a2),
-          [a3] "{x13}" (a3),
-          [a4] "{x14}" (a4),
-          [a5] "{x15}" (a5),
-          [nr] "{x17}" (nr),
-        : .{ .memory = true });
+    return _cater_syscall(a0, a1, a2, a3, a4, a5, nr);
 }
 
 /// Reads or changes descriptor and file status flags, or duplicates a file.
@@ -995,9 +962,7 @@ pub fn wait4Usage(pid: i32, wstatus: ?*i32, options: u32, usage: ?*posix.Rusage)
 /// Terminates the calling process with exit code `code`.
 pub fn exitGroup(code: u8) noreturn {
     _ = syscall1(posix.Sys.exit_group, code);
-    while (true) {
-        asm volatile ("unimp");
-    }
+    @trap();
 }
 
 /// Read Linux uptime in seconds, memory in mem_unit units and the task count.

@@ -78,6 +78,14 @@ static int exercise_memory(void) {
     return 0;
 }
 
+#if defined(__aarch64__)
+#define GUEST_MACHINE EM_AARCH64
+#define GUEST_INTERP "/lib/ld-musl-aarch64.so.1"
+#elif defined(__riscv)
+#define GUEST_MACHINE EM_RISCV
+#define GUEST_INTERP "/lib/ld-musl-riscv64.so.1"
+#endif
+
 /* A failed exec must leave this image and its close-on-exec descriptor live. */
 static int rejected_images(void) {
     const char *path = "/tmp/musl-invalid";
@@ -89,7 +97,7 @@ static int rejected_images(void) {
     } test = {
         .eh = {
             .e_ident = {ELFMAG0, ELFMAG1, ELFMAG2, ELFMAG3, ELFCLASS64, ELFDATA2LSB, EV_CURRENT},
-            .e_type = ET_EXEC, .e_machine = EM_RISCV, .e_version = EV_CURRENT,
+            .e_type = ET_EXEC, .e_machine = GUEST_MACHINE, .e_version = EV_CURRENT,
             .e_entry = 0x10000, .e_phoff = sizeof(Elf64_Ehdr), .e_ehsize = sizeof(Elf64_Ehdr),
             .e_phentsize = sizeof(Elf64_Phdr), .e_phnum = 2,
         },
@@ -132,7 +140,7 @@ static int rejected_images(void) {
     };
     interp.eh.e_phnum = 3;
     const char *paths[] = {"/missing-loader", "/bin/dynamic-test", "/bin/echo",
-                           "/lib/ld-musl-riscv64.so.1", "relative", "/unterminated"};
+                           GUEST_INTERP, "relative", "/unterminated"};
     for (size_t i = 0; i < sizeof paths / sizeof *paths; i++) {
         strcpy(interp.name, paths[i]);
         interp.ph[1].p_filesz = strlen(paths[i]) + (i != 5);

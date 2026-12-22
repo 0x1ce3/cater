@@ -9,6 +9,7 @@ const std = @import("std");
 const build_options = @import("build_options");
 const arch_impl = switch (build_options.arch) {
     .riscv64 => @import("arch/riscv64/mod.zig"),
+    .aarch64 => @compileError("AArch64 currently supports only the initrd step"),
 };
 
 pub const cpu_types = @import("cpu.zig");

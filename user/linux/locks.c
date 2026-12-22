@@ -29,7 +29,7 @@
 #include "pass_fd.h"
 
 _Static_assert(sizeof(struct flock) == 32 && __builtin_offsetof(struct flock, l_pid) == 24,
-               "RISC-V lock layout");
+               "Linux lock layout");
 static const char path[] = "/tmp/lock-probe";
 
 static void drop(int fd) {

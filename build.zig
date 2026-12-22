@@ -11,6 +11,18 @@ const artifacts = @import("tools/artifacts.zig");
 /// Supported target architectures for Cater.
 pub const Arch = enum {
     riscv64,
+    aarch64,
+
+    fn efi(self: Arch) []const u8 {
+        return switch (self) {
+            .riscv64 => "BOOTRISCV64.EFI",
+            .aarch64 => "BOOTAA64.EFI",
+        };
+    }
+
+    fn image(self: Arch, b: *std.Build, ktest: bool) []const u8 {
+        return b.fmt("cater-{s}{s}.img", .{ @tagName(self), if (ktest) "-ktest" else "" });
+    }
 };
 
 const Clock = @import("tools/suite_report.zig").Clock;
@@ -41,6 +53,9 @@ pub fn build(b: *std.Build) void {
     const fw_vars = b.option([]const u8, "fw-vars", "Override path to EDK2 UEFI vars firmware");
 
     const host_target = b.graph.host;
+    const guest = b.addOptions();
+    guest.addOption(Arch, "arch", arch);
+    const guest_mod = guest.createModule();
 
     // Host build tools (pure Zig, zero external dependencies).
     const mkimage_exe = b.addExecutable(.{
@@ -60,6 +75,8 @@ pub fn build(b: *std.Build) void {
             .optimize = .safe,
         }),
     });
+
+    mktar_exe.root_module.addImport("guest", guest_mod);
 
     const fat_check = b.createModule(.{
         .root_source_file = b.path("src/fat_check.zig"),
@@ -102,6 +119,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
+    qemu_runner_exe.root_module.addImport("guest", guest_mod);
     qemu_runner_exe.root_module.addImport("fat_check", fat_check);
 
     // An opt-in loopback peer for interactive transfers and measurements.
@@ -115,13 +133,15 @@ pub fn build(b: *std.Build) void {
     const abi_mod = b.createModule(.{
         .root_source_file = b.path("src/abi/mod.zig"),
     });
-    const initrd_tar = buildInitrd(b, mktar_exe, user_target, abi_mod, optimize);
+    abi_mod.addImport("guest", guest_mod);
+    const initrd_tar = buildInitrd(b, mktar_exe, user_target, abi_mod, arch, optimize) orelse return;
     const install_initrd = b.addInstallFile(initrd_tar, "img/initrd.tar");
     b.getInstallStep().dependOn(&install_initrd.step);
+    b.step("initrd", "Install only the selected guest userland").dependOn(&install_initrd.step);
 
     // Build normal kernel image (`zig build` / `zig build run`) and ktest image (`zig build test-qemu`).
     const normal_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, if (ktest) .selftest else .normal, clock);
-    const install_img = b.addInstallFile(normal_img.disk_img, "img/cater-riscv64.img");
+    const install_img = b.addInstallFile(normal_img.disk_img, b.fmt("img/{s}", .{arch.image(b, false)}));
     b.getInstallStep().dependOn(&install_img.step);
     b.installArtifact(normal_img.kernel_exe);
 
@@ -208,6 +228,7 @@ pub fn build(b: *std.Build) void {
                 .optimize = .debug,
             }),
         });
+        t.root_module.addImport("guest", guest_mod);
         if (std.mem.startsWith(u8, path, "user/")) t.root_module.addImport("cater_abi", abi_mod);
         const tests = b.addRunArtifact(t);
         if (std.mem.eql(u8, path, "tools/layers.zig")) {
@@ -247,13 +268,14 @@ fn buildInitrd(
     mktar_exe: *std.Build.Step.Compile,
     user_target: std.Build.ResolvedTarget,
     abi_mod: *std.Build.Module,
+    arch: Arch,
     optimize: std.lang.Optimize,
-) std.Build.LazyPath {
+) ?std.Build.LazyPath {
     const user_sdk_mod = b.createModule(.{
         .root_source_file = b.path("user/lib/cater.zig"),
         .target = user_target,
         .optimize = optimize,
-        .code_model = .medany,
+        .code_model = if (arch == .riscv64) .medany else .small,
         .omit_frame_pointer = false,
         .red_zone = false,
         .pic = false,
@@ -289,7 +311,7 @@ fn buildInitrd(
             .root_source_file = b.path(if (std.mem.eql(u8, app_name, "utest")) "user/tests/utest.zig" else b.fmt("user/apps/{s}.zig", .{app_name})),
             .target = user_target,
             .optimize = optimize,
-            .code_model = .medany,
+            .code_model = if (arch == .riscv64) .medany else .small,
             .omit_frame_pointer = false,
             .red_zone = false,
             .pic = false,
@@ -304,7 +326,7 @@ fn buildInitrd(
             .strip = !keep_symbols,
             .target = user_target,
             .optimize = optimize,
-            .code_model = .medany,
+            .code_model = if (arch == .riscv64) .medany else .small,
             .omit_frame_pointer = false,
             .red_zone = false,
             .pic = false,
@@ -314,7 +336,7 @@ fn buildInitrd(
         });
         entry_mod.addImport("cater", user_sdk_mod);
         entry_mod.addImport("app", app_mod);
-        entry_mod.addAssemblyFile(b.path("user/lib/crt0_riscv64.S"));
+        entry_mod.addAssemblyFile(b.path(b.fmt("user/lib/crt0_{s}.S", .{@tagName(arch)})));
 
         const app_exe = b.addExecutable(.{
             .name = app_name,
@@ -334,7 +356,7 @@ fn buildInitrd(
     }
 
     // These programs are Linux ABI clients independent of Cater's SDK.
-    const linux = b.resolveTargetQuery(.{ .cpu_arch = .riscv64, .os_tag = .linux, .abi = .musl });
+    const linux = b.resolveTargetQuery(.{ .cpu_arch = user_target.result.cpu.arch, .os_tag = .linux, .abi = .musl });
     const warnings: []const []const u8 = &.{ "-Wall", "-Wextra", "-Werror" };
     const probe = b.addExecutable(.{
         .name = "musl-test",
@@ -388,13 +410,15 @@ fn buildInitrd(
     run_mktar.addPrefixedArtifactArg("bin/dynamic-test=", dynamic);
     const alpine = b.dependency("alpine", .{});
     run_mktar.addArg("--alpine");
-    run_mktar.addFileArg(alpine.path("riscv64/alpine-minirootfs-3.24.4-riscv64.tar.gz"));
+    run_mktar.addFileArg(alpine.path(b.fmt("{s}/alpine-minirootfs-3.24.4-{s}.tar.gz", .{ @tagName(arch), @tagName(arch) })));
     run_mktar.addArg("--file");
     run_mktar.addPrefixedFileArg("etc/musl-COPYRIGHT=", b.graph.path(.zig_lib, "libc/musl/COPYRIGHT"));
 
-    const busybox = b.dependency("busybox", .{});
     run_mktar.addArg("--busybox");
-    run_mktar.addFileArg(busybox.path("latest-1/musl/riscv64/rootfs.tar.gz"));
+    run_mktar.addFileArg(switch (arch) {
+        .riscv64 => b.dependency("busybox", .{}).path("latest-1/musl/riscv64/rootfs.tar.gz"),
+        .aarch64 => (b.lazyDependency("busybox_aarch64", .{}) orelse return null).path("latest-1/musl/arm64v8/rootfs.tar.gz"),
+    });
 
     run_mktar.addArg("--out");
     return run_mktar.addOutputFileArg("initrd.tar");
@@ -426,7 +450,7 @@ fn buildKernelAndImage(
         .root_source_file = b.path("src/main.zig"),
         .target = kernel_target,
         .optimize = optimize,
-        .code_model = .medany,
+        .code_model = if (arch == .riscv64) .medany else .small,
         .omit_frame_pointer = false,
         .red_zone = false,
         .pic = false,
@@ -436,21 +460,17 @@ fn buildKernelAndImage(
     });
     kernel_mod.addImport("cater_abi", abi_mod);
     kernel_mod.addOptions("build_options", opts);
+    kernel_mod.addImport("guest", abi_mod.import_table.get("guest").?);
 
-    // Compile RISC-V entry trampoline, trap vector, context switch, and SMP AP entry assembly.
-    kernel_mod.addAssemblyFile(b.path("src/boot/entry_riscv64.S"));
-    kernel_mod.addAssemblyFile(b.path("src/hal/arch/riscv64/trap_entry.S"));
-    kernel_mod.addAssemblyFile(b.path("src/hal/arch/riscv64/context.S"));
-    kernel_mod.addAssemblyFile(b.path("src/hal/arch/riscv64/ap_entry.S"));
+    kernel_mod.addAssemblyFile(b.path(b.fmt("src/boot/entry_{s}.S", .{@tagName(arch)})));
+    for ([_][]const u8{ "trap_entry.S", "context.S", "ap_entry.S" }) |source| {
+        kernel_mod.addAssemblyFile(b.path(b.fmt("src/hal/arch/{s}/{s}", .{ @tagName(arch), source })));
+    }
 
-    const freestanding_c_flags = [_][]const u8{
-        "-std=c99",
-        "-ffreestanding",
-        "-fno-stack-protector",
-        "-fno-pic",
-        "-mcmodel=medany",
-        "-mno-relax",
-        "-O2",
+    const common_flags = [_][]const u8{ "-std=c99", "-ffreestanding", "-fno-stack-protector", "-fno-pic", "-O2" };
+    const freestanding_c_flags: []const []const u8 = switch (arch) {
+        .riscv64 => &(common_flags ++ .{ "-mcmodel=medany", "-mno-relax" }),
+        .aarch64 => &(common_flags ++ .{"-mgeneral-regs-only"}),
     };
 
     // Compile freestanding Flanterm ANSI framebuffer terminal library.
@@ -461,15 +481,17 @@ fn buildKernelAndImage(
             "flanterm.c",
             "flanterm_backends/fb.c",
         },
-        .flags = &freestanding_c_flags,
+        .flags = freestanding_c_flags,
     });
 
     // Compile official dtc/libfdt with our freestanding libfdt_env.h pre-included so its
     // LIBFDT_ENV_H include guard supersedes dtc/libfdt/libfdt_env.h without modifying upstream files.
-    const libfdt_c_flags = freestanding_c_flags ++ [_][]const u8{
+    const libfdt_c_flags = b.allocator.alloc([]const u8, freestanding_c_flags.len + 2) catch @panic("out of memory");
+    @memcpy(libfdt_c_flags[0..freestanding_c_flags.len], freestanding_c_flags);
+    @memcpy(libfdt_c_flags[freestanding_c_flags.len..], &[_][]const u8{
         "-include",
         "src/lib/fdt_env/libfdt_env.h",
-    };
+    });
     kernel_mod.addIncludePath(b.path("src/lib/fdt_env"));
     kernel_mod.addIncludePath(dtc_dep.path("libfdt"));
     kernel_mod.addCSourceFiles(.{
@@ -482,7 +504,7 @@ fn buildKernelAndImage(
             "fdt_addresses.c",
             "fdt_strerror.c",
         },
-        .flags = &libfdt_c_flags,
+        .flags = libfdt_c_flags,
     });
 
     const kernel_exe = b.addExecutable(.{
@@ -496,8 +518,8 @@ fn buildKernelAndImage(
 
     const run_mkimage = b.addRunArtifact(mkimage_exe);
     run_mkimage.addArg("--efi");
-    run_mkimage.addFileArg(limine_dep.path("BOOTRISCV64.EFI"));
-    run_mkimage.addArgs(&.{ "--efi-name", "BOOTRISCV64.EFI" });
+    run_mkimage.addFileArg(limine_dep.path(arch.efi()));
+    run_mkimage.addArgs(&.{ "--efi-name", arch.efi() });
     run_mkimage.addArg("--conf");
     run_mkimage.addFileArg(b.path("config/limine.conf"));
     run_mkimage.addArg("--kernel");
@@ -505,7 +527,7 @@ fn buildKernelAndImage(
     run_mkimage.addArg("--initrd");
     run_mkimage.addFileArg(initrd_tar);
     run_mkimage.addArg("--out");
-    const disk_img = run_mkimage.addOutputFileArg(if (ktest) "cater-riscv64-ktest.img" else "cater-riscv64.img");
+    const disk_img = run_mkimage.addOutputFileArg(arch.image(b, ktest));
 
     return .{
         .kernel_exe = kernel_exe,
@@ -515,6 +537,7 @@ fn buildKernelAndImage(
 
 fn resolveUserTarget(b: *std.Build, arch: Arch) std.Build.ResolvedTarget {
     return switch (arch) {
+        .aarch64 => b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .freestanding, .abi = .none }),
         .riscv64 => blk: {
             var disabled = std.Target.Cpu.Feature.Set.empty;
             disabled.addFeature(@backingInt(std.Target.riscv.Feature.f));
@@ -541,6 +564,12 @@ fn resolveUserTarget(b: *std.Build, arch: Arch) std.Build.ResolvedTarget {
 
 fn resolveKernelTarget(b: *std.Build, arch: Arch) std.Build.ResolvedTarget {
     return switch (arch) {
+        .aarch64 => b.resolveTargetQuery(.{
+            .cpu_arch = .aarch64,
+            .os_tag = .freestanding,
+            .abi = .none,
+            .cpu_features_sub = std.Target.aarch64.featureSet(&.{ .fp_armv8, .neon }),
+        }),
         .riscv64 => blk: {
             var disabled = std.Target.Cpu.Feature.Set.empty;
             disabled.addFeature(@backingInt(std.Target.riscv.Feature.f));

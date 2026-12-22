@@ -23,8 +23,19 @@
     } \
 } while (0)
 
-_Static_assert(offsetof(ucontext_t, uc_mcontext) == 176, "RISC-V machine context");
-_Static_assert(sizeof(siginfo_t) == 128, "RISC-V siginfo");
+_Static_assert(offsetof(ucontext_t, uc_mcontext) == 176, "machine context");
+_Static_assert(sizeof(siginfo_t) == 128, "siginfo");
+
+#if defined(__aarch64__)
+#define SAVED_PC(ctx) ((ctx)->uc_mcontext.pc)
+/* AArch64 keeps TLS outside the general register array. */
+#define SAVED_THREAD(ctx) (__builtin_thread_pointer() && (ctx)->uc_mcontext.sp)
+#define BREAKPOINT "brk #0"
+#elif defined(__riscv)
+#define SAVED_PC(ctx) ((ctx)->uc_mcontext.__gregs[REG_PC])
+#define SAVED_THREAD(ctx) ((ctx)->uc_mcontext.__gregs[REG_TP])
+#define BREAKPOINT ".option push\n.option norvc\nebreak\n.option pop"
+#endif
 
 static unsigned char alternate[16384] __attribute__((aligned(16)));
 static volatile sig_atomic_t hits, failed, nested, sender, child_status;
@@ -42,8 +53,8 @@ static void observe(int sig, siginfo_t *info, void *raw) {
     int original = errno;
     uintptr_t local = (uintptr_t)&active;
     if (sig != SIGUSR1 || info->si_signo != sig || info->si_pid != getpid() ||
-        info->si_uid != 0 || !ctx->uc_mcontext.__gregs[REG_PC] ||
-        !ctx->uc_mcontext.__gregs[REG_TP] || sentinel != 4242 ||
+        info->si_uid != 0 || !SAVED_PC(ctx) ||
+        !SAVED_THREAD(ctx) || sentinel != 4242 ||
         local < (uintptr_t)alternate || local >= (uintptr_t)(alternate + sizeof alternate) ||
         sigaltstack(NULL, &stack) || stack.ss_flags != SS_ONSTACK ||
         sigprocmask(SIG_SETMASK, NULL, &active) || !sigismember(&active, SIGUSR1) ||
@@ -67,9 +78,9 @@ static void recurse(int sig) {
 static void breakpoint(int sig, siginfo_t *info, void *raw) {
     ucontext_t *ctx = raw;
     if (sig != SIGTRAP || info->si_signo != sig ||
-        (uintptr_t)info->si_addr != ctx->uc_mcontext.__gregs[REG_PC]) failed = 1;
+        (uintptr_t)info->si_addr != SAVED_PC(ctx)) failed = 1;
     /* Skip the non-compressed breakpoint to resume at the next instruction. */
-    ctx->uc_mcontext.__gregs[REG_PC] += 4;
+    SAVED_PC(ctx) += 4;
     hits++;
 }
 
@@ -104,7 +115,7 @@ static int contexts(void) {
     CHECK(kill(getpid(), SIGUSR1) == 0 && nested && hits == 2 && !failed);
     action = (struct sigaction){ .sa_sigaction = breakpoint, .sa_flags = SA_RESETHAND | SA_SIGINFO };
     CHECK(sigaction(SIGTRAP, &action, NULL) == 0);
-    __asm__ volatile (".option push\n.option norvc\nebreak\n.option pop" ::: "memory");
+    __asm__ volatile (BREAKPOINT ::: "memory");
     CHECK(hits == 3 && !failed);
     CHECK(sigaction(SIGTRAP, NULL, &actual) == 0 && actual.sa_handler == SIG_DFL);
     return 0;

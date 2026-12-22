@@ -1,6 +1,6 @@
 //! Unified Cater Userspace SDK root module (`cater`).
 //!
-//! Exposes shared ABI definitions (`abi`), Linux RISC-V POSIX wrappers (`posix`),
+//! Exposes shared ABI definitions (`abi`), Linux POSIX wrappers (`posix`),
 //! Cater Native Capability wrappers (`native`), and formatted console I/O (`io`)
 //! with strictly zero imports from kernel source packages.
 
