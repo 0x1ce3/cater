@@ -695,7 +695,9 @@ fn captureBoot(
             wd_thread.join();
         }
         var stdout_file_buf: [1024]u8 = undefined;
-        var stdout_writer: Io.File.Writer = .init(.stdout(), io, &stdout_file_buf);
+        // A new positional writer starts at offset zero on every boot and
+        // overwrites the preceding transcript when stdout is a regular file.
+        var stdout_writer: Io.File.Writer = .initStreaming(.stdout(), io, &stdout_file_buf);
         var chunk: [4096]u8 = undefined;
         while (true) {
             // A fill-to-capacity reader would deadlock on a short prompt.
