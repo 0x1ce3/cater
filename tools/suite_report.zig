@@ -258,6 +258,7 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Route diagnostics",
         "PCI memory inventory",
         "PCI command selection",
+        "PCI bus ownership",
     };
     return check(output, &titles);
 }

@@ -1016,13 +1016,16 @@ fn runTestBoot(
         const initial = try std.fmt.allocPrint(arena, "PCI fixture cleared={d} ports={d}", .{ bars, ports });
         const final = try std.fmt.allocPrint(arena, "PCI memory assigned={d} windows={d} pending=0", .{ bars, ports * 2 });
         const bridges: u8 = if (boot == .second) 4 else 0;
+        const paths = if (boot == .second) "PCI paths assigned=3 retained=1 nics=1 depth=3" else "PCI paths assigned=0 retained=0 nics=1 depth=0";
         const bus_state = if (boot == .second) "PCI buses assigned=3 retained=1" else "PCI buses assigned=0 retained=0";
         const report = try std.fmt.allocPrint(arena, "PCI resources assigned={d} windows={d} bridges={d} ", .{ bars, ports * 2, bridges });
         if (mem.indexOf(u8, captured.items, initial) == null or mem.indexOf(u8, captured.items, final) == null or
+            mem.indexOf(u8, captured.items, paths) == null or
             mem.indexOf(u8, captured.items, bus_state) == null or mem.indexOf(u8, captured.items, report) == null or
             (boot == .second and (mem.indexOf(u8, captured.items, "03:00.0 1af4:1041") == null or
                 mem.indexOf(u8, captured.items, "VirtIO Ethernet (PCI, IRQ 35)") == null))) return error.PciAssignmentFailed;
-    } else if (mem.indexOf(u8, captured.items, "PCI buses assigned=0 ") == null or
+    } else if (mem.indexOf(u8, captured.items, "PCI paths assigned=0 ") == null or
+        mem.indexOf(u8, captured.items, "PCI buses assigned=0 ") == null or
         mem.indexOf(u8, captured.items, "PCI memory assigned=0 windows=0 pending=0") == null or
         mem.indexOf(u8, captured.items, "PCI resources assigned=0 windows=0 ") == null or
         mem.indexOf(u8, captured.items, "PCI fixture cleared=") != null) return error.PciFirmwareChanged;

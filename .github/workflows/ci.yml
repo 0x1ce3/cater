@@ -67,6 +67,9 @@ jobs:
       - name: Verify PCI storage and direct and bridged VirtIO networking
         run: zig build test-qemu -Dvirtio-pci=true
 
+      - name: Recover PCI bus numbers and memory ranges through a switch
+        run: zig build test-pci
+
       - name: Verify broadcast and multicast on a private Ethernet link
         run: zig build test-groups
 
