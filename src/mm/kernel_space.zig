@@ -3,7 +3,7 @@
 //! Constructs Cater's own higher-half root page table (replacing Limine's boot
 //! page table), enforces strict W^X permissions across kernel ELF sections
 //! (`.text` RX, `.rodata` RO, `.data`/`.bss` RW), maps the complete HHDM
-//! (including framebuffer & DTB), switches `satp`, and provides dynamic
+//! (including framebuffer & DTB), activates the new root, and provides dynamic
 //! `kernelVmar()` and `mapMmio()` services.
 
 const std = @import("std");
@@ -108,10 +108,9 @@ pub fn init(info: *const boot_info.BootInfo, dtb_size: u64) !void {
     );
     kernel_space_ready = true;
 
-    log.info(.mm, "Activated Cater W^X {d}-level kernel page table (root_phys=0x{x:0>16}, satp=0x{x:0>16})", .{
+    log.info(.mm, "Activated Cater W^X {d}-level kernel page table (root_phys=0x{x:0>16})", .{
         root.levels,
         root.root_phys.value,
-        root.satpValue(),
     });
     log.info(.mm, "Kernel W^X segments: .text=0x{x}..0x{x} (RX), .rodata=0x{x}..0x{x} (R), .data+.bss=0x{x}..0x{x} (RW)", .{
         text_start,

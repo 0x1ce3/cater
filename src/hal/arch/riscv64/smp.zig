@@ -46,13 +46,13 @@ pub fn startSecondaryCpu(
     if (desc.is_bsp or ctx.cpu_id >= max_launch_blocks) return false;
 
     const root = mmu.PageTableRoot{
-        .root_phys = @import("../../../lib/addr.zig").PhysAddr.fromInt(ctx.kernel_pt_root_phys),
+        .root_phys = ctx.kernel_pt_root_phys,
         .levels = ctx.paging_levels,
     };
 
     const slot = &launch_blocks[ctx.cpu_id];
     slot.* = .{
-        .satp_value = root.satpValue(),
+        .satp_value = mmu.satpValue(root),
         .stack_top = ctx.stack_top,
         .per_cpu_ptr = ctx.per_cpu_ptr,
         .boot_ctx = ctx,

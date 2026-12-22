@@ -124,6 +124,12 @@ extern fn riscvThreadTrampoline() callconv(.c) noreturn;
 
 /// RISC-V 64 callee-saved execution context switching satisfying `hal.Context`.
 pub const Context = struct {
+    /// The psABI frame pointer is one word above the saved return address.
+    pub fn caller(fp: usize) cpu_types.Caller {
+        const record: *const cpu_types.Caller = @ptrFromInt(fp - @sizeOf(cpu_types.Caller));
+        return record.*;
+    }
+
     /// Layout matching the 112-byte frame pushed by `context.S:riscvSwitchContext`.
     pub const SavedFrame = extern struct {
         ra: u64 = 0,

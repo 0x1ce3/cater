@@ -555,7 +555,7 @@ pub fn bringUpSecondaryCpus(info: *const boot_info.BootInfo) !u32 {
             .arch_id = desc.arch_id,
             .stack_top = stack_top,
             .per_cpu_ptr = @intFromPtr(percpu.byId(desc.cpu_id)),
-            .kernel_pt_root_phys = root.root_phys.value,
+            .kernel_pt_root_phys = root.root_phys,
             .paging_levels = root.levels,
             .entry_fn = secondaryCpuMain,
         };
@@ -709,7 +709,7 @@ fn switchToNextLocked(cpu: *percpu.PerCpu, rq: *RunQueue, prev: *Thread, ticket:
     // Switch hardware address space before jumping onto `next`'s stack so any exiting
     // process's page table is guaranteed inactive once `prev.on_cpu` drops to false.
     const target_root = next.user_pt_root orelse resources.get().root;
-    if (hal.Mmu.currentSatp() != target_root.satpValue()) {
+    if (!target_root.isActive()) {
         target_root.activate();
     }
 

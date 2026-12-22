@@ -968,7 +968,7 @@ pub fn handleTrapException(info: hal.trap_types.TrapInfo, _: *anyopaque) bool {
         if (signal.queueFault(proc, @intCast(sig), info)) return true;
         log.warn(
             .proc,
-            "U-mode fault containment: terminating pid={d} ({s}) sig={d} kind={s} sepc=0x{x:0>16} stval=0x{x:0>16}",
+            "U-mode fault containment: terminating pid={d} ({s}) sig={d} kind={s} pc=0x{x:0>16} address=0x{x:0>16}",
             .{ proc.pid, proc.name(), sig, @tagName(info.kind), info.instruction_ptr, info.fault_addr },
         );
         exitCurrentSignal(sig);

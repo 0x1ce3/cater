@@ -18,7 +18,7 @@ pub fn testMemoryAndVmar() void {
     const mapped_va = mm_kernel.kernelVmar().mapVmo(vmo, hal.mmu_types.PageFlags.kernel_rw, mm_frame.page_size) catch
         @panic("ktest[2]: VMAR map failed");
 
-    const pattern = "Cater Sv48 W^X VMO/VMAR Coherence Check";
+    const pattern = "Cater W^X VMO/VMAR Coherence Check";
     const slice = mapped_va.toManyPtr(u8)[0 .. 3 * mm_frame.page_size];
     @memcpy(slice[0..pattern.len], pattern);
     slice[2 * mm_frame.page_size + 77] = 0x5A;
@@ -32,7 +32,7 @@ pub fn testMemoryAndVmar() void {
     vmo.release();
     if (mm_kernel.rootPageTable().translate(mapped_va) != null) @panic("ktest[2]: unmapped VA still present");
 
-    log.info(.ktest, "[PASS 2/8] Buddy PMM, Slab heap, VMO/VMAR Treap mapping & Sv48 unmap", .{});
+    log.info(.ktest, "[PASS 2/8] Buddy PMM, Slab heap, VMO/VMAR Treap mapping & page unmap", .{});
 }
 
 fn refuseTablePage() ?mm_as.PhysAddr {
