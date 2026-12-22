@@ -263,6 +263,18 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Interrupt diagnostics",
         "PCI interrupt bindings",
         "PCI interrupt diagnostics",
+        "Pipe SDK",
+        "Range copy SDK",
+        "Splice SDK",
+        "Transfer tools",
+        "Linux copy ranges",
+        "Linux pipe vectors",
+        "Linux splice streams",
+        "Linux pipe contention",
+        "Linux transfer limits",
+        "Linux transfer interruption",
+        "Linux transfer concurrency",
+        "Linux TCP splice",
     };
     return check(output, &titles);
 }
