@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、50 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、51 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 216 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 228 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -46,7 +46,7 @@ zig build run
 
 默认启动包省略了 Cater 用户程序的调试信息。需要调试某个程序时，用 `zig build -Duser-symbols=timeout` 指定程序名即可。内核的调试设置和运行时安全检查不受影响。
 
-构建和 QEMU 结束后，可以用 `zig build prune -- --dry-run` 预览过期文件，再用 `zig build prune` 清理。`.zig-cache/o` 内的启动镜像、initrd、内核、用户程序和主机工具按文件名各保留至少两份。测试程序按测试入口总数保留最近的若干份。构建清单仍引用的编译产物会额外保留。清理旧程序时只会带走同目录下的配套调试文件和目标文件。清理旧镜像和归档时还会移除对应的生成记录，确保 Zig 能重新构建。已安装镜像、交互数据盘和下载的依赖都会保留。
+构建和 QEMU 结束后，可以用 `zig build prune -- --dry-run` 预览过期文件，再用 `zig build prune` 清理。`.zig-cache/o` 内的启动镜像、initrd、内核、用户程序和主机工具按文件名各保留至少两份。其中包括 Zig 的 `configurer` 和项目的 `prune` 工具。以 `test` 和 `root` 命名的测试程序分别按测试入口总数保留。正在执行的清理程序和构建清单仍引用的编译产物会额外保留。清理旧程序时只会带走同目录下的配套调试文件和目标文件。清理旧镜像和归档时还会移除对应的生成记录，确保 Zig 能重新构建。已安装镜像、交互数据盘和下载的依赖都会保留。
 
 ## 静态 Linux 程序
 
@@ -349,7 +349,7 @@ musl-test --terminal
 dynamic-test --terminal-jobs
 ```
 
-在命令或管道末尾加上未被引号包围的 `&`，即可在后台运行外部程序。[shell](user/apps/shell_jobs.zig) 可同时管理 16 个作业，每条管道最多两个命令。省略编号时，`fg` 和 `bg` 选择最近启动且尚未结束的作业。`wait` 不带参数时等待各作业结束或暂停。按 **Ctrl+C** 中断等待会保留后台作业。`kill` 接受正整数 PID 或带 `%` 前缀的作业编号，默认发送 `TERM`。
+在命令或管道末尾加上未被引号包围的 `&`，即可在后台运行外部程序。[shell](user/apps/shell_jobs.zig) 可同时管理 16 个作业，每条管道最多八个命令。省略编号时，`fg` 和 `bg` 选择最近启动且尚未结束的作业。`wait` 不带参数时等待各作业结束或暂停。按 **Ctrl+C** 中断等待会保留后台作业。`kill` 接受正整数 PID 或带 `%` 前缀的作业编号，默认发送 `TERM`。
 
 **退格键** 删除一个字符，**Ctrl+W** 删除一个单词，**Ctrl+U** 清空当前行，**Ctrl+V** 原样输入下一个字节。shell 的命令行上限为 256 字节。暂停的程序重新回到前台时会恢复自己的[终端设置](docs/userspace-and-syscalls.md#terminal-control)。程序被中断后，shell 会恢复输入和回显。可用 `timeout -g 30 cat` 体验限时交互。
 
@@ -653,6 +653,23 @@ zig build run -Decho-port=53536 -Dudp-port=53537
 在 Cater 里运行 `muxd`，再用上面的 TCP 和 UDP 客户端分别测试。服务默认监听 TCP 2222 和 UDP 2223，最多同时处理 8 条 TCP 连接。每条连接单独保留尚未发完的数据，慢速客户端不会阻塞其他连接。
 
 在 Cater 里按 `q` 或关闭输入管道即可停止接收新连接。已有连接可以继续收发，空闲 30 秒后超时。退出时会显示连接数、数据报数量和[等待统计](docs/userspace-and-syscalls.md#descriptor-flags-and-readiness)。可用 `muxd TCP端口 UDP端口` 指定其他虚拟机端口，内置的 QEMU 转发目标固定为 2222 和 2223。
+
+## 文件和管道传输
+
+在交互式 shell 中运行下面的命令。第一行会输出一次 `Cater`，同时生成两个内容相同的文件。第三行只向第二个文件追加一行。
+
+```sh
+echo Cater | tee /tmp/original | cat | tee /tmp/mirror | cat
+cmp /tmp/original /tmp/mirror
+echo saved | tee -a /tmp/mirror
+pfiles -v | cat
+musl-test --transfer-vectors
+dynamic-test --transfer-tcp
+```
+
+[`tee`](user/apps/tee.zig) 将输入同时写到标准输出和最多 32 个文件。`-a` 表示追加，`-i` 忽略 SIGINT，路径以短横线开头时可以在前面加 `--`。某个文件写入失败时，其余输出仍会继续。多个进程同时读取同一条管道时，`tee` 用私有管道保证写入文件和标准输出的内容一致。清空目标文件前也会检查它是否与输入文件相同。[`cat`](user/apps/cat.zig) 用 `-` 表示标准输入，在支持的管道上使用 `splice`。[`cp`](user/apps/cp.zig) 使用 `copy_file_range`，读取动态生成的文件时可以回到缓冲读写。
+
+一条管道最多串联八个命令，整组共用一个作业号，输出重定向只作用于最后一个命令。`pfiles -v` 可以查看管道两端的排队字节数和容量。[传输系统调用](docs/userspace-and-syscalls.md#file-and-pipe-transfers) 使用内核缓冲区，每次最多传输 4096 字节，调用方需要处理短读写。
 
 ## 保存文件
 

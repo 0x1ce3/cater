@@ -17,7 +17,7 @@ const Output = struct {
 const outputs = blk: {
     const archive_names = [_][]const u8{ "cater-riscv64.img", "cater-riscv64-ktest.img", "initrd.tar" };
     const target_names = artifacts.user_apps ++ [_][]const u8{ "cater.elf", "cater-ktest.elf", "musl-test", "dynamic-test", "libplugin.so", "libcounter.so" };
-    const tools = [_][]const u8{ "qemu-runner", "fatcheck", "mktar", "mkimage", "test" };
+    const tools = [_][]const u8{ "qemu-runner", "fatcheck", "mktar", "mkimage", "test", "root", "configurer", "prune" };
     var list: [archive_names.len + target_names.len + 2 * tools.len]Output = undefined;
     for (archive_names, 0..) |name, i| list[i] = .{ .name = name, .archive = true };
     for (target_names, archive_names.len..) |name, i| {
@@ -25,7 +25,9 @@ const outputs = blk: {
     }
     for (tools, 0..) |name, i| {
         const k = archive_names.len + target_names.len + 2 * i;
-        const limit = if (mem.eql(u8, name, "test")) artifacts.host_tests.len else 2;
+        // Zig test with an explicit -Mroot emits root instead of test.
+        const suite = mem.eql(u8, name, "test") or mem.eql(u8, name, "root");
+        const limit = if (suite) artifacts.host_tests.len else 2;
         list[k] = .{ .name = name, .companions = &.{name ++ "_zcu.o"}, .keep = limit };
         list[k + 1] = .{ .name = name ++ ".exe", .companions = &.{ name ++ "_zcu.obj", name ++ ".pdb" }, .keep = limit };
     }
@@ -124,7 +126,13 @@ fn protectOutputs(io: Io, alloc: mem.Allocator, manifests: Io.Dir, live: *Live) 
     }
 }
 
-fn prune(io: Io, alloc: mem.Allocator, root: Io.Dir, manifests: ?Io.Dir, dry: bool) !Result {
+const Options = struct {
+    dry: bool = false,
+    running: ?Cache.HexDigest = null,
+};
+
+fn prune(io: Io, alloc: mem.Allocator, root: Io.Dir, manifests: ?Io.Dir, options: Options) !Result {
+    const dry = options.dry;
     var live: Live = .empty;
     defer live.deinit(alloc);
     if (manifests) |dir| try protectOutputs(io, alloc, dir, &live);
@@ -162,6 +170,9 @@ fn prune(io: Io, alloc: mem.Allocator, root: Io.Dir, manifests: ?Io.Dir, dry: bo
             retained[file.kind] += 1;
             continue;
         }
+        // The cleaner may have been invoked from an older checkout.
+        // Never unlink its executable or companions, even on a cache miss.
+        if (options.running) |hash| if (mem.eql(u8, &hash, &file.hash)) continue;
         if (live.get(file.hash)) |manifest| {
             // Each archive has its own run step keyed by the exact input paths.
             // Retire that step first so a future checkout can regenerate it.
@@ -191,7 +202,12 @@ pub fn main(init: std.process.Init) !void {
     defer root.close(io);
     const manifests = try cache.openDir(io, "h", .{ .iterate = true, .follow_symlinks = false });
     defer manifests.close(io);
-    const result = try prune(io, init.gpa, root, manifests, dry);
+    const directory = try std.process.executableDirPathAlloc(io, init.arena.allocator());
+    const hash = std.fs.path.basename(directory);
+    const result = try prune(io, init.gpa, root, manifests, .{
+        .dry = dry,
+        .running = if (isHash(hash)) hash[0..32].* else null,
+    });
     std.debug.print("{s} {d} cached build files ({d} bytes)\n", .{
         if (dry) "Would remove" else "Removed", result.files, result.bytes,
     });
@@ -211,11 +227,11 @@ test "keep two builds per output and ignore data disks, tools and nested paths" 
     }
     try tmp.dir.createDirPath(io, first ++ "/nested");
     try tmp.dir.writeFile(io, .{ .sub_path = first ++ "/nested/initrd.tar", .data = "keep" });
-    const preview = try prune(io, t.allocator, tmp.dir, null, true);
+    const preview = try prune(io, t.allocator, tmp.dir, null, .{ .dry = true });
     try t.expectEqual(6, preview.files);
     try t.expectEqual(24, preview.bytes);
-    try t.expectEqual(preview, try prune(io, t.allocator, tmp.dir, null, false));
-    try t.expectEqual(0, (try prune(io, t.allocator, tmp.dir, null, false)).files);
+    try t.expectEqual(preview, try prune(io, t.allocator, tmp.dir, null, .{}));
+    try t.expectEqual(0, (try prune(io, t.allocator, tmp.dir, null, .{})).files);
     for ([_][]const u8{ first ++ "/cater-data.img", first ++ "/nested/initrd.tar", "m16-qemu/initrd.tar" }) |path| {
         try t.expectEqual(4, (try tmp.dir.statFile(io, path, .{})).size);
     }
@@ -236,10 +252,10 @@ test "retire exact companion files with their binary and retain test roots" {
         }
         for (preserved) |name| try dir.writeFile(io, .{ .sub_path = name, .data = "keep" });
     }
-    const preview = try prune(io, t.allocator, tmp.dir, null, true);
+    const preview = try prune(io, t.allocator, tmp.dir, null, .{ .dry = true });
     try t.expectEqual(Result{ .files = 5, .bytes = 15 }, preview);
-    try t.expectEqual(preview, try prune(io, t.allocator, tmp.dir, null, false));
-    try t.expectEqual(Result{}, try prune(io, t.allocator, tmp.dir, null, true));
+    try t.expectEqual(preview, try prune(io, t.allocator, tmp.dir, null, .{}));
+    try t.expectEqual(Result{}, try prune(io, t.allocator, tmp.dir, null, .{ .dry = true }));
     for (hashes) |hash| {
         const dir = try tmp.dir.openDir(io, hash, .{});
         defer dir.close(io);
@@ -275,13 +291,49 @@ test "protect a live compiler output and invalidate only the retired archive man
             try dir.writeFile(io, .{ .sub_path = output, .data = "new" });
         }
     }
-    const preview = try prune(io, t.allocator, o, h, true);
+    const preview = try prune(io, t.allocator, o, h, .{ .dry = true });
     try t.expectEqual(Result{ .files = 2, .bytes = 3 + record.len }, preview);
-    try t.expectEqual(preview, try prune(io, t.allocator, o, h, false));
-    try t.expectEqual(Result{}, try prune(io, t.allocator, o, h, true));
+    try t.expectEqual(preview, try prune(io, t.allocator, o, h, .{}));
+    try t.expectEqual(Result{}, try prune(io, t.allocator, o, h, .{ .dry = true }));
     try t.expectEqual(record.len, (try h.statFile(io, names[0], .{})).size);
     try t.expectError(error.FileNotFound, h.statFile(io, names[1], .{}));
     const dir = try o.openDir(io, &try outputHash(names[0], &record), .{});
     defer dir.close(io);
     try t.expectEqual(3, (try dir.statFile(io, "utest", .{})).size);
+}
+
+test "keep the running cleaner and named test roots while retiring old build tools" {
+    const t = std.testing;
+    const io = t.io;
+    var tmp = t.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const hashes = [_][]const u8{
+        "00000000000000000000000000000000",
+        "11111111111111111111111111111111",
+        "22222222222222222222222222222222",
+        "33333333333333333333333333333333",
+    };
+    const tools = [_][]const u8{
+        "configurer", "configurer_zcu.o", "configurer.exe", "configurer.pdb", "configurer_zcu.obj",
+        "prune",      "prune_zcu.o",      "prune.exe",      "prune.pdb",      "prune_zcu.obj",
+    };
+    const other = [_][]const u8{ "root.exe", "root.pdb", "root_zcu.obj", "root", "root_zcu.o", "configurer.txt" };
+    for (hashes) |name| {
+        const dir = try tmp.dir.createDirPathOpen(io, name, .{});
+        defer dir.close(io);
+        for (tools ++ other) |file| try dir.writeFile(io, .{ .sub_path = file, .data = "x" });
+    }
+    const running = hashes[0][0..32].*;
+    const preview = try prune(io, t.allocator, tmp.dir, null, .{ .dry = true, .running = running });
+    try t.expectEqual(Result{ .files = tools.len, .bytes = tools.len }, preview);
+    try t.expectEqual(preview, try prune(io, t.allocator, tmp.dir, null, .{ .running = running }));
+    try t.expectEqual(Result{}, try prune(io, t.allocator, tmp.dir, null, .{ .dry = true, .running = running }));
+    for (hashes) |name| {
+        const dir = try tmp.dir.openDir(io, name, .{});
+        defer dir.close(io);
+        for (other) |file| try t.expectEqual(1, (try dir.statFile(io, file, .{})).size);
+        if (mem.eql(u8, name, &running)) {
+            for (tools) |file| try t.expectEqual(1, (try dir.statFile(io, file, .{})).size);
+        }
+    }
 }

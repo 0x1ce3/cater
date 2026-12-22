@@ -42,7 +42,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.fcntl => sysFcntl(proc, args[0], args[1], args[2]),
         // Linux consumes an unsigned int request. Musl can sign-extend bit 31.
         posix.Sys.ioctl => sysIoctl(proc, args[0], @truncate(args[1]), args[2]),
-        posix.Sys.sendfile => sysSendfile(proc, args[0], args[1], args[2], args[3]),
+        posix.Sys.sendfile, posix.Sys.copy_file_range, posix.Sys.splice, posix.Sys.vmsplice, posix.Sys.tee => @import("transfers.zig").dispatch(proc, nr, args),
         posix.Sys.kill...posix.Sys.rt_sigreturn, posix.Sys.rt_tgsigqueueinfo => signals.dispatch(proc, frame, nr, args),
         posix.Sys.ppoll, posix.Sys.pselect6 => @import("multiplex.zig").dispatch(proc, nr, args),
         posix.Sys.signalfd4, posix.Sys.epoll_create1, posix.Sys.epoll_ctl, posix.Sys.epoll_pwait, posix.Sys.epoll_pwait2, posix.Sys.eventfd2, posix.Sys.timerfd_create, posix.Sys.timerfd_settime, posix.Sys.timerfd_gettime => @import("events.zig").dispatch(proc, nr, args),
@@ -173,6 +173,11 @@ fn sysIoctl(proc: *Process, raw: u64, request: u32, arg: u64) i64 {
     const fd = castFd(raw) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
     defer file.release();
+    if (file.vnode.kind == .fifo and request == posix.tty.FIONREAD) {
+        const available: i32 = @intCast(file.stat().size);
+        mm_usercopy.writeUserValue(i32, proc.image.space, arg, &available) catch |e| return mapError(e);
+        return 0;
+    }
     if (@import("../subsystems/net/socket.zig").Socket.fromFile(file) != null)
         return @import("interfaces.zig").ioctl(proc, request, arg);
     if (vfs.devfs.isRtc(file.vnode)) {
@@ -199,6 +204,15 @@ fn sysFcntl(proc: *Process, raw: u64, cmd: u64, arg: u64) i64 {
     const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
     defer file.release();
     if (cmd == posix.F_GETFL) return file.statusFlags();
+    if (cmd == posix.F_GETPIPE_SZ or cmd == posix.F_SETPIPE_SZ) {
+        const request: ?u64 = if (cmd == posix.F_SETPIPE_SZ) @as(u32, @truncate(arg)) else null;
+        const size = vfs.pipe.capacity(file.vnode, request) catch |err| return switch (err) {
+            error.NotPipe => negErrno(.EBADF),
+            error.CapacityLimit => negErrno(.EPERM),
+            else => mapError(err),
+        };
+        return @intCast(size);
+    }
     const mode = file.nonblockingFlag();
     if (cmd != posix.F_SETFL) return negErrno(.EINVAL);
     // musl adds O_LARGEFILE even when only changing O_NONBLOCK on a socket.
@@ -451,37 +465,6 @@ fn sysLseek(proc: *Process, fd_raw: u64, offset_raw: u64, whence_raw: u64) i64 {
 
     const new_off = file.seek(@bitCast(offset_raw), @truncate(whence_raw)) catch |e| return mapError(e);
     return @intCast(new_off);
-}
-
-// Limit each transfer to a page. A short write must not consume the rest
-// of the read, particularly on a nonblocking pipe with little free space.
-noinline fn sysSendfile(proc: *Process, out_raw: u64, in_raw: u64, offset_va: u64, count: u64) i64 {
-    const src = proc.fd_table.getRetained(castFd(in_raw) orelse return negErrno(.EBADF)) catch |e| return mapError(e);
-    defer src.release();
-    const dst = proc.fd_table.getRetained(castFd(out_raw) orelse return negErrno(.EBADF)) catch |e| return mapError(e);
-    defer dst.release();
-    if (src.flags & posix.O_ACCMODE == posix.O_WRONLY or dst.flags & posix.O_ACCMODE == posix.O_RDONLY)
-        return negErrno(.EBADF);
-    if (src.vnode.kind != .file or dst.vnode.kind == .anonymous or src.vnode == dst.vnode or dst.flags & posix.O_APPEND != 0)
-        return negErrno(.EINVAL);
-    var offset: u64 = 0;
-    if (offset_va != 0) {
-        offset = mm_usercopy.readUserValue(u64, proc.image.space, offset_va) catch |e| return mapError(e);
-        if (offset > std.math.maxInt(i64)) return negErrno(.EINVAL);
-        // Validate both ends before a write can escape to the destination.
-        for ([_]u64{ offset_va, offset_va + 7 }) |va| {
-            const pa = proc.image.space.pinUserPageForCopy(va, true) orelse return negErrno(.EFAULT);
-            _ = mm_frame.decRef(pa);
-        }
-    }
-    if (count == 0) return 0;
-    const bounce = proc.ioBuffer() catch return negErrno(.ENOMEM);
-    const written = src.transferTo(dst, if (offset_va != 0) offset else null, bounce[0..@min(count, bounce.len)], proc.limits.fsize.current()) catch |e| return common.writeError(proc, e);
-    if (offset_va != 0 and written > 0) {
-        const next = offset + written;
-        mm_usercopy.writeUserValue(u64, proc.image.space, offset_va, &next) catch |e| return mapError(e);
-    }
-    return @intCast(written);
 }
 
 noinline fn sysGetrandom(proc: *Process, buf_va: u64, count: u64, flags: u64) i64 {

@@ -87,6 +87,7 @@ pub fn mapError(err: anyerror) i64 {
         error.NoSpace => negErrno(.ENOSPC),
         error.InvalidArgument, error.InvalidPath, error.InvalidRange, error.InvalidAlignment, error.InvalidAddress => negErrno(.EINVAL),
         error.InvalidSeek => negErrno(.ESPIPE),
+        error.FileOffsetOverflow => negErrno(.EOVERFLOW),
         error.BrokenPipe, error.PeerClosed => negErrno(.EPIPE),
         error.AlreadyConnected => negErrno(.EISCONN),
         error.InProgress => negErrno(.EINPROGRESS),

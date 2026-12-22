@@ -250,11 +250,16 @@ int test_proc_fds(void) {
 
     int pipes[2], sockets[2];
     CHECK(!pipe2(pipes, O_NONBLOCK | O_CLOEXEC));
+    CHECK(fcntl(pipes[1], F_SETPIPE_SZ, 4097) == 8192);
+    CHECK(write(pipes[1], "queued", 6) == 6);
     CHECK(!fstat(pipes[0], &st) && !fstat(pipes[1], &observed) && st.st_ino == observed.st_ino);
     for (int i = 0; i < 2; ++i) {
         inode_link(dir, pipes[i], "pipe");
         snprintf(name, sizeof name, "%d", pipes[i]);
         CHECK(load(info, name, buf, sizeof buf));
+        char *extra = strstr(buf, "pipe-bytes:");
+        CHECK(extra && !strcmp(extra, "pipe-bytes:\t6\npipe-size:\t8192\n"));
+        *extra = '\0';
         check_info(buf, 0, (i ? O_WRONLY : O_RDONLY) | O_CLOEXEC | O_NONBLOCK, st.st_ino);
         FAILS(openat(dir, name, O_RDWR), ENXIO);
         close(pipes[i]);

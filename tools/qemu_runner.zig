@@ -1037,6 +1037,9 @@ fn runTestBoot(
     const result = try captureBoot(io, arena, argv, timeout_sec, @tagName(boot), &script);
     const term = result.term;
     const captured = result.captured;
+    // Report a failed guest suite before checking markers emitted later.
+    if (mem.indexOf(u8, captured.items, "KERNEL PANIC:") != null or
+        mem.indexOf(u8, captured.items, "[UTEST] FAIL:") != null) return error.KernelSelfTestFailed;
     if (mem.indexOf(u8, captured.items, irq.controller.marker()) == null) return error.WrongInterruptController;
     const found_marker = script.missing() == null and completeSuites(captured.items, boot == .first, rng) and mem.indexOf(u8, captured.items, expect_marker) != null;
     const recovered = mem.indexOf(u8, captured.items, "FAT32 recovery completed (replay)") != null;

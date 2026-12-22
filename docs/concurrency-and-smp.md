@@ -53,6 +53,14 @@ A reader registers an I/O waiter before taking the lifecycle lock. It rechecks t
 
 Each [pseudoterminal](userspace-and-syscalls.md#pseudoterminals) has separate notification keys for master and slave activity. The same lifecycle lock orders control changes, line edits, output packets, last close and a bounded inventory snapshot. Master writes process up to 256 input bytes per lock acquisition. Echo reserves room for one bounded erase before processing input. Flow control and flushing signals can cross a full queue. A blocked writer releases all locks before waiting for the peer to consume data. Terminal links in the process table are borrowed under the lifecycle lock and disappear before a slot can be reused.
 
+### Pipe reservations
+
+Each end pins the shared ring. The [reader](../src/subsystems/vfs/pipe.zig) subscribes before checking the queue and copies one prefix under the rank-4 lock. At most one reader owns the head. The claimed bytes count toward occupancy, so append and resize preserve them. Completion consumes only the accepted prefix and releases the rest. A failed copy or destination write releases the claim with zero consumption. A full destination pipe causes a retry after dropping the source claim. Two pipe locks are never held together.
+
+Resize allocates outside the lock, rechecks the current byte count while locked and copies the logical sequence including wraparound. The old buffer is freed after unlocking. Notifications wake blocked readers and writers after the ring becomes observable, including atomic writers waiting for more than one free byte. Separate readable and writable edges support epoll.
+
+[Regular file transfers](../src/subsystems/vfs/file_object.zig) take shared cursor mutexes in order of the open description addresses. Explicit offsets skip their cursor. A file-to-pipe transfer releases its cursor before sleeping for output space and samples it again after waking. Local streams and TCP reserve input before the pipe append and commit only if the append succeeds.
+
 ### I/O waits and deadlines
 
 The [I/O waiter](../src/ke/sync/io_wait.zig) links one stack node per call under a rank-4 IRQ lock. Its keys are object addresses used only for equality. A `ppoll` scan registers the descriptor table and at most two keys per entry before sampling state. Closing or replacing a file wakes the table subscribers. Each new scan looks up the current file again. Reusing an address may force an extra scan, but the subscriber never follows a stale pointer.

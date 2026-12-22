@@ -9,7 +9,7 @@ const api = cater.posix;
 const io = cater.io;
 const parser = @import("shell_parser.zig");
 const arg = @import("signal_arg.zig");
-const Pipeline = @import("shell_pipeline.zig").Pipeline;
+const Pipeline = @import("shell_pipeline.zig").Pipeline(parser.max_stages);
 const modes_request = p.tty.TCSETS;
 
 const Job = struct {
@@ -231,34 +231,35 @@ pub const Manager = struct {
         }
     }
 
-    /// Launch one external command or both ends of a pipe. Each child
-    /// inherits exactly the same signal mask the parent received on entry.
+    /// Only the previous read end and one new pipe are needed at any fork.
+    /// Keep children behind the gate until every fork and group assignment
+    /// succeeds, including pipelines launched without a controlling terminal.
     pub fn launch(self: *Manager, line: []const u8, parsed: *const parser.Line, comptime exec: anytype) !void {
         if (parsed.background and self.shell == 0) return error.NoTerminal;
         const job = try self.allocate(line);
         var gate: cater.JobGate = .{};
         defer gate.release();
-        var pipe: [2]i32 = .{ -1, -1 };
-        defer closePipe(&pipe);
+        var input: i32 = -1;
+        defer closeFd(&input);
         errdefer job.abort();
-        const pipeline = parsed.right.count != 0;
-        if (pipeline and api.pipe2(&pipe, p.O_CLOEXEC) != 0) return error.Pipe;
-        if (self.shell != 0) try gate.open();
-        const count: usize = if (pipeline) 2 else 1;
-        for (0..count) |i| {
+        const gated = self.shell != 0 or parsed.count > 1;
+        if (gated) try gate.open();
+        for (parsed.stages[0..parsed.count], 0..) |*stage, i| {
+            const final = i + 1 == parsed.count;
+            var next: [2]i32 = .{ -1, -1 };
+            defer for (&next) |*fd| closeFd(fd);
+            if (!final and api.pipe2(&next, p.O_CLOEXEC) != 0) return error.Pipe;
             const pid = api.fork();
             if (pid < 0) return error.Fork;
             if (pid == 0) {
-                if (self.shell != 0) {
-                    gate.join(job.group) catch api.exitGroup(126);
-                    if (api.sigprocmask(p.SIG_SETMASK, &self.inherited, null) != 0) api.exitGroup(126);
-                }
-                if (pipeline) {
-                    const dest: usize = 1 - i;
-                    if (api.dup3(pipe[dest], @intCast(dest), 0) < 0) api.exitGroup(126);
-                    closePipe(&pipe);
-                }
-                exec(if (i == 0) parsed.left.args() else parsed.right.args(), if (i + 1 == count) parsed.output else null);
+                if (gated) gate.join(if (self.shell != 0) job.group else null) catch api.exitGroup(126);
+                if (self.shell != 0 and api.sigprocmask(p.SIG_SETMASK, &self.inherited, null) != 0) api.exitGroup(126);
+                closeFd(&next[0]);
+                if (input >= 0 and api.dup3(input, 0, 0) < 0) api.exitGroup(126);
+                if (next[1] >= 0 and api.dup3(next[1], 1, 0) < 0) api.exitGroup(126);
+                closeFd(&input);
+                closeFd(&next[1]);
+                exec(stage.args(), if (final) parsed.output else null);
             }
             const child: u32 = @intCast(pid);
             job.commands.add(i, child);
@@ -266,19 +267,19 @@ pub const Manager = struct {
                 if (i == 0) job.group = child;
                 if (api.setpgid(child, job.group) != 0) return error.Group;
             }
+            closeFd(&input);
+            input = next[0];
+            next[0] = -1;
         }
-        closePipe(&pipe);
         if (parsed.background) {
             job.report(1);
             gate.release();
         } else try self.runForeground(job, &gate);
     }
 
-    fn closePipe(pipe: *[2]i32) void {
-        for (pipe) |*fd| {
-            if (fd.* >= 0) _ = api.close(fd.*);
-            fd.* = -1;
-        }
+    fn closeFd(fd: *i32) void {
+        if (fd.* >= 0) _ = api.close(fd.*);
+        fd.* = -1;
     }
 
     fn wait(self: *Manager, job: *Job) !void {

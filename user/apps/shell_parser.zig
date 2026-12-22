@@ -1,12 +1,14 @@
-//! Userspace shell grammar for a command, one optional pipe and stdout
-//! redirection and a final background operator. All strings borrow a caller-owned buffer through fork/exec.
+//! Userspace grammar for bounded pipelines with optional redirection and
+//! background execution. All strings borrow one buffer through fork/exec.
 //! Parse the entire input before opening a destination or starting a child.
 
 const std = @import("std");
 
 /// Maximum input length in bytes, excluding the line terminator.
 pub const max_line = 256;
-/// Maximum argv length for each side of the pipe.
+/// Bound the number of children in one process group.
+pub const max_stages = 8;
+/// Maximum argv length for each pipeline stage.
 pub const max_args = 16;
 
 const Command = struct {
@@ -25,10 +27,10 @@ pub const Output = struct {
     append: bool,
 };
 
-/// A missing pipe leaves the second command empty.
+/// Commands execute from left to right under a single job number.
 pub const Line = struct {
-    left: Command = .{},
-    right: Command = .{},
+    stages: [max_stages]Command = @splat(.{}),
+    count: usize = 1,
     output: ?Output = null,
     background: bool = false,
 };
@@ -38,7 +40,7 @@ pub const Line = struct {
 pub fn parse(input: []const u8, storage: *[max_line + 1]u8) !Line {
     if (input.len > max_line) return error.LineTooLong;
     var line = Line{};
-    var command = &line.left;
+    var command = &line.stages[0];
     var redirect: ?bool = null;
     var i: usize = 0;
     var pos: usize = 0;
@@ -58,8 +60,9 @@ pub fn parse(input: []const u8, storage: *[max_line + 1]u8) !Line {
             if (command.count == 0 or redirect != null) return error.InvalidSyntax;
             i += 1;
             if (ch == '|') {
-                if (command == &line.right) return error.InvalidSyntax;
-                command = &line.right;
+                if (line.count == max_stages) return error.TooManyStages;
+                command = &line.stages[line.count];
+                line.count += 1;
             } else {
                 const append = i < input.len and input[i] == '>';
                 if (append) i += 1;
@@ -111,14 +114,14 @@ pub fn parse(input: []const u8, storage: *[max_line + 1]u8) !Line {
 test "quoted operators, empty arguments and adjacent fragments survive a pipeline" {
     var storage: [max_line + 1]u8 = undefined;
     const line = try parse("echo 'a | b > c' \"\"|cat>>/data/\"Notes 1\"/'my file'.txt ", &storage);
-    try std.testing.expectEqual(3, line.left.count);
-    try std.testing.expectEqualStrings("a | b > c", line.left.args()[1]);
-    try std.testing.expectEqualStrings("", line.left.args()[2]);
-    try std.testing.expectEqualStrings("cat", line.right.args()[0]);
+    try std.testing.expectEqual(3, line.stages[0].count);
+    try std.testing.expectEqualStrings("a | b > c", line.stages[0].args()[1]);
+    try std.testing.expectEqualStrings("", line.stages[0].args()[2]);
+    try std.testing.expectEqualStrings("cat", line.stages[1].args()[0]);
     try std.testing.expect(line.output.?.append);
     try std.testing.expectEqualStrings("/data/Notes 1/my file.txt", line.output.?.path);
     const simple = try parse("mkdir '/data/new folder'", &storage);
-    try std.testing.expectEqualStrings("/data/new folder", simple.left.args()[1]);
+    try std.testing.expectEqualStrings("/data/new folder", simple.stages[0].args()[1]);
     try std.testing.expect(simple.output == null);
 }
 
@@ -126,7 +129,7 @@ test "only an unquoted final ampersand backgrounds the whole job" {
     var storage: [max_line + 1]u8 = undefined;
     const line = try parse("echo 'a&b'|cat>>'c&d'&  ", &storage);
     try std.testing.expect(line.background and line.output.?.append);
-    try std.testing.expectEqualStrings("a&b", line.left.args()[1]);
+    try std.testing.expectEqualStrings("a&b", line.stages[0].args()[1]);
     try std.testing.expectEqualStrings("c&d", line.output.?.path);
     try std.testing.expect(!(try parse("echo '&'", &storage)).background);
     for ([_][]const u8{ "&", "echo&&", "echo& cat", "cat >&", "cat | &", "echo >x & > y" }) |bad|
@@ -135,7 +138,7 @@ test "only an unquoted final ampersand backgrounds the whole job" {
 
 test "malformed or truncated lines never produce an executable command" {
     var storage: [max_line + 1]u8 = undefined;
-    for ([_][]const u8{ "|cat", "cat|", "cat||cat", "a|b|c", "a|>b", ">out", "a>>>b", "a > ", "a > ''", "a > b c", "a > b | c", "a>b>c", "''>b", "a\x00b" }) |bad| {
+    for ([_][]const u8{ "|cat", "cat|", "cat||cat", "a|b||c", "a|>b", ">out", "a>>>b", "a > ", "a > ''", "a > b c", "a > b | c", "a>b>c", "''>b", "a\x00b" }) |bad| {
         try std.testing.expectError(error.InvalidSyntax, parse(bad, &storage));
     }
     try std.testing.expectError(error.UnclosedQuote, parse("echo > 'a file", &storage));
@@ -143,5 +146,20 @@ test "malformed or truncated lines never produce an executable command" {
     const bytes: [max_line + 1]u8 = @splat('a');
     try std.testing.expectError(error.LineTooLong, parse(&bytes, &storage));
     const full = try parse(bytes[0..max_line], &storage);
-    try std.testing.expectEqual(max_line, full.left.args()[0].len);
+    try std.testing.expectEqual(max_line, full.stages[0].args()[0].len);
+}
+
+test "pipelines share one final output and reject empty or excess stages" {
+    const t = std.testing;
+    var storage: [max_line + 1]u8 = undefined;
+    const line = try parse("echo 'x|y' | tee /tmp/a | cat|cat|cat|cat|cat|cat >> 'my file' &", &storage);
+    try t.expectEqual(max_stages, line.count);
+    try t.expect(line.background and line.output.?.append);
+    try t.expectEqualStrings("my file", line.output.?.path);
+    try t.expectEqualStrings("x|y", line.stages[0].args()[1]);
+    try t.expectEqualStrings("/tmp/a", line.stages[1].args()[1]);
+    for (line.stages[2..]) |*stage| try t.expectEqualStrings("cat", stage.args()[0]);
+    try t.expectError(error.TooManyStages, parse("a|b|c|d|e|f|g|h|i", &storage));
+    for ([_][]const u8{ "a|b|", "a|b | >out", "a|b >out|c", "a|b|&", "a|''|c" }) |bad|
+        try t.expectError(error.InvalidSyntax, parse(bad, &storage));
 }

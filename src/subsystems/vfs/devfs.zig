@@ -133,6 +133,12 @@ pub fn rootVnode() *Vnode {
     return &root_node.vnode;
 }
 
+/// The null and zero devices can repeat a read after a competing pipe
+/// writer takes the last space. No device cursor or input is lost.
+pub fn isNullOrZero(node: *const Vnode) bool {
+    return node == &null_node.vnode or node == &zero_node.vnode;
+}
+
 /// Both clock paths refer to the same read-only device.
 pub fn isRtc(v: *const Vnode) bool {
     return v.ops == &rtc_ops;
