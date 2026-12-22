@@ -41,7 +41,7 @@ fn showResources(index: u64, info: PciInfo) bool {
         if (res.secondary == 0) {
             cater.io.writeAll(1, "  No secondary bus\n");
         } else {
-            cater.io.print("  Buses {x:0>2}-{x:0>2}\n", .{ res.secondary, res.subordinate });
+            cater.io.print("  Buses {x:0>2}-{x:0>2} {s}\n", .{ res.secondary, res.subordinate, origin(res.flags & Resources.bus_assigned != 0) });
         }
         if (res.memory_window != 0)
             cater.io.print("  Memory window {d} bytes {s}\n", .{ res.memory_window, origin(res.flags & Resources.memory_changed != 0) });
