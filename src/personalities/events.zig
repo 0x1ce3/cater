@@ -1,5 +1,5 @@
-//! Layer 4 Linux counters, timers, signal descriptors and poll sets. Retain one open description
-//! for each operation. All record transfers use the kernel usercopy path
+//! Layer 4 file watches, counters, timers, signals and poll sets retain an
+//! open description for each operation. Record transfers use usercopy
 //! outside descriptor table and event source locks.
 
 const std = @import("std");
@@ -13,14 +13,17 @@ const EventPoll = @import("../subsystems/vfs/event_poll.zig").EventPoll;
 const time = @import("../ke/time.zig");
 const scheduler = @import("../ke/sched/scheduler.zig");
 const io_wait = @import("../ke/sync/io_wait.zig");
+const notify = @import("../subsystems/vfs/notify.zig");
 const EventFile = @import("../subsystems/vfs/event_file.zig").EventFile;
 const common = @import("posix_common.zig");
 const neg = abi.negErrno;
 const mapError = common.mapError;
 
-/// Dispatch Linux counter, timer, signal and polling operations.
+/// Dispatch Linux watches, counters, timers, signals and polls.
 pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
     return switch (nr) {
+        abi.Sys.inotify_init1 => create(proc, nr, 0, args[0]) catch |err| mapError(err),
+        abi.Sys.inotify_add_watch, abi.Sys.inotify_rm_watch => watch(proc, nr, args) catch |err| mapError(err),
         abi.Sys.signalfd4 => signalFd(proc, args) catch |err| mapError(err),
         abi.Sys.epoll_create1 => create(proc, nr, 0, args[0]) catch |err| mapError(err),
         abi.Sys.epoll_ctl, abi.Sys.epoll_pwait, abi.Sys.epoll_pwait2 => epoll(proc, nr, args) catch |err| mapError(err),
@@ -28,6 +31,28 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
         abi.Sys.timerfd_gettime, abi.Sys.timerfd_settime => timer(proc, nr, args) catch |err| mapError(err),
         else => unreachable,
     };
+}
+
+fn watch(proc: *Process, nr: u64, args: [6]u64) !i64 {
+    const fd = common.castFd(args[0]) orelse return error.BadFd;
+    const file = try proc.fd_table.getRetained(fd);
+    defer file.release();
+    const client = notify.Instance.fromFile(file) orelse return error.InvalidArgument;
+    if (nr == abi.Sys.inotify_rm_watch) {
+        try client.remove(@bitCast(@as(u32, @truncate(args[1]))));
+        return 0;
+    }
+    const mask: u32 = @truncate(args[2]);
+    try @import("../subsystems/vfs/notify_state.zig").validate(mask);
+    var path_buf: [256]u8 = undefined;
+    const path = try copy.copyStringFromUser(proc.image.space, args[1], &path_buf);
+    if (path.len == 0) return error.NotFound;
+    const cwd = proc.retainCwd();
+    defer if (cwd) |dir| dir.release();
+    const follow = mask & @import("../abi/inotify.zig").IN_DONT_FOLLOW == 0;
+    const node = try @import("../subsystems/vfs/mount.zig").resolveFinal(cwd, path, follow);
+    defer node.release();
+    return try client.add(node, mask);
 }
 
 fn signalFd(proc: *Process, args: [6]u64) !i64 {
@@ -53,7 +78,7 @@ fn signalFd(proc: *Process, args: [6]u64) !i64 {
 fn create(proc: *Process, nr: u64, initial: u64, flags: u64) !i64 {
     const allowed: u64 = switch (nr) {
         abi.Sys.epoll_create1 => abi.O_CLOEXEC,
-        abi.Sys.timerfd_create => abi.O_CLOEXEC | abi.O_NONBLOCK,
+        abi.Sys.inotify_init1, abi.Sys.timerfd_create => abi.O_CLOEXEC | abi.O_NONBLOCK,
         else => abi.O_CLOEXEC | abi.O_NONBLOCK | abi.EFD_SEMAPHORE,
     };
     if (flags & ~allowed != 0) return error.InvalidArgument;
@@ -62,6 +87,7 @@ fn create(proc: *Process, nr: u64, initial: u64, flags: u64) !i64 {
     const fd = try proc.fd_table.reserveFd();
     errdefer proc.fd_table.finishReservation(fd, null, false);
     const file = switch (nr) {
+        abi.Sys.inotify_init1 => try notify.Instance.create(heap.allocator(), @intCast(flags)),
         abi.Sys.epoll_create1 => try EventPoll.create(heap.allocator()),
         abi.Sys.eventfd2 => try EventFile.counter(heap.allocator(), @truncate(initial), @intCast(flags)),
         else => try EventFile.timer(heap.allocator(), @intCast(flags), initial == abi.CLOCK_REALTIME),
@@ -168,6 +194,23 @@ const Transfer = struct {
         try self.record(false, std.mem.asBytes(&value));
     }
 
+    fn deliverBytes(self: *Transfer, data: []u8) !void {
+        try self.record(false, data);
+    }
+
+    fn notifications(self: *Transfer, source: *notify.Instance, size: usize) i64 {
+        var total: usize = 0;
+        for (0..notify.events + 1) |_| {
+            if (total == size) break;
+            const used = source.read(size - total, total == 0, self, deliverBytes) catch |err| {
+                if (total == 0) return mapError(err);
+                break;
+            };
+            total += used;
+        }
+        return @intCast(total);
+    }
+
     fn signals(self: *Transfer, source: *SignalFile, size: usize) i64 {
         const stride = @sizeOf(abi.SignalFdInfo);
         if (size < stride) return neg(.EINVAL);
@@ -185,11 +228,15 @@ const Transfer = struct {
     }
 };
 
-/// Exchange counter or signal records across a scalar or vector buffer.
+/// Exchange event records across a scalar or vector buffer.
 pub fn transfer(proc: *Process, file: *FileObject, writing: bool, vectors: []const abi.IoVec) i64 {
     var size: usize = 0;
     for (vectors) |vec| size +|= vec.iov_len;
     var io = Transfer{ .proc = proc, .vectors = vectors };
+    if (notify.Instance.fromFile(file)) |source| {
+        if (writing) return neg(.EBADF);
+        return io.notifications(source, size);
+    }
     if (SignalFile.fromFile(file)) |source| {
         if (writing) return neg(.EBADF);
         return io.signals(source, size);

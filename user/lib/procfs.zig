@@ -51,6 +51,8 @@ pub const Descriptor = struct {
     ino: u64,
     pipe_bytes: ?u64 = null,
     pipe_size: ?u64 = null,
+    notify_bytes: ?u64 = null,
+    watches: usize = 0,
 
     /// Decode the required fdinfo fields in any order. Additional fields
     /// such as Linux mount IDs do not change the interpretation.
@@ -60,6 +62,8 @@ pub const Descriptor = struct {
         var ino: ?u64 = null;
         var used: ?u64 = null;
         var capacity: ?u64 = null;
+        var queued: ?u64 = null;
+        var watches: usize = 0;
         var lines = std.mem.tokenizeScalar(u8, bytes, '\n');
         while (lines.next()) |line| {
             const end = std.mem.indexOfScalar(u8, line, ':') orelse return error.InvalidRecord;
@@ -77,6 +81,11 @@ pub const Descriptor = struct {
             } else if (std.mem.eql(u8, key, "pipe-bytes")) {
                 if (used != null) return error.InvalidRecord;
                 used = std.fmt.parseInt(u64, value, 10) catch return error.InvalidRecord;
+            } else if (std.mem.eql(u8, key, "inotify-bytes")) {
+                if (queued != null) return error.InvalidRecord;
+                queued = std.fmt.parseInt(u64, value, 10) catch return error.InvalidRecord;
+            } else if (std.mem.eql(u8, key, "inotify wd")) {
+                watches += 1;
             } else if (std.mem.eql(u8, key, "pipe-size")) {
                 if (capacity != null) return error.InvalidRecord;
                 capacity = std.fmt.parseInt(u64, value, 10) catch return error.InvalidRecord;
@@ -84,6 +93,8 @@ pub const Descriptor = struct {
         }
         if ((used == null) != (capacity == null) or (used orelse 0) > (capacity orelse 0)) return error.InvalidRecord;
         return .{
+            .notify_bytes = queued,
+            .watches = watches,
             .pipe_bytes = used,
             .pipe_size = capacity,
             .pos = pos orelse return error.InvalidRecord,
@@ -97,6 +108,7 @@ pub const Descriptor = struct {
 pub fn descriptor(dir: i32, number: u32) !Descriptor {
     var path: [32]u8 = undefined;
     const name = std.fmt.bufPrintSentinel(&path, "../fdinfo/{d}", .{number}, 0) catch unreachable;
-    var buf: [512]u8 = undefined;
+    // Each of the 64 watches may add an inode and mask to the snapshot.
+    var buf: [8192]u8 = undefined;
     return Descriptor.parse(try readFile(dir, name, &buf));
 }

@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、53 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、55 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 240 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 256 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -696,6 +696,36 @@ dynamic-test --locks-race
 ```
 
 `--fcntl`、`--start` 或 `--length` 会启用 OFD 字节区间锁，长度为零时也覆盖将来追加的内容。[进程区间锁和 OFD 区间锁](docs/userspace-and-syscalls.md#advisory-locks) 会相互冲突，`flock` 整文件锁独立判定。三种锁都依赖程序主动配合，未申请锁的程序仍可读写。
+
+## 文件通知和日志跟随
+
+在虚拟机中监听一个目录。看到 `watch 1 /tmp/changes` 后再创建文件。重命名前后的两条事件会带相同的非零编号，监听程序收到四条记录后自动退出。
+
+```sh
+mkdir /tmp/changes
+inotify -v -n 4 -t 30s -e create,move,delete /tmp/changes &
+echo first > /tmp/changes/a
+mv /tmp/changes/a /tmp/changes/b
+rm /tmp/changes/b
+wait
+```
+
+[`inotify`](user/apps/inotify.zig) 依次打印监听编号、事件类型、配对编号和路径，并转义不可打印字符及反斜杠。多次使用 `-e` 可以组合过滤条件。`-x` 排除已经从目录删除的文件的后续活动。空闲超时返回 124。队列溢出时程序返回 1，需要重新扫描目录。`pfiles -v PID` 可以查看排队字节数和监听数量。也可以用 `busybox inotifyd - /tmp/changes:ndx` 监听目录。
+
+```sh
+tail -n 5 /etc/motd
+echo example | tail -c 4
+tail -n +2 /proc/meminfo
+timeout 30s tail -F -n0 /tmp/changes/log &
+echo one > /tmp/changes/log
+mv /tmp/changes/log /tmp/changes/old
+echo two > /tmp/changes/log
+wait
+```
+
+[`tail`](user/apps/tail.zig) 默认显示最后十行。数字前加 `+` 可以指定起始行或字节，从 1 开始计数。`-q` 和 `-v` 控制多文件输出的标题。跟随单个普通文件时，`-f` 在文件改名后继续读取原文件，`-F` 按路径重试，在同名文件重建后从头读取。检测到文件缩小时会从头读取。如果两次检查之间发生截断且数据迅速写过原偏移，可能漏掉开头的数据。
+
+[文件监听](docs/userspace-and-syscalls.md#file-notifications) 支持内存文件系统、FAT32 和启动归档中的文件与目录直接子项。可以运行 `musl-test --notify-moves` 和 `dynamic-test --notify-race` 验证。监听队列不会跨重启保留。
 
 ## 保存文件
 

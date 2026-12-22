@@ -47,6 +47,14 @@ A [circular buffer](../src/subsystems/vfs/pipe_buffer.zig) starts with one page.
 
 [`/proc/locks`](../src/subsystems/procfs/locks.zig) renders a consistent snapshot of `POSIX`, `OFDLCK` and `FLOCK` records per open file. Each line contains an ID, lock family, `ADVISORY`, mode, PID, `00:00:inode`, first byte and last byte or `EOF`. A waiting request follows the first conflicting grant under the same ID with an arrow. IDs have meaning only within one snapshot. Numeric ownership keys remain private. [The SDK decoder](../user/lib/locks.zig) handles lines split across reads. Use [`lslocks`](../README.md#advisory-locks) for filtering.
 
+### File notifications
+
+RAM nodes, boot archive entries and FAT32 records own a [notification target](../src/subsystems/vfs/notify_state.zig) with the parent inode and current component. Watches use inode numbers. They never retain a vnode or prevent FAT32 unlink. Long and short FAT names share a watch. A rename publishes the old and new parent names under one nonzero cookie and reports `IN_MOVE_SELF` to the subject. A replacement retires the displaced inode. RAM files may keep their descriptor after unlink, delaying `IN_DELETE_SELF` and `IN_IGNORED` until the final release.
+
+The [registry](../src/subsystems/vfs/notify.zig) accepts 32 queues, each with 64 watches and 128 regular records. Each queue reserves space for one overflow marker with watch number `-1`. Consecutive identical unread records may coalesce. The descriptor table limit and instance limit both return `EMFILE`. Exhausting the watch set returns `ENOSPC`. Inspect the `anon_inode:inotify` link, `inotify-bytes` and hexadecimal watch rows in `/proc/PID/fdinfo/N`. The [queue interface](userspace-and-syscalls.md#file-notifications) reports successful opens, final closes, data transfers, directory reads, truncation and explicit timestamp changes. A fresh creation does not truncate its already empty file again.
+
+There are no recursive watches, unmount events or notifications for memory-mapped stores. Changes to generated procfs and devfs entries are outside the watched filesystems. A directory watch reports its direct children. Watching a path that resolves to an unsupported target returns `EOPNOTSUPP`.
+
 ## 3. Deterministic USTAR Initrd Pipeline
 
 1. `build.zig` cross-compiles the standalone userspace applications in the [build manifest](../tools/artifacts.zig) for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.

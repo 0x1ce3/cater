@@ -61,6 +61,12 @@ The rank-4 [registry](../src/subsystems/vfs/advisory.zig) protects grants, wait 
 
 A blocking request subscribes to a stable inode bucket before testing for conflict. A deferred cancellation retires its wait record on interruption or retry. Release also wakes a blocked process operation whose descriptor closed without a grant. Hash collisions cause a recheck. The registry lock is released before notifying the I/O wait list.
 
+### File notification delivery
+
+A rank-4 [registry](../src/subsystems/vfs/notify.zig) serializes watch updates, ring claims and changes to the parent/component pair. A filesystem may hold its tree lock when publishing a committed directory change. An access or close can read the same pair under the registry lock alone. No queue retains the filesystem target. The last release detaches the queue under the registry lock. A pending wake batch holds numeric keys only. Notifications are sent after dropping the registry lock.
+
+A read subscribes before inspecting the head. It claims one complete event and copies the encoded bytes outside the registry. Success consumes exactly that record and faults release the claim without advancing the cursor. A producer never coalesces with an in-flight head. A second reader can proceed after the claim is released. Descriptor snapshots copy watch numbers, inode numbers, masks and queue length under the same lock and format them after unlocking.
+
 ### Pipe reservations
 
 Each end pins the shared ring. The [reader](../src/subsystems/vfs/pipe.zig) subscribes before checking the queue and copies one prefix under the rank-4 lock. At most one reader owns the head. The claimed bytes count toward occupancy, so append and resize preserve them. Completion consumes only the accepted prefix and releases the rest. A failed copy or destination write releases the claim with zero consumption. A full destination pipe causes a retry after dropping the source claim. Two pipe locks are never held together.

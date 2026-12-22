@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 53 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 55 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 240 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 256 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -696,6 +696,36 @@ dynamic-test --locks-race
 ```
 
 `--fcntl`, `--start` or `--length` selects an OFD byte range. Length zero includes future growth. [Process and OFD ranges](docs/userspace-and-syscalls.md#advisory-locks) can block each other. Whole-file `flock` uses an independent set of locks. All three are advisory. A program can still read and write without requesting a lock.
+
+## File notifications and log following
+
+Watch a directory in the guest. Wait for `watch 1 /tmp/changes` before starting the writer. The move pair shares a nonzero cookie. The monitor exits after four records.
+
+```sh
+mkdir /tmp/changes
+inotify -v -n 4 -t 30s -e create,move,delete /tmp/changes &
+echo first > /tmp/changes/a
+mv /tmp/changes/a /tmp/changes/b
+rm /tmp/changes/b
+wait
+```
+
+[`inotify`](user/apps/inotify.zig) prints the watch number, event names, cookie and path. It escapes nonprinting bytes and backslashes. Repeat `-e` to combine filters. `-x` excludes later activity on unlinked children. The idle timeout returns 124. Queue overflow exits with status 1 because a fresh scan is required. Use `pfiles -v PID` to inspect queued bytes and watch counts. BusyBox supports `busybox inotifyd - /tmp/changes:ndx`.
+
+```sh
+tail -n 5 /etc/motd
+echo example | tail -c 4
+tail -n +2 /proc/meminfo
+timeout 30s tail -F -n0 /tmp/changes/log &
+echo one > /tmp/changes/log
+mv /tmp/changes/log /tmp/changes/old
+echo two > /tmp/changes/log
+wait
+```
+
+[`tail`](user/apps/tail.zig) prints the last ten lines by default. Counts beginning with `+` start at a one-based line or byte. Use `-q` or `-v` to suppress or force headers on multiple inputs. For a single regular file, `-f` follows the original open description through a rename. `-F` follows the name and retries missing files. It reads a replacement from the beginning. After detecting a smaller file it resumes at zero. A truncate followed by a fast rewrite past the old offset can escape size checks.
+
+[File watches](docs/userspace-and-syscalls.md#file-notifications) cover direct children and individual inodes on RAM, FAT32 and the boot archive. Try `musl-test --notify-moves` and `dynamic-test --notify-race`. The queues live for one boot.
 
 ## Saving files
 

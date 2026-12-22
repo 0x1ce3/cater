@@ -99,7 +99,7 @@ pub fn mapError(err: anyerror) i64 {
         error.ProtocolType => negErrno(.EPROTOTYPE),
         error.TooManyReferences => negErrno(.ETOOMANYREFS),
         error.PeerFiltered => negErrno(.EPERM),
-        error.SocketOperationUnsupported => negErrno(.EOPNOTSUPP),
+        error.SocketOperationUnsupported, error.WatchUnsupported => negErrno(.EOPNOTSUPP),
         error.AddressFamilyUnsupported => negErrno(.EAFNOSUPPORT),
         error.AddressInUse => negErrno(.EADDRINUSE),
         error.AddressNotAvailable => negErrno(.EADDRNOTAVAIL),

@@ -21,6 +21,7 @@ const TarChild = struct {
 };
 
 const TarNode = struct {
+    target: @import("notify_state.zig").Target = .{},
     vnode: Vnode,
     allocator: mem.Allocator,
     /// Zero-copy slice into the Limine Initrd archive for regular files.
@@ -93,6 +94,7 @@ fn createTarNode(allocator: mem.Allocator, kind: vnode_mod.NodeKind, mode: u32, 
         .allocator = allocator,
         .data = data,
     };
+    node.vnode.notify_target = &node.target;
     return node;
 }
 
@@ -111,6 +113,7 @@ fn ensureDirPath(allocator: mem.Allocator, root: *TarNode, rel_path: []const u8)
             errdefer allocator.free(owned_name);
             child.parent = cur;
             child.name = owned_name;
+            if (comp.len <= child.target.name_buf.len) child.target.bind(cur.vnode.ino, comp);
             try cur.children.append(allocator, .{ .name = owned_name, .node = child });
             cur = child;
         }
@@ -147,6 +150,7 @@ fn insertFile(
     // Reverse walks need the same immutable ancestry for files and directories.
     node.parent = parent;
     node.name = owned_name;
+    if (base_name.len <= node.target.name_buf.len) node.target.bind(parent.vnode.ino, base_name);
     try parent.children.append(allocator, .{ .name = owned_name, .node = node });
 }
 

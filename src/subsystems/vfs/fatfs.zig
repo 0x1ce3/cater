@@ -3,6 +3,8 @@
 //! only drop references and never issue I/O or acquire a sleepable lock.
 
 const std = @import("std");
+const notify = @import("notify.zig");
+const event = @import("../../abi/inotify.zig");
 const fat = @import("fat32.zig");
 const block = @import("../../drivers/block/device.zig");
 const Mutex = @import("../../ke/sync/mutex.zig").Mutex;
@@ -178,6 +180,7 @@ const Cache = struct {
 };
 
 const Mount = struct {
+    root_target: @import("notify_state.zig").Target = .{},
     root: Node,
     volume: *fat.Volume,
     lock: Mutex = .{},
@@ -262,7 +265,9 @@ const Node = struct {
             .lookup => try fs.volume.lookup(dir, name),
             .file, .directory => try fs.volume.create(dir, name, op == .directory),
         };
-        return fsNode(fs, child, record);
+        const node = fsNode(fs, child, record);
+        if (op != .lookup) notify.created(self.vnode.ino, record.name, record.subdir != null);
+        return node;
     }
 
     fn parent(node: *Vnode, entry: ?*vnode.DirEntry) Error!*Vnode {
@@ -288,6 +293,11 @@ const Node = struct {
                 Vnode.init(.file, 0o644, &file_ops),
         };
         child.vnode.ino = record.ino;
+        child.vnode.notify_target = &record.target;
+        const parent_ino = if (record.parent.owner) |owner| owner.ino else fs.root.vnode.ino;
+        // The volume mutex serializes initialization before the first
+        // vnode escapes. Later moves take both volume and notification locks.
+        if (record.target.parent == 0) record.target.bind(parent_ino, record.name);
         fs.root.vnode.retain();
         _ = record.handles.fetchAdd(1, .monotonic);
         return &child.vnode;
@@ -309,7 +319,10 @@ const Node = struct {
         const self = from(node);
         self.fs.lock.lock();
         defer self.fs.lock.unlock();
+        const record = try self.fs.volume.lookup(self.directory(), name);
+        const old = vnode.DirEntry.init(record.ino, if (is_dir) .directory else .file, record.name);
         try self.fs.volume.unlink(self.directory(), name, is_dir);
+        notify.removed(node.ino, old.name(), .{ .ino = old.ino, .is_dir = is_dir });
     }
 
     fn rename(src: *Vnode, old: []const u8, dest: *Vnode, name: []const u8, exclusive: bool) Error!void {
@@ -318,7 +331,21 @@ const Node = struct {
         if (a.fs != b.fs) return error.CrossDevice;
         a.fs.lock.lock();
         defer a.fs.lock.unlock();
+        // The volume frees the replaced record and the source's old name
+        // before returning. Save numeric identities and the canonical name.
+        const source = try a.fs.volume.lookup(a.directory(), old);
+        const previous = vnode.DirEntry.init(source.ino, if (source.subdir != null) .directory else .file, source.name);
+        const target = a.fs.volume.lookup(b.directory(), name) catch |err| switch (err) {
+            error.NotFound => null,
+            else => return err,
+        };
+        const victim: ?notify.Victim = if (target != null and target.? != source)
+            .{ .ino = target.?.ino, .is_dir = target.?.subdir != null }
+        else
+            null;
         try a.fs.volume.rename(a.directory(), old, b.directory(), name, exclusive);
+        if (src.ino == dest.ino and std.mem.eql(u8, previous.name(), source.name)) return;
+        notify.moved(&source.target, source.ino, source.subdir != null, src.ino, previous.name(), dest.ino, source.name, victim);
         _ = vnode.move_generation.fetchAdd(1, .release);
     }
 
@@ -465,6 +492,7 @@ const Node = struct {
         if (new_size != old) {
             if (mapped) |cache| cache.resized(old);
         }
+        notify.activity(node, event.IN_MODIFY);
     }
 
     fn setTimes(node: *Vnode, update: @import("timestamps.zig").Update) Error!void {
@@ -482,6 +510,7 @@ const Node = struct {
             }
         }
         try fs.volume.setTimes(self.record, update);
+        notify.activity(node, event.IN_ATTRIB);
     }
 
     fn stat(node: *Vnode) vnode.NodeStat {
@@ -521,6 +550,7 @@ pub fn mount(allocator: std.mem.Allocator, disk: block.Device) Error!*Vnode {
         .root = .{ .vnode = Vnode.init(.directory, 0o755, &Node.dir_ops), .fs = fs, .record = null },
         .volume = try fat.Volume.mount(allocator, disk),
     };
+    fs.root.vnode.notify_target = &fs.root_target;
     fs.volume.useClock(vnode.now);
     if (fs.volume.recovery != .clean) {
         @import("../../ke/log.zig").info(.vfs, "FAT32 recovery completed ({s})", .{@tagName(fs.volume.recovery)});

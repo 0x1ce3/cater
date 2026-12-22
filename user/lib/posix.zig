@@ -75,6 +75,21 @@ pub fn fcntl(fd: i32, command: u32, arg: u32) i64 {
     return syscall3(posix.Sys.fcntl, @bitCast(@as(i64, fd)), command, arg);
 }
 
+/// Create a nonblocking or blocking file event stream.
+pub fn inotifyInit1(flags: u32) i64 {
+    return syscall1(posix.Sys.inotify_init1, flags);
+}
+
+/// Watch a path or replace an existing watch on the same inode.
+pub fn inotifyAddWatch(fd: i32, path: [*:0]const u8, mask: u32) i64 {
+    return syscall3(posix.Sys.inotify_add_watch, @bitCast(@as(i64, fd)), @intFromPtr(path), mask);
+}
+
+/// Remove a watch from its original open description.
+pub fn inotifyRmWatch(fd: i32, wd: i32) i64 {
+    return syscall2(posix.Sys.inotify_rm_watch, @bitCast(@as(i64, fd)), @bitCast(@as(i64, wd)));
+}
+
 /// Open a signal descriptor with fd -1, or replace an existing filter.
 pub fn signalfd(fd: i32, mask: *const u64, flags: u32) i64 {
     return syscall4(posix.Sys.signalfd4, @bitCast(@as(i64, fd)), @intFromPtr(mask), @sizeOf(u64), flags);

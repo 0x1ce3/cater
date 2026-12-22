@@ -13,6 +13,9 @@ const std = @import("std");
 /// Network interface indexes and Linux request layouts.
 pub const net_link = @import("net_link.zig");
 
+/// File notification records, events and watch options.
+pub const inotify = @import("inotify.zig");
+
 /// Linux route netlink messages and attribute views.
 pub const netlink = @import("netlink.zig");
 
@@ -30,6 +33,7 @@ pub const native = @import("native.zig");
 
 test "ABI namespaces are disjoint and wire layouts match expected sizes" {
     _ = calendar;
+    _ = inotify;
     _ = ipv6;
     _ = net_link;
     _ = netlink;

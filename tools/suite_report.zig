@@ -287,6 +287,22 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Concurrent file locking",
         "Lock table capacity",
         "Linux lock lifetime",
+        "File notification SDK",
+        "File activity",
+        "Persistent notifications",
+        "File event commands",
+        "Tail selections",
+        "Tail descriptor following",
+        "Tail name following",
+        "Linux notification setup",
+        "Linux inode activity",
+        "Linux notification moves",
+        "Notification records",
+        "Notification handoff",
+        "Notification capacity",
+        "Concurrent notification readers",
+        "Notification signals",
+        "Notification lifetime",
     };
     return check(output, &titles);
 }

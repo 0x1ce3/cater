@@ -8,6 +8,7 @@ const allocator = @import("../../mm/slab.zig").allocator;
 const proc = @import("../proc/process.zig");
 const Descriptor = @import("../proc/fd_table.zig").Descriptor;
 const SignalFile = @import("../proc/signal_file.zig").SignalFile;
+const notify = @import("../vfs/notify.zig");
 const EventFile = @import("../vfs/event_file.zig").EventFile;
 const EventPoll = @import("../vfs/event_poll.zig").EventPoll;
 const mount = @import("../vfs/mount.zig");
@@ -134,11 +135,18 @@ fn open(node: *Vnode, flags: u32) Error!*Vnode {
     } else {
         // A processor list may exceed a page on a large machine. Include
         // space for complete 64-bit counters rather than truncating rows.
-        const capacity = switch (self.key.kind) {
+        const capacity: usize = switch (self.key.kind) {
             .dev, .route, .arp, .if_inet6, .ipv6_route => network.capacity,
             .system_stat, .cpuinfo => @max(2048, 512 + 144 * percpu.totalCount()),
             .interrupts => system.interruptCapacity(percpu.totalCount()),
             .locks => locks.capacity,
+            .descriptor_info => blk: {
+                const descriptor = path.descriptor orelse return error.NotFound;
+                break :blk if (notify.Instance.fromFile(descriptor.file) != null)
+                    2048 + 96 * notify.watches
+                else
+                    2048;
+            },
             else => 2048,
         };
         const storage = try allocator().alloc(u8, capacity);
@@ -216,15 +224,29 @@ fn render(path: *const Node, w: *Writer) (Error || Writer.Error)!void {
             }
         },
         .descriptor_info => {
-            const desc = path.descriptor.?;
+            const desc = path.descriptor orelse return error.NotFound;
             var flags = desc.file.statusFlags();
             if (desc.cloexec) flags |= abi.O_CLOEXEC;
             try w.print("pos:\t{d}\nflags:\t0{o:0>7}\nino:\t{d}\n", .{ desc.file.cursorPosition(), flags, desc.file.vnode.ino });
+            if (notify.Instance.fromFile(desc.file)) |queue| try renderWatches(w, queue);
             if (@import("../vfs/pipe.zig").snapshot(desc.file.vnode)) |info|
                 try w.print("pipe-bytes:\t{d}\npipe-size:\t{d}\n", .{ info.bytes, info.capacity });
         },
         .limits => try (try observe.limits(key)).write(w),
         else => return error.NotFound,
+    }
+}
+
+// Format after releasing the queue lock. The watch table and byte
+// count describe the same instant even if another task removes a watch.
+noinline fn renderWatches(w: *Writer, queue: *notify.Instance) Writer.Error!void {
+    var snap: notify.Snapshot = .{};
+    queue.collect(&snap);
+    try w.print("inotify-bytes:\t{d}\n", .{snap.bytes});
+    for (snap.entries[0..snap.count]) |item| {
+        try w.print("inotify wd:{x} ino:{x} sdev:0 mask:{x} ignored_mask:0\n", .{
+            @as(u32, @intCast(item.wd)), item.ino, item.mask,
+        });
     }
 }
 
@@ -273,6 +295,8 @@ fn readlink(node: *Vnode, buf: []u8) Error![]const u8 {
                     return std.fmt.bufPrint(buf, "{s}:[{d}]", .{ label, target.ino }) catch error.NameTooLong;
                 },
                 .anonymous => {
+                    if (notify.Instance.fromFile(file) != null)
+                        return std.fmt.bufPrint(buf, "anon_inode:inotify", .{}) catch error.NameTooLong;
                     const name = if (EventFile.fromFile(file)) |event| event.label() else if (EventPoll.fromFile(file) != null)
                         "eventpoll"
                     else if (SignalFile.fromFile(file) != null) "signalfd" else "unknown";
