@@ -150,19 +150,29 @@ test "supervisor interrupt files account for guest pages and reject address wrap
     try t.expect(!hasSupervisorAia("i\x00smaia\x00", "rv64i_ssaia"));
 }
 
-/// A device writes an interrupt identity to the target supervisor page.
+/// A device writes the event number or, by default, its interrupt identity.
 /// The boot CPU retains this address inside the PCI transport.
 pub const Message = struct {
     address: addr.PhysAddr,
     id: u32,
+    event: ?u32 = null,
 };
 
-/// Single-owner boot allocator. Wired APLIC identities occupy the lower
-/// range. One successfully attached device consumes exactly one identity.
+/// A translating domain installs an event before the endpoint goes live.
+/// Only the BSP can change the mapping during driver attachment.
+pub const Translator = struct {
+    ctx: *anyopaque,
+    map: *const fn (*anyopaque, u16, u32) bool,
+    unmap: *const fn (*anyopaque, u16) void,
+};
+
+/// Single-owner boot allocator. Each attached device consumes one identity.
 pub const Messages = struct {
     address: ?addr.PhysAddr = null,
     next: u32 = 0,
     limit: u32 = 0,
+    translator: ?Translator = null,
+    pending: ?u16 = null,
 
     /// Accept only the supervisor domain actually selected for this host.
     pub fn init(files: Files, parent: u32, index: u16, wired: u16) Messages {
@@ -180,13 +190,71 @@ pub const Messages = struct {
         return .{ .address = self.address orelse return null, .id = self.next };
     }
 
+    /// Reserve event zero only when the target domain performs translation.
+    pub fn reserve(self: *Messages, requester: u16) ?Message {
+        std.debug.assert(self.pending == null);
+        var msg = self.offer() orelse return null;
+        if (self.translator) |translator| {
+            if (!translator.map(translator.ctx, requester, msg.id)) return null;
+            self.pending = requester;
+            msg.event = 0;
+        }
+        return msg;
+    }
+
+    /// Drop any provisional translation before reusing the same identity.
+    pub fn cancel(self: *Messages) void {
+        const requester = self.pending orelse return;
+        const translator = self.translator.?;
+        translator.unmap(translator.ctx, requester);
+        self.pending = null;
+    }
+
     /// Polling, INTx and rejected probes keep the offered identity free.
     pub fn commit(self: *Messages, active: u32) void {
         if (self.offer()) |item| {
-            if (item.id == active) self.next += 1;
+            if (item.id == active) {
+                self.next += 1;
+                self.pending = null;
+            }
         }
     }
 };
+
+test "translated messages roll back failed probes and commit only live events" {
+    const Recorder = struct {
+        bound: ?u16 = null,
+        fn map(ctx: *anyopaque, requester: u16, id: u32) bool {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            if (requester == 0 or self.bound != null or id != 8192) return false;
+            self.bound = requester;
+            return true;
+        }
+        fn unmap(ctx: *anyopaque, requester: u16) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            std.debug.assert(self.bound == requester);
+            self.bound = null;
+        }
+    };
+    var record: Recorder = .{};
+    var pool: Messages = .{
+        .address = .fromInt(0x1010040),
+        .next = 8192,
+        .limit = 8192,
+        .translator = .{ .ctx = &record, .map = Recorder.map, .unmap = Recorder.unmap },
+    };
+    try t.expect(pool.reserve(0) == null);
+    try t.expectEqual(0, pool.reserve(0x100).?.event.?);
+    pool.commit(36);
+    pool.cancel();
+    try t.expect(record.bound == null);
+    const active = pool.reserve(0x300).?;
+    try t.expectEqual(8192, active.id);
+    pool.commit(active.id);
+    pool.cancel();
+    try t.expectEqual(0x300, record.bound.?);
+    try t.expect(pool.reserve(0x400) == null);
+}
 
 test "PCI messages use the matching supervisor file after the last wired identity" {
     const files = Files{ .handle = 10, .base = .fromInt(0x28000000), .size = 0x10000, .guest_bits = 2, .identities = 127 };

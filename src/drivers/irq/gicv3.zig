@@ -9,6 +9,7 @@ const kernel = @import("../../mm/kernel_space.zig");
 const fdt = @import("../bus/fdt.zig");
 const Probe = @import("discovery.zig").Probe;
 
+const its = @import("its.zig");
 const rd_stride = 0x20000;
 const private_base = 0x10000;
 const group = 0x80;
@@ -43,6 +44,7 @@ pub fn discover(tree: fdt.DeviceTree) ?Probe {
         .reg = dist,
         .redistributor = redist,
         .timer = @intCast(16 + ppi),
+        .translation = its.Resource.discover(tree, node),
         .domain = .{ .phandle = handle, .cells = 3, .sources = 1019, .address_cells = @intCast(address_cells) },
     };
     var cursor: ?c_int = null;
@@ -66,6 +68,7 @@ pub fn Gic(comptime Registers: type, comptime Interface: type) type {
         dist: Registers,
         redist: Registers,
         timer: u32,
+        service: ?its.Its(Registers) = null,
 
         /// Match redistributors by MPIDR affinity, independent of firmware CPU order.
         pub fn init(dist: Registers, probe: *Probe) !Self {
@@ -134,8 +137,18 @@ pub fn Gic(comptime Registers: type, comptime Interface: type) type {
             rd.write(sgi + set_enable, bit(self.timer) | bit(Interface.ipi));
         }
 
+        /// Attach only after the boot CPU's redistributor has left sleep.
+        pub fn initMessages(self: *Self, probe: *Probe) !void {
+            const resource = probe.translation orelse return;
+            const offset = @as(usize, probe.contexts[percpu.currentCpuId()]) * rd_stride;
+            const phys = probe.redistributor.?.phys_base.add(offset);
+            self.service = try its.Its(Registers).init(resource, self.redist, offset, phys);
+            probe.lpi_limit = its.last;
+        }
+
         /// Route the masked SPI to the requesting CPU and enable its group.
-        pub fn enable(self: Self, _: u16, id: u32, priority: u32) void {
+        pub fn enable(self: *Self, _: u16, id: u32, priority: u32) void {
+            if (id >= its.first) return self.service.?.setEnabled(id, true);
             std.debug.assert(id >= 32);
             self.dist.write64(routes + id * 8, percpu.current().arch_id & 0xff00ffffff);
             const offset = priorities + (id & ~@as(u32, 3));
@@ -146,7 +159,8 @@ pub fn Gic(comptime Registers: type, comptime Interface: type) type {
         }
 
         /// Mask a wired device interrupt at the distributor.
-        pub fn disable(self: Self, _: u16, id: u32) void {
+        pub fn disable(self: *Self, _: u16, id: u32) void {
+            if (id >= its.first) return self.service.?.setEnabled(id, false);
             self.dist.write(clear_enable + (id / 32) * 4, bit(id));
         }
 

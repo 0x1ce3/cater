@@ -36,8 +36,11 @@ fn routes() void {
         assert(rc == 1 and row.kind == first.kind and row.context == first.context and row.hart == first.hart, "irq: controller identity");
         assert(row.cpu == first.cpu and row.cpu < totals.online and row.owners != 0, "irq: target");
         assert(row.source != 0 and (row.source <= row.wired_limit or row.isMessage()), "irq: malformed source");
-        assert((row.kind == .imsic and row.message_limit >= row.wired_limit) or
-            (row.kind != .imsic and row.message_limit == 0), "irq: message identity span");
+        assert(switch (row.kind) {
+            .imsic => row.message_limit >= row.wired_limit,
+            .gicv3 => row.message_limit == 0 or row.message_limit >= 8192,
+            .plic, .aplic => row.message_limit == 0,
+        }, "irq: message identity span");
         assert(std.mem.indexOfScalar(u32, ids[0..count], row.source) == null, "irq: duplicate source");
         assert(row.owners & seen == 0 and row.deliveries > 0, "irq: duplicate device or no delivery");
         ids[count] = row.source;
@@ -151,7 +154,11 @@ fn readers() void {
         var name: [8]u8 = undefined;
         const address = std.fmt.bufPrintSentinel(&name, "{x:0>2}:{x:0>2}.{d}", .{ entry.bus, entry.slot, entry.function }, 0) catch unreachable;
         tool(&.{ "/bin/lspci", "-v", "-s", address.ptr }, 0, marker);
-        if (irq.mode == .msix) dedicated = true;
+        if (irq.mode == .msix) {
+            const source = std.fmt.bufPrintSentinel(&out, "{d}", .{irq.source}, 0) catch unreachable;
+            tool(&.{ "/bin/irqstat", "-i", source.ptr }, 0, "MSI-X");
+            dedicated = true;
+        }
     }
     tool(&.{"/bin/irqstat"}, 0, if (dedicated) "MSI-X" else "wired");
     tool(&.{ "/bin/busybox", "cat", "/proc/interrupts" }, 0, if (dedicated) "MSI-X" else "uart");

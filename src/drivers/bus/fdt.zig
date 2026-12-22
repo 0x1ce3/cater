@@ -86,6 +86,11 @@ pub const DeviceTree = struct {
         return std.mem.readInt(u32, bytes[0..4], .big);
     }
 
+    /// Verify the direct parent before interpreting a controller's child registers.
+    pub fn isChild(self: DeviceTree, child: c_int, parent: c_int) bool {
+        return parent >= 0 and fdt_parent_offset(self.blob, child) == parent;
+    }
+
     /// Parses the first `(address, size)` tuple from a node's `reg` property respecting parent cell sizes.
     pub fn readFirstReg(self: DeviceTree, node_offset: c_int) FdtError!RegRange {
         return self.regRange(node_offset, 0, false);

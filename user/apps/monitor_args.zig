@@ -160,7 +160,7 @@ test "balanced CPU rounding sums to a hundred even when every share is fractiona
     try t.expectEqual([4]u32{ 25, 25, 25, 25 }, shares(@splat(std.math.maxInt(u64)), 100));
 }
 
-/// Select one wired source or all registered devices.
+/// Select one wired or message source or all registered devices.
 pub const IrqOptions = struct {
     source: ?u32 = null,
     count: u32 = 1,
@@ -179,7 +179,7 @@ pub fn parseIrq(argv: []const [:0]const u8) !IrqOptions {
         const value = argv[i + 1];
         if (mem.eql(u8, flag, "-i") and source == null) {
             source = try positive(value);
-            if (source.? > 2047) return error.Usage;
+            if (!@import("cater_abi").native.validIrqSelector(source.?)) return error.Usage;
         } else if (mem.eql(u8, flag, "-d") and delay == null) {
             delay = try interval(value);
         } else if (mem.eql(u8, flag, "-n") and count == null) {
@@ -198,6 +198,12 @@ test "IRQ sampling rejects duplicate, incomplete and out-of-range operands" {
     try t.expectEqual(2, (try parseIrq(&.{ "irqstat", "-d", "100ms" })).count);
     try t.expectError(error.Usage, parseIrq(&.{ "irqstat", "-i", "0" }));
     try t.expectError(error.Usage, parseIrq(&.{ "irqstat", "-i", "2048" }));
+    if (mem.eql(u8, @import("cater_abi").machine, "aarch64")) {
+        try t.expectEqual(8192, (try parseIrq(&.{ "irqstat", "-i", "8192" })).source.?);
+    } else {
+        try t.expectError(error.Usage, parseIrq(&.{ "irqstat", "-i", "8192" }));
+    }
+    try t.expectError(error.Usage, parseIrq(&.{ "irqstat", "-i", "65536" }));
     try t.expectError(error.Usage, parseIrq(&.{ "irqstat", "-n", "1", "-n", "2" }));
     try t.expectError(error.Usage, parseIrq(&.{ "irqstat", "-d" }));
 }

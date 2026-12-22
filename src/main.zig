@@ -166,7 +166,8 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
                 if (id == 1 and (nic_count == nics.len or interrupts.controller() == null)) continue;
                 if (id == 2 and data_disk != null) continue;
                 if (id == 4 and (entropy != null or interrupts.controller() == null)) continue;
-                const regs = virtio_pci.Registers.init(ep, messages.offer()) catch |err| {
+                defer messages.cancel();
+                const regs = virtio_pci.Registers.init(ep, &messages) catch |err| {
                     log.warn(.pci, "Skipping VirtIO device {x} ({s})", .{ ep.device, @errorName(err) });
                     continue;
                 };
@@ -320,8 +321,8 @@ fn activatePlatformMmioDevices(tree: ?fdt.DeviceTree, irq_probe: ?interrupts.Pro
         const cpu = percpu.current();
         const hart: u32 = @intCast(cpu.arch_id);
         log.info(.irq, "IRQ controller {s} sources={d} cpus={d} hart={d} context={d} messages={d}", .{
-            resolved.kind.name(),                                          resolved.domain.sources, percpu.totalCount(), hart, resolved.contexts[cpu.cpu_id],
-            if (resolved.files) |files| files.identities else @as(u16, 0),
+            resolved.kind.name(),    resolved.domain.sources, percpu.totalCount(), hart, resolved.contexts[cpu.cpu_id],
+            resolved.messageLimit(),
         });
         if (serial.enableRx()) |uart_irq| {
             interrupts.controller().?.enableIrq(hart, uart_irq, 1, .serial);

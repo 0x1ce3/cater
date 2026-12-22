@@ -51,10 +51,9 @@ pub const Registers = struct {
 
     /// Only enable MMIO after all required capabilities pass bounds checks.
     /// DMA remains disabled until the driver has posted its own queues.
-    pub fn init(ep: pci.Endpoint, message: ?Message) !Registers {
+    pub fn init(ep: pci.Endpoint, messages: *@import("../irq/layout.zig").Messages) !Registers {
         const id = deviceId(ep) orelse return error.Unsupported;
         const interrupt = id == 1 or id == 4;
-        if (interrupt and ep.irq == null and message == null) return error.NoInterrupt;
         var buf: [256]u8 = undefined;
         ep.snapshot(&buf);
         const device_bytes: u32 = switch (id) {
@@ -64,6 +63,8 @@ pub const Registers = struct {
             else => unreachable,
         };
         const caps = layout.Capabilities.parse(&buf, device_bytes) orelse return error.InvalidCapabilities;
+        const message = if (interrupt and caps.msix != null) messages.reserve(ep.location.requester()) else null;
+        if (interrupt and ep.irq == null and message == null) return error.NoInterrupt;
         const bars = ep.bars;
         const common = try regionBase(ep, &bars, caps.common);
         const device = if (caps.device) |region| try regionBase(ep, &bars, region) else null;

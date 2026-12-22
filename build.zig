@@ -199,7 +199,10 @@ pub fn build(b: *std.Build) void {
         const runner = b.addRunArtifact(qemu_runner_exe);
         const mixed = comptime std.mem.eql(u8, fixture[0], "msix");
         if (mixed) {
-            runner.addArgs(&.{ "--irq", "imsic", "--imsic-guests", "7" });
+            switch (arch) {
+                .riscv64 => runner.addArgs(&.{ "--irq", "imsic", "--imsic-guests", "7" }),
+                .aarch64 => runner.addArgs(&.{ "--irq", "gicv3" }),
+            }
         } else runner.addArgs(irq_args);
         runner.addArg("--image");
         runner.addFileArg(interactive);
@@ -322,6 +325,7 @@ fn buildInitrd(
             .stack_check = false,
         });
         app_mod.addImport("cater", user_sdk_mod);
+        app_mod.addImport("cater_abi", abi_mod);
 
         const entry_mod = b.createModule(.{
             .root_source_file = b.path("user/lib/entry.zig"),

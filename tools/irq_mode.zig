@@ -21,6 +21,19 @@ pub const Mode = enum {
         };
     }
 
+    /// QEMU routes slot five and the bridged peer to the same input.
+    pub fn sharedPin(self: Mode) u32 {
+        return if (self == .gicv3) 36 else 33;
+    }
+
+    fn validMessage(self: Mode, id: u32) bool {
+        return switch (self) {
+            .imsic => id >= 97 and id <= 255,
+            .gicv3 => id >= 8192 and id < 8198,
+            else => false,
+        };
+    }
+
     /// Match whole controller names so a direct test cannot pass in MSI mode.
     pub fn marker(self: Mode) []const u8 {
         return switch (self) {
@@ -52,7 +65,7 @@ pub const Options = struct {
 
     /// PCI endpoints can bypass the wired controller only with both features.
     pub fn directMessages(self: Options) bool {
-        return self.controller == .imsic and self.msix;
+        return (self.controller == .imsic or self.controller == .gicv3) and self.msix;
     }
 
     /// Both disks retain a table BAR. A NIC or entropy device exposing
@@ -65,11 +78,11 @@ pub const Options = struct {
 };
 
 test "PCI vector visibility changes BAR counts independently of the interrupt file" {
-    for ([_]Mode{ .plic, .aplic, .imsic }) |controller| {
+    for ([_]Mode{ .plic, .aplic, .imsic, .gicv3 }) |controller| {
         var config: Options = .{ .controller = controller };
         try std.testing.expectEqual(8, config.assignedBars(true));
         try std.testing.expectEqual(6, config.assignedBars(false));
-        try std.testing.expectEqual(controller == .imsic, config.directMessages());
+        try std.testing.expectEqual(controller == .imsic or controller == .gicv3, config.directMessages());
         config.msix = false;
         try std.testing.expectEqual(6, config.assignedBars(true));
         try std.testing.expectEqual(5, config.assignedBars(false));
@@ -92,7 +105,7 @@ const Samples = struct {
     }
 };
 
-fn checkCounters(log: []const u8) !void {
+fn checkCounters(mode: Mode, log: []const u8) !void {
     var devices: [3]Samples = @splat(.{});
     var lines = std.mem.splitScalar(u8, log, '\n');
     while (lines.next()) |line| {
@@ -109,8 +122,8 @@ fn checkCounters(log: []const u8) !void {
         } else continue;
         const wired = std.mem.eql(u8, path, "wired");
         if (slot == 0) {
-            if (!wired or id != 33) return error.ExpectedSharedPin;
-        } else if (wired or id <= 96 or id > 255) return error.ExpectedDirectMessage;
+            if (!wired or id != mode.sharedPin()) return error.ExpectedSharedPin;
+        } else if (wired or !mode.validMessage(id)) return error.ExpectedDirectMessage;
         try devices[slot].record(id, claims);
     }
     for (devices) |device| {
@@ -120,30 +133,41 @@ fn checkCounters(log: []const u8) !void {
 }
 
 /// Require working traffic on all four networks plus matching observations
-/// from PCI, the IRQ API and procfs. The root and bridged pins share IRQ 33.
-pub fn verifyMixed(log: []const u8, rng: bool) !void {
-    if (std.mem.count(u8, log, "  INTx IRQ 33 (no MSI-X capability)") != 2 or
+/// from PCI, the IRQ API and procfs. The root and bridged pins must share the same input.
+pub fn verifyMixed(mode: Mode, log: []const u8, rng: bool) !void {
+    var description: [64]u8 = undefined;
+    const wire = try std.fmt.bufPrint(&description, "  INTx IRQ {d} (no MSI-X capability)", .{mode.sharedPin()});
+    const owners = if (mode == .gicv3) "GICv3  eth0,eth1" else "APLIC-IMSIC  eth0,eth1";
+    if (std.mem.count(u8, log, wire) != 2 or
         std.mem.count(u8, log, "  MSI-X IRQ ") != (if (rng) @as(usize, 3) else 2) or
         std.mem.count(u8, log, "queue 0 vector 0 of 1 ") != 1 or
         std.mem.count(u8, log, "MSI-X  eth2") != 1 or
         std.mem.count(u8, log, "MSI-X  eth3") != 1 or
-        std.mem.count(u8, log, "APLIC-IMSIC  eth0,eth1") != 1)
+        std.mem.count(u8, log, owners) != 1)
         return error.InterruptReportMissing;
     for ([_][]const u8{ "10.0.2.2", "10.42.0.2", "10.43.0.2", "10.44.0.2" }) |gateway| {
         var buf: [48]u8 = undefined;
         const reply = try std.fmt.bufPrint(&buf, "Reply from {s} ", .{gateway});
         if (std.mem.count(u8, log, reply) != 1) return error.MissingGateway;
     }
-    try checkCounters(log);
+    try checkCounters(mode, log);
+}
+
+test "GICv3 mixed routes require LPIs and a shared platform SPI" {
+    const both = "36 0 0 0 wired 3 0 eth0,eth1\n8193 0 0 0 MSI-X 1 0 eth2\n8194 0 0 0 MSI-X 1 0 eth3\n" ++
+        "36 0 0 0 wired 7 0 eth0,eth1\n8193 0 0 0 MSI-X 2 0 eth2\n8194 0 0 0 MSI-X 2 0 eth3\n";
+    try checkCounters(.gicv3, both);
+    try std.testing.expectError(error.ExpectedSharedPin, checkCounters(.imsic, both));
+    try std.testing.expectError(error.ExpectedDirectMessage, checkCounters(.gicv3, "98 0 0 0 MSI-X 1 0 eth2\n"));
 }
 
 test "mixed delivery requires stable distinct identities and a count increase on every source" {
     const head = "33 0 3 3 wired 5 0 eth0,eth1\r\n98 0 3 3 MSI-X 4 0 eth2\n99 0 3 3 MSI-X 5 0 eth3\n";
     const tail = "33 0 3 3 wired 9 0 eth0,eth1\n98 0 3 3 MSI-X 6 0 eth2\n";
-    try checkCounters(head ++ tail ++ "99 0 3 3 MSI-X 7 0 eth3\n");
-    try std.testing.expectError(error.MissingDelivery, checkCounters(head ++ tail));
-    try std.testing.expectError(error.MissingDelivery, checkCounters(head ++ tail ++ "99 0 3 3 MSI-X 5 0 eth3\n"));
-    try std.testing.expectError(error.UnstableRoute, checkCounters(head ++ tail ++ "100 0 3 3 MSI-X 7 0 eth3\n"));
-    try std.testing.expectError(error.ExpectedDirectMessage, checkCounters("34 0 3 3 wired 5 0 eth2\n"));
-    try std.testing.expectError(error.ExpectedSharedPin, checkCounters("32 0 3 3 wired 5 0 eth0,eth1\n"));
+    try checkCounters(.imsic, head ++ tail ++ "99 0 3 3 MSI-X 7 0 eth3\n");
+    try std.testing.expectError(error.MissingDelivery, checkCounters(.imsic, head ++ tail));
+    try std.testing.expectError(error.MissingDelivery, checkCounters(.imsic, head ++ tail ++ "99 0 3 3 MSI-X 5 0 eth3\n"));
+    try std.testing.expectError(error.UnstableRoute, checkCounters(.imsic, head ++ tail ++ "100 0 3 3 MSI-X 7 0 eth3\n"));
+    try std.testing.expectError(error.ExpectedDirectMessage, checkCounters(.imsic, "34 0 3 3 wired 5 0 eth2\n"));
+    try std.testing.expectError(error.ExpectedSharedPin, checkCounters(.imsic, "32 0 3 3 wired 5 0 eth0,eth1\n"));
 }

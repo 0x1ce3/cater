@@ -293,7 +293,7 @@ pub fn main(init: std.process.Init) !void {
         const result = try captureBoot(io, arena, argv.items, timeout_sec, "msix", &script);
         if (!result.term.success() or script.missing() != null) return error.LinkTestFailed;
         if (mem.indexOf(u8, result.captured.items, irq.controller.marker()) == null) return error.WrongInterruptController;
-        try @import("irq_mode.zig").verifyMixed(result.captured.items, rng);
+        try @import("irq_mode.zig").verifyMixed(irq.controller, result.captured.items, rng);
         std.debug.print("[qemu_runner] PASS: four adapters, shared INTx, single-vector MSI-X and independent messages\n", .{});
         return;
     }
@@ -527,12 +527,16 @@ fn runLinks(io: Io, arena: mem.Allocator, argv: []const []const u8, timeout_sec:
         mem.indexOf(u8, log, "EXT:") == null or mem.indexOf(u8, log, "  eth0") == null) return error.InterruptReportMissing;
     if (pci) {
         if (mem.indexOf(u8, log, "01:00.0 1af4:1041") == null) return error.BridgedDeviceMissing;
+        const pin = irq.controller.sharedPin();
+        const disabled = try std.fmt.allocPrint(arena, "  INTx {d} disabled", .{pin});
+        const wired = try std.fmt.allocPrint(arena, "VirtIO Ethernet (PCI, IRQ {d})", .{pin});
+        const intx = try std.fmt.allocPrint(arena, "  INTx IRQ {d} (", .{pin});
         if (irq.directMessages()) {
-            if (mem.count(u8, log, "  INTx 33 disabled") != 2 or mem.indexOf(u8, log, "eth0,eth1") != null or
+            if (mem.count(u8, log, disabled) != 2 or mem.indexOf(u8, log, "eth0,eth1") != null or
                 mem.count(u8, log, "MSI-X  eth0") != 1 or mem.count(u8, log, "MSI-X  eth1") != 1)
                 return error.DedicatedInterruptMissing;
-        } else if (mem.count(u8, log, "VirtIO Ethernet (PCI, IRQ 33)") != 2 or
-            mem.count(u8, log, "eth0,eth1") < 3 or mem.count(u8, log, "  INTx IRQ 33 (") != 2) return error.SharedInterruptMissing;
+        } else if (mem.count(u8, log, wired) != 2 or
+            mem.count(u8, log, "eth0,eth1") < 3 or mem.count(u8, log, intx) != 2) return error.SharedInterruptMissing;
     }
     for ([_][]const u8{ "links inventory passed", "links binding passed", "links routing passed", "links isolation passed", "links parallel passed", "links records passed" }) |marker| {
         if (mem.count(u8, log, marker) != 2) {
@@ -761,12 +765,20 @@ fn runTestBoot(
         const bridges: u8 = if (boot == .second) 4 else 0;
         const paths = if (boot == .second) "PCI paths assigned=3 retained=1 nics=1 depth=3" else "PCI paths assigned=0 retained=0 nics=1 depth=0";
         const bus_state = if (boot == .second) "PCI buses assigned=3 retained=1" else "PCI buses assigned=0 retained=0";
+        const pin: u8 = switch (irq.controller) {
+            .gicv3 => 38,
+            .plic, .aplic, .imsic => 35,
+        };
+        const binding = if (messages)
+            try std.fmt.allocPrint(arena, "polling=1 pin={d} nic=", .{pin})
+        else
+            try std.fmt.allocPrint(arena, "polling=1 pin={d} nic={d}", .{ pin, pin });
         const report = try std.fmt.allocPrint(arena, "PCI resources assigned={d} windows={d} bridges={d} ", .{ bars, windows, bridges });
         if (mem.indexOf(u8, captured.items, initial) == null or mem.indexOf(u8, captured.items, final) == null or
             mem.indexOf(u8, captured.items, paths) == null or
             mem.indexOf(u8, captured.items, bus_state) == null or mem.indexOf(u8, captured.items, report) == null or
             (boot == .second and (mem.indexOf(u8, captured.items, "03:00.0 1af4:1041") == null or
-                mem.indexOf(u8, captured.items, if (messages) "polling=1 pin=35 nic=" else "polling=1 pin=35 nic=35") == null))) return error.PciAssignmentFailed;
+                mem.indexOf(u8, captured.items, binding) == null))) return error.PciAssignmentFailed;
     } else if (mem.indexOf(u8, captured.items, "PCI paths assigned=0 ") == null or
         mem.indexOf(u8, captured.items, "PCI buses assigned=0 ") == null or
         mem.indexOf(u8, captured.items, "PCI memory assigned=0 windows=0 pending=0") == null or

@@ -248,6 +248,16 @@ pub const IrqKind = enum(u8) {
 /// Maximum number of external sources at boot.
 pub const irq_capacity = 2 + @import("net_link.zig").capacity;
 
+/// Validate a diagnostic selector before looking up the active source.
+/// The active route can cover a smaller range than the architecture.
+pub fn validIrqSelector(id: u32) bool {
+    if (id == 0) return false;
+    return switch (@import("guest").arch) {
+        .riscv64 => id <= 2047,
+        .aarch64 => id <= 2047 or (id >= 8192 and id <= std.math.maxInt(u16)),
+    };
+}
+
 /// One active interrupt route. The delivery count is per hardware claim,
 /// including shared lines. The physical register addresses stay private.
 pub const IrqInfo = extern struct {
@@ -270,7 +280,12 @@ pub const IrqInfo = extern struct {
 
     /// A dedicated device message bypasses all wired gateways.
     pub fn isMessage(self: IrqInfo) bool {
-        return self.kind == .imsic and self.source > self.wired_limit and self.source <= self.message_limit;
+        if (self.source > self.message_limit) return false;
+        return switch (self.kind) {
+            .imsic => self.source > self.wired_limit,
+            .gicv3 => self.source >= 8192,
+            .plic, .aplic => false,
+        };
     }
 
     /// Number of adapters checked when the controller claims this line.

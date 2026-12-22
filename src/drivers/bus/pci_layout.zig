@@ -17,6 +17,11 @@ pub const Bdf = struct {
             (@as(u32, self.function) << 12);
     }
 
+    /// Requester ID for a device using an identity PCI MSI map.
+    pub fn requester(self: Bdf) u16 {
+        return @intCast(self.offset(0) >> 12);
+    }
+
     /// PCI phys.hi as encoded by the Open Firmware interrupt-map binding.
     fn high(self: Bdf) u32 {
         return self.offset(0) >> 4;
@@ -29,6 +34,26 @@ fn cell(raw: []const u8) u32 {
 
 fn cells(raw: []const u8) u64 {
     return mem.readInt(u64, raw[0..8], .big);
+}
+
+/// Accept a single identity map over all 16-bit requester IDs. Partial
+/// translations or mappings to multiple controllers cannot share one pool.
+pub fn identityMsiParent(raw: []const u8) ?u32 {
+    if (raw.len != 16 or cell(raw) != 0 or cell(raw[8..]) != 0 or cell(raw[12..]) != 65536) return null;
+    const parent = cell(raw[4..]);
+    return if (parent == 0 or parent == 0xffffffff) null else parent;
+}
+
+test "PCI MSI identity maps reject aliases, missing ranges and partial translations" {
+    var map = [_]u8{ 0, 0, 0, 0, 0, 0, 0x80, 6, 0, 0, 0, 0, 0, 1, 0, 0 };
+    try std.testing.expectEqual(0x8006, identityMsiParent(&map).?);
+    try std.testing.expectEqual(0x3ff, (Bdf{ .bus = 3, .slot = 31, .function = 7 }).requester());
+    try std.testing.expect(identityMsiParent(map[0..15]) == null);
+    for ([_]usize{ 0, 8, 12 }) |offset| {
+        map[offset] = 1;
+        try std.testing.expect(identityMsiParent(&map) == null);
+        map[offset] = 0;
+    }
 }
 
 /// Validated bus numbers and one MiB of ECAM per bus.
