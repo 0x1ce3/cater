@@ -147,6 +147,16 @@ pub const Registers = union(enum) {
         }
     }
 
+    /// A PCI device can use an independent message even without an INTx pin.
+    /// Call after all fallible DMA allocation and before attaching queues.
+    pub fn selectInterrupt(self: *Registers, wire: ?u32) !u32 {
+        if (wire) |id| if (id == 0 or id >= 1024) return error.NoInterrupt;
+        return switch (self.*) {
+            .mmio => wire orelse error.NoInterrupt,
+            .pci => |*p| try p.selectInterrupt(wire),
+        };
+    }
+
     /// Start transfers once all queue state is visible.
     pub fn ready(self: *const Registers) void {
         if (self.* == .pci) self.pci.enable();
@@ -161,14 +171,16 @@ pub const Registers = union(enum) {
         }
     }
 
-    /// Acknowledge pending interrupts. PCI uses a read-to-clear ISR byte.
+    /// Only INTx needs the PCI ISR read. MSI-X has no level to clear.
     pub fn acknowledge(self: *const Registers) void {
         switch (self.*) {
             .mmio => |m| {
                 const pending = m.read(.interrupt_status);
                 if (pending != 0) m.write(.interrupt_ack, pending);
             },
-            .pci => |*p| _ = p.isr.read(u8, 0),
+            .pci => |*p| if (p.mode != .msix) {
+                _ = p.isr.read(u8, 0);
+            },
         }
     }
 };

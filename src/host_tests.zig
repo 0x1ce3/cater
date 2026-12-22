@@ -14,6 +14,7 @@ comptime {
     _ = @import("subsystems/vfs/timestamps.zig");
     _ = @import("subsystems/timer.zig");
     _ = @import("drivers/bus/pci_layout.zig");
+    _ = @import("drivers/bus/msix.zig");
     _ = @import("drivers/bus/pci_resources.zig");
     _ = @import("drivers/bus/pci_config.zig");
     _ = @import("drivers/bus/pci_buses.zig");

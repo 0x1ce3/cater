@@ -39,8 +39,6 @@ const Source = struct {
     fn start(self: *Source, transport: bus.Registers, irq_id: ?u32) !rng.Device {
         var regs = transport;
         errdefer regs.abandon();
-        const irq = irq_id orelse return error.NoInterrupt;
-        if (irq == 0 or irq >= 1024) return error.NoInterrupt;
         try regs.negotiate(0, 0);
         try regs.checkQueue(0);
         const phys = frame.allocPages(1) orelse return error.OutOfMemory;
@@ -48,6 +46,8 @@ const Source = struct {
             frame.freePages(phys, 1);
             return error.InvalidAddress;
         }
+        errdefer frame.freePages(phys, 1);
+        const irq = try regs.selectInterrupt(irq_id);
         self.* = .{ .regs = regs, .queue = phys.toPtr(Queue) };
         @memset(std.mem.asBytes(self.queue), 0);
         self.queue.desc[0] = .{

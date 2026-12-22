@@ -56,8 +56,6 @@ const Nic = struct {
     fn start(self: *Nic, transport: bus.Registers, irq_id: ?u32) !net.Device {
         var regs = transport;
         errdefer regs.abandon();
-        const irq = irq_id orelse return error.NoInterrupt;
-        if (irq == 0 or irq >= 1024) return error.NoInterrupt;
         try regs.negotiate(feature_mac, 0);
         const generation = regs.generation();
         var mac: net.Mac = undefined;
@@ -77,6 +75,8 @@ const Nic = struct {
             return error.InvalidAddress;
         }
 
+        errdefer frame.freePages(phys, order);
+        const irq = try regs.selectInterrupt(irq_id);
         // No checksum offload, segmentation or merged buffers. Legacy headers
         // omit num_buffers. Keep headers in separate descriptors for v1.
         const header_len: u32 = if (regs.modern()) 12 else 10;

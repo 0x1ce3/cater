@@ -19,6 +19,7 @@ const bus_bytes = 1 << 20;
 const Entry = struct {
     info: native.PciInfo,
     resources: native.PciResources = .{},
+    interrupt: native.PciInterrupt = .{},
 };
 
 const Inventory = std.ArrayList(Entry);
@@ -38,6 +39,11 @@ pub fn info(index: u64) ?native.PciInfo {
 /// Retrieve resource sizes and ownership without exposing MMIO addresses.
 pub fn resources(index: u64) ?native.PciResources {
     return (record(index) orelse return null).resources;
+}
+
+/// Retrieve the binding actually accepted by this device at boot.
+pub fn interrupt(index: u64) ?native.PciInterrupt {
+    return (record(index) orelse return null).interrupt;
 }
 
 /// Ordered PCI configuration and BAR access. The caller verifies alignment
@@ -69,6 +75,7 @@ pub const Endpoint = struct {
     vendor: u16,
     device: u16,
     irq: ?u32,
+    binding: *native.PciInterrupt,
     ranges: []const u8,
     bars: [6]?layout.Bar,
 
@@ -128,6 +135,7 @@ pub const Host = struct {
     interrupt_map: []const u8,
     interrupt_mask: []const u8,
     domain: @import("../irq/layout.zig").Routing,
+    msi_parent: ?u32,
     allocator: std.mem.Allocator,
     bus_pages: []?addr.VirtAddr = &.{},
     devices: std.ArrayList(Function) = .empty,
@@ -151,6 +159,10 @@ pub const Host = struct {
             .interrupt_map = dt.getProperty(node, "interrupt-map") orelse &.{},
             .interrupt_mask = dt.getProperty(node, "interrupt-map-mask") orelse &.{},
             .domain = domain,
+            .msi_parent = if (dt.getProperty(node, "msi-map") == null and dt.getProperty(node, "iommu-map") == null)
+                dt.single(node, "msi-parent")
+            else
+                null,
         };
     }
 
@@ -326,6 +338,7 @@ pub const Host = struct {
                 .vendor = f.entry.info.vendor,
                 .device = f.entry.info.device,
                 .irq = if (irq == 0) null else irq,
+                .binding = &f.entry.interrupt,
                 .ranges = self.ranges,
                 .bars = f.bars,
             };

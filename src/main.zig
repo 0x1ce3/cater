@@ -158,23 +158,35 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
         if (pci.Host.discover(dt, allocator, interrupts.routing())) |host| {
             var bus = host;
             bus.prepare(build_options.pci_assignment) catch |err| log.warn(.pci, "PCI resource validation failed ({s})", .{@errorName(err)});
+            var messages = interrupts.messages(bus.msi_parent);
             while (bus.next()) |ep| {
                 const id = virtio_pci.deviceId(ep) orelse continue;
                 if (id == 1 and (nic_count == nics.len or interrupts.controller() == null)) continue;
                 if (id == 2 and data_disk != null) continue;
                 if (id == 4 and (entropy != null or interrupts.controller() == null)) continue;
-                const regs = virtio_pci.Registers.init(ep) catch |err| {
+                const regs = virtio_pci.Registers.init(ep, messages.offer()) catch |err| {
                     log.warn(.pci, "Skipping VirtIO device {x} ({s})", .{ ep.device, @errorName(err) });
                     continue;
                 };
                 if (id == 1) {
                     if (virtio_net.probe(.{ .pci = regs }, ep.irq, allocator)) |dev| {
+                        regs.describe(ep, dev.irq);
+                        messages.commit(dev.irq);
                         nics[nic_count] = dev;
                         nic_count += 1;
                     }
                 }
-                if (id == 2) data_disk = virtio_blk.probe(.{ .pci = regs }, allocator);
-                if (id == 4) entropy = virtio_rng.probe(.{ .pci = regs }, ep.irq, allocator);
+                if (id == 2) {
+                    data_disk = virtio_blk.probe(.{ .pci = regs }, allocator);
+                    if (data_disk != null) regs.describe(ep, null);
+                }
+                if (id == 4) {
+                    entropy = virtio_rng.probe(.{ .pci = regs }, ep.irq, allocator);
+                    if (entropy) |dev| {
+                        regs.describe(ep, dev.irq);
+                        messages.commit(dev.irq);
+                    }
+                }
             }
             bus.publish();
         }

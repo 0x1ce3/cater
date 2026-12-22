@@ -47,7 +47,10 @@ pub fn Aplic(comptime Registers: type, comptime File: type) type {
         /// Identity-map one wire to an IMSIC interrupt or use an IDC priority.
         pub fn enable(self: Self, index: u16, id: u32, priority: u32) void {
             const message = self.identities != 0;
-            if (message) File.setEnabled(id, true);
+            if (message) {
+                File.setEnabled(id, true);
+                if (id > self.sources) return;
+            }
             self.regs.write(4 * id, level_high);
             const destination = (@as(u32, index) << 18) | (if (message) id else priority);
             self.regs.write(0x3000 + id * 4, destination);
@@ -57,7 +60,7 @@ pub fn Aplic(comptime Registers: type, comptime File: type) type {
 
         /// Stop upstream delivery before masking a local identity.
         pub fn disable(self: Self, _: u16, id: u32) void {
-            self.regs.write(clear_ie, id);
+            if (id <= self.sources) self.regs.write(clear_ie, id);
             if (self.identities != 0) File.setEnabled(id, false);
         }
 

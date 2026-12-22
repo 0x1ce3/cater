@@ -41,7 +41,7 @@ const File = struct {
 
     /// Wired interrupt numbers are reused as their message identities.
     pub fn setEnabled(id: u32, _: bool) void {
-        assert(id == 33);
+        assert(id == 33 or id == 97);
     }
 
     /// Return a local interrupt independent of any delivery context.
@@ -112,6 +112,11 @@ test "APLIC message mode resamples level lines and leaves unrelated identities a
     try t.expectEqual(33, regs.read(0x2000));
     aplic.complete(2, 127);
     try t.expectEqual(writes + 1, regs.writes);
+    const before = regs.writes;
+    aplic.enable(2, 97, 1);
+    aplic.complete(2, 97);
+    aplic.disable(2, 97);
+    try t.expectEqual(before, regs.writes);
     aplic.disable(2, 33);
     try t.expectEqual(33, regs.read(0x1fdc));
     for (regs.rows[0..regs.len]) |row| try t.expect(row.address < 0x4000);
