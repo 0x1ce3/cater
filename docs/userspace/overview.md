@@ -1,0 +1,122 @@
+# User memory and ELF startup
+
+## 1. U-Mode Virtual Memory Layout
+
+Except for a temporary shared image during `vfork`, each process has its own hardware page-table root (`hal.Mmu.createUserRoot`) that shares the kernel's upper-half top-level entries (`[256..512]`) while keeping lower-half entries (`[0..256]`) private per process. All user mappings sit strictly inside `[0x0000_0000_0001_0000, 0x0000_0040_0000_0000)` (256 GiB, canonical user space on both Sv39 and Sv48):
+
+| Region | Virtual Range | Permissions | Purpose |
+| :--- | :--- | :--- | :--- |
+| Null Guard | `0x0000_0000_0000_0000` – `0x0000_0000_0000_FFFF` | Unmapped | Deterministic `SIGSEGV` on `NULL` pointer dereference |
+| ELF `.text` | `0x0000_0000_0040_0000+` | `U, R, X` | Read+execute user code (`user/linker.ld` `PHDRS` `:text`) |
+| ELF `.rodata` | Page-aligned above `.text` | `U, R` | Immutable constants (`:rodata`) |
+| ELF `.data`/`.bss` | Page-aligned above `.rodata` | `U, R, W` | Writable globals (CoW across `fork`) |
+| `brk` Heap | Above highest `PT_LOAD` (`alignUp(..., 4K)`) | `U, R, W` | Dynamic heap controlled via `SYS_brk` (214) |
+| `mmap` / VMO Window | `0x0000_0010_0000_0000`+ | Per-VMA (W^X) | `mmap`, file-backed VMO mappings, and `vmo_map` |
+| Stack Guard | Below the initial stack | Unmapped | Automatic mapping placement leaves at least one page below the largest stack |
+| User Stack | Ends just below `0x0000_003F_FFF0_0000` | `U, R, W` | [Initial stack](processes.md#memory-limits) carrying the Linux RISC-V psABI frame, 64 KiB by default |
+| Signal restorer | `user_stack_top + 4 KiB` | `U, R, X` | Dedicated page containing the HAL's `rt_sigreturn` stub |
+| Kernel Higher Half | `>= 0xFFFF_8000_0000_0000` | `S-mode (U=0)` | HHDM, `kernelVmar`, kernel ELF (hardware-inaccessible from U-mode) |
+
+---
+
+## 2. Trap Vector `tp` Isolation & Interrupt Masking (`trap_entry.S`)
+
+Because user programs freely control register `x4` (`tp`, used for user TLS in RISC-V psABI), Cater never trusts `tp` upon trapping from U-mode (`sstatus.SPP == 0`):
+
+1. **Kernel-Stack-Top `tp` Save Slot**: Every thread reserves 16 bytes at the top of its 32 KiB kernel stack (`trap_stack_top = raw_stack_top - 16`, 16-byte aligned).
+2. **Return to U-Mode (`.Lrestore_from_sp` / `riscvReturnToUser`)**:
+   - Masks local interrupts (`csrci sstatus, 2`) and clears `SIE` in the written `sstatus` image (letting `sret` atomically restore `SIE <- SPIE`).
+   - When `SPP == 0`, writes the **current hart's** live kernel `PerCpu` pointer into `560(sp)` (`trap_stack_top`), parks `sp + 560` into `sscratch`, restores user `x4` from `32(sp)` and user `sp` from `16(sp)`, and executes `sret`.
+3. **Trap From U-Mode (`riscvTrapVector`)**:
+   - Swaps `sp <-> sscratch` (`sp = trap_stack_top`), pushes the 560-byte `TrapFrame` (`560(sp) == trap_stack_top`), saves user `x4` to `32(sp)`, clears `sscratch = 0` for nested S-mode traps, and immediately reloads `ld tp, 560(sp)` before entering `riscvTrapDispatch`.
+   - CPU-migration safe: whichever hart resumes the thread writes its own `PerCpu` pointer to `560(sp)` before `sret`.
+4. **U-Mode Fault Containment**: Any unhandled synchronous exception originating with `from_user == true` (page fault, illegal instruction, breakpoint, bus error) logs the faulting PID, `scause`, `sepc`, and `stval`, and terminates **only** the offending process with POSIX signal status (`SIGSEGV=11`, `SIGILL=4`, `SIGTRAP=5`, `SIGBUS=7`) — never panicking the kernel.
+
+---
+
+The QEMU target requires RISC-V F and D for userspace. A U-mode trap saves all 32 floating-point registers and `fcsr` in the thread's trap frame, then clears `sstatus.FS` before calling Zig. A nested supervisor trap skips that bank. Returning to userspace restores the full bank even after migration. A fork duplicates it and an exec starts with zeros. Kernel compilation still disables floating-point and vector instructions outside the HAL assembly.
+
+## 3. Permanent `sstatus.SUM == 0` `usercopy` & CoW Protocol
+
+Cater keeps hardware `sstatus.SUM == 0` permanently in S-mode so accidental kernel dereferences of user pointers fault immediately in hardware.
+
+- **Safe `usercopy` (`src/mm/usercopy.zig`)**:
+  - `copyFromUser`, `copyToUser`, `copyStringFromUser`, `readUserValue`, and `writeUserValue` reject addresses outside `[user_va_min, user_va_max)` or overflowing `u64` with `error.BadUserPointer` (`-EFAULT`).
+  - Page-by-page translation calls `AddressSpace.pinUserPageForCopy(page_va, is_write)`: under Rank-2 `AddressSpace.lock`, resolves writable CoW or demand-zero faults, verifies `PTE.U == 1` and `PTE.W == 1` (for writes — rejecting writes to `.rodata`/`.text` with `-EFAULT`!), pins the physical frame (`frame.incRef`), unlocks, copies through HHDM (`phys.toManyPtr(u8)`), and releases the pin (`frame.decRef`).
+- **SMP-Safe Copy-on-Write (`src/mm/address_space.zig`)**:
+  - `cloneCow()` demotes private writable leaf PTEs to read-only with RISC-V RSW bit 8 (`PteBits.cow`) in both parent and child, increments `PageFrame.ref_count`, and invalidates writable translations on sibling CPUs before releasing `AddressSpace.lock`.
+  - On a write page fault (`handlePageFault`), if `frame.refCount(phys) == 1` (`.acquire` load synchronizing with any peer's `.acq_rel` `decRef`), the sole owner promotes the PTE to writable in place via `remap4k`. If `ref_count > 1`, Cater copies the 4 KiB page FIRST, atomically remaps the PTE to the new frame SECOND, and calls `frame.decRef(old_phys)` THIRD.
+
+---
+
+## 4. ELF64 W^X Loader & Linux RISC-V psABI Stack
+
+`src/subsystems/proc/elf_loader.zig` validates 64-bit little-endian `EM_RISCV` (`ET_EXEC` / `ET_DYN`) binaries, strictly rejects any `PT_LOAD` segment with both `PF_W` and `PF_X` (`error.WxViolation` -> `-ENOEXEC`), maps segments with exact permissions, executes `hal.Cpu.syncInstructionCache()` (`fence.i`), sets `brk_base`, and populates the 16-byte-aligned initial user stack:
+
+```text
+High Address (user_stack_top)
+  +------------------------------+
+  | path, envp and argv strings  |
+  +------------------------------+
+  | 16-byte alignment padding    |
+  +------------------------------+
+  | auxv[] (AT_PHDR..AT_NULL)    |
+  | envp[0..m], NULL             |
+  | argv[0..n], NULL             |
+  | argc                         |  <-- Initial U-mode `sp` (16-byte aligned)
+  +------------------------------+
+```
+
+## Static Linux programs
+
+[Try the shell commands](../guides/linux.md#static-linux-programs) with the ordinary boot image. Two static Linux executables share the initrd with [two dynamic programs](#dynamic-linux-programs) and the [Cater programs](../../tools/artifacts.zig). Both enter through their own Linux startup code and use the standard Linux syscall numbers.
+
+| Executable | Source and build | Exercised behavior |
+| --- | --- | --- |
+| `/bin/musl-test` | Zig 0.17.1 cross-compiles [a C program](../../user/linux/musl_test.c) for `riscv64-linux-musl` and links it statically with musl's CRT. | `ET_EXEC`, argument and environment vectors, `getauxval`, initialized and zeroed TLS, heap, anonymous mappings, errno, signal masks, rounding modes, fork, exec and wait. |
+| `/bin/busybox` | [BusyBox 1.37.0 musl](https://github.com/docker-library/busybox/tree/6cfd37926f21c6aab62861d803f1523a686a5490/latest-1/musl) for RISC-V 64. The [build manifest](../../build.zig.zon) pins the Docker Library Git tree. | Self-relocating static `ET_DYN`, `echo`, `cat`, `ls -1`, `cp` and noninteractive `sh -c` using pipes, tarfs, ramfs and FAT32. |
+
+[The initrd packer](../../tools/mktar.zig) reads only the executable backing the hard-linked applets in `latest-1/musl/riscv64/rootfs.tar.gz`. It checks the file's SHA-256 before installing it as `bin/busybox`. The repository stores the dependency pin and no prebuilt executables. BusyBox is GPL-2.0-only. The [upstream source](https://busybox.net/downloads/busybox-1.37.0.tar.bz2) and [pinned build recipe](https://github.com/docker-library/busybox/blob/6cfd37926f21c6aab62861d803f1523a686a5490/latest-1/musl/Dockerfile.builder) describe this separate program.
+
+### Startup contract
+
+The loader accepts a file-backed executable entry and a complete, readable, mapped program header table. It validates [the optional interpreter](#dynamic-linux-programs) and rejects W+X, incompatible page offsets, overlapping load pages, out-of-range segments and incomplete tables with `ENOEXEC` before replacing the old address space or closing descriptors. A PIE uses a fixed load bias of `0x400000`. The runtime locates `PT_TLS` through the program headers and initializes its own TLS and user `tp`.
+
+The stack includes `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `AT_FLAGS`, `AT_ENTRY`, the real and effective user and group IDs, `AT_CLKTCK`, `AT_SECURE`, `AT_EXECFN` and `AT_NULL`. `AT_EXECFN` names the supplied path even when `argv[0]` is an alias. Each vector can contain up to 32 strings of up to 255 bytes excluding NUL. Oversized vectors and strings fail with `E2BIG`. When a device is available, `AT_RANDOM` points to a fresh 16-byte block on the new stack.
+
+### System calls used by the fixtures
+
+- The first musl run reached `set_tid_address` and then faulted on an F/D instruction. The [trap frame](../../src/hal/arch/riscv64/trap.zig) now carries user floating-point state. `gettid` and `set_tid_address` return the caller's TID, which equals the PID for the initial thread. `clone` accepts a fork with `SIGCHLD` and a zero stack, a [vfork child](processes.md#process-launch) or a [shared-resource thread](processes.md#threads-and-futexes).
+- BusyBox queried IDs and previously attempted credential changes after missing ID calls. Real and effective UID and GID now match the single zero-valued identity in `stat` and the auxiliary vector. There are no credential changes or permission checks based on separate users. `umask` starts at `0022` and affects ramfs file and directory creation. FAT32 retains its fixed modes.
+- `rt_sigprocmask` operates on an eight-byte kernel set, never blocks `SIGKILL` or `SIGSTOP`, and supports a null input to query the current mask. The creation and signal masks survive fork and exec. See [signal delivery](processes.md#signal-delivery) for disposition and wait semantics.
+- musl and `ls` use `ioctl(TIOCGWINSZ)` for terminal detection. The [serial console](terminal.md#terminal-control) starts at 80 columns and 24 rows. [Pseudoterminals](terminal.md#pseudoterminals) have their own window sizes. Pipes, nonterminal devices and unknown requests return `ENOTTY`. A bad descriptor returns `EBADF`.
+- BusyBox `cat` and `cp` can use [`sendfile` and range copies](files.md#file-and-pipe-transfers). The Cater tools also exercise in-kernel transfers.
+
+Suites 36–133 run on both boots of `zig build test-qemu`. The C probe also attempts eleven invalid ELF images while keeping an `O_CLOEXEC` file open. The parent checks exact output, failure diagnostics and exit status. The BusyBox suite copies an 8211-byte file, verifies it with Cater `cmp` on both boots, copies it back and verifies replacement by a shorter file. The host requires distinct save and restore markers and checks cleanup after recovery. Suite 38 runs `busybox sh -c` with external programs, a three-stage pipeline, append and input redirection, command substitution, a missing command, a background child and `trap`. Suite 39 runs the [musl signal checks](../../user/linux/signals.c) and verifies isolation after a malformed signal return. Suite 40 checks [entropy and startup data](#entropy-and-startup-data) with and without a device. Suites 41 and 42 check dynamic linking and memory protections. Suites 43–46 run the same pthread, futex and lifecycle checks in both Linux probes, then verify freestanding threads and interruption of a blocked channel read.
+
+## Dynamic Linux programs
+
+The [interactive examples](../guides/linux.md#dynamic-linux-programs) use a RISC-V 64 musl interpreter. The [build manifest](../../build.zig.zon) pins [Alpine 3.24.4](https://github.com/alpinelinux/docker-alpine/tree/0c9af76133a2dd9a31dedf3600e423087b29a879/riscv64). The initrd packer copies the two named regular files after checking their sizes and SHA-256 digests. It never follows rootfs links. The kernel has no build-time dependency on a host Linux loader.
+
+| Guest path | Purpose |
+| --- | --- |
+| `/lib/ld-musl-riscv64.so.1` | Alpine musl 1.2.6-r3, the interpreter and C runtime. The initrd also includes the musl notice under `/etc/musl-COPYRIGHT`. |
+| `/usr/bin/busybox` | Alpine BusyBox 1.37.0-r31. Guest tests run `echo`, `cat` and `sh -c` with a pipeline and a second dynamic program. |
+| `/bin/dynamic-test` | A [Linux PIE](../../user/linux/dynamic_test.c) built with Zig. It checks auxiliary vectors, relocation, TLS, protected RELRO data, symbol lookup and fork isolation. |
+| `/lib/libcounter.so` | A [startup dependency](../../user/linux/counter.c) with a constructor and thread-local state. |
+| `/lib/libplugin.so` | A [runtime dependency](../../user/linux/plugin.c) with TLS and multiple zero-filled pages. Tests cover `dlopen`, `dlsym`, `dlerror` and `dlclose`. |
+
+The [ELF loader](../../src/subsystems/proc/elf_loader.zig) maps the program and the interpreter in a new address space before replacing the calling image. The kernel accepts one absolute, NUL-terminated `PT_INTERP` path of at most 255 bytes excluding NUL. A missing path returns `ENOENT`. A malformed, repeated or nested interpreter, an out-of-range dynamic table or a table without a terminating entry returns `ENOEXEC`. The interpreter must be an `ET_DYN` image with its program headers at the expected offset. The HAL provides the machine identifier. The old process and close-on-exec descriptors survive validation errors.
+
+[Dynamic linking](https://gabi.xinuos.com/elf/08-dynamic.html) starts at the interpreter entry. `AT_BASE` holds its load bias, 256 MiB below the mmap window. `AT_PHDR`, `AT_PHNUM`, `AT_PHENT`, `AT_ENTRY` and the initial program break refer to the main program. The [musl runtime linker](https://github.com/ifduyue/musl/blob/v1.2.6/ldso/dynlink.c) opens libraries, applies relocations, establishes TLS and requests read-only protection for RELRO. Static images retain an `AT_BASE` of zero. Fixed load biases provide no address randomization. Other runtime linkers are untested.
+
+## Entropy and startup data
+
+The [VirtIO entropy driver](../subsystems/drivers.md#8-virtio-entropy) supplies the bytes for [`getrandom`](https://man7.org/linux/man-pages/man2/getrandom.2.html), two read-only character devices and the [`AT_RANDOM` auxiliary vector entry](https://man7.org/linux/man-pages/man3/getauxval.3.html). A successful exec installs 16 fresh bytes at a 16-byte-aligned stack address. Fork inherits the current stack. The musl probe compares the blocks through a pipe without printing them.
+
+- `cater.posix.getrandom(buf, flags)` returns a byte count or a negative errno. The default blocking mode collects small requests up to 256 bytes across refills. Large requests, interruptions after progress and device reads can return a short count. Callers must check the return value.
+- `GRND_NONBLOCK` returns `EAGAIN` when the device is busy. `GRND_RANDOM` limits a call to 512 bytes. `GRND_INSECURE` still uses the same hardware. Combining the last two flags or passing unknown bits returns `EINVAL`, even for a zero-length request. A valid empty request succeeds without accessing memory.
+- `/dev/random` and `/dev/urandom` share the hardware. Both support `read`, `ppoll` and `O_NONBLOCK`. Each open has independent status flags. Writable opens fail with `EACCES`. A failed transfer reports `EIO` and `POLLERR`. A wait without progress times out after three seconds. A signal can interrupt the wait.
+- With no device, nonempty requests return `ENODEV`. Device nodes and `AT_RANDOM` are absent. Failure of an already attached source during startup fails the exec with `EIO`.
+
+Use [the shell checks](../guides/hardware.md#entropy) for the normal case. The second test boot limits QEMU to 127 bytes every 10 ms. The runner requires the matching device and guest markers. Run `zig build test-qemu -Dvirtio-rng=false` to exercise the absent-device path.

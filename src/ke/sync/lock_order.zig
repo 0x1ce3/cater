@@ -1,6 +1,6 @@
 //! 7-rank SMP lock hierarchy definitions.
 //!
-//! Codifies the total acquisition order documented in `docs/concurrency-and-smp.md`
+//! Codifies the total acquisition order documented in `docs/architecture/concurrency-and-smp.md`
 //! so every lock acquisition across Cater explicitly declares its rank.
 //! Holding a lock of rank `R` only permits acquiring locks with rank `R' > R`
 //! (or same-rank `scheduler_rq` locks in strictly ascending `cpu_id` order).

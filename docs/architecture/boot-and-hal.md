@@ -49,7 +49,7 @@ A compiled kernel binary targets exactly one CPU architecture. Using runtime VTa
 ### Layer 0B: Runtime Peripheral Driver Model (`src/drivers/`)
 Board hardware varies dynamically across QEMU configurations and real SoCs within the same ISA. Platform devices are therefore **never** placed in `src/hal/arch/`:
 - `src/drivers/bus/fdt.zig` wraps official `dtc/libfdt` cleanly (using a minimal freestanding `libfdt_env.h` shim) and discovers devices by `compatible` string.
-- The `SerialSink` and `IrqController` VTables isolate drivers from the kernel core. The RISC-V HAL exposes [supervisor interrupt file operations](../src/hal/arch/riscv64/imsic.zig) for AIA systems. Controller discovery and [routing](vfs-and-drivers.md#interrupt-routing) belong to the drivers. The boot CPU initializes its own context first and each secondary initializes its local context before enabling interrupts.
+- The `SerialSink` and `IrqController` VTables isolate drivers from the kernel core. The RISC-V HAL exposes [supervisor interrupt file operations](../../src/hal/arch/riscv64/imsic.zig) for AIA systems. Controller discovery and [routing](../subsystems/drivers.md#interrupt-routing) belong to the drivers. The boot CPU initializes its own context first and each secondary initializes its local context before enabling interrupts.
 
 ## 3. Porting Cater to a New 64-Bit Architecture
 

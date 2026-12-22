@@ -1,8 +1,8 @@
-# Coding Style, Commenting & Git Workflow
+# Zig style and documentation
 
 ## 1. Formatting & Line Endings
 
-- **Canonical Formatter**: `zig fmt` governs all Zig code (`build.zig`, `src/`, `tools/`). Run `zig build fmt` before committing; `zig build fmt-check` is enforced by both the local Git `pre-commit` hook and GitHub Actions CI.
+- **Canonical Formatter**: `zig fmt` governs all Zig code (`build.zig`, `src/`, `user/`, `tools/`). Run `zig build fmt` before committing; `zig build fmt-check` is enforced by both the local Git `pre-commit` hook and GitHub Actions CI.
 - **EditorConfig & GitAttributes**: UTF-8 without BOM, LF (`\n`) line endings across all platforms (including Windows), 4-space indentation for Zig/C/Assembly/Linker scripts, 2-space indentation for Markdown/YAML.
 - **Activate Local Hook Once**:
   ```sh
@@ -33,22 +33,3 @@ All documentation (`AGENTS.md`, `docs/*.md`, `README.md`), source comments, log 
 1. **Module Header (`//!`)**: Required at the top of every `.zig` file explaining responsibility, architectural layer, and synchronization/safety invariants.
 2. **Public API Docs (`///`)**: Required on every `pub` declaration documenting contract, error conditions, and lock preconditions where applicable.
 3. **Inline Comments (`//`)**: Explain *why* a non-obvious constraint exists (RISC-V CSR ordering, memory fence semantics, FAT32 spec rule, lock rank), never restate self-evident syntax.
-
-## 4. Git Branching & Commit Protocol
-
-1. **Branch Per Milestone / Feature**:
-   - Create descriptive topic branches off `main`: `docs/...`, `feat/...`, `fix/...`, `refactor/...`, `test/...`.
-2. **Conventional Commits**:
-   - Format: `<type>(<scope>): <imperative summary in English>`
-   - Examples:
-     - `build: add pure-zig GPT+FAT32 UEFI image generator`
-     - `feat(mm): implement Sv48/Sv39 page tables and W^X kernel remapping`
-     - `test(ipc): verify cross-thread capability handle transfer`
-3. **Pre-Merge Gate**:
-   Every branch must pass before merging into `main`:
-   - `zig build fmt-check`
-   - `zig build test`
-   - `zig build test-qemu`
-4. **Non-Fast-Forward Milestone Merges**:
-   - Merge completed topic branches into `main` using `git merge --no-ff <branch>` to preserve clear milestone topology.
-   - Local commits are reviewed by the maintainer prior to pushing to `origin`.

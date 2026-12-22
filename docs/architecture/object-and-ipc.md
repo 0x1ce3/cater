@@ -2,7 +2,7 @@
 
 ## 1. Unified Kernel Object Lifecycle (`src/ob/object.zig`)
 
-The [object API](../src/ob/object.zig) exports the [intrusive header](../src/ke/object_header.zig) used by Layer 1 threads. All kernel object types draw IDs from one atomic counter, including objects created before the first handle table.
+The [object API](../../src/ob/object.zig) exports the [intrusive header](../../src/ke/object_header.zig) used by Layer 1 threads. All kernel object types draw IDs from one atomic counter, including objects created before the first handle table.
 
 Every kernel-managed resource in Cater embeds `ob.ObjectHeader` as a known intrusive field:
 
