@@ -1,7 +1,7 @@
 //! Shared Cater Kernel <-> Userspace ABI contract (`cater_abi`).
 //!
 //! Exports both coexisting syscall personalities:
-//!   - `posix`:  Upstream Linux `riscv64` (`asm-generic/unistd.h`) ABI
+//!   - `posix`:  Upstream Linux (`asm-generic/unistd.h`) ABI
 //!   - `native`: Cater's collision-free `0xCA7E_0000+` Capability/VMO/Channel ABI
 //!
 //! Contains only pure constants and `extern struct` wire definitions with zero
@@ -9,6 +9,11 @@
 //! this module safely.
 
 const std = @import("std");
+
+/// Machine field reported by the selected kernel and Linux ELF loader.
+pub const machine = @tagName(@import("guest").arch);
+/// Interpreter supplied by the pinned guest root filesystem.
+pub const interpreter = "/lib/ld-musl-" ++ machine ++ ".so.1";
 
 /// Network interface indexes and Linux request layouts.
 pub const net_link = @import("net_link.zig");
@@ -28,7 +33,7 @@ pub const ipv6 = @import("ipv6.zig");
 /// UTC calendar conversions shared with filesystem timestamps.
 pub const calendar = @import("calendar.zig");
 
-/// Linux RISC-V 64 POSIX ABI constants and wire structures.
+/// Linux POSIX ABI constants and wire structures.
 pub const posix = @import("posix.zig");
 
 /// Cater Native Object/Capability ABI constants and wire structures.

@@ -6,6 +6,7 @@
 //! directly from the unstripped kernel ELF image supplied in `BootInfo`.
 
 const std = @import("std");
+const hal = @import("../hal/hal.zig");
 const elf = std.elf;
 const log = @import("log.zig");
 
@@ -59,13 +60,8 @@ pub fn panicHandler(msg: []const u8, first_trace_addr: ?usize) noreturn {
     haltOrExit();
 }
 
-/// Walks the frame-pointer chain starting from `initial_fp` (`s0` on riscv64).
-///
-/// With `.omit_frame_pointer = false`, standard RISC-V 64 frames store:
-///   `*(fp - 8)`  = saved return address (`ra`)
-///   `*(fp - 16)` = saved caller frame pointer (`prev_fp`)
-/// Both `_start` and `_ap_start` clear `fp = 0` to terminate unwinding safely.
-pub fn dumpBacktrace(initial_fp: usize, first_pc: ?usize) void {
+/// Follow the platform frame chain until a sentinel or an invalid link.
+fn dumpBacktrace(initial_fp: usize, first_pc: ?usize) void {
     var frame_idx: usize = 0;
     if (first_pc) |pc| {
         printResolvedFrame(frame_idx, pc);
@@ -77,13 +73,11 @@ pub fn dumpBacktrace(initial_fp: usize, first_pc: ?usize) void {
     while (frame_idx < max_frames) : (frame_idx += 1) {
         // Validate frame pointer alignment and higher-half canonical bounds before dereferencing.
         if (fp == 0 or (fp & 0x7) != 0 or fp < 0xFFFF_8000_0000_0000) break;
-        const ra_ptr: *const usize = @ptrFromInt(fp - 8);
-        const prev_fp_ptr: *const usize = @ptrFromInt(fp - 16);
-        const ra = ra_ptr.*;
-        const prev_fp = prev_fp_ptr.*;
-
+        const caller = hal.Context.caller(fp);
+        const ra = caller.return_address;
+        const prev_fp = caller.frame;
         if (ra == 0) break;
-        printResolvedFrame(frame_idx, ra -| 4);
+        printResolvedFrame(frame_idx, ra -| 1);
 
         // Guard against corrupted or circular stacks.
         if (prev_fp <= fp or prev_fp - fp > 64 * 1024) break;
@@ -171,6 +165,6 @@ fn haltOrExit() noreturn {
         exit_fn(1);
     }
     while (true) {
-        asm volatile ("wfi");
+        hal.Cpu.halt();
     }
 }

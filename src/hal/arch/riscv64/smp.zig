@@ -5,7 +5,6 @@
 //! (`x4`), installs `stvec`, and dispatches SBI IPIs (`sPI`).
 
 const std = @import("std");
-const csr = @import("csr.zig");
 const sbi = @import("sbi.zig");
 const trap = @import("trap.zig");
 const mmu = @import("mmu.zig");
@@ -25,13 +24,12 @@ comptime {
     std.debug.assert(@offsetOf(ApLaunchBlock, "stack_top") == 8);
     std.debug.assert(@offsetOf(ApLaunchBlock, "per_cpu_ptr") == 16);
     std.debug.assert(@offsetOf(ApLaunchBlock, "boot_ctx") == 24);
-    std.debug.assert(@offsetOf(limine.LimineMpInfo, "extra_argument") == 32);
 }
 
 const max_launch_blocks: usize = 64;
 var launch_blocks: [max_launch_blocks]ApLaunchBlock = undefined;
 
-extern fn riscvApEntry(mp_info: *limine.LimineMpInfo) callconv(.c) noreturn;
+extern fn riscvApEntry(launch_block: usize) callconv(.c) noreturn;
 
 /// Sends a Supervisor Software Interrupt (IPI) to the hart with hardware ID `target_arch_id`.
 pub fn sendIpi(target_arch_id: u64) void {
@@ -46,13 +44,13 @@ pub fn startSecondaryCpu(
     if (desc.is_bsp or ctx.cpu_id >= max_launch_blocks) return false;
 
     const root = mmu.PageTableRoot{
-        .root_phys = @import("../../../lib/addr.zig").PhysAddr.fromInt(ctx.kernel_pt_root_phys),
+        .root_phys = ctx.kernel_pt_root_phys,
         .levels = ctx.paging_levels,
     };
 
     const slot = &launch_blocks[ctx.cpu_id];
     slot.* = .{
-        .satp_value = root.satpValue(),
+        .satp_value = mmu.satpValue(root),
         .stack_top = ctx.stack_top,
         .per_cpu_ptr = ctx.per_cpu_ptr,
         .boot_ctx = ctx,
@@ -66,8 +64,6 @@ pub fn startSecondaryCpu(
 
 /// C-ABI Zig entry invoked by `ap_entry.S` after switching `satp`, `sp`, and `tp`.
 export fn riscvSecondaryMain(ctx: *const cpu_types.SecondaryBootContext) callconv(.c) noreturn {
-    // Install S-mode trap vector and enable SSIE (IPI), STIE (timer), SEIE (external).
     trap.init();
-    csr.setSie(csr.Sie.ssie | csr.Sie.stie | csr.Sie.seie);
     ctx.entry_fn(ctx.cpu_id);
 }

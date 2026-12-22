@@ -5,28 +5,27 @@
 [![CI](https://github.com/0x1ce3/cater/actions/workflows/ci.yml/badge.svg)](https://github.com/0x1ce3/cater/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-Cater is a 64-bit operating system kernel written in Zig. It boots on the
-RISC-V QEMU `virt` machine, starts four harts and opens a shell on the serial
-console. Run Cater programs and selected Linux binaries in the same session.
+Cater is a 64-bit operating system kernel written in Zig. It boots on QEMU
+`virt` for RISC-V 64 and AArch64, starts four CPUs and opens a serial shell. Run Cater programs and selected Linux binaries in the same session.
 
 [Getting started](docs/getting-started.md) · [Documentation](docs/README.md) · [Roadmap](docs/roadmap.md) · [Contributing](CONTRIBUTING.md)
 
 ## Features
 
 - **Processes** use isolated page tables, copy-on-write fork, preemptive scheduling, threads and CPU affinity.
-- **Two syscall interfaces** support native capabilities and IPC alongside a Linux RISC-V subset tested with musl and BusyBox.
+- **Two syscall interfaces** support native capabilities and IPC alongside a target-specific Linux ABI subset tested with musl and BusyBox.
 - **Storage** includes a read-only boot archive, temporary RAM storage and a persistent, journaled FAT32 volume.
 - **Networking** covers IPv4 and IPv6, multiple Ethernet links, local sockets, UDP, TCP and DNS.
-- **Devices** are discovered at boot. VirtIO devices use MMIO or PCI, with PLIC, APLIC and IMSIC interrupt configurations.
+- **Devices** are discovered at boot. VirtIO devices use MMIO or PCI, with PLIC, APLIC or IMSIC on RISC-V and GICv3 with ITS on AArch64.
 
-RISC-V 64 is the working target. Other architectures are planned. The
+RISC-V 64 remains the default. The
 [capability matrix](docs/capabilities.md) lists tested commands and limitations.
 
 ## Prerequisites
 
-Install Git and **Zig 0.17.1**. To boot the image, install
-`qemu-system-riscv64` with user networking, RISC-V EDK2 firmware and the
-Bochs display ROM. The first build fetches pinned dependencies.
+Install Git and **Zig 0.17.1**. Install `qemu-system-riscv64` or
+`qemu-system-aarch64` with user networking, the matching EDK2 firmware
+and the Bochs display ROM. The first build fetches pinned dependencies.
 
 See the [setup guide](docs/getting-started.md) for Ubuntu packages,
 Windows firmware paths and manual overrides.
@@ -42,8 +41,11 @@ zig build -j1
 zig build run -j1
 ```
 
-The disk image is written to `zig-out/img/cater-riscv64.img`. The examples
-limit build concurrency for smaller machines. Adjust `-j1` to suit your host.
+For AArch64, run `zig build -Darch=aarch64 -j1` and
+`zig build run -Darch=aarch64 -j1`. The images are
+`zig-out/img/cater-riscv64.img` and `zig-out/img/cater-aarch64.img`.
+Use the same `-Darch` option with `test` and `test-qemu`. Run builds and
+guests sequentially on one host.
 
 Once `cater:/$` appears, try these commands in the guest.
 

@@ -1,11 +1,10 @@
-/* Cater RISC-V 64 U-Mode Executable Linker Script.
+/* Cater ELF64 U-Mode Executable Linker Script.
  *
  * Places `.text` (RX), `.rodata` (R), and `.data`/`.bss` (RW) into strictly
  * separate 4 KiB-aligned PT_LOAD program headers satisfying Cater's W^X ELF64
  * loader invariant.
  */
 
-OUTPUT_ARCH(riscv)
 ENTRY(_start)
 
 PHDRS

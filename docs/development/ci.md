@@ -11,7 +11,7 @@ message selects the same checks.
 | Documentation, Markdown and license only | Links, fragments, commit messages and script tests |
 | Maintenance scripts, layer scanner or cache cleaner only | Repository checks and Ubuntu and Windows host tests |
 | Other changes, including unknown paths | Host checks, formatting on Ubuntu and the normal two-boot test |
-| Full acceptance | Both host platforms and all twelve guest configurations |
+| Full acceptance | Both host platforms, both target ABIs and all 22 guest configurations |
 
 The selector compares the previous push tip with the new tip, or the PR base
 with GitHub's test merge. It treats a move as a deletion and an addition.
@@ -22,13 +22,14 @@ Use it for branch protection.
 ## Guest regression
 
 The [QEMU workflow](../../.github/workflows/qemu.yml) runs at most two
-groups concurrently on separate machines. Within a group the steps reuse
+groups concurrently on separate machines. Full runs cover both guest
+architectures. Within a group the steps reuse
 build outputs and run sequentially to avoid device and port conflicts.
 
 | Group | Configurations |
 | --- | --- |
 | Base | Normal, safe, PCI, multicast and IPv6 |
-| Hardware | PCI assignment, APLIC, MSI-X, IMSIC assignment, INTx fallback and MMIO and PCI multi-link fixtures |
+| Hardware | PCI assignment, mixed MSI-X, INTx fallback and MMIO and PCI multi-link fixtures on both targets. RISC-V also exercises direct APLIC and IMSIC assignment. |
 
 The ordinary integration path runs only the normal step in the base group.
 Each group has a 35-minute timeout. The guest watchdog still applies to
@@ -45,7 +46,7 @@ separately to measure runner occupancy. Compare runs with the same scope.
 The [M68 baseline](https://github.com/0x1ce3/cater/actions/runs/51019557303)
 took 18 min 27 s elapsed and 22 min 35 s across all jobs. The QEMU job took
 18 min 21 s, including a redundant 64 s formatting step. A normal integration
-run now selects one guest command out of twelve. Actual hosted timings depend
+run now selects one default RISC-V guest command. Actual hosted timings depend
 on cache state and runner speed.
 
 To reproduce a failure, open the first failing step and download its serial

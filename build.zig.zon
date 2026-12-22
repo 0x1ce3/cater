@@ -28,6 +28,11 @@
             .url = "git+https://codeberg.org/Limine/limine-protocol.git#c5a7f597afa5da2b45f1edb1fd8f22c5ac6c57a7",
             .hash = "N-V-__8AAOJcAQCGd1R5TVGEiRzz7dRvSXCFs10NGBWXRTdo",
         },
+        .busybox_aarch64 = .{
+            .lazy = true,
+            .url = "git+https://github.com/docker-library/busybox.git#fe3cdfb17e118bd901c26be42e44f4d59762dcef",
+            .hash = "N-V-__8AAIH0cQBUe4FFecKodUUabA0jLTtslmHaYkQlDqp2",
+        },
     },
     .paths = .{
         "build.zig",

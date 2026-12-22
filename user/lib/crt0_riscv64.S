@@ -54,3 +54,13 @@ _cater_clone:
 1:
     ret
 .size _cater_clone, . - _cater_clone
+
+/* The C ABI already places the first six arguments in a0..a5. */
+.section .text._cater_syscall, "ax", @progbits
+.global _cater_syscall
+.type _cater_syscall, @function
+_cater_syscall:
+    mv a7, a6
+    ecall
+    ret
+.size _cater_syscall, . - _cater_syscall

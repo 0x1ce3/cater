@@ -211,7 +211,7 @@ int test_timerfd(void) {
     return 0;
 }
 
-_Static_assert(sizeof(struct epoll_event) == 16, "RISC-V epoll layout");
+_Static_assert(sizeof(struct epoll_event) == 16, "Linux epoll layout");
 
 static void watch(int set, int op, int fd, uint32_t events, uint64_t data) {
     struct epoll_event e = { .events = events, .data.u64 = data };

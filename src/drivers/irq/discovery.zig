@@ -15,10 +15,21 @@ pub const Probe = struct {
     reg: fdt.RegRange,
     contexts: [percpu.max_cpus]u16 = @splat(0),
     files: ?layout.Files = null,
+    redistributor: ?fdt.RegRange = null,
+    timer: ?u32 = null,
+    translation: ?@import("its.zig").Resource = null,
+    lpi_limit: u16 = 0,
+    edge: std.bit_set.Static(1024) = .empty,
+
+    /// Highest identity actually supported by the active message controller.
+    pub fn messageLimit(self: *const Probe) u16 {
+        return if (self.files) |files| files.identities else self.lpi_limit;
+    }
 
     /// Match only enabled CPU-local supervisor targets. Device tree order
     /// can differ from both Limine CPU order and hardware identifiers.
     pub fn discover(tree: fdt.DeviceTree) ?Probe {
+        if (@import("../../hal/hal.zig").Gic != void) return @import("gicv3.zig").discover(tree);
         for ([_][:0]const u8{ "riscv,plic0", "sifive,plic-1.0.0", "riscv,aplic" }) |compat| {
             var cursor: ?c_int = null;
             while (tree.nextCompatible(cursor, compat)) |node| {

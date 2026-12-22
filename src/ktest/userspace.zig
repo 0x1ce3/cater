@@ -34,7 +34,7 @@ pub fn testUmodeIsolationAndFaultContainment() void {
     }
 
     proc_mod.resetPidCounterIfEmpty();
-    log.info(.ktest, "[PASS 7/8] Hardware U-mode (SPP=0) tp reload, kernel isolation & zero-leak fault reaping (sig={d})", .{
+    log.info(.ktest, "[PASS 7/8] Hardware U-mode, TLS and kernel isolation & zero-leak fault reaping (sig={d})", .{
         wstatus,
     });
 }

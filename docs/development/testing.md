@@ -4,13 +4,16 @@ Use `-j1` on memory-constrained hosts. Keep QEMU tests sequential because they s
 
 | Command | Purpose |
 | :--- | :--- |
-| `zig build` | Compile the host `fatcheck` tool, `cater.elf`, 58 U-mode programs (54 Cater apps, two Linux probes and two BusyBox builds), the musl interpreter and two shared libraries, `initrd.tar`, and GPT+FAT32 UEFI disk image (`zig-out/img/cater-riscv64.img`). |
+| `zig build` | Compile the host `fatcheck` tool, `cater.elf`, 58 U-mode programs (54 Cater apps, two Linux probes and two BusyBox builds), the musl interpreter and two shared libraries, `initrd.tar`, and GPT+FAT32 UEFI disk image (`zig-out/img/cater-<arch>.img`). |
 | `zig build -Duser-symbols=timeout` | Retain debug information for a named Cater user program in the boot archive. |
 | `zig build fmt` | Format all Zig files in place (`build.zig`, `src/`, `tools/`, `user/`). |
 | `zig build fmt-check` | Verify zero formatting diffs (CI & pre-commit gate). |
 | `zig build test` | Run four host test roots covering the kernel, user code, tooling and the dependency graph. Exercise the offline FAT checker on a malformed volume. See [host coverage](coverage.md). |
 | `zig build fatcheck -- --json cater-data.img` | Inspect an offline data disk without writing it. Stop QEMU first. Use [the installed executable](../guides/storage.md#checking-a-data-disk) for exact exit codes. |
-| `zig build test-qemu` | Boot four harts twice on a temporary disk. Check eight kernel suites and 272 guest suites on each boot, ordered serial reports, offline disk recovery and a clean shutdown. The watchdog allows 120 seconds per boot. See the [coverage map](coverage.md). |
+| `zig build initrd -Darch=aarch64 -j1` | Install the standalone guest archive for the selected target. |
+| `zig build test-qemu -Darch=aarch64 -j1` | Use the same suites, order and recovery checks with GICv3, PL011 and the Arm timer. Repeat with `-Doptimize=safe` and with `-Dvirtio-pci=true`. |
+| `zig build test-msix -Darch=aarch64 -j1` | Check two devices sharing one SPI and two independently delivered LPIs. Also run `test-pci`, `test-groups`, `test-ipv6` and `test-links` for this target. Repeat `test-links` over PCI with MSI-X enabled and disabled. |
+| `zig build test-qemu` | Boot four CPUs twice on a temporary disk. Check eight kernel suites and 272 guest suites on each boot, ordered serial reports, offline disk recovery and a clean shutdown. The watchdog allows 120 seconds per boot. See the [coverage map](coverage.md). |
 | `zig build test-links` and `zig build test-links -Dvirtio-pci=true` | Check [route queries](../guides/networking.md#route-queries) without Ethernet and on [two independent networks](../guides/networking.md#multiple-network-interfaces) under both musl runtimes. Verify DHCP, SLAAC, scope and source selection, overlapping ports, multicast isolation, packet information, concurrent traffic, BusyBox reports and shared PCI interrupts. |
 | `zig build run -Dnet-links=4` with `netinfo -a`, `netinfo -r -a`, `ping -I eth3`, `busybox ip addr`, `dynamic-test --links-records` and `musl-test --netlink-routes` | Check all four [Ethernet links](../subsystems/networking.md#multiple-ethernet-links), routing tables and retained counters. |
 | `zig build test-ipv6` and `zig build test-ipv6 -Dvirtio-pci=true` | Verify [IPv6 addressing and datagrams](../guides/networking.md#ipv6-addresses-and-datagrams) using an independent Ethernet peer. Check DAD, SLAAC, router and neighbor discovery, MTU, UDP checksums, direct and routed traffic, cold sends, failed resolution, ICMPv6 echo, MLDv1, incoming and outgoing streams, MSS, retransmission, DNS over both transports and HTTP with both forms of the Host field. Run both musl clients and check `netstat -6t`. |

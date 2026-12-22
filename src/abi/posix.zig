@@ -1,10 +1,11 @@
-//! Linux RISC-V 64 POSIX syscall ABI constants and wire structures.
+//! Linux 64-bit POSIX syscall ABI constants and wire structures.
 //!
 //! Layer 0 shared contract imported by both the kernel (`src/personalities/posix.zig`)
 //! and standalone userspace programs (`user/lib/posix.zig`) via the `cater_abi`
-//! module. Follows upstream Linux `asm-generic/unistd.h` numbering for `riscv64`.
+//! module. The build selects wire layouts for the target guest.
 
 const std = @import("std");
+const arch = @import("guest").arch;
 
 /// Linux generic syscall numbers for the 64-bit ABI.
 pub const Sys = @import("syscall.zig").Sys;
@@ -136,10 +137,11 @@ pub const RWF_APPEND: u32 = 0x10;
 pub const RWF_NOAPPEND: u32 = 0x20;
 pub const O_NONBLOCK: u32 = 0o4000;
 /// Linux large-offset marker. File offsets are already 64-bit in Cater.
-pub const O_LARGEFILE: u32 = 0o100000;
-pub const O_DIRECTORY: u32 = 0o200000;
+pub const O_LARGEFILE: u32 = if (arch == .aarch64) 0o400000 else 0o100000;
+/// Require the resolved object to be a directory.
+pub const O_DIRECTORY: u32 = if (arch == .aarch64) 0o40000 else 0o200000;
 /// Reject a final symbolic link when opening a path.
-pub const O_NOFOLLOW: u32 = 0o400000;
+pub const O_NOFOLLOW: u32 = if (arch == .aarch64) 0o100000 else 0o400000;
 pub const O_CLOEXEC: u32 = 0o2000000;
 
 /// Local interprocess socket address family.
@@ -647,11 +649,22 @@ pub const SA_RESTART = 0x1000_0000;
 pub const SA_NODEFER = 0x4000_0000;
 /// Restore the default disposition on entry.
 pub const SA_RESETHAND = 0x8000_0000;
-/// Linux kernel action layout on targets without SA_RESTORER.
+/// Only ABIs with a restorer word can request a caller-provided trampoline.
+pub const SA_RESTORER: u64 = if (arch == .riscv64) 0 else 0x0400_0000;
+/// Minimum alternate stack size accepted by the Linux signal ABI.
+pub const min_signal_stack: usize = if (arch == .aarch64) 6144 else 2048;
+/// Linux rt_sigaction record. RISC-V places the mask immediately after flags.
 pub const SigAction = extern struct {
     handler: u64 = SIG_DFL,
     flags: u64 = 0,
+    restorer: if (SA_RESTORER == 0) [0]u64 else u64 = if (SA_RESTORER == 0) .{} else 0,
     mask: u64 = 0,
+
+    /// Select a user restorer only when explicitly requested.
+    pub fn trampoline(self: SigAction, fallback: u64) u64 {
+        if (SA_RESTORER != 0 and self.flags & SA_RESTORER != 0) return self.restorer;
+        return fallback;
+    }
 };
 
 /// The current stack pointer lies on the alternate stack.
@@ -721,7 +734,7 @@ pub const SignalFdInfo = extern struct {
     _reserved: [28]u8 = @splat(0),
 };
 
-test "signal descriptors preserve Linux RISC-V 64 record alignment" {
+test "signal descriptors preserve Linux 64-bit record alignment" {
     const t = std.testing;
     try t.expectEqual(74, Sys.signalfd4);
     try t.expectEqual(240, Sys.rt_tgsigqueueinfo);
@@ -822,7 +835,9 @@ pub fn updateSignalMask(old: u64, how: u32, set: u64) error{InvalidArgument}!u64
 test "Linux terminal layout and signal masks include the highest signal" {
     const t = std.testing;
     try t.expectEqual(8, @sizeOf(Winsize));
-    try t.expectEqual(24, @sizeOf(SigAction));
+    const mask_offset: usize = if (arch == .riscv64) 16 else 24;
+    try t.expectEqual(mask_offset, @offsetOf(SigAction, "mask"));
+    try t.expectEqual(mask_offset + 8, @sizeOf(SigAction));
     try t.expectEqual(24, @sizeOf(SigStack));
     try t.expectEqual(128, @sizeOf(SigInfo));
     try t.expectEqual(16, @offsetOf(SigInfo, "sender"));
@@ -982,7 +997,7 @@ pub const EPOLLONESHOT: u32 = 1 << 30;
 /// Request edge-triggered delivery.
 pub const EPOLLET: u32 = 1 << 31;
 
-/// Linux RISC-V 64 epoll_event uses a naturally aligned data union.
+/// Linux asm-generic epoll_event uses a naturally aligned data union.
 /// The padding is always initialized before copying an event to userspace.
 pub const EpollEvent = extern struct {
     events: u32,
@@ -1042,7 +1057,7 @@ test "Linux signal and interval timer syscall layouts" {
     try t.expectEqual(111, Sys.timer_delete);
 }
 
-test "Linux event descriptors use the RISC-V 64 record and syscall layout" {
+test "Linux event descriptors use the target record and syscall layout" {
     const t = std.testing;
     try t.expectEqual(16, @sizeOf(EpollEvent));
     try t.expectEqual(8, @offsetOf(EpollEvent, "data"));
@@ -1153,7 +1168,7 @@ pub const POLLNVAL: u16 = 0x020;
 /// The stream's read direction has reached shutdown.
 pub const POLLRDHUP: u16 = 0x2000;
 
-/// RISC-V 64 Linux fd_set. The syscall transfers only complete words
+/// 64-bit Linux fd_set. The syscall transfers only complete words
 /// covering the requested descriptor range. Callers own all three sets.
 pub const FdSet = extern struct {
     /// Number of descriptor bits in the libc ABI.
@@ -1451,7 +1466,7 @@ comptime {
     std.debug.assert(@sizeOf(Dirent64Header) == 19);
 }
 
-test "Linux IPv4 sockaddr layout and RISC-V socket numbers" {
+test "Linux IPv4 sockaddr layout and Linux socket numbers" {
     const t = std.testing;
     const endpoint = SockAddrIn.init(0x0a2a012a, 0x1234);
     try t.expectEqual(2, endpoint.sin_family);

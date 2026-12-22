@@ -1,6 +1,6 @@
 //! Layer 0 syscall numbering shared by the kernel and userspace. All values are immutable.
 
-/// Upstream Linux `riscv64` (`asm-generic/unistd.h`) syscall numbers.
+/// Upstream Linux `asm-generic/unistd.h` syscall numbers.
 pub const Sys = struct {
     /// Linux getcwd syscall number.
     pub const getcwd: u64 = 17;
@@ -32,6 +32,10 @@ pub const Sys = struct {
     pub const mkdirat: u64 = 34;
     /// Linux unlinkat syscall number.
     pub const unlinkat: u64 = 35;
+    /// Legacy renameat is missing on the RISC-V Linux ABI.
+    pub const has_renameat = @import("guest").arch != .riscv64;
+    /// Rename without flags on Linux targets providing this call.
+    pub const renameat: u64 = 38;
     /// Set the length of an existing file by path.
     pub const truncate: u64 = 45;
     /// Set the length through a writable file descriptor.

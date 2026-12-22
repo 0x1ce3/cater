@@ -2,11 +2,11 @@
 
 ## 1. Day-1 SMP Model
 
-Cater assumes symmetric multiprocessing from initial boot (`qemu-system-riscv64 -smp 4`):
+Cater assumes symmetric multiprocessing from initial boot (`-smp 4` by default):
 
-- **Per-CPU State (`src/ke/percpu.zig`)**: A cache-line aligned (`align(64)`) `PerCpu` array is allocated during BSP initialization. Each CPU binds its architectural Per-CPU register (`tp` / `x4` on `riscv64`, explicitly reserved from LLVM codegen via the `reserve_x4` target feature) to `&per_cpu[cpu_id]`.
-- **Secondary CPU Bring-Up (`src/hal/arch/riscv64/smp.zig`)**: Secondary harts are awakened via Limine's `MpRequest` descriptors (`goto_address` / `extra_argument`). Each secondary hart switches immediately to Cater's W^X kernel root page table (`satp`), binds `tp`, installs `stvec`, enables software (`SSIE`) and timer (`STIE`) interrupts, marks itself online, and enters its per-CPU idle thread.
-- **Inter-Processor Interrupts (IPIs)**: Delivered via `hal.Smp.sendIpi()` (SBI `sPI` extension on `riscv64`) for cross-CPU scheduler wakeups, TLB shootdowns (SBI `RFENCE`), and panic stop broadcasts.
+- **Per-CPU State (`src/ke/percpu.zig`)**: A cache-line aligned (`align(64)`) `PerCpu` array is allocated during BSP initialization. Each CPU binds its architectural Per-CPU register (`tp` / `x4` on `riscv64`, explicitly reserved from LLVM codegen via the `reserve_x4` target feature, or `TPIDR_EL1` on AArch64) to `&per_cpu[cpu_id]`.
+- **Secondary CPU bring-up.** The Limine adapter publishes one context per CPU. Each HAL installs the CPU binding, exception vector, kernel page table and idle stack before calling the scheduler. The scheduler sets up the local interrupt controller and timer before unmasking interrupts.
+- **Inter-Processor Interrupts (IPIs)**: The scheduler uses `hal.Smp.sendIpi()` for remote wakeups and panic stop requests. RISC-V uses the SBI IPI extension and AArch64 uses a targeted SGI. Shared TLB invalidation uses SBI RFENCE or broadcast TLBI.
 
 ## 2. Strict 7-Rank Lock Hierarchy (`src/ke/sync/lock_order.zig`)
 
@@ -195,10 +195,10 @@ An interruptible wait has one extra key for the current thread's atomic interrup
 
 ## 3. Preemptive Kernel Thread Scheduler (`src/ke/sched/`)
 
-- **Interrupt stacks**. Each online CPU owns a separate 16 KiB VMAR stack with a 4 KiB unmapped guard. The HAL leaves the trap frame on the interrupted stack and runs timer, IPI and device callbacks on the CPU stack with interrupts masked. They cannot block or switch threads. [Trap entry](../../src/hal/arch/riscv64/trap_entry.S) restores the interrupted stack before preemption or user return. The first kernel suite checks distinct mappings, guard pages and timer delivery on each CPU.
+- **Interrupt stacks**. Each online CPU owns a separate 16 KiB VMAR stack with a 4 KiB unmapped guard. The HAL leaves the trap frame on the interrupted stack and runs timer, IPI and device callbacks on the CPU stack with interrupts masked. They cannot block or switch threads. Trap entry on [RISC-V](../../src/hal/arch/riscv64/trap_entry.S) and [AArch64](../../src/hal/arch/aarch64/trap_entry.S) restores the interrupted stack before preemption or user return. The first kernel suite checks distinct mappings, guard pages and timer delivery on each CPU.
 - **Guard-Paged Stacks**: Every spawned kernel thread receives a dedicated `VmAddressRegion` of `36 KiB`: the bottom `4 KiB` page is deliberately left **unmapped** as a hardware guard page, and the top `32 KiB` is backed by an anonymous `VmObject`. The interrupted thread must accommodate the trap frame and a run queue switch while a syscall may still hold a deep stack of user copies. The third kernel suite checks each worker's guard, touches four pages of live data and verifies that data after a timer interrupt and a yield.
 - **Per-CPU RunQueues**: Each CPU maintains an independent `RunQueue` + dedicated `idle` thread executing `hal.Cpu.halt()` (`wfi`).
-- **Context Switching (`context.S`)**: Saves and restores callee-saved registers (`ra`, `sp`, `s0`–`s11` on `riscv64`). Newly spawned threads start inside a clean trampoline that releases the previous scheduler lock, enables interrupts, and calls the thread entry function.
+- **Context Switching (`context.S`)**: Saves and restores callee-saved registers (`ra`, `sp`, `s0`–`s11` on `riscv64`, `x19`–`x30` and the stack pointer on `aarch64`). Newly spawned threads start inside a clean trampoline that releases the previous scheduler lock, enables interrupts, and calls the thread entry function.
 - **User thread teardown**. After publishing the zombie and waking waiters, the exiting CPU drops the [process table lock](../../src/subsystems/proc/process.zig) with interrupts still masked. It marks the thread exited and switches away. Only the incoming thread publishes `on_cpu = false`. A reaper waits for that release before freeing the stack or address space. Allowing a temporary preemption between zombie publication and exit would make a runnable thread appear safe to reclaim.
 - **Stack reuse**. The [kernel VMAR](../../src/mm/vmar.zig) invalidates the removed mapping on all harts before releasing the stack pages and unlocking the virtual gap. The creator, final user and reaper can run on different CPUs. RISC-V uses the SBI remote fence extension for this operation.
 - **Preemption & Sleep**: A 100 Hz per-CPU SBI timer tick increments `PerCpu.ticks`, wakes expired sleeping threads, and marks `need_resched` when a thread exhausts its time slice (one to five ticks, 10–50 ms), triggering safe preemption on trap exit when `spinlock_depth == 0` and `preempt_disable_depth == 0`.

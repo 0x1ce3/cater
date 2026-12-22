@@ -159,10 +159,12 @@ pub const Host = struct {
             .interrupt_map = dt.getProperty(node, "interrupt-map") orelse &.{},
             .interrupt_mask = dt.getProperty(node, "interrupt-map-mask") orelse &.{},
             .domain = domain,
-            .msi_parent = if (dt.getProperty(node, "msi-map") == null and dt.getProperty(node, "iommu-map") == null)
-                dt.single(node, "msi-parent")
+            .msi_parent = if (dt.getProperty(node, "iommu-map") != null or dt.getProperty(node, "msi-map-mask") != null)
+                null
+            else if (dt.getProperty(node, "msi-map")) |map|
+                layout.identityMsiParent(map)
             else
-                null,
+                dt.single(node, "msi-parent"),
         };
     }
 

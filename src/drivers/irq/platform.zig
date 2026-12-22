@@ -29,6 +29,22 @@ const Registers = struct {
         return value;
     }
 
+    /// Read a register containing an entire queue position or table pointer.
+    pub fn read64(self: Registers, offset: usize) u64 {
+        const ptr: *const volatile u64 = self.base.add(offset).toPtr(u64);
+        const value = ptr.*;
+        hal.Cpu.ioBarrier();
+        return value;
+    }
+
+    /// The distributor requires a single aligned affinity write.
+    pub fn write64(self: Registers, offset: usize, value: u64) void {
+        const ptr: *volatile u64 = self.base.add(offset).toPtr(u64);
+        hal.Cpu.ioBarrier();
+        ptr.* = value;
+        hal.Cpu.ioBarrier();
+    }
+
     /// Order the device acknowledgment before a completion or resample.
     pub fn write(self: Registers, offset: usize, value: u32) void {
         const ptr: *volatile u32 = self.base.add(offset).toPtr(u32);
@@ -45,7 +61,9 @@ const Line = struct {
     masked: bool = false,
 };
 
-const Hardware = union(enum) {
+const Hardware = if (hal.Gic != void) union(enum) {
+    gic: @import("gicv3.zig").Gic(Registers, hal.Gic),
+} else union(enum) {
     plic: Plic,
     aplic: Aplic,
 };
@@ -83,8 +101,9 @@ const Fabric = struct {
         defer hal.Cpu.restoreIrq(saved);
         const index = self.localIndex(hart);
         std.debug.assert(self.target == percpu.currentCpuId());
-        const last = if (self.probe.files) |files| files.identities else self.probe.domain.sources;
-        std.debug.assert(id != 0 and id <= last and priority > 0 and priority < 8);
+        const first_message: u32 = if (hal.Gic != void) @import("its.zig").first else self.probe.domain.sources + 1;
+        const route_valid = id <= self.probe.domain.sources or (id >= first_message and id <= self.probe.messageLimit());
+        std.debug.assert(id != 0 and route_valid and priority > 0 and priority < 8);
         const owner: u8 = switch (client) {
             .serial => native.IrqInfo.serial,
             .entropy => native.IrqInfo.entropy,
@@ -102,7 +121,7 @@ const Fabric = struct {
             self.count.store(next + 1, .release);
         }
         switch (self.hardware) {
-            inline else => |hw| hw.enable(index, id, priority),
+            inline else => |*hw| hw.enable(index, id, priority),
         }
     }
 
@@ -115,7 +134,7 @@ const Fabric = struct {
         route.masked = true;
         const index = self.localIndex(hart);
         switch (self.hardware) {
-            inline else => |hw| hw.disable(index, id),
+            inline else => |*hw| hw.disable(index, id),
         }
     }
 
@@ -148,26 +167,34 @@ const Fabric = struct {
 var active = std.atomic.Value(?*Fabric).init(null);
 
 /// Map exactly the selected supervisor domain and set up the boot CPU.
-pub fn activate(probe: Probe, allocator: std.mem.Allocator) !void {
+pub fn activate(probe: Probe, allocator: std.mem.Allocator) !*const Probe {
     const state = try allocator.create(Fabric);
     errdefer allocator.destroy(state);
     const registers: Registers = .{ .base = try kernel.mapMmio(probe.reg.phys_base, probe.reg.size) };
+    var resolved = probe;
     const sources = probe.domain.sources;
-    state.* = .{
-        .probe = probe,
-        .target = percpu.currentCpuId(),
-        .hardware = switch (probe.kind) {
-            .plic => .{ .plic = .{ .regs = registers, .sources = sources } },
-            .aplic, .imsic => .{ .aplic = .{
-                .regs = registers,
-                .sources = sources,
-                .identities = if (probe.files) |files| files.identities else 0,
-            } },
-        },
+    const hardware: Hardware = if (hal.Gic != void) blk: {
+        if (probe.kind != .gicv3) return error.UnsupportedController;
+        break :blk .{ .gic = try @import("gicv3.zig").Gic(Registers, hal.Gic).init(registers, &resolved) };
+    } else switch (probe.kind) {
+        .gicv3 => return error.UnsupportedController,
+        .plic => .{ .plic = .{ .regs = registers, .sources = sources } },
+        .aplic, .imsic => .{ .aplic = .{
+            .regs = registers,
+            .sources = sources,
+            .identities = if (probe.files) |files| files.identities else 0,
+        } },
     };
-    if (state.hardware == .aplic) try state.hardware.aplic.init();
+    state.* = .{ .probe = resolved, .target = percpu.currentCpuId(), .hardware = hardware };
+    if (hal.InterruptFile != void and state.hardware == .aplic) try state.hardware.aplic.init();
     state.initializeLocal();
+    if (hal.Gic != void) {
+        state.hardware.gic.initMessages(&state.probe) catch |err| {
+            @import("../../ke/log.zig").warn(.irq, "Cannot activate ITS ({s}), retaining INTx", .{@errorName(err)});
+        };
+    }
     active.store(state, .release);
+    return &state.probe;
 }
 
 /// Initialize the current secondary CPU before unmasking its interrupts.
@@ -183,6 +210,17 @@ pub fn controller() ?IrqController {
     return .{ .ctx = state, .vtable = &Fabric.vtable };
 }
 
+/// Identify private sources on platforms with one shared interrupt vector.
+pub fn classify(id: u32) hal.trap_types.TrapKind {
+    if (hal.Gic != void) {
+        if (id == hal.Gic.ipi) return .software_ipi;
+        if (active.load(.acquire)) |state| {
+            if (state.probe.timer == id) return .timer_irq;
+        }
+    }
+    return .external_irq;
+}
+
 /// Only a successfully activated domain can route PCI or MMIO devices.
 pub fn routing() layout.Routing {
     const state = active.load(.acquire) orelse return .{};
@@ -193,6 +231,10 @@ pub fn routing() layout.Routing {
 pub fn messages(parent: ?u32) layout.Messages {
     const state = active.load(.acquire) orelse return .{};
     std.debug.assert(state.target == percpu.currentCpuId());
+    if (hal.Gic != void) {
+        if (state.hardware.gic.service) |*service| return service.messages(parent orelse return .{});
+        return .{};
+    }
     return .init(state.probe.files orelse return .{}, parent orelse return .{}, state.probe.contexts[state.target], state.probe.domain.sources);
 }
 
@@ -208,7 +250,7 @@ pub fn info(index: u64) ?native.IrqInfo {
         .context = state.probe.contexts[state.target],
         .kind = state.probe.kind,
         .wired_limit = state.probe.domain.sources,
-        .message_limit = if (state.probe.files) |files| files.identities else 0,
+        .message_limit = state.probe.messageLimit(),
         .owners = entry.owners.load(.acquire),
         .deliveries = entry.count.load(.monotonic),
     };

@@ -1,9 +1,9 @@
-//! Layer 4 Linux RISC-V 64 POSIX Syscall Personality (`posix_linux`).
+//! Layer 4 Linux 64-bit POSIX Syscall Personality (`posix_linux`).
 //!
 //! Implements upstream Linux `asm-generic/unistd.h` syscalls on top of Cater's
 //! Layer 2/3 primitives (`mm.usercopy`, `mm.AddressSpace`, `subsystems.vfs`,
 //! `subsystems.proc`). Never dereferences raw user pointers: all user memory
-//! transfers pass through permanent `SUM=0` `mm.usercopy`.
+//! transfers pass through the HHDM `mm.usercopy` API.
 
 const std = @import("std");
 const mem = std.mem;
@@ -31,7 +31,7 @@ const scheduling = @import("scheduling.zig");
 const Process = proc_mod.Process;
 const negErrno = posix.negErrno;
 
-/// Dispatches a Linux RISC-V 64 POSIX syscall.
+/// Dispatches a Linux 64-bit POSIX syscall.
 ///
 /// Returns `null` when `execve` has already replaced the entire `TrapFrame`,
 /// or a signed syscall return value to place in `a0`.
@@ -64,6 +64,10 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.dup => sysDup(proc, args[0]),
         posix.Sys.dup3 => sysDup3(proc, args[0], args[1], args[2]),
         posix.Sys.mkdirat => sysMkdirat(proc, args[0], args[1], args[2]),
+        posix.Sys.renameat => if (posix.Sys.has_renameat)
+            sysRenameat2(proc, .{ args[0], args[1], args[2], args[3], 0, 0 })
+        else
+            negErrno(.ENOSYS),
         posix.Sys.renameat2 => sysRenameat2(proc, args),
         posix.Sys.truncate, posix.Sys.ftruncate => sysResize(proc, nr, args[0], args[1]),
         posix.Sys.fsync, posix.Sys.fdatasync => sysFsync(proc, args[0]),

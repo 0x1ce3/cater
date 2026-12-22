@@ -1,12 +1,10 @@
-/* Higher-half ELF64 linker script for Cater on riscv64.
+/* Higher-half ELF64 linker script for Cater.
  *
  * Enforces strict 4 KiB page separation between RX (.text), RO (.rodata),
  * and RW (.data/.bss/Limine requests) segments so the kernel can remap
  * itself with W^X hardware permissions after taking ownership of page tables.
  */
 
-OUTPUT_FORMAT(elf64-littleriscv)
-OUTPUT_ARCH(riscv)
 ENTRY(_start)
 
 PHDRS
@@ -48,6 +46,7 @@ SECTIONS
     .data : {
         *(.data .data.*)
         *(.sdata .sdata.*)
+        *(.got .got.*)
     } :data
     PROVIDE(__data_end = .);
 

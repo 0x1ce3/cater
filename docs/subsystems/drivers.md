@@ -4,23 +4,29 @@
 
 ## Interrupt routing
 
-[Device discovery](../../src/drivers/irq/discovery.zig) matches each active hardware hart to its enabled `riscv,cpu-intc` node. Supervisor external interrupt 9 in `interrupts-extended` determines the context index. Disabled machine entries still occupy positions. Cater checks the register extent and requires exactly one supervisor destination per CPU. Drivers only accept the selected domain's phandle, valid nonzero source numbers and the correct interrupt cell count. APLIC inputs must specify an active-high level.
+On RISC-V, [device discovery](../../src/drivers/irq/discovery.zig) matches each active hardware hart to its enabled `riscv,cpu-intc` node. Supervisor external interrupt 9 in `interrupts-extended` determines the context index. Disabled machine entries still occupy positions. Cater checks the register extent and requires exactly one supervisor destination per CPU. Drivers only accept the selected domain's phandle, valid nonzero source numbers and the correct interrupt cell count. APLIC inputs must specify an active-high level.
 
-The [QEMU machine options](https://www.qemu.org/docs/master/system/riscv/virt.html) select one of three hardware paths.
+The [QEMU machine options](https://www.qemu.org/docs/master/system/riscv/virt.html) select the PLIC or AIA on RISC-V. The AArch64 runner selects GICv3.
 
 | Build option | Hardware delivery | Completion |
 | --- | --- | --- |
-| `-Dirq=plic` (default) | A priority and enable bit route a wire to the BSP's supervisor context. | Write the claimed source back to that context. |
+| `-Dirq=plic` (RISC-V default) | A priority and enable bit route a wire to the BSP's supervisor context. | Write the claimed source back to that context. |
 | `-Dirq=aplic` | Each enabled source points at a direct supervisor delivery context. | Reading `CLAIMI` consumes the interrupt. The device clears the level. |
 | `-Dirq=imsic` | The APLIC's `msi-parent` identifies the supervisor [IMSIC](https://github.com/riscv/riscv-aia/blob/main/src/IMSIC.adoc). Each source uses its own number as message identity. | The HAL claims through `stopei`. After all owners acknowledge, [resample the wire](https://github.com/torvalds/linux/blob/master/drivers/irqchip/irq-riscv-aplic-msi.c) to catch a level that remained high. |
+| `-Dirq=gicv3` (AArch64 default) | [GICv3](../../src/drivers/irq/gicv3.zig) matches redistributors by MPIDR affinity. Each CPU enables its timer PPI and scheduler SGI. The boot CPU owns external routes. | The HAL reads ICC_IAR1_EL1 and writes ICC_EOIR1_EL1 after device service. |
 
-Cater supports one contiguous supervisor file group with `Ssaia` on every hart. `-Dimsic-guests=0` through `7` vary the spacing between the supervisor files. The driver validates the guest stride, identity range and page bounds. Firmware supplies the parent domain's MSI address configuration. The HAL masks interrupts while changing indirect CSR selectors. Each CPU initializes only its own file or context.
+The GIC driver accepts one redistributor region with the standard 128 KiB
+stride and one three-cell interrupt domain. VirtIO MMIO can use edge-triggered
+SPIs. Timer and scheduler interrupts share the IRQ vector but do not inflate
+the external count.
+
+On RISC-V, Cater supports one contiguous supervisor file group with `Ssaia` on every hart. `-Dimsic-guests=0` through `7` vary the spacing between the supervisor files. The driver validates the guest stride, identity range and page bounds. Firmware supplies the parent domain's MSI address configuration. The HAL masks interrupts while changing indirect CSR selectors. Each CPU initializes only its own file or context.
 
 The boot CPU publishes [controller state](../../src/drivers/irq/platform.zig) after initialization. It registers clients with local interrupts masked. The first client programs the hardware. Further clients add ownership bits to the existing route. The common handler checks the UART, all matching NICs and entropy before completing a claim. Atomic counters feed [`irqstat`](../guides/hardware.md#interrupts) and [`/proc/interrupts`](../userspace/overview.md). One external trap may process several claims. The data disk uses polling. IRQ migration, hotplug and multiple interrupt domains remain open.
 
 ## NS16550A console
 
-- **Discovery.** The [device tree](../../src/drivers/bus/fdt.zig) supplies the UART register range and RX interrupt. On QEMU `virt` this is IRQ 10. After mapping the registers the BSP sets `IER.ERBFI` and enables the source.
+- **Discovery.** The [device tree](../../src/drivers/bus/fdt.zig) supplies the UART register range and RX interrupt. On RISC-V `virt` the NS16550A uses IRQ 10. AArch64 `virt` uses the [PL011](../../src/drivers/serial/pl011.zig) on IRQ 33. The BSP enables receive interrupts after mapping registers and installing the controller.
 - **Interrupt delivery.** The [driver](../../src/drivers/serial/ns16550a.zig) drains at most 64 bytes per claim. It invokes the [terminal receiver](../../src/subsystems/tty/console.zig) without holding a device lock.
 - **Input and output.** The serial [line discipline](../../src/subsystems/tty/line.zig) owns all received bytes. The controlling alias shares this queue while associated with the serial console. `read` and readiness waits subscribe before checking committed records, mode and timeouts. No reader polls UART hardware directly. The kernel mirrors output to the NS16550A and Flanterm. Userspace writes expand LF to CR LF when both output processing and newline mapping are enabled.
 - **Terminal identity.** Device lookup, enumeration and reverse traversal use the same device list. The reverse walk retains the vnode through the [descriptor name query](../userspace/terminal.md#terminal-control), including across a concurrent close. A renamed FAT file reports its new path through the original descriptor.
@@ -55,11 +61,20 @@ Before secondary CPUs start, the BSP publishes a [read-only inventory](../usersp
 
 The [VirtIO PCI transport](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html) in `virtio_pci.zig` recognizes modern device IDs `1af4:1041` (Ethernet), `1af4:1042` (block) and `1af4:1044` (entropy). The common configuration, notification and ISR capabilities are mandatory. Ethernet and block devices also require device-specific configuration space. Each queue gets a 16-bit notification register selected by its offset and the device multiplier. Bus mastering starts after queue setup. With INTx, the NIC and entropy source each acknowledge by reading their ISR byte. The IRQ dispatcher checks both devices before completing a shared line. Block completions remain polled.
 
-The current target is QEMU `virt` with coherent identity DMA, a single ECAM host and a PLIC or APLIC. Hotplug, legacy PCI I/O ports, conventional MSI and interrupt remapping remain unsupported.
+The current target is QEMU `virt` with coherent identity DMA, a single ECAM host and a PLIC, APLIC or GICv3. Hotplug, legacy PCI I/O ports, conventional MSI and interrupt remapping remain unsupported.
 
 ## PCI message interrupts
 
-The PCI host must name the same supervisor `msi-parent` as the [wired APLIC](#interrupt-routing). An `msi-map` or `iommu-map` needs translation outside the current identity-DMA model. The boot CPU offers each interrupt-driven device the next free identity above the wired range. It uses the supervisor file address at the selected hart's context index, including space for guest files. Only a successful binding consumes the identity. A PCI pin can retain its firmware route even when the device uses a message.
+On RISC-V, the PCI host must name the same supervisor `msi-parent` as the [wired APLIC](#interrupt-routing). An IOMMU map or non-identity MSI map disables direct messages. The boot CPU offers each interrupt-driven device the next free identity above the wired range. It uses the supervisor file address at the selected hart's context index, including space for guest files. Only a successful binding consumes the identity. A PCI pin can retain its firmware route even when the device uses a message.
+
+On AArch64 a full identity `msi-map` must reference the active
+[interrupt translation service](../../src/drivers/irq/its.zig). A flat device
+table accepts 16-bit requester IDs. MAPD provisions a private event table,
+MAPTI connects event zero to a unique LPI starting at 8192, and collection
+zero targets the BSP. The MSI-X data word contains the event number. The
+kernel reports the LPI to readers. An unsuccessful probe discards the event
+and invalidates the device entry before another function can reuse that LPI.
+The BSP serializes property updates with local IRQs masked and waits for SYNC.
 
 The [decoder](../../src/drivers/bus/pci_layout.zig) checks capability extents, BAR selectors and the full sizes of the [MSI-X table and pending bit array](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/pci_regs.h). The two regions must be separate from each other and from the active VirtIO registers. The driver skips malformed lists and devices with a live firmware message configuration. An absent capability, unusable window or unavailable destination allows INTx.
 
@@ -73,7 +88,7 @@ Each Ethernet receiver or entropy producer uses one vector. The driver keeps con
 
 `zig build test-qemu -Dvirtio-pci=true` boots once with a root-bus NIC and again with the NIC behind a PCIe root port. Each boot checks driver transport markers, two PCI disks, one NIC, the configured entropy device count, the expected bridge placement and ten ICMP replies. The second boot must also read the first boot's temporary FAT32 data. `zig build test-qemu` retains the MMIO v1 and v2 checks.
 
-`zig build test-msix` configures four NICs with seven guest interrupt files per hart. A direct device and a bridged device share IRQ 33. The third device offers one vector and the fourth offers multiple vectors. The runner compares [`irqstat`](../guides/hardware.md#interrupts) records before and after four gateway pings and checks `lspci -v`, `/proc/interrupts` and the shell exit. Repeat with `-Dvirtio-rng=false` to exercise a different enumeration order.
+`zig build test-msix` configures four NICs. RISC-V uses seven guest interrupt files per hart. A direct device and a bridged device share IRQ 33 on RISC-V or IRQ 36 on AArch64. The third device offers one vector and the fourth offers multiple vectors. The runner compares [`irqstat`](../guides/hardware.md#interrupts) records before and after four gateway pings and checks `lspci -v`, `/proc/interrupts` and the shell exit. Repeat with `-Dvirtio-rng=false` to exercise a different enumeration order.
 
 ## 8. VirtIO entropy
 

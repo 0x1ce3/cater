@@ -3,7 +3,7 @@
 //! Serves Cater's dedicated `0xCA7E_0000+` capability namespace directly over
 //! `HandleTable`, `VmObject`, `Channel` IPC (with cross-process handle transfer),
 //! `FileObject.asVmo()`, native zero-copy `Process.spawnFromVfs()`, and system
-//! telemetry (`sys_info`). All user pointers pass strictly through `SUM=0` `usercopy`.
+//! telemetry (`sys_info`). All user pointers pass through the HHDM `usercopy` API.
 
 const std = @import("std");
 const mem = std.mem;

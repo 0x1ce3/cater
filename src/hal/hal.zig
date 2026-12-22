@@ -1,6 +1,6 @@
 //! Compile-time Dual-Layer Hardware Abstraction Layer (HAL) dispatcher.
 //!
-//! Imports the build-selected architecture module (`@import("arch_impl")`) and
+//! Layer 0 selects the architecture once for all CPUs and
 //! statically verifies every required CPU/ISA namespace and signature at
 //! compile time. Core kernel modules (`ke`, `mm`, `ob`, `ipc`) interact with
 //! hardware exclusively through `hal` and never inspect `builtin.cpu.arch`.
@@ -9,10 +9,14 @@ const std = @import("std");
 const build_options = @import("build_options");
 const arch_impl = switch (build_options.arch) {
     .riscv64 => @import("arch/riscv64/mod.zig"),
+    .aarch64 => @import("arch/aarch64/mod.zig"),
 };
 
+/// Neutral CPU descriptors and boot contexts.
 pub const cpu_types = @import("cpu.zig");
+/// Shared mapping and frame allocation contracts.
 pub const mmu_types = @import("mmu.zig");
+/// Upward exception dispatch contracts.
 pub const trap_types = @import("trap.zig");
 
 comptime {
@@ -26,7 +30,9 @@ pub const TestImages = if (build_options.ktest) arch_impl.TestImages else void;
 pub const Cpu = arch_impl.Cpu;
 
 /// Local message interrupt delivery, used only after platform discovery.
-pub const InterruptFile = arch_impl.InterruptFile;
+pub const InterruptFile = if (@hasDecl(arch_impl, "InterruptFile")) arch_impl.InterruptFile else void;
+/// GIC system registers are present only on CPUs providing this interface.
+pub const Gic = if (@hasDecl(arch_impl, "Gic")) arch_impl.Gic else void;
 
 /// Target name exported by uname and the processor inventory.
 pub const machine_name = @tagName(build_options.arch);
@@ -64,7 +70,6 @@ fn verifyArchContract(comptime Impl: type) void {
         @compileError("HAL requires a nonzero 16-bit ELF machine code");
     const required_namespaces = [_][]const u8{
         "Cpu",
-        "InterruptFile",
         "PerCpu",
         "Trap",
         "Mmu",
@@ -85,6 +90,7 @@ fn verifyArchContract(comptime Impl: type) void {
         expectFn(Impl.Cpu.halt, &.{}, void);
         expectFn(Impl.Cpu.pause, &.{}, void);
         expectFn(Impl.Cpu.irqEnabled, &.{}, bool);
+        expectFn(Impl.Cpu.enableCoreInterruptSources, &.{}, void);
         expectFn(Impl.Cpu.enableIrq, &.{}, void);
         expectFn(Impl.Cpu.disableIrq, &.{}, void);
         expectFn(Impl.Cpu.saveAndDisableIrq, &.{}, usize);
@@ -95,7 +101,12 @@ fn verifyArchContract(comptime Impl: type) void {
         expectFn(Impl.Cpu.syncSharedInstructions, &.{}, void);
     }
 
-    comptime {
+    if (@hasDecl(Impl, "Gic")) {
+        expectFn(Impl.Gic.enable, &.{}, void);
+        expectFn(Impl.Gic.claim, &.{}, ?u32);
+        expectFn(Impl.Gic.complete, &.{u32}, void);
+    }
+    if (@hasDecl(Impl, "InterruptFile")) {
         expectFn(Impl.InterruptFile.init, &.{u32}, void);
         expectFn(Impl.InterruptFile.setEnabled, &.{ u32, bool }, void);
         expectFn(Impl.InterruptFile.claim, &.{}, ?u32);
@@ -132,6 +143,12 @@ fn verifyArchContract(comptime Impl: type) void {
     // Shared kernel mappings can outlive the address space of their creator.
     comptime {
         const Root = Impl.Mmu.PageTableRoot;
+        if (@hasDecl(Impl.Mmu, "currentRoot")) expectFn(Impl.Mmu.currentRoot, &.{}, Root);
+        expectFn(Root.isActive, &.{Root}, bool);
+        expectFn(Root.activate, &.{Root}, void);
+        expectFn(Impl.Context.caller, &.{usize}, cpu_types.Caller);
+        expectFn(Impl.Context.initKernelStack, &.{ usize, *const fn (usize) void, usize }, usize);
+        expectFn(Impl.Context.switchContext, &.{ *usize, usize }, void);
         expectFn(Root.prepare4k, &.{ Root, Impl.Mmu.VirtAddr, mmu_types.FrameAllocFn }, mmu_types.MapError!void);
         expectFn(Impl.Mmu.flushLocal, &.{Impl.Mmu.VirtAddr}, void);
         expectFn(Impl.Mmu.flushShared, &.{ Impl.Mmu.VirtAddr, usize }, void);
@@ -139,6 +156,7 @@ fn verifyArchContract(comptime Impl: type) void {
 
     // Verify Time primitives.
     comptime {
+        expectFn(Impl.Time.frequency, &.{}, u64);
         expectFn(Impl.Time.readCounter, &.{}, u64);
         expectFn(Impl.Time.setNextEvent, &.{u64}, void);
     }

@@ -17,7 +17,7 @@ pub fn checkPrivilegeAndUsercopy() void {
     var uts: posix.UtsName = .{};
     assert(cater.posix.uname(&uts) == 0, "suite1: uname failed");
     assert(mem.startsWith(u8, &uts.sysname, "Cater\x00"), "suite1: uname sysname mismatch");
-    assert(mem.startsWith(u8, &uts.machine, "riscv64\x00"), "suite1: uname machine mismatch");
+    assert(mem.startsWith(u8, &uts.machine, cater.abi.machine ++ "\x00"), "suite1: uname machine mismatch");
 
     // Kernel higher-half address must return -EFAULT.
     const efault = posix.negErrno(.EFAULT);
@@ -29,7 +29,7 @@ pub fn checkPrivilegeAndUsercopy() void {
         "suite1: read into .rodata did not return -EFAULT",
     );
 
-    cater.io.writeAll(1, passed(1) ++ "U-mode PID 1, uname & SUM=0 usercopy -EFAULT guards\n");
+    cater.io.writeAll(1, passed(1) ++ "U-mode PID 1, uname & isolated usercopy -EFAULT guards\n");
 }
 
 /// Exercise dynamic memory and W^X.

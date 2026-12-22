@@ -12,7 +12,7 @@ pub inline fn passed(comptime n: usize) []const u8 {
     return std.fmt.comptimePrint("[UTEST] [PASS {d}/{d}] ", .{ n, count });
 }
 
-/// Read-only `.rodata` sentinel used to verify `SUM=0` `usercopy` rejects writes to RO user memory.
+/// Read-only `.rodata` sentinel used to verify `usercopy` rejects writes to protected memory.
 pub const ro_sentinel: []const u8 = "CATER-RODATA-IMMUTABLE-GUARD-2026";
 
 /// Stop QEMU with a failure status if the condition is false.

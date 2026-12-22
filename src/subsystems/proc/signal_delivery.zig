@@ -354,7 +354,7 @@ pub fn stackAt(_: *Process, tf: *const hal.Trap.TrapFrame) abi.SigStack {
 pub fn validateStack(stack: abi.SigStack) error{ InvalidArgument, OutOfMemory }!abi.SigStack {
     if (stack.flags == abi.SS_DISABLE) return .{};
     if (stack.flags != 0 and stack.flags != abi.SS_ONSTACK) return error.InvalidArgument;
-    if (stack.size < 2048) return error.OutOfMemory;
+    if (stack.size < abi.min_signal_stack) return error.OutOfMemory;
     if (stack.sp < mm.user_va_min or stack.size > mm.user_va_max -| stack.sp) return error.InvalidArgument;
     return .{ .sp = stack.sp, .flags = 0, .size = stack.size };
 }
@@ -369,7 +369,7 @@ noinline fn installFrame(p: *Process, tf: *hal.Trap.TrapFrame, event: signals.Ev
     var frame: Signal.Frame = undefined;
     Signal.save(tf, &frame, event.info(), mask, stack);
     try usercopy.writeUserValue(Signal.Frame, p.image.space, sp, &frame);
-    Signal.enter(tf, sp, action.handler, @import("elf_loader.zig").signal_trampoline, event.sig);
+    Signal.enter(tf, sp, action.handler, action.trampoline(@import("elf_loader.zig").signal_trampoline), event.sig);
 }
 
 /// A malformed or inaccessible frame kills only the returning user process.

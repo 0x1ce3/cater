@@ -19,11 +19,11 @@ Run `musl-test --signals` to check signal handlers, process control and interrup
 busybox sh -c "trap 'echo caught' USR1; kill -USR1 $$; /bin/echo hello Cater | /bin/cat"
 ```
 
-The image includes a [musl C program](../../user/linux/musl_test.c) and the pinned RISC-V 64 BusyBox 1.37.0 musl executable. Zig builds the probe and extracts BusyBox without Docker or a separate cross compiler. Plain `cp`, `cat` and `ls` still select the Cater tools. See [Linux compatibility](../userspace/overview.md#static-linux-programs) for the tested subset, dependency details and limitations.
+The image includes a [musl C program](../../user/linux/musl_test.c) and the target's pinned BusyBox 1.37.0 musl executable. Zig builds the probe and extracts BusyBox without Docker or a separate cross compiler. Plain `cp`, `cat` and `ls` still select the Cater tools. See [Linux compatibility](../userspace/overview.md#static-linux-programs) for the tested subset, dependency details and limitations.
 
 ## Dynamic Linux programs
 
-Run these commands in the Cater shell to check shared libraries and try Alpine's dynamically linked BusyBox.
+Run these commands in the Cater shell to check shared libraries and try Alpine's dynamically linked BusyBox. On AArch64 use `/lib/ld-musl-aarch64.so.1` in the second command.
 
 ```sh
 dynamic-test

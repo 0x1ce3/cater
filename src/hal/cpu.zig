@@ -16,11 +16,17 @@ pub const SecondaryBootContext = struct {
     /// Address of the allocated `PerCpu` control block to bind into the Per-CPU register.
     per_cpu_ptr: usize,
     /// Physical address of Cater's active kernel root page table.
-    kernel_pt_root_phys: u64,
+    kernel_pt_root_phys: @import("../lib/addr.zig").PhysAddr,
     /// Active paging depth (`3` = Sv39, `4` = Sv48).
     paging_levels: u8,
     /// Architecture-independent kernel entry point invoked once arch state is initialized.
     entry_fn: *const fn (cpu_id: u32) noreturn,
+};
+
+/// Unwind information read from one compiler frame with the CPU's ABI.
+pub const Caller = extern struct {
+    frame: usize,
+    return_address: usize,
 };
 
 /// Alias for `BootCpuDescriptor` used by SMP bring-up interfaces.

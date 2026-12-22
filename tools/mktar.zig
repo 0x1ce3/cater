@@ -8,6 +8,9 @@ const std = @import("std");
 const Io = std.Io;
 const mem = std.mem;
 
+const arch = @import("guest").arch;
+const interpreter = "lib/ld-musl-" ++ @tagName(arch) ++ ".so.1";
+
 /// Single entry specification passed into `buildArchive`.
 pub const TarEntrySpec = union(enum) {
     dir: []const u8,
@@ -141,16 +144,23 @@ const LinuxBinary = enum {
     fn destination(self: LinuxBinary) []const u8 {
         return switch (self) {
             .busybox => "bin/busybox",
-            .musl => "lib/ld-musl-riscv64.so.1",
+            .musl => interpreter,
             .alpine_busybox => "usr/bin/busybox",
         };
     }
 
     fn read(self: LinuxBinary, allocator: mem.Allocator, reader: *Io.Reader) ![]u8 {
-        const expected: []const u8 = switch (self) {
-            .busybox => "c681b88a60ca5c03620e2dd1bd25bcba3bb529c141f0bda8d5c6cf0b995e3198",
-            .musl => "c9b88c0f6e5cf382bade9143c9f2638cbf44a88701b53475636509519761c2d7",
-            .alpine_busybox => "245c92eb9c05fd07013325120c03a7f595f954e89729496d76aff95691d7ce97",
+        const expected: []const u8 = switch (arch) {
+            .aarch64 => switch (self) {
+                .busybox => "4153c38e5fae82970d47f082bd2de92cc52339220a601290b415de70e3990db0",
+                .musl => "53282acc2be8a08a9fdcf880334bf35bbfd0a13862b7f3616be3919fcda11793",
+                .alpine_busybox => "97d52efa149563c8d886e3670e2496d4140d3c54138017afd3a105e0397fae2e",
+            },
+            .riscv64 => switch (self) {
+                .busybox => "c681b88a60ca5c03620e2dd1bd25bcba3bb529c141f0bda8d5c6cf0b995e3198",
+                .musl => "c9b88c0f6e5cf382bade9143c9f2638cbf44a88701b53475636509519761c2d7",
+                .alpine_busybox => "245c92eb9c05fd07013325120c03a7f595f954e89729496d76aff95691d7ce97",
+            },
         };
         var name: [256]u8 = undefined;
         var link: [256]u8 = undefined;
@@ -158,7 +168,7 @@ const LinuxBinary = enum {
         while (try it.next()) |file| {
             if (file.kind != .file) continue;
             if (self == .busybox and !mem.eql(u8, file.name, "bin/[")) return error.InvalidBusyBoxLayer;
-            if (self == .musl and !mem.eql(u8, file.name, "./lib/ld-musl-riscv64.so.1")) continue;
+            if (self == .musl and !mem.eql(u8, file.name, "./" ++ interpreter)) continue;
             if (self == .alpine_busybox and !mem.eql(u8, file.name, "./bin/busybox")) continue;
             if (file.size == 0 or file.size > 2 * 1024 * 1024) return error.InvalidBinarySize;
             const bytes = try allocator.alloc(u8, @intCast(file.size));
@@ -196,8 +206,8 @@ test "BusyBox import rejects other payloads and does not follow archive paths" {
 test "musl import checks the selected regular file and ignores path lookalikes" {
     const t = std.testing;
     const archive = try buildArchive(t.allocator, &.{
-        .{ .file = .{ .tar_path = "tmp/../lib/ld-musl-riscv64.so.1", .data = "fake", .mode = 0o755 } },
-        .{ .file = .{ .tar_path = "./lib/ld-musl-riscv64.so.1", .data = "wrong", .mode = 0o755 } },
+        .{ .file = .{ .tar_path = "tmp/../" ++ interpreter, .data = "fake", .mode = 0o755 } },
+        .{ .file = .{ .tar_path = "./" ++ interpreter, .data = "wrong", .mode = 0o755 } },
     });
     defer t.allocator.free(archive);
     var reader = Io.Reader.fixed(archive[0..1024]);

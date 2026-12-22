@@ -1,6 +1,6 @@
-//! Cross-platform QEMU RISC-V 64 launcher and headless self-test runner.
+//! Cross-platform QEMU launcher and headless self-test runner.
 //!
-//! Automatically discovers EDK2 RISC-V 64 UEFI firmware across Windows and
+//! Automatically discovers EDK2 UEFI firmware across Windows and
 //! Linux installations, prepares a writable NVRAM vars copy, launches QEMU
 //! with `-machine virt,acpi=off` (ensuring EDK2 supplies the Flattened Device
 //! Tree to Limine). In test mode two independent boots share one temporary
@@ -15,9 +15,17 @@ const mem = std.mem;
 const IrqOptions = @import("irq_mode.zig").Options;
 const IrqMode = @import("irq_mode.zig").Mode;
 
-const pflash_size: usize = 32 * 1024 * 1024;
+const arch = @import("guest").arch;
+const machine = @tagName(arch);
+const pflash_size: usize = (if (arch == .aarch64) 64 else 32) * 1024 * 1024;
 
-const default_code_candidates = [_][]const u8{
+const default_code_candidates = if (arch == .aarch64) [_][]const u8{
+    "C:\\Program Files\\qemu\\share\\edk2-aarch64-code.fd",
+    "/usr/share/AAVMF/AAVMF_CODE.fd",
+    "/usr/share/qemu/edk2-aarch64-code.fd",
+    "/usr/share/edk2/aarch64/QEMU_EFI-pflash.fd",
+    "/opt/homebrew/share/qemu/edk2-aarch64-code.fd",
+} else [_][]const u8{
     "C:\\Program Files\\qemu\\share\\edk2-riscv64-code.fd",
     "/usr/share/qemu-efi-riscv64/RISCV_VIRT_CODE.fd",
     "/usr/share/qemu/edk2-riscv64-code.fd",
@@ -25,7 +33,13 @@ const default_code_candidates = [_][]const u8{
     "/opt/homebrew/share/qemu/edk2-riscv64-code.fd",
 };
 
-const default_vars_candidates = [_][]const u8{
+const default_vars_candidates = if (arch == .aarch64) [_][]const u8{
+    "C:\\Program Files\\qemu\\share\\edk2-aarch64-vars.fd",
+    "/usr/share/AAVMF/AAVMF_VARS.fd",
+    "/usr/share/qemu/edk2-aarch64-vars.fd",
+    "/usr/share/edk2/aarch64/QEMU_EFI-vars.fd",
+    "/opt/homebrew/share/qemu/edk2-aarch64-vars.fd",
+} else [_][]const u8{
     "C:\\Program Files\\qemu\\share\\edk2-riscv64-vars.fd",
     "/usr/share/qemu-efi-riscv64/RISCV_VIRT_VARS.fd",
     "/usr/share/qemu/edk2-riscv64-vars.fd",
@@ -49,7 +63,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     var image_path: ?[]const u8 = null;
-    var vars_out_path: []const u8 = "zig-out/firmware/edk2-riscv64-vars.fd";
+    var vars_out_path: []const u8 = "zig-out/firmware/edk2-" ++ machine ++ "-vars.fd";
     var fw_code_override: ?[]const u8 = null;
     var fw_vars_override: ?[]const u8 = null;
     var irq: IrqOptions = .{};
@@ -65,7 +79,7 @@ pub fn main(init: std.process.Init) !void {
     var pci_assignment = false;
     var rng = true;
     var ethernet = true;
-    var executable: []const u8 = "qemu-system-riscv64";
+    var executable: []const u8 = "qemu-system-" ++ machine;
     var headless: bool = false;
     var expect_marker: []const u8 = "[KTEST] ALL TESTS PASSED";
     // The complete debug guest can spend over a minute booting firmware
@@ -170,7 +184,7 @@ pub fn main(init: std.process.Init) !void {
     };
 
     const fw_code = findFirmware(io, fw_code_override, &default_code_candidates) orelse {
-        std.debug.print("qemu_runner: could not locate edk2-riscv64-code.fd; pass -Dfw-code=<path>\n", .{});
+        std.debug.print("qemu_runner: could not locate edk2-" ++ machine ++ "-code.fd; pass -Dfw-code=<path>\n", .{});
         return error.FirmwareNotFound;
     };
     const fw_vars_src = findFirmware(io, fw_vars_override, &default_vars_candidates);
@@ -203,7 +217,7 @@ pub fn main(init: std.process.Init) !void {
         "-machine",
         try irq.controller.machine(arena, irq.guests),
         "-cpu",
-        "rv64",
+        if (arch == .aarch64) "cortex-a76" else "rv64",
         "-smp",
         smp_str,
         "-m",
@@ -279,7 +293,7 @@ pub fn main(init: std.process.Init) !void {
         const result = try captureBoot(io, arena, argv.items, timeout_sec, "msix", &script);
         if (!result.term.success() or script.missing() != null) return error.LinkTestFailed;
         if (mem.indexOf(u8, result.captured.items, irq.controller.marker()) == null) return error.WrongInterruptController;
-        try @import("irq_mode.zig").verifyMixed(result.captured.items, rng);
+        try @import("irq_mode.zig").verifyMixed(irq.controller, result.captured.items, rng);
         std.debug.print("[qemu_runner] PASS: four adapters, shared INTx, single-vector MSI-X and independent messages\n", .{});
         return;
     }
@@ -513,12 +527,16 @@ fn runLinks(io: Io, arena: mem.Allocator, argv: []const []const u8, timeout_sec:
         mem.indexOf(u8, log, "EXT:") == null or mem.indexOf(u8, log, "  eth0") == null) return error.InterruptReportMissing;
     if (pci) {
         if (mem.indexOf(u8, log, "01:00.0 1af4:1041") == null) return error.BridgedDeviceMissing;
+        const pin = irq.controller.sharedPin();
+        const disabled = try std.fmt.allocPrint(arena, "  INTx {d} disabled", .{pin});
+        const wired = try std.fmt.allocPrint(arena, "VirtIO Ethernet (PCI, IRQ {d})", .{pin});
+        const intx = try std.fmt.allocPrint(arena, "  INTx IRQ {d} (", .{pin});
         if (irq.directMessages()) {
-            if (mem.count(u8, log, "  INTx 33 disabled") != 2 or mem.indexOf(u8, log, "eth0,eth1") != null or
+            if (mem.count(u8, log, disabled) != 2 or mem.indexOf(u8, log, "eth0,eth1") != null or
                 mem.count(u8, log, "MSI-X  eth0") != 1 or mem.count(u8, log, "MSI-X  eth1") != 1)
                 return error.DedicatedInterruptMissing;
-        } else if (mem.count(u8, log, "VirtIO Ethernet (PCI, IRQ 33)") != 2 or
-            mem.count(u8, log, "eth0,eth1") < 3 or mem.count(u8, log, "  INTx IRQ 33 (") != 2) return error.SharedInterruptMissing;
+        } else if (mem.count(u8, log, wired) != 2 or
+            mem.count(u8, log, "eth0,eth1") < 3 or mem.count(u8, log, intx) != 2) return error.SharedInterruptMissing;
     }
     for ([_][]const u8{ "links inventory passed", "links binding passed", "links routing passed", "links isolation passed", "links parallel passed", "links records passed" }) |marker| {
         if (mem.count(u8, log, marker) != 2) {
@@ -747,12 +765,20 @@ fn runTestBoot(
         const bridges: u8 = if (boot == .second) 4 else 0;
         const paths = if (boot == .second) "PCI paths assigned=3 retained=1 nics=1 depth=3" else "PCI paths assigned=0 retained=0 nics=1 depth=0";
         const bus_state = if (boot == .second) "PCI buses assigned=3 retained=1" else "PCI buses assigned=0 retained=0";
+        const pin: u8 = switch (irq.controller) {
+            .gicv3 => 38,
+            .plic, .aplic, .imsic => 35,
+        };
+        const binding = if (messages)
+            try std.fmt.allocPrint(arena, "polling=1 pin={d} nic=", .{pin})
+        else
+            try std.fmt.allocPrint(arena, "polling=1 pin={d} nic={d}", .{ pin, pin });
         const report = try std.fmt.allocPrint(arena, "PCI resources assigned={d} windows={d} bridges={d} ", .{ bars, windows, bridges });
         if (mem.indexOf(u8, captured.items, initial) == null or mem.indexOf(u8, captured.items, final) == null or
             mem.indexOf(u8, captured.items, paths) == null or
             mem.indexOf(u8, captured.items, bus_state) == null or mem.indexOf(u8, captured.items, report) == null or
             (boot == .second and (mem.indexOf(u8, captured.items, "03:00.0 1af4:1041") == null or
-                mem.indexOf(u8, captured.items, if (messages) "polling=1 pin=35 nic=" else "polling=1 pin=35 nic=35") == null))) return error.PciAssignmentFailed;
+                mem.indexOf(u8, captured.items, binding) == null))) return error.PciAssignmentFailed;
     } else if (mem.indexOf(u8, captured.items, "PCI paths assigned=0 ") == null or
         mem.indexOf(u8, captured.items, "PCI buses assigned=0 ") == null or
         mem.indexOf(u8, captured.items, "PCI memory assigned=0 windows=0 pending=0") == null or

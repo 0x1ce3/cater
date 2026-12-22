@@ -227,7 +227,7 @@ fn suite41Linking() void {
     const dynamic = "/bin/dynamic-test";
     const busybox = "/usr/bin/busybox";
     captureTool(&.{dynamic}, null, 0, "musl dynamic linking passed\n", true);
-    tool(&.{ "/lib/ld-musl-riscv64.so.1", "--list", dynamic }, 0, "libcounter.so => /lib/libcounter.so");
+    tool(&.{ cater.abi.interpreter, "--list", dynamic }, 0, "libcounter.so => /lib/libcounter.so");
     captureTool(&.{ busybox, "echo", "hello", "Cater" }, null, 0, "hello Cater\n", true);
     captureTool(&.{ busybox, "sh", "-c", "read word; echo \"$word\" | /bin/cat; /bin/dynamic-test" }, "Alpine\n", 0, "Alpine\nmusl dynamic linking passed\n", true);
     captureTool(&.{ busybox, "cat", "/etc/motd" }, null, 0, "Welcome to Cater Kernel\n", true);

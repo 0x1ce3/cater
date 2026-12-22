@@ -5,6 +5,10 @@
 
 comptime {
     _ = @import("abi/mod.zig");
+    _ = @import("boot/efi.zig");
+    _ = @import("hal/arch/aarch64/mmu.zig");
+    _ = @import("hal/arch/aarch64/trap.zig");
+    _ = @import("hal/arch/aarch64/signal.zig");
     _ = @import("abi/cmsg.zig");
     _ = @import("abi/usage.zig");
     _ = @import("personalities/local_controls.zig");
@@ -23,6 +27,7 @@ comptime {
     _ = @import("drivers/bus/pci_config.zig");
     _ = @import("drivers/bus/pci_buses.zig");
     _ = @import("drivers/irq/layout.zig");
+    _ = @import("drivers/irq/its.zig");
     _ = @import("drivers/irq/irq_test.zig");
     _ = @import("drivers/entropy/virtio_rng.zig");
     _ = @import("ke/sched/runtime.zig");

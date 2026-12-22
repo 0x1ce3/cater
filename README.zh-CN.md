@@ -5,23 +5,23 @@
 [![CI](https://github.com/0x1ce3/cater/actions/workflows/ci.yml/badge.svg)](https://github.com/0x1ce3/cater/actions/workflows/ci.yml)
 [![许可证](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-Cater 是一个用 Zig 编写的 64 位操作系统内核。目前可在 QEMU 的 RISC-V `virt` 虚拟机上启动，默认启用四个硬件线程。进入串口 Shell 后，可以同时运行 Cater 原生程序和部分 Linux 二进制程序。
+Cater 是一个用 Zig 编写的 64 位操作系统内核。支持 QEMU `virt` 上的 RISC-V 64 和 AArch64，默认启动四个 CPU。进入串口 Shell 后，可以同时运行 Cater 原生程序和部分 Linux 二进制程序。
 
 [入门指南](docs/getting-started.md) · [文档索引](docs/README.md) · [开发路线图](docs/roadmap.md) · [贡献指南](CONTRIBUTING.md)
 
 ## 主要功能
 
 - **进程管理**支持独立页表、写时复制、抢占式调度、线程和 CPU 亲和性。
-- **双系统调用接口**提供原生的权限句柄与进程间通信，并兼容部分 Linux RISC-V 系统调用。兼容性测试覆盖 musl 和 BusyBox。
+- **双系统调用接口**提供原生的权限句柄与进程间通信，并兼容目标架构的部分 Linux 系统调用。兼容性测试覆盖 musl 和 BusyBox。
 - **存储**包括只读启动归档、临时内存文件系统和带日志的持久化 FAT32 卷。
 - **网络**支持 IPv4、IPv6、多网卡、本地套接字、UDP、TCP 和 DNS。
-- **设备管理**支持启动时发现硬件、VirtIO MMIO 和 PCI 设备，以及 PLIC、APLIC 和 IMSIC 中断配置。
+- **设备管理**支持启动时发现硬件、VirtIO MMIO 和 PCI 设备，以及 RISC-V 的 PLIC、APLIC、IMSIC 和 AArch64 的 GICv3、ITS 中断配置。
 
-当前可运行的目标架构是 RISC-V 64。其他架构仍在规划中。[功能与限制](docs/capabilities.md)列出了已验证的命令和适用范围。
+默认架构仍为 RISC-V 64。[功能与限制](docs/capabilities.md)列出了已验证的命令和适用范围。
 
 ## 环境要求
 
-安装 Git 和 **Zig 0.17.1**。启动镜像还需要支持用户模式网络的 `qemu-system-riscv64`、RISC-V EDK2 固件和 Bochs 显示 ROM。首次构建会下载固定版本的依赖。
+安装 Git 和 **Zig 0.17.1**。启动镜像还需要支持用户模式网络的 `qemu-system-riscv64` 或 `qemu-system-aarch64`、对应架构的 EDK2 固件和 Bochs 显示 ROM。首次构建会下载固定版本的依赖。
 
 [安装指南](docs/getting-started.md)列出了 Ubuntu 软件包、Windows 固件搜索路径和手动指定固件的方法。
 
@@ -36,7 +36,7 @@ zig build -j1
 zig build run -j1
 ```
 
-磁盘镜像生成在 `zig-out/img/cater-riscv64.img`。示例用 `-j1` 限制构建并行度，内存充足时可以按需调整。
+使用 AArch64 时，依次执行 `zig build -Darch=aarch64 -j1` 和 `zig build run -Darch=aarch64 -j1`。两个架构的磁盘镜像分别为 `zig-out/img/cater-riscv64.img` 和 `zig-out/img/cater-aarch64.img`。`test` 和 `test-qemu` 使用相同的 `-Darch` 选项。同一宿主机上的构建和虚拟机请依次运行。
 
 出现 `cater:/$` 提示符后，在虚拟机里试试这些命令。
 

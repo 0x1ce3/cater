@@ -33,7 +33,7 @@ pub fn Binding(comptime Io: type) type {
             if (!change(self.table, u32, table_control, previous | vector_mask)) return false;
             if (!change(self.table, u32, 0, @truncate(dest.address.value)) or
                 !change(self.table, u32, 4, @truncate(dest.address.value >> 32)) or
-                !change(self.table, u32, 8, dest.id)) return false;
+                !change(self.table, u32, 8, dest.event orelse dest.id)) return false;
             // Leave configuration notifications and polled TX unmapped.
             if (!change(self.common, u16, config_vector, no_vector) or
                 !change(self.common, u16, queue_select, 0) or
@@ -164,6 +164,12 @@ test "MSI-X maps only queue zero and publishes a complete 64-bit address" {
         try std.testing.expectEqualSlices(u32, &.{ 0x28004000, 1, 97, 0 }, &model.entry);
         try std.testing.expectError(error.AlreadyEnabled, model.binding().bind(destination));
     }
+}
+
+test "a translated MSI-X event is independent of its CPU interrupt identity" {
+    var model: Model = .{};
+    try expect(try model.binding().bind(.{ .address = destination.address, .id = 8192, .event = 0 }));
+    try std.testing.expectEqual(0, model.entry[2]);
 }
 
 test "MSI-X refused writes and failed queue allocation restore the prior entry" {

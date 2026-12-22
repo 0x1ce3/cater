@@ -3,10 +3,18 @@
 ## Prerequisites
 
 - **Zig** `0.17.1`
-- **QEMU** (`qemu-system-riscv64`) with user-mode networking and EDK2 RISC-V 64 UEFI firmware (`edk2-riscv64-code.fd` / `RISCV_VIRT_CODE.fd`)
+- **QEMU** with user networking, a display ROM and the EDK2 firmware for your guest architecture
 - **Git**
 
-On Ubuntu 26.04, CI installs the emulator, UEFI firmware and Bochs display ROM with `sudo apt-get install qemu-system-riscv qemu-efi-riscv64 seabios`.
+| Guest | Ubuntu packages | QEMU executable | EDK2 code |
+| --- | --- | --- | --- |
+| RISC-V 64 (default) | `qemu-system-riscv qemu-efi-riscv64 seabios` | `qemu-system-riscv64` | `RISCV_VIRT_CODE.fd` or `edk2-riscv64-code.fd` |
+| AArch64 | `qemu-system-arm qemu-efi-aarch64 seabios` | `qemu-system-aarch64` | `AAVMF_CODE.fd` or `edk2-aarch64-code.fd` |
+
+Select one row and install those packages. The AArch64 launcher uses
+`virt`, Cortex-A76, GICv3 and a device tree. It needs a 64 MiB pflash
+image and keeps the writable variable store separate from RISC-V.
+All interactive runs share `cater-data.img` in the working directory.
 
 ## Quick start
 
@@ -21,14 +29,23 @@ zig build test -j1
 # 3. Build kernel ELF, 58 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build -j1
 
-# 4. Run 8 kernel and 272 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 272 userspace suites twice on 4 CPUs to check storage, networking and Linux programs
 zig build test-qemu -j1
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
 zig build run -j1
 ```
 
-> `tools/qemu_runner.zig` automatically searches standard Windows (`C:\Program Files\qemu\share\`) and Linux (`/usr/share/qemu-efi-riscv64/`, `/usr/share/qemu/`) EDK2 paths. Override with `-Dfw-code=<path>` and `-Dfw-vars=<path>` if installed elsewhere.
+Add `-Darch=aarch64` to each command for an Arm guest. For example,
+`zig build test-qemu -Darch=aarch64 -j1` runs the complete two-boot check.
+`zig build initrd -Darch=aarch64 -j1` builds only the guest archive.
+The disk images include the target name. The standalone kernel and
+`zig-out/img/initrd.tar` belong to the last installed target. To retain
+both sets, use separate install prefixes, for example
+`zig build -Darch=aarch64 --prefix zig-out/aarch64 -j1`.
+Do not start another build while a guest is running.
+
+> `tools/qemu_runner.zig` automatically searches standard Windows (`C:\Program Files\qemu\share\`) and Linux (`/usr/share/qemu-efi-riscv64/`, `/usr/share/AAVMF/`, `/usr/share/qemu/`) EDK2 paths. Override with `-Dfw-code=<path>` and `-Dfw-vars=<path>` if installed elsewhere.
 
 To use another QEMU executable without changing your system installation,
 run `zig build test-qemu -j1 -Dqemu=/path/to/qemu-system-riscv64`.

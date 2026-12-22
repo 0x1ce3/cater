@@ -1,7 +1,7 @@
 # Cater roadmap
 
-Cater boots RISC-V 64 on QEMU `virt`. The latest completed feature milestone
-is **M68**. The repository maintenance work below has no feature number.
+Cater boots RISC-V 64 and AArch64 on QEMU `virt`. The latest locally
+verified feature milestone is **M69**.
 
 [Current capabilities](#current-capabilities) · [Open work](#open-work) · [Verification](#verification) · [History](#history)
 
@@ -21,6 +21,7 @@ for reproducible examples.
 | M55–M60 | Loopback, multicast, IPv6, multiple links and routing queries |
 | M61–M64 | PCI resource assignment and external interrupt delivery |
 | M65–M68 | File transfers, locks, watches and system logging |
+| M69 | AArch64 on QEMU `virt` with both user interfaces and device suites |
 
 ## Repository maintenance
 
@@ -30,40 +31,46 @@ Host tests use four roots. The build keeps the installed program names and
 the existing syscall numbers. Changes also cover command parsing, TCP stream
 ownership, test reports, documentation, commit checks and CI selection.
 
-This work does not extend the guest ABI. Architecture ports, device hotplug
-and additional Linux compatibility remain separate projects.
+## M69 completed locally
+
+**AArch64 on QEMU virt.** Four CPUs boot through Limine. EL0 programs use
+the native and Linux interfaces. The guest discovers GICv3, PL011, RTC,
+VirtIO MMIO and PCI devices. The page walker is shared with RISC-V.
+Each HAL owns its descriptors, exception frames and context switches.
+
+**Verification and limits.** Both targets passed the local matrix.
+[M69 verification](history/verification/m69.md) records the device tests,
+one scheduling failure that passed on repetition and the remaining
+hardware limits. Hosted CI is pending.
 
 ## Open work
 
-No next feature milestone has been assigned. These items are unscheduled.
+The following items remain outside M69.
 
 - **Userspace compatibility.** Track [Linux ABI gaps](userspace/overview.md#system-calls-used-by-the-fixtures), including priority-inheritance futexes and additional C runtimes.
 - **PCIe.** Add conventional MSI and hotplug while preserving INTx fallback.
-- **Architecture ports.** Bring up x86_64 and AArch64 with the shared `BootInfo` contract. LoongArch64 remains a longer-term HAL target.
+- **Architecture ports.** Bring up x86_64 after AArch64 acceptance with the shared `BootInfo` contract. LoongArch64 remains a longer-term HAL target.
 
 ### Proposed next milestone
 
-Consider conventional PCI MSI as a bounded first step toward the PCIe backlog.
-Implement capability validation, vector allocation and rollback, expose the
-selected mode through `lspci` and `irqstat`, and document fallback behavior.
-Verify host fixtures, QEMU interrupt counts and both MSI-X and INTx regressions.
-Hotplug would follow separately.
+M70 would extend the same functionality to x86_64. Add CPU initialization,
+platform discovery, user and kernel ABIs, pinned Linux fixtures and image
+support. Verify host tests, both boots, recovery and device fixtures across
+all three architectures.
 
 ## Verification
 
 The [test guide](development/testing.md) describes local gates.
 [CI](development/ci.md) describes change selection and full acceptance.
 
-- Passed locally on Windows with Zig 0.17.1, using one build job at a time.
-  Formatting, 366 host tests, debug and safe images, normal and safe QEMU,
-  PCI resource assignment, APLIC, IMSIC, mixed MSI-X and INTx fallback passed.
-  Multi-link, multicast and IPv6 checks passed over both MMIO and PCI.
-- The documentation links, commit checks, workflow selection tests and actionlint passed.
-- The isolated M1–M68 migration preserved the trees and parent order of
-  all 436 commits. The published branches retain their original history.
-- The maintenance merge requests full hosted acceptance. Check the
-  [CI runs](https://github.com/0x1ce3/cater/actions/workflows/ci.yml)
-  for both host platforms and all twelve guest configurations.
+- Formatting, 377 host tests per target, image builds and the 12 RISC-V and
+  10 AArch64 QEMU configurations passed on Windows with Zig 0.17.1 and `-j1`.
+  Each complete guest run required eight kernel and 272 user suites on both
+  boots, recovery and an unchanged filesystem digest.
+- Documentation links, workflow selection tests and local commit checks passed.
+- The isolated M1–M68 migration preserved all 436 trees and parent order.
+- The M69 merge requests full [hosted acceptance](https://github.com/0x1ce3/cater/actions/workflows/ci.yml)
+  after publication by the maintainer.
 
 ## History
 
@@ -76,3 +83,4 @@ Historical test totals describe the version that was tested.
 | [M31–M44](history/verification/m31-m44.md) | Linux programs, threads, IPC and timers |
 | [M45–M54](history/verification/m45-m54.md) | Limits, scheduling, terminals and clocks |
 | [M55–M68](history/verification/m55-m68.md) | Networking, hardware, file operations and logging |
+| [M69](history/verification/m69.md) | AArch64 and RISC-V regression testing |
