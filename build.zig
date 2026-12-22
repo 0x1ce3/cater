@@ -142,7 +142,7 @@ pub fn build(b: *std.Build) void {
         const assignment = mode == .pci_assignment;
         const image = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, arch, optimize, mode, clock);
         const step = if (assignment)
-            b.step("test-pci", "Recover missing memory BARs on direct and switched PCI devices across two test boots")
+            b.step("test-pci", "Restore PCI bus numbers, memory BARs and bridge windows across two test boots")
         else
             b.step("test-qemu", "Run headless SMP, storage and network tests across two QEMU boots");
         const runner = b.addRunArtifact(qemu_runner_exe);

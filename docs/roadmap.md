@@ -6,8 +6,8 @@ Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M
 | --- | --- | --- |
 | Complete | The milestone passed the required local checks. | M1–M61 |
 | Implemented, awaiting verification | Code exists and a named acceptance check remains open. | None |
-| In progress | Part of a larger feature works. The remaining scope is listed below. | None |
-| Planned | Work has yet to start. Unnumbered items have no committed order. | M62 PCI bus numbering and the [backlog](#open-work) |
+| In progress | Part of a larger feature works. The remaining scope is listed below. | M62 PCI bus numbering |
+| Planned | Work has yet to start. Unnumbered items have no committed order. | [Backlog](#open-work) |
 
 ## Milestone map
 
@@ -62,7 +62,7 @@ flowchart LR
     tcp6 --> links["✓ M59<br/>Multiple Ethernet links"]
     links --> rtnl["✓ M60<br/>Linux route netlink"]
     rtnl --> bars["✓ M61<br/>PCI memory resources"]
-    bars -.-> buses["Planned M62<br/>PCI bus numbering"]
+    bars -.-> buses["In progress M62<br/>PCI bus numbering"]
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
     classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
     class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals,entropy,linking,threads,control,local,named,eventfds,signal_io,groups,terminal,usage,timers,limits,memory_limits,affinity,policy,ptys,recording,processes,monitoring,clocks,timestamps,loopback,groups_ip,ipv6,tcp6,links,rtnl,bars complete
@@ -431,3 +431,5 @@ Update this file with every completed task as required by [AGENTS.md](../AGENTS.
 **M61 assignment fixture.** A dedicated kernel cleared eight VirtIO BARs on both boots and six bridge apertures on the second. Both four-hart guests passed the previous 209 suites. Two new suites now check the native inventory, paired BARs, user buffers, ownership and the installed `lspci`. The full matrix covers both build modes, missing entropy, unmodified firmware and multi-link guests.
 
 **M61 local acceptance.** Formatting, 304 tests across 24 host roots, debug and safe images with 49 programs each and Linux builds of all three host tools passed. Four `test-pci` runs restored eight BARs with entropy and six without it. The second boot of each run rebuilt six bridge windows and reached the NIC at `03:00.0` on IRQ 35. Four `test-qemu` runs retained the firmware assignments. All 16 boots passed 8 kernel and 211 user suites and all 24 offline disk checks passed. Four `test-links` runs added eight boots with no NIC or two NICs. Cleanup removed 375 cached files (1,302,086,932 bytes) and preserved the interactive disk checksum. Bus numbering and hosted PCI module acceptance remain for M62.
+
+**M62 bus discovery.** The [enumerator](../src/drivers/bus/pci_buses.zig) reserves configured sibling ranges and assigns missing secondary and subordinate numbers before memory planning. It retries fragmented layouts and unwinds children before their parents. Both debug and safe host checks exercised all 2,304 combinations of an eight-bus reservation bitmap and chain lengths from one through nine. Tests cover bus 255, readback refusal, allocation failure and BAR, ROM and command restoration. Firmware and mixed-topology boots, user diagnostics and combined PCI module acceptance remain open.
