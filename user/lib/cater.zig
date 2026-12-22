@@ -16,6 +16,8 @@ pub const Thread = @import("thread.zig").Thread;
 pub const pty = @import("pty.zig");
 /// Native capability operations.
 pub const native = @import("native.zig");
+/// PCI location selectors for the boot inventory.
+pub const pci = @import("pci.zig");
 /// Typed IPv4 and IPv6 socket endpoints.
 pub const Endpoint = @import("inet.zig").Endpoint;
 /// Shared device and family options for network commands.

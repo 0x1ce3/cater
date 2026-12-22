@@ -155,6 +155,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
         }
         if (pci.Host.discover(dt, allocator)) |host| {
             var bus = host;
+            bus.prepare(build_options.pci_assignment) catch |err| log.warn(.pci, "PCI resource validation failed ({s})", .{@errorName(err)});
             while (bus.next()) |ep| {
                 const id = virtio_pci.deviceId(ep) orelse continue;
                 if (id == 1 and (nic_count == nics.len or !plic.primary.initialized)) continue;

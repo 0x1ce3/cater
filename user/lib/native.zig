@@ -128,6 +128,11 @@ pub fn pciInfo(index: u64, info: *native.PciInfo) i64 {
     return posix_wrap.syscall2(native.Sys.pci_info, index, @intFromPtr(info));
 }
 
+/// Read a memory resource snapshot by the same index used for pciInfo.
+pub fn pciResources(index: u64, info: *native.PciResources) i64 {
+    return posix_wrap.syscall2(native.Sys.pci_resources, index, @intFromPtr(info));
+}
+
 /// Reads network configuration and counters for the primary interface.
 pub fn netInfo(info: *native.NetInfo) i64 {
     return posix_wrap.syscall1(native.Sys.net_info, @intFromPtr(info));

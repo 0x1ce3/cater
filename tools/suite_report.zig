@@ -256,6 +256,8 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Linux route queries",
         "Cater route SDK",
         "Route diagnostics",
+        "PCI memory inventory",
+        "PCI command selection",
     };
     return check(output, &titles);
 }

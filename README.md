@@ -35,7 +35,7 @@ zig build test
 # 3. Build kernel ELF, 49 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 209 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 211 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -404,6 +404,10 @@ zig build run -Dvirtio-pci=true
 ```
 
 Run `lspci` in the guest to list the host bridge, display controller, two VirtIO disks, network adapter and entropy source. `netinfo` and `ping` work in either mode. Both modes reuse the same `cater-data.img`. Shut down with `poweroff` before switching modes.
+
+Use `lspci -v` to see the size and width of each memory BAR, the bridge windows and which assignments Cater made at boot. Select one function with the bus, slot and function shown by `lspci`, for example `lspci -s 00:00.0 -v`. A BAR marked `unassigned` prevents the endpoint from binding to a driver.
+
+`zig build test-pci` clears the VirtIO memory assignments in a test kernel and checks that Cater can restore access to the disks, NIC and optional entropy source. The second boot places the NIC behind three PCIe bridges and clears both forwarding windows on each bridge. Use `-Dvirtio-rng=false` to run without the entropy source.
 
 `zig build test-qemu -Dvirtio-pci=true` tests direct and bridged Ethernet on a temporary disk. To select a specific QEMU binary, add `-Dqemu=<path>` to the run or test command. See the [PCIe driver notes](docs/vfs-and-drivers.md#7-pcie-and-virtio-pci) for supported hardware.
 

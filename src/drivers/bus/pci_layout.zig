@@ -46,21 +46,73 @@ pub const BusRange = struct {
     }
 };
 
-/// Translates one contiguous memory BAR through a PCI host's ranges property.
-/// The supported binding uses 3 child, 2 parent and 2 length cells.
-pub fn translate(ranges: []const u8, base: u64, size: u64) ?addr.PhysAddr {
-    if (ranges.len % 28 != 0 or size == 0 or base > std.math.maxInt(u64) - (size - 1)) return null;
-    var pos: usize = 0;
-    while (pos < ranges.len) : (pos += 28) {
-        const row = ranges[pos..];
-        const space = (cell(row) >> 24) & 3;
-        if (space != 2 and space != 3) continue;
+/// Validated upstream path for every reachable bus. Parent numbers strictly
+/// decrease so INTx routing and resource walks need no recursive stack.
+pub const Topology = struct {
+    buses: BusRange,
+    upstream: [256]?Bdf = @splat(null),
+    limits: [256]u8 = @splat(0),
+
+    /// Reject overlapping sibling ranges and descendants that leave
+    /// their parent bridge's subordinate range.
+    pub fn attach(self: *Topology, bridge: Bdf, primary: u8, secondary: u8, last: u8) !void {
+        if (secondary == 0 and last == 0) return;
+        if (primary != bridge.bus or secondary <= primary or last < secondary or last > self.buses.last)
+            return error.InvalidBridge;
+        if (primary != self.buses.first and (self.upstream[primary] == null or last > self.limits[primary]))
+            return error.InvalidBridge;
+        for (self.upstream, 0..) |other, first| {
+            const parent = other orelse continue;
+            if (parent.bus == primary and first <= last and self.limits[first] >= secondary)
+                return error.ConflictingBuses;
+        }
+        self.upstream[secondary] = bridge;
+        self.limits[secondary] = last;
+    }
+};
+
+/// One host MMIO translation. Child addresses belong to the PCI bus.
+/// The parent address is a CPU physical address used only by the mapper.
+pub const Window = struct {
+    bus: u64,
+    phys: addr.PhysAddr,
+    size: u64,
+    prefetch: bool,
+
+    /// Parse a single row of the 3/2/2-cell FDT ranges property.
+    pub fn parse(row: []const u8) error{InvalidWindow}!?Window {
+        if (row.len != 28) return error.InvalidWindow;
+        const flags = cell(row);
+        const space = (flags >> 24) & 3;
+        if (space != 2 and space != 3) return null;
         const child = cells(row[4..]);
         const parent = cells(row[12..]);
         const span = cells(row[20..]);
-        if (base < child or size > span or base - child > span - size) continue;
-        if (parent > std.math.maxInt(u64) - (span - 1)) return null;
-        return addr.PhysAddr.fromInt(parent).add(base - child);
+        if (span == 0 or child > std.math.maxInt(u64) - (span - 1) or
+            parent > std.math.maxInt(u64) - (span - 1)) return error.InvalidWindow;
+        if (space == 2 and child + (span - 1) > std.math.maxInt(u32)) return error.InvalidWindow;
+        return .{
+            .bus = child,
+            .phys = addr.PhysAddr.fromInt(parent),
+            .size = span,
+            .prefetch = flags & (1 << 30) != 0,
+        };
+    }
+
+    /// Translate an entire BAR only if it fits in this one window.
+    pub fn map(self: Window, base: u64, size: u64) ?addr.PhysAddr {
+        if (size == 0 or base < self.bus or size > self.size or base - self.bus > self.size - size) return null;
+        return self.phys.add(base - self.bus);
+    }
+};
+
+/// Translates one contiguous memory BAR through a PCI host's ranges property.
+pub fn translate(ranges: []const u8, base: u64, size: u64) ?addr.PhysAddr {
+    if (ranges.len % 28 != 0) return null;
+    var pos: usize = 0;
+    while (pos < ranges.len) : (pos += 28) {
+        const window = (Window.parse(ranges[pos..][0..28]) catch return null) orelse continue;
+        if (window.map(base, size)) |phys| return phys;
     }
     return null;
 }
@@ -84,22 +136,32 @@ pub fn route(map: []const u8, mask: []const u8, plic: u32, bdf: Bdf, pin: u8) ?u
     return null;
 }
 
-/// One firmware-assigned memory BAR after a size probe with decoding off.
+/// A type-0 or type-1 memory BAR after a size probe with decoding off.
 pub const Bar = struct {
     base: u64,
     size: u64,
 
-    /// Masks type bits and checks for a contiguous power-of-two aperture.
-    pub fn decode(raw: u64, readback: u64) ?Bar {
+    /// A zero base describes an unassigned BAR. Ignore unimplemented slots.
+    pub fn measure(raw: u64, readback: u64) error{InvalidBar}!?Bar {
         const kind = raw & 7;
-        if (kind != 0 and kind != 4) return null;
+        if (kind != 0 and kind != 4) return error.InvalidBar;
         const width: u64 = if (kind == 4) std.math.maxInt(u64) else 0xffff_ffff;
         const base = raw & width & ~@as(u64, 15);
         const mask = readback & width & ~@as(u64, 15);
-        if (base == 0 or mask == 0) return null;
+        if (mask == 0) {
+            if (base != 0 or kind != 0) return error.InvalidBar;
+            return null;
+        }
         const size = (width ^ mask) + 1;
-        if (!std.math.isPowerOfTwo(size) or base & (size - 1) != 0) return null;
+        if (!std.math.isPowerOfTwo(size) or base & (size - 1) != 0) return error.InvalidBar;
         return .{ .base = base, .size = size };
+    }
+
+    /// Only assigned BARs may be mapped into a device driver.
+    pub fn decode(raw: u64, readback: u64) ?Bar {
+        const bar = (measure(raw, readback) catch return null) orelse return null;
+        if (bar.base == 0) return null;
+        return bar;
     }
 };
 
@@ -248,4 +310,22 @@ test "VirtIO PCI capabilities check length, alignment, cycles, and doorbell boun
     try testing.expect(Capabilities.parse(&cfg, 6) == null);
     cfg[0x55] = 0;
     try testing.expect(Capabilities.parse(&cfg, 0) == null);
+}
+
+test "PCI bridge paths stay within ancestors and exclude overlapping siblings" {
+    var topology = Topology{ .buses = .{ .first = 4, .last = 24 } };
+    const parent = Bdf{ .bus = 4, .slot = 4, .function = 0 };
+    const sibling = Bdf{ .bus = 4, .slot = 7, .function = 0 };
+    const child = Bdf{ .bus = 6, .slot = 1, .function = 0 };
+    try testing.expectError(error.InvalidBridge, topology.attach(child, 6, 7, 7));
+    try topology.attach(parent, 4, 6, 12);
+    try topology.attach(child, 6, 9, 10);
+    try testing.expectError(error.InvalidBridge, topology.attach(child, 6, 11, 13));
+    try testing.expectError(error.InvalidBridge, topology.attach(child, 4, 9, 10));
+    try testing.expectError(error.ConflictingBuses, topology.attach(sibling, 4, 5, 6));
+    try testing.expectError(error.ConflictingBuses, topology.attach(sibling, 4, 10, 18));
+    try topology.attach(sibling, 4, 13, 14);
+    try testing.expectEqual(child, topology.upstream[9].?);
+    try testing.expectEqual(parent, topology.upstream[6].?);
+    try testing.expectEqual(sibling, topology.upstream[13].?);
 }

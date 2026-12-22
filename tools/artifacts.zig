@@ -33,6 +33,7 @@ pub const host_tests = [_][]const u8{
     "user/lib/ipv4.zig",
     "user/lib/ipv6.zig",
     "user/lib/routes.zig",
+    "user/lib/pci.zig",
     "user/lib/dns.zig",
     "user/lib/datetime.zig",
 };

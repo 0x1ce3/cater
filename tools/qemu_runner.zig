@@ -57,6 +57,7 @@ pub fn main(init: std.process.Init) !void {
     var net_links: usize = 1;
     var clock: @import("suite_report.zig").Clock = .auto;
     var pci = false;
+    var pci_assignment = false;
     var rng = true;
     var ethernet = true;
     var executable: []const u8 = "qemu-system-riscv64";
@@ -111,6 +112,8 @@ pub fn main(init: std.process.Init) !void {
             if (echo_port == 0) return error.InvalidArguments;
         } else if (mem.eql(u8, arg, "--virtio-pci")) {
             pci = true;
+        } else if (mem.eql(u8, arg, "--pci-assignment")) {
+            pci_assignment = true;
         } else if (mem.eql(u8, arg, "--no-net")) {
             ethernet = false;
         } else if (mem.eql(u8, arg, "--no-rng")) {
@@ -138,6 +141,7 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
+    if (pci_assignment and (!pci or !test_mode)) return error.InvalidArguments;
     if (links_test and (private != null or test_mode or !ethernet or udp_port != null or echo_port != null)) return error.InvalidArguments;
     if (net_links != 1 and (links_test or test_mode or private != null or !ethernet)) return error.InvalidArguments;
     if (!ethernet and (test_mode or udp_port != null or echo_port != null)) return error.InvalidArguments;
@@ -290,7 +294,7 @@ pub fn main(init: std.process.Init) !void {
     defer tcp.cancel(io);
 
     if (!pci) try argv.appendSlice(arena, &.{ "-global", "virtio-mmio.force-legacy=true" });
-    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, rng, clock, .first);
+    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, pci_assignment, rng, clock, .first);
     const original = try inspect_disk.expect(io, data_path, .clean);
     try recoveryFixture(io, data_path, .stage);
     const projected = try inspect_disk.expect(io, data_path, .replay);
@@ -305,14 +309,18 @@ pub fn main(init: std.process.Init) !void {
         // The second boot must find the NIC behind a firmware-configured
         // bridge and route its INTx pin through a different root slot.
         argv.shrinkRetainingCapacity(common_len);
-        try argv.appendSlice(arena, &.{
-            "-device", "pcie-root-port,id=netport,addr=6,chassis=1",
-            "-device", pci_net ++ ",bus=netport,addr=0",
-        });
+        if (pci_assignment) {
+            try argv.appendSlice(arena, &.{
+                "-device", "pcie-root-port,id=pcieroot,addr=6,chassis=1",
+                "-device", "x3130-upstream,id=switchbus,bus=pcieroot,addr=0",
+                "-device", "xio3130-downstream,id=netport,bus=switchbus,addr=1,chassis=2",
+            });
+        } else try argv.appendSlice(arena, &.{ "-device", "pcie-root-port,id=netport,addr=6,chassis=1" });
+        try argv.appendSlice(arena, &.{ "-device", pci_net ++ ",bus=netport,addr=0" });
     } else argv.items[argv.items.len - 1] = "virtio-mmio.force-legacy=false";
     // Force short completions and waiting for refills on the second boot.
     if (rng) argv.items[rng_index] = try std.fmt.allocPrint(arena, "{s},max-bytes=127,period=10", .{argv.items[rng_index]});
-    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, rng, clock, .second);
+    try runTestBoot(io, arena, argv.items, timeout_sec, expect_marker, pci, pci_assignment, rng, clock, .second);
     try recoveryFixture(io, data_path, .verify);
     const final = try inspect_disk.expect(io, data_path, .clean);
     // Only /check.bin should remain on the scratch disk after reboot.
@@ -965,6 +973,7 @@ fn runTestBoot(
     timeout_sec: u64,
     expect_marker: []const u8,
     pci: bool,
+    pci_assignment: bool,
     rng: bool,
     clock: @import("suite_report.zig").Clock,
     boot: enum { first, second },
@@ -1000,6 +1009,18 @@ fn runTestBoot(
         (if (boot == .second) "PCI inventory: disks=2 nics=1 bridged=true" else "PCI inventory: disks=2 nics=1 bridged=false")
     else
         "PCI inventory: disks=0 nics=0 bridged=false";
+    if (pci_assignment) {
+        const bars: u8 = if (rng) 8 else 6;
+        const ports: u8 = if (boot == .second) 3 else 0;
+        const initial = try std.fmt.allocPrint(arena, "PCI fixture cleared={d} ports={d}", .{ bars, ports });
+        const final = try std.fmt.allocPrint(arena, "PCI memory assigned={d} windows={d} pending=0", .{ bars, ports * 2 });
+        const report = try std.fmt.allocPrint(arena, "PCI resources assigned={d} windows={d} bridges={d} ", .{ bars, ports * 2, ports });
+        if (mem.indexOf(u8, captured.items, initial) == null or mem.indexOf(u8, captured.items, final) == null or
+            mem.indexOf(u8, captured.items, report) == null or
+            (boot == .second and mem.indexOf(u8, captured.items, "03:00.0 1af4:1041") == null)) return error.PciAssignmentFailed;
+    } else if (mem.indexOf(u8, captured.items, "PCI memory assigned=0 windows=0 pending=0") == null or
+        mem.indexOf(u8, captured.items, "PCI resources assigned=0 windows=0 ") == null or
+        mem.indexOf(u8, captured.items, "PCI fixture cleared=") != null) return error.PciFirmwareChanged;
     const transport_ok = mem.indexOf(u8, captured.items, disk) != null and mem.indexOf(u8, captured.items, nic) != null and
         mem.indexOf(u8, captured.items, inventory) != null and mem.indexOf(u8, captured.items, entropy) != null and
         mem.indexOf(u8, captured.items, rng_inventory) != null;
