@@ -7,6 +7,7 @@ comptime {
     _ = @import("irq_mode.zig");
     _ = @import("mkimage.zig");
     _ = @import("mktar.zig");
+    _ = @import("ovmf.zig");
     _ = @import("prune.zig");
     _ = @import("suite_report.zig");
     _ = @import("terminal_script.zig");

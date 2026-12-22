@@ -21,7 +21,7 @@ const machine = @tagName(arch);
 const pflash_size: usize = switch (arch) {
     .aarch64 => 64 * 1024 * 1024,
     .riscv64 => 32 * 1024 * 1024,
-    .x86_64 => 528 * 1024,
+    .x86_64 => @import("ovmf.zig").size,
 };
 
 const default_code_candidates = if (arch == .x86_64) [_][]const u8{
@@ -844,12 +844,15 @@ fn prepareWritableVars(io: Io, allocator: mem.Allocator, src: ?[]const u8, dst_p
     }
 
     const vars_buf = try allocator.alloc(u8, pflash_size);
-    @memset(vars_buf, if (arch == .x86_64) 0xff else 0);
+    @memset(vars_buf, 0);
 
     if (src) |src_path| {
         const src_bytes = try cwd.readFileAlloc(io, src_path, allocator, .limited(pflash_size + 4096));
+        if (arch == .x86_64 and src_bytes.len != pflash_size) return error.MismatchedFirmware;
         const copy_len = @min(src_bytes.len, pflash_size);
         @memcpy(vars_buf[0..copy_len], src_bytes[0..copy_len]);
+    } else if (arch == .x86_64) {
+        @import("ovmf.zig").initialize(vars_buf[0..pflash_size]);
     }
 
     const out_file = try cwd.createFile(io, dst_path, .{});
