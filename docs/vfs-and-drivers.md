@@ -39,6 +39,14 @@ A [circular buffer](../src/subsystems/vfs/pipe_buffer.zig) starts with one page.
 
 ---
 
+### Advisory locks
+
+[The lock registry](../src/subsystems/vfs/advisory.zig) uses the VFS inode number. A rename or a new FAT32 vnode wrapper preserves the identity of the file. Replacing a name gives its new occupant a different identity. A lock is an in-memory grant and disappears across reboot. An unlinked file can retain locks through an open description.
+
+[Range updates](../src/subsystems/vfs/lock_state.zig) operate on inclusive byte intervals. To replace a range, copy unaffected grants, clip overlapping grants from the same owner and merge adjacent ranges of equal mode. The inactive bank becomes visible only after the entire change fits. A failed split leaves the old records intact. The system admits 256 grants and 128 waiting requests across all processes.
+
+[`/proc/locks`](../src/subsystems/procfs/locks.zig) renders a consistent snapshot of `POSIX`, `OFDLCK` and `FLOCK` records per open file. Each line contains an ID, lock family, `ADVISORY`, mode, PID, `00:00:inode`, first byte and last byte or `EOF`. A waiting request follows the first conflicting grant under the same ID with an arrow. IDs have meaning only within one snapshot. Numeric ownership keys remain private. [The SDK decoder](../user/lib/locks.zig) handles lines split across reads. Use [`lslocks`](../README.md#advisory-locks) for filtering.
+
 ## 3. Deterministic USTAR Initrd Pipeline
 
 1. `build.zig` cross-compiles the standalone userspace applications in the [build manifest](../tools/artifacts.zig) for `riscv64-freestanding-none` (`+m,+a,+c`, `-f,-d,-v,-relax`, without `reserve_x4`) using `user/linker.ld` and `user/lib/crt0.S`.

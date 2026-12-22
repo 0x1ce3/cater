@@ -395,8 +395,9 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `eventfd2` | `19` | Open an [event counter or semaphore](#event-descriptors) |
 | `epoll_create1` / `epoll_ctl` / `epoll_pwait` | `20` / `21` / `22` | Create, change or wait on an interest set |
 | `dup` / `dup3` | `23` / `24` | Duplicate POSIX file descriptors with optional `O_CLOEXEC` |
-| `fcntl` | `25` | Duplicate descriptors, control close-on-exec and change socket or pipe blocking mode, query or resize pipes |
+| `fcntl` | `25` | Duplicate descriptors, control close-on-exec and change blocking mode, resize pipes and manage [record locks](#advisory-locks) |
 | `ioctl` | `29` | Read or change the [terminal session, foreground job, line modes and window](#terminal-control) or manage [pseudoterminals](#pseudoterminals), or read the [hardware clock](#wall-clock-and-deadlines) |
+| `flock` | `32` | Acquire, convert or release a [whole-file lock](#advisory-locks) |
 | `mkdirat` / `unlinkat` | `34` / `35` | Create or unlink files and empty directories on writable mounts |
 | `truncate` / `ftruncate` | `45` / `46` | Resize a regular file by path or writable descriptor |
 | `renameat2` | `276` | Move an entry within a writable mount |
@@ -485,6 +486,24 @@ The [SDK](../user/lib/posix.zig) exposes the Linux calls directly. Callers loop 
 
 Use `fcntl(F_GETPIPE_SZ)` or `fcntl(F_SETPIPE_SZ)` on either end to read or change the [shared pipe capacity](vfs-and-drivers.md#anonymous-pipes). The SDK provides `pipeCapacity` and `bytesAvailable`. The latter uses `ioctl(FIONREAD)`. `/proc/PID/fdinfo/N` reports `pipe-bytes` and `pipe-size` together. [Suites 217–228](../user/apps/transfer_tests.zig) include both [musl clients](../user/linux/transfers.c), independent and shared cursors, invalid vectors, socket backpressure, threaded resize and cross-boot comparisons.
 
+### Advisory locks
+
+The [SDK](../user/lib/posix.zig) provides `flock(fd, operation)` and `recordLock(fd, command, &lock)`. The latter passes the [32-byte RISC-V layout](../src/abi/posix.zig) to `fcntl`. The signed 64-bit start and length occupy offsets 8 and 16. The signed PID begins at offset 24. Set `l_pid` to zero on input for all OFD commands.
+
+| Interface | Request | Ownership and conflicts |
+| --- | --- | --- |
+| [`flock`](https://man7.org/linux/man-pages/man2/flock.2.html) | `LOCK_SH`, `LOCK_EX` or `LOCK_UN`, optionally `LOCK_NB` | The open file description owns the whole file lock. Independent opens compete. A conversion can lose the previous grant even when the new request fails. |
+| [Process record locks](https://man7.org/linux/man-pages/man2/F_SETLK.2const.html) | `F_GETLK`, `F_SETLK`, `F_SETLKW` | Threads of a process share all grants on an inode. Closing any descriptor for that inode releases them. A forked child starts without process grants. |
+| OFD record locks | `F_OFD_GETLK`, `F_OFD_SETLK`, `F_OFD_SETLKW` | The description owns its ranges. Process and OFD locks conflict even in the same process. Separate descriptions are distinct owners. |
+
+Description locks survive `dup`, fork and descriptor passing until unlocked or the last reference goes away. Close-on-exec and descriptor replacement apply the same release rules as close. All three forms support regular files and directories. Shared locks coexist, while a writer excludes other owners of overlapping bytes in its lock family. The kernel never enforces these locks on data access.
+
+The [personality](../src/personalities/file_locks.zig) resolves `SEEK_SET`, `SEEK_CUR` and `SEEK_END` once. A positive length includes the starting byte. A negative length ends one byte before the start, and zero extends through future growth. A negative first byte gives `EINVAL`. Arithmetic beyond the representable offset gives `EOVERFLOW`. Reads require a readable descriptor and writes require a writable descriptor when setting a range. A query accepts either access mode and reports a conflicting absolute range, with PID `-1` for an OFD owner. A miss changes only `l_type` to `F_UNLCK`.
+
+An immediate conflict returns `EAGAIN`. Blocking commands wait regardless of `O_NONBLOCK` and can return `EINTR` or restart after signal handling. Process wait cycles return `EDEADLK`. Whole-file and OFD requests have no cycle detection. A full [registry](vfs-and-drivers.md#advisory-locks) returns `ENOLCK`. No mandatory locks, leases or remote lock manager are implemented.
+
+Suites 229–240 exercise the SDK, [commands](../README.md#advisory-locks), FAT32 across boots and [both musl clients](../user/linux/locks.c). They include queued descriptor rights, signal restart, concurrent close, six competing writers, exhausted split capacity and exit cleanup.
+
 ### File timestamps
 
 The [metadata personality](../src/personalities/file_metadata.zig) shares one retained target between lookup and the filesystem operation. `stat`, `fstat` and `fstatat` return signed seconds and normalized nanoseconds. [`statx`](https://man7.org/linux/man-pages/man2/statx.2.html) returns a 256-byte record. It reports `STATX_BASIC_STATS` and adds `STATX_BTIME` only for a known birth date. Unsupported extension fields are zero. The reserved request bit and simultaneous force-sync and cache-only flags return `EINVAL`. Local metadata is already in memory. Neither flag forces data writeback.
@@ -548,6 +567,9 @@ The [SDK](../user/lib/posix.zig) exposes [`fcntl`](https://man7.org/linux/man-pa
 | --- | --- |
 | `F_GETFD`, `F_SETFD` | Inspect or set `FD_CLOEXEC` on just this descriptor. |
 | `F_DUPFD`, `F_DUPFD_CLOEXEC` | Allocate the lowest free descriptor at or above the argument. Only the second command sets close-on-exec on the new descriptor. |
+| `F_GETLK`, `F_SETLK`, `F_SETLKW` | Query, change or wait for [process record locks](#advisory-locks). |
+| `F_OFD_GETLK`, `F_OFD_SETLK`, `F_OFD_SETLKW` | Use the same signed intervals with an open file description as the owner. |
+| `F_GETPIPE_SZ`, `F_SETPIPE_SZ` | Inspect or resize a [pipe](#file-and-pipe-transfers) using either end. |
 | `F_GETFL`, `F_SETFL` | Read file status flags or change `O_NONBLOCK` on a socket, pipe end or character device. Aliases from `dup` and `fork` see the same mode. The access mode stays fixed. The 64-bit ABI accepts the `O_LARGEFILE` bit supplied by musl without changing file behavior. Other mutable flags are unsupported. |
 
 Each `PollFd` occupies eight bytes. Set `fd` and `events` before calling `ppoll(fds, timeout)`. The result counts entries with nonzero `revents`, including duplicate descriptors. The kernel ignores negative numbers, reports `POLLNVAL` for an invalid nonnegative descriptor and writes only `revents`. `POLLERR` and `POLLHUP` are reported even if omitted from `events`.

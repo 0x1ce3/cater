@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、51 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、53 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 228 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 240 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -670,6 +670,32 @@ dynamic-test --transfer-tcp
 [`tee`](user/apps/tee.zig) 将输入同时写到标准输出和最多 32 个文件。`-a` 表示追加，`-i` 忽略 SIGINT，路径以短横线开头时可以在前面加 `--`。某个文件写入失败时，其余输出仍会继续。多个进程同时读取同一条管道时，`tee` 用私有管道保证写入文件和标准输出的内容一致。清空目标文件前也会检查它是否与输入文件相同。[`cat`](user/apps/cat.zig) 用 `-` 表示标准输入，在支持的管道上使用 `splice`。[`cp`](user/apps/cp.zig) 使用 `copy_file_range`，读取动态生成的文件时可以回到缓冲读写。
 
 一条管道最多串联八个命令，整组共用一个作业号，输出重定向只作用于最后一个命令。`pfiles -v` 可以查看管道两端的排队字节数和容量。[传输系统调用](docs/userspace-and-syscalls.md#file-and-pipe-transfers) 使用内核缓冲区，每次最多传输 4096 字节，调用方需要处理短读写。
+
+## 文件建议锁
+
+多个命令要协作修改同一份数据时，可以约定使用同一个锁文件。在虚拟机里先启动写入方和读取方，趁写入方还没退出时查看谁在等待。
+
+```sh
+flock -F /tmp/holder busybox sleep 8 &
+flock -s /tmp/holder echo ready &
+lslocks
+lslocks -b
+cat /proc/locks
+wait
+```
+
+写入方持有独占锁，释放后读取方才会打印 `ready`。[`lslocks`](user/apps/lslocks.zig) 用相同的 ID 标记等待项 `WAIT` 与第一个冲突的持锁项 `HELD`。`-b` 只显示等待项，`-p pid` 和 `-i inode` 可以过滤，`-n` 隐藏表头。打开文件描述（OFD）上的区间锁显示 PID `-1`。[锁快照](docs/vfs-and-drivers.md#advisory-locks) 仅对本次启动有效。
+
+[`flock`](user/apps/flock.zig) 默认等待。`-n` 立即尝试，`-w 250ms` 设置最长等待时间，`-E 75` 指定冲突退出码。`-F` 让命令替换启动器。使用 `-o` 时，命令执行后只由等待它的父进程保留锁。单独传入数字可以操作继承的描述符，例如 `flock -u 3` 释放描述符 3 的整文件锁。
+
+```sh
+flock -w 250ms -E 75 /tmp/holder -c 'echo saved >> /tmp/log'
+flock --start 16 --length 8 /tmp/index lslocks
+musl-test --locks-wait
+dynamic-test --locks-race
+```
+
+`--fcntl`、`--start` 或 `--length` 会启用 OFD 字节区间锁，长度为零时也覆盖将来追加的内容。[进程区间锁和 OFD 区间锁](docs/userspace-and-syscalls.md#advisory-locks) 会相互冲突，`flock` 整文件锁独立判定。三种锁都依赖程序主动配合，未申请锁的程序仍可读写。
 
 ## 保存文件
 
