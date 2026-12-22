@@ -1,6 +1,6 @@
 //! Layer 4 Linux 64-bit POSIX Syscall Personality (`posix_linux`).
 //!
-//! Implements upstream Linux `asm-generic/unistd.h` syscalls on top of Cater's
+//! Implements upstream Linux syscalls on top of Cater's
 //! Layer 2/3 primitives (`mm.usercopy`, `mm.AddressSpace`, `subsystems.vfs`,
 //! `subsystems.proc`). Never dereferences raw user pointers: all user memory
 //! transfers pass through the HHDM `mm.usercopy` API.
@@ -34,17 +34,60 @@ const negErrno = posix.negErrno;
 /// Dispatches a Linux 64-bit POSIX syscall.
 ///
 /// Returns `null` when `execve` has already replaced the entire `TrapFrame`,
-/// or a signed syscall return value to place in `a0`.
+/// or a signed syscall return value for the HAL.
 /// A thread-owned scratch page leaves room on the guarded kernel stack
 /// for filesystem calls interrupted by timer traps.
-pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i64 {
+pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, call: @import("../abi/linux_call.zig").Call) ?i64 {
+    const args = call.args;
+    const nr = call.nr;
+    switch (call.format) {
+        .common => {},
+        .invalid => return negErrno(.EINVAL),
+        .poll, .select => return @import("multiplex.zig").legacy(proc, call),
+        .access => return @import("file_metadata.zig").access(proc, args[0], args[1]) catch |err| mapError(err),
+        .dup_same => {
+            const fd = castFd(args[0]) orelse return negErrno(.EBADF);
+            const file = proc.fd_table.getRetained(fd) catch return negErrno(.EBADF);
+            file.release();
+            return fd;
+        },
+        .set_thread_pointer => {
+            if (!@hasDecl(hal.Trap, "setThreadPointer")) return negErrno(.ENOSYS);
+            if (args[1] >= mm_as.user_va_max) return negErrno(.EPERM);
+            hal.Trap.setThreadPointer(frame, args[1]);
+            return 0;
+        },
+        .get_thread_pointer => {
+            if (!@hasDecl(hal.Trap, "threadPointer")) return negErrno(.ENOSYS);
+            const value = hal.Trap.threadPointer(frame);
+            mm_usercopy.writeUserValue(u64, proc.image.space, args[1], &value) catch return negErrno(.EFAULT);
+            return 0;
+        },
+        .time => {
+            const seconds: i64 = @intCast(@import("../ke/time.zig").realtimeUs() / 1_000_000);
+            if (args[0] != 0) mm_usercopy.writeUserValue(i64, proc.image.space, args[0], &seconds) catch return negErrno(.EFAULT);
+            return seconds;
+        },
+    }
     return switch (nr) {
         posix.Sys.fcntl => sysFcntl(proc, args[0], args[1], args[2]),
         posix.Sys.flock => @import("file_locks.zig").flock(proc, args[0], @truncate(args[1])) catch |err| return mapError(err),
         // Linux consumes an unsigned int request. Musl can sign-extend bit 31.
         posix.Sys.ioctl => sysIoctl(proc, args[0], @truncate(args[1]), args[2]),
         posix.Sys.sendfile, posix.Sys.copy_file_range, posix.Sys.splice, posix.Sys.vmsplice, posix.Sys.tee => @import("transfers.zig").dispatch(proc, nr, args),
-        posix.Sys.kill...posix.Sys.rt_sigreturn, posix.Sys.rt_tgsigqueueinfo => signals.dispatch(proc, frame, nr, args),
+        posix.Sys.kill,
+        posix.Sys.tkill,
+        posix.Sys.tgkill,
+        posix.Sys.sigaltstack,
+        posix.Sys.rt_sigsuspend,
+        posix.Sys.rt_sigaction,
+        posix.Sys.rt_sigprocmask,
+        posix.Sys.rt_sigpending,
+        posix.Sys.rt_sigtimedwait,
+        posix.Sys.rt_sigqueueinfo,
+        posix.Sys.rt_sigreturn,
+        posix.Sys.rt_tgsigqueueinfo,
+        => signals.dispatch(proc, frame, nr, args),
         posix.Sys.ppoll, posix.Sys.pselect6 => @import("multiplex.zig").dispatch(proc, nr, args),
         posix.Sys.syslog, posix.Sys.inotify_init1, posix.Sys.inotify_add_watch, posix.Sys.inotify_rm_watch, posix.Sys.signalfd4, posix.Sys.epoll_create1, posix.Sys.epoll_ctl, posix.Sys.epoll_pwait, posix.Sys.epoll_pwait2, posix.Sys.eventfd2, posix.Sys.timerfd_create, posix.Sys.timerfd_settime, posix.Sys.timerfd_gettime => @import("events.zig").dispatch(proc, nr, args),
         posix.Sys.socket,

@@ -28,6 +28,17 @@ fn resolve(proc: *Process, dir: u64, address: u64, flags: u32) !*vfs.Vnode {
     return vfs.mount_mod.resolveFinal(base, path, flags & p.AT_SYMLINK_NOFOLLOW == 0);
 }
 
+/// Check a legacy pathname as Cater's single root identity. Executing a
+/// regular file still requires at least one execute bit.
+pub fn access(proc: *Process, path: u64, mode: u64) !i64 {
+    if (mode > 7) return error.InvalidArgument;
+    const node = try resolve(proc, @bitCast(@as(i64, p.AT_FDCWD)), path, 0);
+    defer node.release();
+    const metadata = node.ops.stat(node);
+    if (mode & 1 != 0 and metadata.kind == .file and metadata.mode & 0o111 == 0) return p.negErrno(.EACCES);
+    return 0;
+}
+
 fn value(ts: p.Timespec) !fields.Value {
     return switch (ts.tv_nsec) {
         p.UTIME_NOW => .now,
@@ -66,7 +77,7 @@ fn extended(st: vfs.NodeStat, basic: p.Stat) p.Statx {
     return .{
         .stx_mask = p.STATX_BASIC_STATS | (if (birth != null) p.STATX_BTIME else 0),
         .stx_blksize = @intCast(basic.st_blksize),
-        .stx_nlink = basic.st_nlink,
+        .stx_nlink = @intCast(basic.st_nlink),
         .stx_uid = basic.st_uid,
         .stx_gid = basic.st_gid,
         .stx_mode = @intCast(basic.st_mode),

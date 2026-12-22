@@ -5,6 +5,7 @@
 
 comptime {
     _ = @import("abi/mod.zig");
+    _ = @import("abi/linux_call.zig");
     _ = @import("boot/efi.zig");
     _ = @import("hal/arch/aarch64/mmu.zig");
     _ = @import("hal/arch/aarch64/trap.zig");

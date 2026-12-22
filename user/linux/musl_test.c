@@ -1,5 +1,8 @@
 /* Static Linux userspace probe. Use only musl and the Linux userspace ABI. */
 #define _GNU_SOURCE
+#if defined(__x86_64__)
+#include <asm/prctl.h>
+#endif
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -35,6 +38,17 @@ int after_signal_exec(void);
 
 static int startup(const char *execfn) {
     CHECK(initialized == 0x31415926 && zeroed == 0);
+#if defined(__x86_64__)
+    /* Failed operations must leave the live musl TLS base intact. */
+    uintptr_t fs, observed;
+    CHECK(syscall(SYS_arch_prctl, ARCH_GET_FS, &fs) == 0 && fs != 0);
+    CHECK(syscall(SYS_arch_prctl, ARCH_SET_FS, fs) == 0);
+    CHECK(syscall(SYS_arch_prctl, ARCH_SET_FS, UINTPTR_MAX) == -1 && errno == EPERM);
+    CHECK(syscall(SYS_arch_prctl, ARCH_GET_FS, NULL) == -1 && errno == EFAULT);
+    CHECK(syscall(SYS_arch_prctl, -1, 0) == -1 && errno == EINVAL);
+    CHECK(syscall(SYS_arch_prctl, ARCH_GET_FS, &observed) == 0 && observed == fs);
+    CHECK(initialized == 0x31415926 && zeroed == 0);
+#endif
     CHECK(fegetround() == FE_TONEAREST);
     CHECK(getauxval(AT_PAGESZ) == 4096 && getauxval(AT_CLKTCK) == 100);
     CHECK(getuid() == 0 && geteuid() == 0 && getgid() == 0 && getegid() == 0);

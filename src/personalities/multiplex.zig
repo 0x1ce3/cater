@@ -16,8 +16,17 @@ const sets = @import("select_sets.zig");
 /// Dispatch pselect6 and ppoll using one interruptible scan implementation.
 pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
     return switch (nr) {
-        p.Sys.ppoll => poll(proc, args) catch |err| common.mapError(err),
-        p.Sys.pselect6 => select(proc, args) catch |err| common.mapError(err),
+        p.Sys.ppoll => poll(proc, args, false) catch |err| common.mapError(err),
+        p.Sys.pselect6 => select(proc, args, false) catch |err| common.mapError(err),
+        else => unreachable,
+    };
+}
+
+/// Legacy poll passes milliseconds by value. Select uses a mutable timeval.
+pub fn legacy(proc: *Process, call: @import("../abi/linux_call.zig").Call) i64 {
+    return switch (call.format) {
+        .poll => poll(proc, call.args, true) catch |err| common.mapError(err),
+        .select => select(proc, call.args, true) catch |err| common.mapError(err),
         else => unreachable,
     };
 }
@@ -54,10 +63,13 @@ noinline fn wait(proc: *Process, entries: []p.PollFd, deadline: u64, comptime se
     }
 }
 
-fn poll(proc: *Process, args: [6]u64) !i64 {
+fn poll(proc: *Process, args: [6]u64, comptime old: bool) !i64 {
     if (args[1] > fd_table.max_fds) return error.InvalidArgument;
-    try common.waitMask(proc, args[3], args[4]);
-    const deadline = try common.waitDeadline(proc, args[2]);
+    if (!old) try common.waitMask(proc, args[3], args[4]);
+    const deadline = if (!old) try common.waitDeadline(proc, args[2]) else blk: {
+        const ms: i32 = @bitCast(@as(u32, @truncate(args[2])));
+        break :blk if (ms < 0) std.math.maxInt(u64) else time.uptimeUs() +| @as(u64, @intCast(ms)) * 1000;
+    };
     var storage: [fd_table.max_fds]p.PollFd = undefined;
     const entries = storage[0..args[1]];
     if (entries.len != 0) try copy.copyFromUser(proc.image.space, std.mem.sliceAsBytes(entries), args[0]);
@@ -69,13 +81,16 @@ fn poll(proc: *Process, args: [6]u64) !i64 {
     return count;
 }
 
-fn select(proc: *Process, args: [6]u64) !i64 {
+fn select(proc: *Process, args: [6]u64, comptime old: bool) !i64 {
     comptime std.debug.assert(fd_table.max_fds == @bitSizeOf(u64));
     const nfds = args[0];
     if (nfds > p.FdSet.capacity) return error.InvalidArgument;
     const space = proc.image.space;
-    const deadline = try common.waitDeadline(proc, args[4]);
-    if (args[5] != 0) {
+    const deadline = if (!old or args[4] == 0) try common.waitDeadline(proc, args[4]) else blk: {
+        const tv = try copy.readUserValue(p.Timeval, space, args[4]);
+        break :blk time.uptimeUs() +| try tv.toMicros();
+    };
+    if (!old and args[5] != 0) {
         const mask = try copy.readUserValue(p.PselectMask, space, args[5]);
         try common.waitMask(proc, mask.address, mask.size);
     }
@@ -93,8 +108,8 @@ fn select(proc: *Process, args: [6]u64) !i64 {
     // A read-only timeout must not discard successfully selected results.
     defer if (args[4] != 0) {
         const us = deadline -| time.uptimeUs();
-        const remaining = p.Timespec{ .tv_sec = @intCast(us / 1_000_000), .tv_nsec = @intCast(us % 1_000_000 * 1000) };
-        copy.writeUserValue(p.Timespec, space, args[4], &remaining) catch {};
+        const remaining = if (old) p.Timeval.fromMicros(us) else p.Timespec{ .tv_sec = @intCast(us / 1_000_000), .tv_nsec = @intCast(us % 1_000_000 * 1000) };
+        copy.writeUserValue(@TypeOf(remaining), space, args[4], &remaining) catch {};
     };
     const count = try wait(proc, entries, deadline, true);
     @memset(words, 0);

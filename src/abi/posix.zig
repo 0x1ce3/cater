@@ -506,6 +506,10 @@ pub const RobustListHead = extern struct {
 
 /// Linux clone flags for a single thread group with shared resources.
 pub const Clone = struct {
+    /// The System V clone stub pushes one argument before the syscall and
+    /// pops it before calling the entry point. Other targets require 16 bytes.
+    pub const stack_alignment: u64 = if (arch == .x86_64) 8 else 16;
+
     /// Linux vfork and posix_spawn request CLONE_VM | CLONE_VFORK | SIGCHLD.
     pub const vfork: u64 = 0x100 | 0x4000 | SIGCHLD;
     /// Address space, filesystem view, descriptors, dispositions and thread group.
