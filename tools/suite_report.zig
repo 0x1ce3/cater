@@ -303,6 +303,22 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Concurrent notification readers",
         "Notification signals",
         "Notification lifetime",
+        "Kernel log SDK",
+        "Log replay commands",
+        "Log sender commands",
+        "Foreground log receiver",
+        "BusyBox system logging",
+        "Persistent log rotation",
+        "Linux log actions",
+        "Independent log readers",
+        "Shared kernel log",
+        "Log snapshot boundaries",
+        "Log copy faults",
+        "Kernel log overrun",
+        "Log wait and restart",
+        "Concurrent system logging",
+        "Local log endpoints",
+        "Musl syslog",
     };
     return check(output, &titles);
 }
