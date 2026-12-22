@@ -88,6 +88,7 @@ pub fn open(base: ?*Vnode, raw_path: []const u8, flags: u32, mode: u32) VfsError
     const exclusive = create and flags & posix_abi.O_EXCL != 0;
     if (flags & posix_abi.O_ACCMODE == posix_abi.O_ACCMODE or
         (create and flags & posix_abi.O_DIRECTORY != 0)) return error.InvalidPath;
+    var open_flags = flags;
     const follow = !exclusive and flags & posix_abi.O_NOFOLLOW == 0;
     const target = if (mount_mod.resolveFinal(base, raw_path, follow)) |existing| blk: {
         if (exclusive) {
@@ -100,13 +101,17 @@ pub fn open(base: ?*Vnode, raw_path: []const u8, flags: u32, mode: u32) VfsError
         const info = try mount_mod.mutationParent(base, raw_path);
         defer info.parent.release();
         const create_fn = info.parent.ops.create orelse return error.ReadOnlyFs;
-        break :blk create_fn(info.parent, info.leaf_name, mode) catch |e| {
+        const created = create_fn(info.parent, info.leaf_name, mode) catch |e| {
             if (e != error.AlreadyExists or exclusive) return e;
             break :blk try mount_mod.child(info.parent, info.leaf_name);
         };
+        // A fresh inode is already empty. Truncating it after publication
+        // could discard a concurrent writer's data and emit a false change.
+        open_flags &= ~posix_abi.O_TRUNC;
+        break :blk created;
     };
     defer target.release();
-    return openNode(target, flags);
+    return openNode(target, open_flags);
 }
 
 /// Apply ordinary open checks to a retained path or a device peer. The

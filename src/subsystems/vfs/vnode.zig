@@ -204,6 +204,9 @@ pub const Vnode = struct {
     mode: u32,
     ops: *const VnodeOps,
     ref_count: std.atomic.Value(u32) = .init(1),
+    // Shared by all vnodes for one watched inode. Unavailable on streams,
+    // synthetic snapshots and device handles.
+    notify_target: ?*@import("notify_state.zig").Target = null,
 
     /// Initializes a `Vnode` with `ref_count = 1`.
     pub fn init(kind: NodeKind, mode: u32, ops: *const VnodeOps) Vnode {

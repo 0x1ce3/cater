@@ -5,6 +5,8 @@
 //! Each file has a separate rank-3 data lock. Neither lock nests the other.
 
 const std = @import("std");
+const notify = @import("notify.zig");
+const event = @import("../../abi/inotify.zig");
 const mem = std.mem;
 const mm_vmo = @import("../../mm/vmo.zig");
 const spinlock = @import("../../ke/sync/spinlock.zig");
@@ -25,6 +27,7 @@ const RamChild = struct {
 };
 
 const RamNode = struct {
+    target: @import("notify_state.zig").Target = .{},
     vnode: Vnode,
     allocator: mem.Allocator,
     lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.object_handle),
@@ -75,6 +78,7 @@ fn createRamNode(allocator: mem.Allocator, kind: vnode_mod.NodeKind, mode: u32) 
         .times = fields.Times.create(vnode_mod.now()),
         .allocator = allocator,
     };
+    node.vnode.notify_target = &node.target;
     return node;
 }
 
@@ -144,6 +148,7 @@ fn ramTruncate(v: *Vnode, new_size: u64, ceiling: u64) VfsError!void {
     if (target > old_len) {
         @memset(node.data.items[old_len..target], 0);
     }
+    notify.activity(v, event.IN_MODIFY);
 }
 
 fn ramParent(v: *Vnode, entry: ?*DirEntry) VfsError!*Vnode {
@@ -212,6 +217,11 @@ fn ramRename(from_v: *Vnode, old: []const u8, to_v: *Vnode, name: []const u8, ex
     if (from != to) to.times.write(now);
     source.node.link_change = now;
     if (victim) |old_target| old_target.node.link_change = now;
+    notify.moved(&source.node.target, source.node.vnode.ino, source.node.vnode.kind == .directory, from_v.ino, source.name, to_v.ino, owned, if (victim) |previous| .{
+        .ino = previous.node.vnode.ino,
+        .is_dir = previous.node.vnode.kind == .directory,
+        .retained = &previous.node.target,
+    } else null);
     from.allocator.free(source.name);
     _ = vnode_mod.move_generation.fetchAdd(1, .release);
 }
@@ -277,6 +287,8 @@ fn ramCreateChild(dir_v: *Vnode, name: []const u8, kind: vnode_mod.NodeKind, mod
     try dir.children.append(dir.allocator, .{ .name = owned_name, .node = child });
     child.parent = dir;
     child.name = owned_name;
+    child.target.bind(dir_v.ino, owned_name);
+    notify.created(dir_v.ino, owned_name, kind == .directory);
     dir.times.write(vnode_mod.now());
     // Directory owns 1 ref, caller receives a second retained ref.
     child.vnode.retain();
@@ -321,6 +333,11 @@ fn unlinkChild(dir_v: *Vnode, name: []const u8, is_dir: bool, socket_inode: ?u64
             const now = vnode_mod.now();
             entry.node.link_change = now;
             dir.times.write(now);
+            notify.removed(dir_v.ino, entry.name, .{
+                .ino = entry.node.vnode.ino,
+                .is_dir = is_dir,
+                .retained = &entry.node.target,
+            });
             _ = dir.children.swapRemove(idx);
             break;
         }
@@ -337,6 +354,7 @@ fn ramSetTimes(v: *Vnode, change: fields.Update) VfsError!void {
     const guard = lock.lock();
     defer lock.unlock(guard);
     node.times.apply(change, vnode_mod.now());
+    if (!change.omitted()) notify.activity(v, event.IN_ATTRIB);
 }
 
 fn ramStat(v: *Vnode) NodeStat {
@@ -382,6 +400,7 @@ fn ramAsVmo(v: *Vnode, allocator: mem.Allocator) VfsError!*mm_vmo.VmObject {
 }
 
 fn ramDestroy(v: *Vnode) void {
+    notify.retired(v);
     const node = RamNode.fromVnode(v);
     const alloc = node.allocator;
     node.data.deinit(alloc);

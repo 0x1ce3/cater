@@ -32,6 +32,7 @@ const Page = struct {
 
 /// Stable file identity shared by every vnode opened through a name or alias.
 pub const Record = struct {
+    target: @import("notify_state.zig").Target = .{},
     parent: *Directory,
     index: usize,
     long_slots: usize,

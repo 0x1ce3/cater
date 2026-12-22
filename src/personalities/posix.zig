@@ -46,7 +46,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, ar
         posix.Sys.sendfile, posix.Sys.copy_file_range, posix.Sys.splice, posix.Sys.vmsplice, posix.Sys.tee => @import("transfers.zig").dispatch(proc, nr, args),
         posix.Sys.kill...posix.Sys.rt_sigreturn, posix.Sys.rt_tgsigqueueinfo => signals.dispatch(proc, frame, nr, args),
         posix.Sys.ppoll, posix.Sys.pselect6 => @import("multiplex.zig").dispatch(proc, nr, args),
-        posix.Sys.signalfd4, posix.Sys.epoll_create1, posix.Sys.epoll_ctl, posix.Sys.epoll_pwait, posix.Sys.epoll_pwait2, posix.Sys.eventfd2, posix.Sys.timerfd_create, posix.Sys.timerfd_settime, posix.Sys.timerfd_gettime => @import("events.zig").dispatch(proc, nr, args),
+        posix.Sys.inotify_init1, posix.Sys.inotify_add_watch, posix.Sys.inotify_rm_watch, posix.Sys.signalfd4, posix.Sys.epoll_create1, posix.Sys.epoll_ctl, posix.Sys.epoll_pwait, posix.Sys.epoll_pwait2, posix.Sys.eventfd2, posix.Sys.timerfd_create, posix.Sys.timerfd_settime, posix.Sys.timerfd_gettime => @import("events.zig").dispatch(proc, nr, args),
         posix.Sys.socket,
         posix.Sys.socketpair,
         posix.Sys.getsockname,
@@ -174,6 +174,13 @@ fn sysIoctl(proc: *Process, raw: u64, request: u32, arg: u64) i64 {
     const fd = castFd(raw) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
     defer file.release();
+    if (request == posix.tty.FIONREAD) {
+        if (@import("../subsystems/vfs/notify.zig").Instance.fromFile(file)) |queue| {
+            const available: i32 = @intCast(queue.available());
+            mm_usercopy.writeUserValue(i32, proc.image.space, arg, &available) catch |e| return mapError(e);
+            return 0;
+        }
+    }
     if (file.vnode.kind == .fifo and request == posix.tty.FIONREAD) {
         const available: i32 = @intCast(file.stat().size);
         mm_usercopy.writeUserValue(i32, proc.image.space, arg, &available) catch |e| return mapError(e);
@@ -459,6 +466,7 @@ noinline fn sysGetdents64(proc: *Process, fd_raw: u64, dirp_va: u64, count: u64)
         mm_usercopy.copyToUser(proc.image.space, dirp_va, kbuf[0..pos]) catch |e| return mapError(e);
         // Publish only records successfully delivered to the caller.
         file.dir_cursor = cursor;
+        @import("../subsystems/vfs/notify.zig").activity(file.vnode, @import("../abi/inotify.zig").IN_ACCESS);
     }
     return @intCast(pos);
 }

@@ -21,6 +21,12 @@ pub const Sys = struct {
     pub const dup3: u64 = 24;
     /// Descriptor and open file status operations.
     pub const fcntl: u64 = 25;
+    /// Allocate an anonymous file notification queue.
+    pub const inotify_init1: u64 = 26;
+    /// Create or update one inode watch.
+    pub const inotify_add_watch: u64 = 27;
+    /// Remove one watch by descriptor.
+    pub const inotify_rm_watch: u64 = 28;
     /// Query a device through its descriptor.
     pub const ioctl: u64 = 29;
     /// Change an advisory whole-file lock on an open description.

@@ -10,6 +10,8 @@
 //! blocking `VnodeOps.read`/`write` (pipes, console RX).
 
 const std = @import("std");
+const notify = @import("notify.zig");
+const event = @import("../../abi/inotify.zig");
 const mem = std.mem;
 const Mutex = @import("../../ke/sync/mutex.zig").Mutex;
 const ob = @import("../../ob/object.zig");
@@ -53,6 +55,7 @@ pub const FileObject = struct {
             .flags = flags,
             .stream_nonblocking = .init(flags & posix_abi.O_NONBLOCK != 0),
         };
+        notify.activity(node, event.IN_OPEN);
         return f;
     }
 
@@ -93,6 +96,7 @@ pub const FileObject = struct {
         defer self.cursor_lock.unlock();
         const n = try read_fn(self.vnode, self.offset, buf);
         self.offset += n;
+        if (n != 0) notify.activity(self.vnode, event.IN_ACCESS);
         return n;
     }
 
@@ -103,7 +107,9 @@ pub const FileObject = struct {
         if (self.vnode.kind == .directory) return error.IsADirectory;
         if (self.vnode.kind != .file) return error.InvalidSeek;
         const read_fn = self.vnode.ops.read orelse return error.NotSupported;
-        return read_fn(self.vnode, offset, buf);
+        const n = try read_fn(self.vnode, offset, buf);
+        if (n != 0) notify.activity(self.vnode, event.IN_ACCESS);
+        return n;
     }
 
     /// Snapshot only the requested pages for MAP_PRIVATE. A null backing
@@ -162,12 +168,14 @@ pub const FileObject = struct {
             const append = self.vnode.ops.append orelse return error.NotSupported;
             const result = try append(self.vnode, data, ceiling);
             if (position == null) self.offset = result.end;
+            if (result.count != 0) notify.activity(self.vnode, event.IN_MODIFY);
             return result.count;
         }
         const offset = position orelse self.offset;
         const allowed = try vnode_mod.writePrefix(offset, data.len, ceiling);
         const n = try write_fn(self.vnode, offset, data[0..allowed]);
         if (position == null) self.offset += n;
+        if (n != 0) notify.activity(self.vnode, event.IN_MODIFY);
         return n;
     }
 
@@ -213,6 +221,7 @@ pub const FileObject = struct {
         else
             try dst.writeLocked(buf[0..n], .{ .position = op.output, .ceiling = op.ceiling });
         if (lock_src) self.offset += written;
+        if (written != 0) notify.activity(self.vnode, event.IN_ACCESS);
         return written;
     }
 
@@ -282,6 +291,8 @@ pub const FileObject = struct {
         @import("event_poll.zig").detach(self);
         if (self.vnode.kind == .file or self.vnode.kind == .directory)
             @import("advisory.zig").closeDescription(self.vnode.ino, self);
+        const writable = self.flags & posix_abi.O_ACCMODE != posix_abi.O_RDONLY;
+        notify.activity(self.vnode, if (writable) event.IN_CLOSE_WRITE else event.IN_CLOSE_NOWRITE);
         self.vnode.release();
         alloc.destroy(self);
     }
