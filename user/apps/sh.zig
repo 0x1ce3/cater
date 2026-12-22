@@ -114,10 +114,11 @@ pub fn main(args: []const [:0]const u8, env: cater.command.Environment) u8 {
                     "Jobs:      command &, jobs, fg [%job], bg [%job], wait [%job], kill [-SIGNAL] %job|pid\n" ++
                     "Terminal:  tty [-s|-v|-a], busybox stty -a, Ctrl-C interrupts, Ctrl-Z stops, Ctrl-D ends input\n" ++
                     "Recording: script [-aqef] [-t timing] [-c command] [output] [-- program args...], scriptreplay [--check] timing [output]\n" ++
-                    "Commands:  ls, cat, tee, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, timeout, time, date, stat, touch, prlimit, ps, pfiles, top, free, uptime, vmstat, taskset, nice, renice, chrt, setsid, lspci, irqstat, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
+                    "Commands:  ls, cat, tee, flock, lslocks, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, timeout, time, date, stat, touch, prlimit, ps, pfiles, top, free, uptime, vmstat, taskset, nice, renice, chrt, setsid, lspci, irqstat, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
                     "UDP:       udp [-6] [--info] [--ttl hops] [--tos class] host port message [timeout-ms]\n" ++
                     "IPv6:      netinfo -6, netstat -6t, ping -6 ::1, nslookup -6 host, udp -6 --listen --info ff02::123%lo 4000\n" ++
                     "Streams:   tcp [-6] [--bench] host port ..., httpget http://[::1]:8080/, echod [-6] [--fork], udpechod [-6], muxd [-6|--dual]\n" ++
+                    "Locks:     flock [-s|-x] [-n|-w duration] [--fcntl] path command, lslocks [-b] [-p pid] [-i inode]\n" ++
                     "Events:    events [samples [period-ms]], timeout [--cpu] [-g] [-v] [-k grace] duration command [args...]\n" ++
                     "Files:     ls [-lduc], cp [-rnp], stat [-L] [-c FORMAT] FILE..., touch [-acmh] [-d TIME | -r REF] FILE...\n" ++
                     "Clock:     date [-u] [-I] [--rtc | -d TIME | -r FILE] [+FORMAT], busybox hwclock -ru\n" ++

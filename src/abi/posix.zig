@@ -23,6 +23,8 @@ pub const Sys = struct {
     pub const fcntl: u64 = 25;
     /// Query a device through its descriptor.
     pub const ioctl: u64 = 29;
+    /// Change an advisory whole-file lock on an open description.
+    pub const flock: u64 = 32;
     pub const mkdirat: u64 = 34;
     pub const unlinkat: u64 = 35;
     /// Set the length of an existing file by path.
@@ -306,7 +308,11 @@ pub const Errno = enum(u16) {
     EROFS = 30,
     EPIPE = 32,
     ERANGE = 34,
+    /// A blocking record lock would create a wait cycle.
+    EDEADLK = 35,
     ENAMETOOLONG = 36,
+    /// No space remains for a lock or pending waiter.
+    ENOLCK = 37,
     ENOSYS = 38,
     ENOTEMPTY = 39,
     /// A queued descriptor would create a reference cycle.
@@ -1318,6 +1324,57 @@ pub const F_SETFD: u32 = 2;
 pub const F_GETFL: u32 = 3;
 /// Update mutable open file status flags.
 pub const F_SETFL: u32 = 4;
+/// Query a conflicting process or description lock.
+pub const F_GETLK: u32 = 5;
+/// Change a process record lock without waiting.
+pub const F_SETLK: u32 = 6;
+/// Wait for a process record lock.
+pub const F_SETLKW: u32 = 7;
+/// Query conflicts as an open file description.
+pub const F_OFD_GETLK: u32 = 36;
+/// Change an open-description lock without waiting.
+pub const F_OFD_SETLK: u32 = 37;
+/// Wait for an open-description lock.
+pub const F_OFD_SETLKW: u32 = 38;
+/// Shared record lock.
+pub const F_RDLCK: i16 = 0;
+/// Exclusive record lock.
+pub const F_WRLCK: i16 = 1;
+/// Remove a record lock or report no conflict.
+pub const F_UNLCK: i16 = 2;
+/// Shared BSD lock.
+pub const LOCK_SH: u32 = 1;
+/// Exclusive BSD lock.
+pub const LOCK_EX: u32 = 2;
+/// Return EAGAIN on contention.
+pub const LOCK_NB: u32 = 4;
+/// Drop a BSD lock on the entire file.
+pub const LOCK_UN: u32 = 8;
+
+/// Linux 64-bit fcntl record. Preserve explicit padding across usercopy.
+pub const Flock = extern struct {
+    l_type: i16,
+    l_whence: i16 = SEEK_SET,
+    pad0: u32 = 0,
+    l_start: i64 = 0,
+    l_len: i64 = 0,
+    l_pid: i32 = 0,
+    pad1: u32 = 0,
+};
+
+test "Linux file lock commands and record layout" {
+    const t = std.testing;
+    try t.expectEqual(32, Sys.flock);
+    try t.expectEqual(32, @sizeOf(Flock));
+    try t.expectEqual(8, @alignOf(Flock));
+    try t.expectEqual(8, @offsetOf(Flock, "l_start"));
+    try t.expectEqual(16, @offsetOf(Flock, "l_len"));
+    try t.expectEqual(24, @offsetOf(Flock, "l_pid"));
+    try t.expectEqual(7, F_SETLKW);
+    try t.expectEqual(38, F_OFD_SETLKW);
+    try t.expectEqual(15, LOCK_SH | LOCK_EX | LOCK_NB | LOCK_UN);
+}
+
 /// Duplicate a descriptor and set close-on-exec.
 pub const F_DUPFD_CLOEXEC: u32 = 1030;
 /// Resize the shared pipe buffer and return the resulting capacity.

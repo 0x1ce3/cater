@@ -40,6 +40,7 @@ const negErrno = posix.negErrno;
 pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i64 {
     return switch (nr) {
         posix.Sys.fcntl => sysFcntl(proc, args[0], args[1], args[2]),
+        posix.Sys.flock => @import("file_locks.zig").flock(proc, args[0], @truncate(args[1])) catch |err| return mapError(err),
         // Linux consumes an unsigned int request. Musl can sign-extend bit 31.
         posix.Sys.ioctl => sysIoctl(proc, args[0], @truncate(args[1]), args[2]),
         posix.Sys.sendfile, posix.Sys.copy_file_range, posix.Sys.splice, posix.Sys.vmsplice, posix.Sys.tee => @import("transfers.zig").dispatch(proc, nr, args),
@@ -204,6 +205,10 @@ fn sysFcntl(proc: *Process, raw: u64, cmd: u64, arg: u64) i64 {
     const file = proc.fd_table.getRetained(fd) catch |err| return mapError(err);
     defer file.release();
     if (cmd == posix.F_GETFL) return file.statusFlags();
+    switch (cmd) {
+        posix.F_GETLK, posix.F_SETLK, posix.F_SETLKW, posix.F_OFD_GETLK, posix.F_OFD_SETLK, posix.F_OFD_SETLKW => return @import("file_locks.zig").record(proc, fd, file, cmd, arg) catch |err| return mapError(err),
+        else => {},
+    }
     if (cmd == posix.F_GETPIPE_SZ or cmd == posix.F_SETPIPE_SZ) {
         const request: ?u64 = if (cmd == posix.F_SETPIPE_SZ) @as(u32, @truncate(arg)) else null;
         const size = vfs.pipe.capacity(file.vnode, request) catch |err| return switch (err) {

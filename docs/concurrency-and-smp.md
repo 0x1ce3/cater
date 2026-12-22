@@ -17,7 +17,7 @@ Deadlocks are prevented by enforcing a total order across lock classes. Code hol
 | **1** | Sleepable `Mutex` | Thread context only; `spinlock_depth == 0`, interrupts enabled. |
 | **2** | VMAR / AddressSpace lock | Protects virtual region `Treap` and page table updates. |
 | **3** | Object / `HandleTable` lock | `IrqSpinLock` protecting handle slot table and object state. |
-| **4** | IPC `Channel`, I/O subscriptions and rings | Separate `IrqSpinLock` instances protect the channel, waiter list and device or pipe buffers. Release a ring lock before notifying subscribers. |
+| **4** | IPC `Channel`, advisory locks, I/O subscriptions and rings | Separate `IrqSpinLock` instances protect the channel, waiter list and device or pipe buffers. Release a ring lock before notifying subscribers. |
 | **5** | Memory Allocator (Slab / Buddy PMM) | `IrqSpinLock` protecting slab caches and buddy free lists. |
 | **6** | Scheduler `RunQueue` lock | `IrqSpinLock` protecting per-CPU ready queue and thread state transitions. |
 | **7** | Console / Log output lock | Leaf `IrqSpinLock`; bypassed via lock-free emergency write on panic. |
@@ -52,6 +52,14 @@ The rank-3 process lifecycle lock protects the [per-terminal](../src/subsystems/
 A reader registers an I/O waiter before taking the lifecycle lock. It rechecks the foreground group on every wake and starts a new read timer after a mode change or flush. No copy to userspace, console write or blocking wait holds the lifecycle lock. Group membership changes wake readers to revalidate access. An interrupted timed sleep can enter the usual stop transition, atomically drop the lifecycle lock on the child wait queue and continue against its original deadline.
 
 Each [pseudoterminal](userspace-and-syscalls.md#pseudoterminals) has separate notification keys for master and slave activity. The same lifecycle lock orders control changes, line edits, output packets, last close and a bounded inventory snapshot. Master writes process up to 256 input bytes per lock acquisition. Echo reserves room for one bounded erase before processing input. Flow control and flushing signals can cross a full queue. A blocked writer releases all locks before waiting for the peer to consume data. Terminal links in the process table are borrowed under the lifecycle lock and disappear before a slot can be reused.
+
+### Advisory file locks
+
+The [descriptor table](../src/subsystems/proc/fd_table.zig) holds rank 3 while validating a process lock request against the retained description and while withdrawing process locks on close. A request that slept must validate again. An intervening descriptor replacement cannot move its lock to a different file. OFD and whole-file requests retain their description throughout. The last strong release drops those grants before freeing the object.
+
+The rank-4 [registry](../src/subsystems/vfs/advisory.zig) protects grants, wait records and the staging bank. No allocator, usercopy, sleeping wait or output formatting runs under that lock. The process deadlock check walks current blocking grants and pending process requests across inodes, visiting each pending request at most once.
+
+A blocking request subscribes to a stable inode bucket before testing for conflict. A deferred cancellation retires its wait record on interruption or retry. Release also wakes a blocked process operation whose descriptor closed without a grant. Hash collisions cause a recheck. The registry lock is released before notifying the I/O wait list.
 
 ### Pipe reservations
 

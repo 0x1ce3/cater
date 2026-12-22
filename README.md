@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 51 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 53 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 228 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 240 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -670,6 +670,32 @@ dynamic-test --transfer-tcp
 [`tee`](user/apps/tee.zig) copies its input to standard output and up to 32 files. Use `-a` to append, `-i` to ignore SIGINT and `--` before a path starting with a dash. If one file fails, the other outputs continue. A private intermediate pipe keeps competing readers from changing the bytes sent to the file. The tool checks for the same input file before truncating a destination. [`cat`](user/apps/cat.zig) accepts `-` for standard input and uses `splice` on supported pipe paths. [`cp`](user/apps/cp.zig) uses `copy_file_range` and retains the buffered path for generated files.
 
 The shell groups up to eight stages in one job and applies output redirection to the last command. Use `pfiles -v` to see queued bytes and capacity on either end of a pipe. The [transfer calls](docs/userspace-and-syscalls.md#file-and-pipe-transfers) move up to 4096 bytes per call. They use kernel buffers and allow short results.
+
+## Advisory locks
+
+Use the same lock file in every command that updates a shared resource. In the guest shell, start a writer and a reader, then inspect the blocked reader before the writer exits.
+
+```sh
+flock -F /tmp/holder busybox sleep 8 &
+flock -s /tmp/holder echo ready &
+lslocks
+lslocks -b
+cat /proc/locks
+wait
+```
+
+The writer holds an exclusive lock. The reader prints `ready` after the writer releases it. [`lslocks`](user/apps/lslocks.zig) pairs `WAIT` rows with the first conflicting `HELD` row by ID. Use `-p pid` or `-i inode` to filter and `-n` to omit the header. Open file description (OFD) ranges show PID `-1`. The [snapshot](docs/vfs-and-drivers.md#advisory-locks) is local to this boot.
+
+[`flock`](user/apps/flock.zig) waits by default. Use `-n` for an immediate attempt or `-w 250ms` for a deadline. `-E 75` sets the conflict exit code. `-F` replaces the launcher with the command. With `-o` only the waiting parent retains the lock across exec. A lone descriptor number operates on an inherited file, so `flock -u 3` releases its whole-file lock.
+
+```sh
+flock -w 250ms -E 75 /tmp/holder -c 'echo saved >> /tmp/log'
+flock --start 16 --length 8 /tmp/index lslocks
+musl-test --locks-wait
+dynamic-test --locks-race
+```
+
+`--fcntl`, `--start` or `--length` selects an OFD byte range. Length zero includes future growth. [Process and OFD ranges](docs/userspace-and-syscalls.md#advisory-locks) can block each other. Whole-file `flock` uses an independent set of locks. All three are advisory. A program can still read and write without requesting a lock.
 
 ## Saving files
 

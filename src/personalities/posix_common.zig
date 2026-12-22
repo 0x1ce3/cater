@@ -83,6 +83,8 @@ pub fn mapError(err: anyerror) i64 {
         error.NotEmpty => negErrno(.ENOTEMPTY),
         error.ReadOnlyFs => negErrno(.EROFS),
         error.Busy => negErrno(.EBUSY),
+        error.NoLocks => negErrno(.ENOLCK),
+        error.Deadlock => negErrno(.EDEADLK),
         error.IoError => negErrno(.EIO),
         error.NoSpace => negErrno(.ENOSPC),
         error.InvalidArgument, error.InvalidPath, error.InvalidRange, error.InvalidAlignment, error.InvalidAddress => negErrno(.EINVAL),
