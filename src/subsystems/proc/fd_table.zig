@@ -12,6 +12,7 @@ const io_wait = @import("../../ke/sync/io_wait.zig");
 const std = @import("std");
 const spinlock = @import("../../ke/sync/spinlock.zig");
 const vfs = @import("../vfs/mod.zig");
+const advisory = @import("../vfs/advisory.zig");
 
 /// Maximum open POSIX file descriptors per process.
 pub const max_fds: usize = 64;
@@ -137,6 +138,7 @@ pub const FdTable = struct {
             if (target_fd >= self.limit.current()) return error.BadFd;
             if (self.slots[target_fd].reserved) return error.Busy;
             replaced = self.slots[target_fd].file;
+            if (replaced) |old| self.dropLocks(old);
             file.retain();
             self.slots[target_fd] = .{
                 .file = file,
@@ -208,6 +210,23 @@ pub const FdTable = struct {
         return slot.cloexec;
     }
 
+    // Closing any descriptor for the inode releases traditional locks,
+    // including dup3 replacement and close-on-exec. The table lock also
+    // orders those transitions against the final F_SETLKW validity check.
+    fn dropLocks(self: *FdTable, file: *vfs.FileObject) void {
+        if (file.vnode.kind == .file or file.vnode.kind == .directory)
+            advisory.closeSlot(file.vnode.ino, self);
+    }
+
+    /// Commit a process-owned record lock only if the fd still names the
+    /// retained description. Waiting occurs after releasing both locks.
+    pub fn lockRecord(self: *FdTable, fd: u32, file: *vfs.FileObject, request: advisory.Record, token: ?usize) (FdError || advisory.Error)!bool {
+        const guard = self.lock.lock();
+        defer self.lock.unlock(guard);
+        if (fd >= max_fds or self.slots[fd].file != file) return error.BadFd;
+        return advisory.attempt(request, token);
+    }
+
     /// Closes `fd` and releases its `FileObject` reference outside the table lock.
     pub fn close(self: *FdTable, fd: u32) FdError!void {
         if (fd >= max_fds) return error.BadFd;
@@ -218,6 +237,7 @@ pub const FdTable = struct {
             defer self.lock.unlock(guard);
 
             to_release = self.slots[fd].file orelse return error.BadFd;
+            self.dropLocks(to_release.?);
             self.slots[fd] = .{};
         }
         io_wait.notify(self);
@@ -235,6 +255,7 @@ pub const FdTable = struct {
 
             for (&self.slots) |*slot| {
                 if (slot.file != null and slot.cloexec) {
+                    self.dropLocks(slot.file.?);
                     to_release[count] = slot.file;
                     count += 1;
                     slot.* = .{};
@@ -274,6 +295,7 @@ pub const FdTable = struct {
             const guard = self.lock.lock();
             defer self.lock.unlock(guard);
             for (&self.slots, 0..) |*slot, i| {
+                if (slot.file) |f| self.dropLocks(f);
                 snapshot[i] = slot.file;
                 slot.* = .{};
             }

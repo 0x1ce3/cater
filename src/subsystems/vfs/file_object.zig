@@ -280,6 +280,8 @@ pub const FileObject = struct {
         const self: *FileObject = @fieldParentPtr("header", hdr);
         const alloc = self.allocator;
         @import("event_poll.zig").detach(self);
+        if (self.vnode.kind == .file or self.vnode.kind == .directory)
+            @import("advisory.zig").closeDescription(self.vnode.ino, self);
         self.vnode.release();
         alloc.destroy(self);
     }

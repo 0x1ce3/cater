@@ -996,3 +996,13 @@ pub fn boundInterface(fd: i32) i64 {
     const rc = getsockopt(fd, posix.SOL_SOCKET, posix.SO_BINDTOIFINDEX, @import("std").mem.asBytes(&value), &len);
     return if (rc < 0) rc else value;
 }
+
+/// Change a shared or exclusive lock on the entire open description.
+pub fn flock(fd: i32, operation: u32) i64 {
+    return syscall2(posix.Sys.flock, @bitCast(@as(i64, fd)), operation);
+}
+
+/// Submit a POSIX or OFD lock operation. Queries update the record in place.
+pub fn recordLock(fd: i32, command: u32, record: *posix.Flock) i64 {
+    return syscall3(posix.Sys.fcntl, @bitCast(@as(i64, fd)), command, @intFromPtr(record));
+}

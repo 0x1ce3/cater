@@ -19,6 +19,7 @@ const telemetry = @import("../monitor.zig");
 const monitor = @import("../../abi/monitor.zig");
 const system = @import("system.zig");
 const network = @import("network.zig");
+const locks = @import("locks.zig");
 
 const Vnode = v.Vnode;
 const Error = v.VfsError;
@@ -137,6 +138,7 @@ fn open(node: *Vnode, flags: u32) Error!*Vnode {
             .dev, .route, .arp, .if_inet6, .ipv6_route => network.capacity,
             .system_stat, .cpuinfo => @max(2048, 512 + 144 * percpu.totalCount()),
             .interrupts => system.interruptCapacity(percpu.totalCount()),
+            .locks => locks.capacity,
             else => 2048,
         };
         const storage = try allocator().alloc(u8, capacity);
@@ -198,6 +200,7 @@ fn render(path: *const Node, w: *Writer) (Error || Writer.Error)!void {
     switch (key.kind) {
         .system_stat, .interrupts, .cpuinfo, .uptime, .meminfo, .loadavg => try renderSystem(key, w),
         .dev, .route, .arp, .if_inet6, .ipv6_route => try renderNetwork(key, w),
+        .locks => try locks.render(allocator(), w),
         .version => {
             const kernel = @import("../../ke/identity.zig");
             try w.writeAll(kernel.description ++ " " ++ kernel.release ++ " (" ++ @import("../../hal/hal.zig").machine_name ++ ")\n");

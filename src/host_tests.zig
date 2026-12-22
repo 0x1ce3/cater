@@ -13,6 +13,8 @@ comptime {
     _ = @import("subsystems/vfs/event_state.zig");
     _ = @import("subsystems/vfs/timestamps.zig");
     _ = @import("subsystems/vfs/pipe_buffer.zig");
+    _ = @import("subsystems/vfs/lock_state.zig");
+    _ = @import("subsystems/procfs/locks.zig");
     _ = @import("subsystems/timer.zig");
     _ = @import("drivers/bus/pci_layout.zig");
     _ = @import("drivers/bus/msix.zig");
