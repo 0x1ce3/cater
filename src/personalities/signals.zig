@@ -198,6 +198,8 @@ pub fn finish(p: *Process, nr: u64, args: [6]u64, result: i64) void {
                 }
                 proc.currentTask().restart_arg = args[0];
             },
+            // Only the blocking READ action can be interrupted.
+            abi.Sys.syslog => proc.currentTask().restart_arg = args[0],
             abi.Sys.ioctl, abi.Sys.wait4, abi.Sys.waitid, abi.Sys.vmsplice, abi.Sys.flock, abi.Sys.fcntl => proc.currentTask().restart_arg = args[0],
             else => {},
         }

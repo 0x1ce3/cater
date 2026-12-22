@@ -80,6 +80,12 @@ pub fn inotifyInit1(flags: u32) i64 {
     return syscall1(posix.Sys.inotify_init1, flags);
 }
 
+/// Invoke the Linux kernel log control interface. READ operations interpret
+/// value as the buffer length. CONSOLE_LEVEL uses it as a threshold.
+pub fn klogctl(action: @import("cater_abi").kmsg.Action, buf: ?[*]u8, value: u32) i64 {
+    return syscall3(posix.Sys.syslog, @backingInt(action), @intFromPtr(buf), value);
+}
+
 /// Watch a path or replace an existing watch on the same inode.
 pub fn inotifyAddWatch(fd: i32, path: [*:0]const u8, mask: u32) i64 {
     return syscall3(posix.Sys.inotify_add_watch, @bitCast(@as(i64, fd)), @intFromPtr(path), mask);

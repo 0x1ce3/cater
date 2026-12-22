@@ -119,6 +119,8 @@ pub const Sys = struct {
     pub const clock_getres: u64 = 114;
     /// Sleep until a relative or absolute clock deadline.
     pub const clock_nanosleep: u64 = 115;
+    /// Retrieve kernel log records and change console filtering.
+    pub const syslog: u64 = 116;
     /// Set a task's static scheduling priority.
     pub const sched_setparam: u64 = 118;
     /// Change a task's scheduling class.
@@ -717,6 +719,8 @@ pub const SockAddrIn = extern struct {
 pub const SEEK_SET: u32 = 0;
 pub const SEEK_CUR: u32 = 1;
 pub const SEEK_END: u32 = 2;
+/// Seek a kernel message stream to the last clear position.
+pub const SEEK_DATA: u32 = 3;
 
 /// Memory protection flags (`mmap`).
 pub const PROT_NONE: u32 = 0x0;

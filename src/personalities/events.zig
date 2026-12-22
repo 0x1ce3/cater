@@ -14,6 +14,9 @@ const time = @import("../ke/time.zig");
 const scheduler = @import("../ke/sched/scheduler.zig");
 const io_wait = @import("../ke/sync/io_wait.zig");
 const notify = @import("../subsystems/vfs/notify.zig");
+const logs = @import("../subsystems/vfs/log_stream.zig");
+const log = @import("../ke/log.zig");
+const k = @import("../abi/kmsg.zig");
 const EventFile = @import("../subsystems/vfs/event_file.zig").EventFile;
 const common = @import("posix_common.zig");
 const neg = abi.negErrno;
@@ -22,6 +25,7 @@ const mapError = common.mapError;
 /// Dispatch Linux watches, counters, timers, signals and polls.
 pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
     return switch (nr) {
+        abi.Sys.syslog => syslog(proc, args) catch |err| mapError(err),
         abi.Sys.inotify_init1 => create(proc, nr, 0, args[0]) catch |err| mapError(err),
         abi.Sys.inotify_add_watch, abi.Sys.inotify_rm_watch => watch(proc, nr, args) catch |err| mapError(err),
         abi.Sys.signalfd4 => signalFd(proc, args) catch |err| mapError(err),
@@ -228,11 +232,53 @@ const Transfer = struct {
     }
 };
 
+fn syslog(proc: *Process, args: [6]u64) !i64 {
+    const code: u32 = @truncate(args[0]);
+    if (code > @backingInt(k.Action.size_buffer)) return error.InvalidArgument;
+    const op: k.Action = @fromBackingInt(code);
+    const value: u32 = @truncate(args[2]);
+    switch (op) {
+        .open, .close => return 0,
+        .size_buffer => return log.capacity,
+        .size_unread => return @intCast(log.stats().unread),
+        .clear => log.clear(log.stats().end),
+        .console_on, .console_off, .console_level => try log.console(op, value),
+        .read, .read_all, .read_clear => {
+            if (value > std.math.maxInt(i32) or args[1] == 0) return error.InvalidArgument;
+            if (value == 0) return 0;
+            const vectors = [_]abi.IoVec{.{ .iov_base = args[1], .iov_len = value }};
+            var io = Transfer{ .proc = proc, .vectors = &vectors };
+            const buf = (try proc.ioBuffer())[0..k.record_limit];
+            if (op == .read) return @intCast(try logs.readShared(value, false, buf, &io, Transfer.deliverBytes));
+            return @intCast(try logs.snapshot(value, op == .read_clear, buf, &io, Transfer.deliverBytes));
+        },
+    }
+    return 0;
+}
+
+/// Check log device and procfs streams before generic byte I/O.
+pub fn hasRecords(file: *FileObject) bool {
+    return file.vnode.kind == .anonymous or logs.Stream.from(file.vnode) != null;
+}
+
+fn logTransfer(io: *Transfer, file: *FileObject, stream: *logs.Stream, writing: bool, size: usize) !i64 {
+    const buf = (try io.proc.ioBuffer())[0..k.record_limit];
+    if (writing) {
+        if (file.flags & abi.O_ACCMODE == abi.O_RDONLY) return error.BadFd;
+        if (size > k.text_limit) return error.InvalidArgument;
+        try io.record(true, buf[0..size]);
+        try logs.submit(buf[0..size]);
+        return @intCast(size);
+    }
+    return @intCast(try stream.read(size, buf, io, Transfer.deliverBytes));
+}
+
 /// Exchange event records across a scalar or vector buffer.
 pub fn transfer(proc: *Process, file: *FileObject, writing: bool, vectors: []const abi.IoVec) i64 {
     var size: usize = 0;
     for (vectors) |vec| size +|= vec.iov_len;
     var io = Transfer{ .proc = proc, .vectors = vectors };
+    if (logs.Stream.from(file.vnode)) |stream| return logTransfer(&io, file, stream, writing, size) catch |err| mapError(err);
     if (notify.Instance.fromFile(file)) |source| {
         if (writing) return neg(.EBADF);
         return io.notifications(source, size);

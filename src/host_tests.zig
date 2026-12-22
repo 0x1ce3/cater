@@ -61,6 +61,7 @@ comptime {
     _ = @import("subsystems/tty/line.zig");
     _ = @import("subsystems/tty/output.zig");
     _ = @import("subsystems/proc/futex.zig");
+    _ = @import("ke/log_history.zig");
     _ = @import("subsystems/procfs/key.zig");
     _ = @import("subsystems/procfs/records.zig");
     _ = @import("subsystems/procfs/system.zig");

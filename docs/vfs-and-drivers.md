@@ -47,6 +47,14 @@ A [circular buffer](../src/subsystems/vfs/pipe_buffer.zig) starts with one page.
 
 [`/proc/locks`](../src/subsystems/procfs/locks.zig) renders a consistent snapshot of `POSIX`, `OFDLCK` and `FLOCK` records per open file. Each line contains an ID, lock family, `ADVISORY`, mode, PID, `00:00:inode`, first byte and last byte or `EOF`. A waiting request follows the first conflicting grant under the same ID with an arrow. IDs have meaning only within one snapshot. Numeric ownership keys remain private. [The SDK decoder](../user/lib/locks.zig) handles lines split across reads. Use [`lslocks`](../README.md#advisory-locks) for filtering.
 
+### System log nodes
+
+[Devfs](../src/subsystems/vfs/devfs.zig) publishes `/dev/kmsg` as a character device and reserves `/dev/log` for an optional Unix socket. Each successful bind creates a distinct socket inode. Lookup retains the current node under the namespace lock. Unlink detaches its name before releasing the reference. The [foreground receiver](../user/apps/syslogd.zig) uses the bound socket identity for cleanup so an earlier owner cannot remove a replacement. Closing an ordinary socket alone leaves its pathname intact.
+
+[Log streams](../src/subsystems/vfs/log_stream.zig) retain the path node separately from the open instance. The [VFS](../src/subsystems/vfs/vnode.zig) checks for byte access before accepting positional transfers or mappings. This keeps `/proc/kmsg` a regular file in directory listings while preserving its shared stream semantics. The [system call interface](userspace-and-syscalls.md#system-logs) documents copyout, clear marks and readiness.
+
+The [file receiver](../user/apps/syslog_file.zig) opens only regular files for append, rejects a final symlink and checks the current file identity before renaming archives. The archive chain moves from the highest index down to zero. Each FAT32 rename uses normal journal protection. The entire sequence is not a single transaction. Use one service per output file, and send `SIGHUP` after an external rename.
+
 ### File notifications
 
 RAM nodes, boot archive entries and FAT32 records own a [notification target](../src/subsystems/vfs/notify_state.zig) with the parent inode and current component. Watches use inode numbers. They never retain a vnode or prevent FAT32 unlink. Long and short FAT names share a watch. A rename publishes the old and new parent names under one nonzero cookie and reports `IN_MOVE_SELF` to the subject. A replacement retires the displaced inode. RAM files may keep their descriptor after unlink, delaying `IN_DELETE_SELF` and `IN_IGNORED` until the final release.

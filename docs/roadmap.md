@@ -1,78 +1,47 @@
 # Cater Kernel roadmap
 
-Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M67**. The Linux userspace series passed local and hosted acceptance. Each verified merge is published to `main`. Hosted CI runs at module acceptance. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
+Cater runs on RISC-V 64 under QEMU `virt`. The latest completed milestone is **M68**. The Linux userspace series passed local and hosted acceptance. Each verified merge is published to `main`. Hosted CI runs at module acceptance. See [how to run Cater](../README.md#quick-start) or jump to [current capabilities](#current-capabilities), [open work](#open-work) or [verification](#verification).
 
 | Status | Meaning | Current scope |
 | --- | --- | --- |
-| Complete | The milestone passed the required local checks. | M1–M67 |
+| Complete | The milestone passed the required local checks. | M1–M68 |
 | Implemented, awaiting verification | Code exists and a named acceptance check remains open. | None |
 | In progress | Part of a larger feature works. The remaining scope is listed below. | None |
-| Planned | Work has yet to start. Unnumbered items have no committed order. | M68 system logs and the [backlog](#open-work) |
+| Planned | Work has yet to start. Unnumbered items have no committed order. | [Unscheduled backlog](#open-work) |
 
 ## Milestone map
 
+The map groups completed work by area. The [checklist](#completed-milestones) lists individual milestones in order. Unscheduled work stays in the [backlog](#open-work).
+
 ```mermaid
-flowchart LR
-    core["✓ M1–M6<br/>Kernel core"] --> user["✓ M7–M12<br/>Userspace and VFS"]
-    user --> disk["✓ M13–M14<br/>Persistent storage"]
-    disk --> eth["✓ M15<br/>Ethernet and IPv4"]
-    eth --> pci["✓ M16<br/>PCIe"]
-    pci --> udp["✓ M17<br/>UDP, DHCP and DNS"]
-    udp --> tcp["✓ M18<br/>TCP client"]
-    tcp --> sockets["✓ M19<br/>Socket descriptors"]
-    sockets --> datagrams["✓ M20<br/>UDP sockets"]
-    datagrams --> concurrent["✓ M21<br/>Concurrent TCP clients"]
-    concurrent --> listeners["✓ M22<br/>TCP servers"]
-    listeners --> readiness["✓ M23<br/>Nonblocking I/O"]
-    readiness --> peers["✓ M24<br/>UDP services and DNS"]
-    peers --> transport["✓ M25<br/>TCP reliability and throughput"]
-    transport --> events["✓ M26<br/>Event-driven I/O and TCP messages"]
-    events --> files["✓ M27<br/>Persistent file operations"]
-    files --> paths["✓ M28<br/>Directory descriptors and file tools"]
-    paths --> paging["✓ M29<br/>Mapped file resizing and demand paging"]
-    paging --> offline["✓ M30<br/>Offline FAT32 integrity checks"]
-    offline --> linux["✓ M31<br/>Static musl and BusyBox programs"]
-    linux --> signals["✓ M32<br/>Linux signals and BusyBox shell"]
-    signals --> entropy["✓ M33<br/>VirtIO entropy and Linux startup"]
-    entropy --> linking["✓ M34<br/>Dynamic Linux programs"]
-    linking --> threads["✓ M35<br/>Linux threads and futexes"]
-    threads --> control["✓ M36<br/>IPv4 control messages"]
-    control --> local["✓ M37<br/>Local socket pairs"]
-    local --> named["✓ M38<br/>Named local sockets"]
-    named --> eventfds["✓ M39<br/>Linux event descriptors"]
-    eventfds --> signal_io["✓ M40<br/>Signal descriptors and timed commands"]
-    signal_io --> groups["✓ M41<br/>Process groups and sessions"]
-    groups --> terminal["✓ M42<br/>Terminal and shell job control"]
-    terminal --> usage["✓ M43<br/>CPU time and resource usage"]
-    usage --> timers["✓ M44<br/>Interval and POSIX timers"]
-    timers --> limits["✓ M45<br/>Process resource limits"]
-    limits --> memory_limits["✓ M46<br/>Memory limits and reporting"]
-    memory_limits --> affinity["✓ M47<br/>CPU affinity and migration"]
-    affinity --> policy["✓ M48<br/>Scheduling policies and priorities"]
-    policy --> ptys["✓ M49<br/>Pseudoterminals"]
-    ptys --> recording["✓ M50<br/>Terminal sessions and recording"]
-    recording --> processes["✓ M51<br/>Process inspection"]
-    processes --> monitoring["✓ M52<br/>System monitoring"]
-    monitoring --> clocks["✓ M53<br/>Wall clock and deadlines"]
-    clocks --> timestamps["✓ M54<br/>File timestamps"]
-    timestamps --> loopback["✓ M55<br/>IPv4 loopback"]
-    loopback --> groups_ip["✓ M56<br/>UDP broadcast and multicast"]
-    groups_ip --> ipv6["✓ M57<br/>IPv6 addressing and UDP"]
-    ipv6 --> tcp6["✓ M58<br/>IPv6 streams and clients"]
-    tcp6 --> links["✓ M59<br/>Multiple Ethernet links"]
-    links --> rtnl["✓ M60<br/>Linux route netlink"]
-    rtnl --> bars["✓ M61<br/>PCI memory resources"]
-    bars --> buses["✓ M62<br/>PCI bus numbering"]
-    buses --> irq["✓ M63<br/>Interrupt controllers"]
-    irq --> vector["✓ M64<br/>PCI MSI-X"]
-    vector --> transfer["✓ M65<br/>File and pipe transfers"]
-    transfer --> locks["✓ M66<br/>Advisory locks"]
-    locks --> watch["✓ M67<br/>File notifications"]
-    watch -.-> logs["Planned M68<br/>System logs"]
+flowchart TB
+    subgraph base["Kernel and hardware"]
+        direction TB
+        core["✓ M1–M6<br/>Boot, memory, SMP and IPC"]
+        user["✓ M7–M12<br/>Userspace and system calls"]
+        disk["✓ M13–M14<br/>Persistent storage"]
+        pci["✓ M61–M64<br/>PCI resources and interrupts"]
+        core --> user --> disk --> pci
+    end
+    subgraph runtime["Linux and process services"]
+        direction TB
+        linux["✓ M31–M35<br/>Linux binaries, signals and threads"]
+        local["✓ M36–M42<br/>Sockets, events and job control"]
+        cpu["✓ M43–M48<br/>Timers, limits and scheduling"]
+        monitor["✓ M49–M54<br/>Terminals, monitoring and clocks"]
+        linux --> local --> cpu --> monitor
+    end
+    subgraph io["Storage and networking"]
+        direction TB
+        net["✓ M15–M26<br/>Ethernet, TCP, UDP and servers"]
+        fs["✓ M27–M30<br/>FAT32, mappings and recovery"]
+        ipv6["✓ M55–M60<br/>IPv4, IPv6 and routing"]
+        files["✓ M65–M67<br/>Transfers, locks and file watches"]
+        logs["✓ M68<br/>System logs"]
+        net --> fs --> ipv6 --> files --> logs
+    end
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
-    classDef planned fill:#f1f5f9,stroke:#64748b,color:#1e293b,stroke-dasharray:5 4
-    class core,user,disk,eth,pci,udp,tcp,sockets,datagrams,concurrent,listeners,readiness,peers,transport,events,files,paths,paging,offline,linux,signals,entropy,linking,threads,control,local,named,eventfds,signal_io,groups,terminal,usage,timers,limits,memory_limits,affinity,policy,ptys,recording,processes,monitoring,clocks,timestamps,loopback,groups_ip,ipv6,tcp6,links,rtnl,bars,buses complete
-    class irq planned
+    class core,user,disk,pci,linux,local,cpu,monitor,net,fs,ipv6,files,logs complete
 ```
 
 ## Completed milestones
@@ -192,6 +161,7 @@ flowchart LR
 ### File notifications and system logging
 
 - [x] **M67 — File notifications.** [Linux file watches](userspace-and-syscalls.md#file-notifications) report file and directory activity, paired renames, queue overflow and descriptor state. [inotify and tail](../README.md#file-notifications-and-log-following) watch directories and follow open files or replacement paths.
+- [x] **M68 — System logs.** [System log interfaces](userspace-and-syscalls.md#system-logs) expose boot diagnostics, private device readers and a shared classic cursor. [dmesg, logger and syslogd](../README.md#system-logs) filter, follow, forward and rotate application records.
 
 ## Current capabilities
 
@@ -209,6 +179,7 @@ flowchart LR
 | [Descriptor readiness](userspace-and-syscalls.md#descriptor-flags-and-readiness) | Use `poll` or `ppoll` on sockets, pipes, files and the console. Run `muxd` to mix TCP, UDP and stdin. | Up to 64 entries. Matching events and the original deadline trigger a rescan. Timeout precision depends on the scheduler tick. `ppoll` accepts a temporary signal mask. |
 | [Recording and playback](../README.md#recording-a-terminal-session) | Try `script -qet /tmp/t /tmp/log -- tty -v`, `scriptreplay --check /tmp/t /tmp/log` and `scriptreplay -m0 /tmp/t /tmp/log`. | Output-only classic timing, including echo. Use one writer. No raw input half-close or atomic commit across both files. |
 | [Pseudoterminals](userspace-and-syscalls.md#pseudoterminals) | Try `tty -a`, `busybox script -q -c 'tty -v' /tmp/log` and `musl-test --pty-jobs`. | 16 pairs with 4096 slots per direction. One device namespace. No separate devpts mounts or modem control. |
+| [System logs](../README.md#system-logs) | Run `logger -k -p user.warn hello` followed by `dmesg -t -u -l warn+`. | The kernel retains 256 records. Start `syslogd` for `/dev/log` and select a file on `/data` for persistent logs. |
 | [File notifications](../README.md#file-notifications-and-log-following) | Run `inotify -v -e create,move,delete /tmp` or `tail -F /tmp/log`. | 32 queues with 64 watches and 128 records per queue. Direct children only. Mapped stores produce no events. |
 | [Advisory locks](../README.md#advisory-locks) | Run `flock --start 16 --length 8 /tmp/index lslocks` or `cat /proc/locks`. | 256 grants and 128 waiters. Process lock cycles are checked. OFD and BSD waits can deadlock. |
 | [File and pipe transfers](../README.md#file-and-pipe-transfers) | Try `echo Cater \| tee /tmp/log \| cat` and `pfiles -v \| cat`. | 4096 bytes per transfer, 4–64 KiB per pipe and up to 64 vectors for `vmsplice`. Buffered copies retain user page ownership. |
@@ -246,9 +217,8 @@ flowchart LR
 
 ## Open work
 
-File notifications, log following and system logging share a hosted acceptance run after M68.
+No next milestone has been selected. The following items are unscheduled.
 
-- [ ] **M68 — System logs.** Retain boot diagnostics and provide Linux log records, readable snapshots, polling, level filters and user commands. Check replay, overrun recovery and concurrent writers with both musl clients and BusyBox, then run hosted acceptance.
 - [ ] **Userspace compatibility.** Track the remaining [Linux ABI gaps](userspace-and-syscalls.md#system-calls-used-by-the-fixtures). Priority-inheritance futexes and additional C runtimes remain open.
 - [ ] **PCIe.** Add conventional MSI and hotplug. Keep INTx as a fallback.
 - [ ] **Architecture ports.** Bring up x86_64 and AArch64 with the shared `BootInfo` contract. LoongArch64 is a longer-term HAL target.
@@ -257,8 +227,9 @@ File notifications, log following and system logging share a hosted acceptance r
 
 | Check | Evidence |
 | --- | --- |
-| Formatting and build | `zig build fmt-check` and `zig build` produce the `fatcheck` executable and a bootable image with 55 user programs, a musl interpreter and two shared libraries. |
+| Formatting and build | `zig build fmt-check` and `zig build` produce the `fatcheck` executable and a bootable image with 58 user programs, a musl interpreter and two shared libraries. |
 | Host tests | `zig build test` covers the ABI, layer imports, interrupt specifiers, context order, file stride and bounds, controller register operations, shared counts, PCI memory sizing, allocation, bus range reservations, rollback, device selectors, netlink framing, route decoding, multipart replies, local routing, loopback isolation, address conflicts, UDP refusals, shared ports, IPv6 scope, configuration lifetimes, neighbor transitions, ICMPv6 and TCP checksums, segment limits, AAAA parsing, bracketed HTTP targets, IGMP and MLD timers and Ethernet test frames, epoch selection, calendar conversions, timestamp pairs, statx layouts, FAT32 dates, absolute timers, system CPU accounting, scheduling attributes, weighted dispatch, wakeups, priority arguments, nice limits, CPU masks, taskset syntax, thread record layout, scheduler runtime, clock IDs, timer reservations, signal overruns, resource ceilings, virtual memory budgets, stack sizing, file-size clipping, limit pairs, resource totals, terminal editing, packet status and output expansion, snapshot layout, raw read timers, recording arguments, classic timing validation, playback speeds, pipeline state, serial script matching, child wait selectors, process list layout, signal reservation, select masks, deadline parsing, boot image capacity, event counters, timer arithmetic, weak object promotion, ELF interpreter paths and dynamic tables, entropy ownership, signal masks, Linux payload validation, directory record validation, component walks, memory, file sizing, storage fault injection, recovery projections, malformed images, CLI error handling, packet handling, lease transitions, DNS parsing, TCP loss, congestion control, RTT estimation, reassembly, passive opens, listener backlog limits, deferred FIN, nonblocking ARP resolution, connection isolation, socket timeouts, notification filtering, poll masks and deadlines, IPv4 socket layout, UDP peer filtering, queue limits, ICMP error matching, message layouts, unaligned control records, IPv4 overrides through ARP, overflow counters, local credentials and rights bounds, counted addresses, socket indexes, escaped names, ordered boot reports and HTTP request parsing. |
+| System logs | [Suites 257–272](userspace-and-syscalls.md#system-logs) check both Linux clients, local receivers, overrun, copy faults, signal restart, concurrent readers and writers, BusyBox and cross-boot log rotation. |
 | File notifications | [Suites 241–256](userspace-and-syscalls.md#file-notifications) verify SDK timeouts, full watch sets, event names, both Linux probes, BusyBox inotifyd, file rotation, cross-boot FAT32 changes and competing readers. |
 | Advisory locks | [Suites 229–240](userspace-and-syscalls.md#advisory-locks) cover the SDK, both Linux probes, `flock`, `lslocks`, lock release on exit, concurrent writers, FAT32 rename, deadlocks, exhaustion and rollback. |
 | File and pipe transfers | [Suites 217–228](userspace-and-syscalls.md#file-and-pipe-transfers) cover the SDK, both musl clients, interrupted I/O and data across boots. The [serial script](../tools/terminal_script.zig) stops a three-stage foreground group, checks eight stages and rejects nine. |
@@ -267,7 +238,7 @@ File notifications, log following and system logging share a hosted acceptance r
 | Multiple Ethernet links | `zig build test-links` checks [Linux routing sockets](userspace-and-syscalls.md#linux-route-netlink) first without a NIC, then on two independent DHCP and IPv6 networks, socket isolation, parallel transfers, packet information, [interface records](userspace-and-syscalls.md#network-interfaces) and BusyBox. The PCI run checks the shared IRQ 33 or two dedicated MSI-X messages. |
 | IPv6 Ethernet | `zig build test-ipv6` checks [router and neighbor discovery](vfs-and-drivers.md#ipv6-discovery-and-routing), SLAAC, RDNSS, MTU, next-hop MAC addresses, echo, checksum rejection, UDP, MLD, active and passive TCP, DNS retry and HTTP on an [independent link](../tools/ipv6_link.zig). |
 | Isolated Ethernet | `zig build test-groups` verifies both musl clients on a [private Ethernet link](vfs-and-drivers.md#network-tests) with DHCP, two broadcast destinations, IGMP joins and leaves, TTLs, checksum checks, local delivery and counters. |
-| QEMU | `zig build test-qemu` runs eight kernel and 256 user suites on each of two four-hart boots. Both boots verify file notification lifetime, log following, file locks, descriptor lifetime, file copies, pipe resizing, concurrent transfers, stream backpressure, pipeline jobs, PCI queue bindings, interrupt routing, claim counts, PCI resource ownership, routing queues, musl enumeration, BusyBox ip, interface queries, device selection, stable network records, bound services, IPv6 configuration, SDK, UDP, multicast, concurrent streams, dual-family echo, A and AAAA over IPv4, command output, local ICMP, UDP and TCP, NIC counter isolation, aliases, multicast fan-out, shared binds, group commands, backpressure and simultaneous connections, FAT32 timestamps, concurrent updates, file tools, clock selection, Unix deadlines, system monitoring, process inspection, interactive session recording, binary streams, BusyBox playback, window changes, file limits, FAT32 transcripts across reboot, per-terminal sessions, packet flow control, blocking and short writes, concurrent PTY allocation, tty snapshots, BusyBox recording, weighted CPU shares, remote policy changes, group and per-thread priorities, explicit pthread scheduling, native inheritance, command diagnostics, simultaneous migrations, racing affinity changes, CPU timers, thread snapshots, taskset, allocation rollback, memory limits and snapshots, concurrent growth, native launch, resource limits, concurrent append, positional I/O, per-CPU interrupt stacks, interval and POSIX timers, CPU sleeps and budgets, CPU clocks, child resources, vfork, spawn actions, time reports, terminal ownership, serial input, job control, group and session membership, waitid, orphaned jobs, grouped commands, signal reads, mask restoration, timed commands, event counters, deadline propagation, descriptor reuse, one-shot delivery, mixed epoll servers, local descriptor transfer, credentials, interruption, accept and receive rollback, address reuse, backpressure, `fdcat`, `netstat -x`, atomic unlink, thread groups, futex queues, SDK joins, static and dynamic musl startup, guarded private mappings, entropy availability and signal delivery, BusyBox file operations, shell traps and exit status. Offline checks surround the staged transaction. The second boot recovers it, reads the first boot's files and uses a different DHCP subnet. Both verify UDP metadata, retries, truncated control buffers, queue overflow, DNS over UDP and TCP and exchange TCP streams and UDP datagrams with loopback clients and servers. |
+| QEMU | `zig build test-qemu` runs eight kernel and 272 user suites on each of two four-hart boots. Both boots verify system logs, file notification lifetime, log following, file locks, descriptor lifetime, file copies, pipe resizing, concurrent transfers, stream backpressure, pipeline jobs, PCI queue bindings, interrupt routing, claim counts, PCI resource ownership, routing queues, musl enumeration, BusyBox ip, interface queries, device selection, stable network records, bound services, IPv6 configuration, SDK, UDP, multicast, concurrent streams, dual-family echo, A and AAAA over IPv4, command output, local ICMP, UDP and TCP, NIC counter isolation, aliases, multicast fan-out, shared binds, group commands, backpressure and simultaneous connections, FAT32 timestamps, concurrent updates, file tools, clock selection, Unix deadlines, system monitoring, process inspection, interactive session recording, binary streams, BusyBox playback, window changes, file limits, FAT32 transcripts across reboot, per-terminal sessions, packet flow control, blocking and short writes, concurrent PTY allocation, tty snapshots, BusyBox recording, weighted CPU shares, remote policy changes, group and per-thread priorities, explicit pthread scheduling, native inheritance, command diagnostics, simultaneous migrations, racing affinity changes, CPU timers, thread snapshots, taskset, allocation rollback, memory limits and snapshots, concurrent growth, native launch, resource limits, concurrent append, positional I/O, per-CPU interrupt stacks, interval and POSIX timers, CPU sleeps and budgets, CPU clocks, child resources, vfork, spawn actions, time reports, terminal ownership, serial input, job control, group and session membership, waitid, orphaned jobs, grouped commands, signal reads, mask restoration, timed commands, event counters, deadline propagation, descriptor reuse, one-shot delivery, mixed epoll servers, local descriptor transfer, credentials, interruption, accept and receive rollback, address reuse, backpressure, `fdcat`, `netstat -x`, atomic unlink, thread groups, futex queues, SDK joins, static and dynamic musl startup, guarded private mappings, entropy availability and signal delivery, BusyBox file operations, shell traps and exit status. Offline checks surround the staged transaction. The second boot recovers it, reads the first boot's files and uses a different DHCP subnet. Both verify UDP metadata, retries, truncated control buffers, queue overflow, DNS over UDP and TCP and exchange TCP streams and UDP datagrams with loopback clients and servers. |
 | PCI boot resources | `zig build test-pci` repeats both boots with cleared VirtIO BARs. The second boot also clears three bus ranges and six windows on the path to the NIC while retaining a configured sibling. Repeat in debug and safe modes with and without entropy. |
 | PCI and optimization | Repeat with `-Dvirtio-pci=true`, `-Doptimize=safe` and both together to cover direct and bridged PCI NICs and optimized kernel stacks. |
 
@@ -484,3 +455,9 @@ Update this file with every completed task as required by [AGENTS.md](../AGENTS.
 **M67 integration.** The first fdinfo test found a null descriptor on the newly allocated output node. Sizing and rendering now read the retained lookup node. Both BusyBox builds use `inotifyd` with an explicit ignored-event bit. Accepting defined report bits fixed that invocation. Fresh creation now avoids a second truncate, preserving a concurrent writer and removing an extra modification event. Isolated debug PCI with IMSIC and safe MMIO with APLIC each passed suites 241–256 twice on one boot. Both used a disposable disk overlay.
 
 **M67 local acceptance.** Formatting, 366 tests across 29 host roots, both 55-program images and Linux compilation of three host tools passed. Six `test-qemu` and two `test-pci` runs verified 8 kernel and 256 user suites on each of 16 boots, with 24 offline disk checks. Debug and safe builds covered both transports, PLIC, APLIC, IMSIC, absent entropy, clock fallback and shared pins. Two `test-links` runs plus `test-msix`, `test-ipv6` and `test-groups` added seven network boots. Cleanup removed 278 cached files (955,239,343 bytes) without changing the interactive disk. Mapped stores do not emit file events. Hosted checks are grouped with M68.
+
+**M68 integration.** A trace showed both BusyBox senders delivering messages to the pinned receiver. Explicit `-L` enabled local file delivery. Isolated debug PCI with IMSIC and safe MMIO with APLIC each passed suites 257–272 twice on one boot. A positional-read regression on `/proc/kmsg` led to a VFS byte-access check with tests for `pread`, `preadv`, `mmap` and `splice`. The host layer check rejected a test-only import, so the datagram parser moved into the SDK. The first safe PCI rerun stopped during the second boot after suite 95 with runner exit 58. A fresh run of both boots passed this point and completed. The cause of the interruption was not established.
+
+**M68 local acceptance.** Formatting, 377 tests across 31 host roots, debug and safe images with 58 programs and Linux builds of three host tools passed. Six `test-qemu` and two `test-pci` runs completed 16 four-hart boots with 8 kernel and 272 user suites per boot. All 4,480 suite results, including 256 system log results, were checked in order. All 24 offline disk checks passed. These runs covered MMIO and PCI, PLIC, APLIC, IMSIC, clock fallback, shared pins and missing entropy. Two `test-links` runs and one each of `test-msix`, `test-ipv6` and `test-groups` added seven network boots.
+
+The installed image also passed the README log examples on a temporary disk overlay. In a separate MMIO session, `tail -F` followed two FAT32 rotations. Its combined output matched both archives and the active file byte for byte. The volatile history holds 256 records. Persistent logging requires a running receiver writing to the data disk. Cleanup retired 308 cached build files (1,105,219,211 bytes) and removed the interrupted test disk. The interactive disk checksum stayed unchanged. The M68 merge runs [hosted acceptance for M67 and M68](https://github.com/0x1ce3/cater/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush).

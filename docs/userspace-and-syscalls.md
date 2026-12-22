@@ -429,6 +429,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `getitimer` / `setitimer` | `102` / `103` | Query and replace [interval timers](#interval-and-posix-timers) |
 | `timer_create` / `timer_gettime` / `timer_getoverrun` / `timer_settime` / `timer_delete` | `107`–`111` | Manage [POSIX timers](#interval-and-posix-timers) |
 | `clock_gettime` / `clock_getres` / `clock_nanosleep` | `113`–`115` | Read, query and wait on [Unix](#wall-clock-and-deadlines), [elapsed and CPU clocks](#cpu-time-and-resource-usage) |
+| `syslog` | `116` | Read [system logs](#system-logs), set the clear mark and control kernel console thresholds |
 | `sched_setparam` / `sched_setscheduler` / `sched_getscheduler` / `sched_getparam` | `118`–`121` | Manage a task's [scheduling policy and parameters](#scheduling-and-priority) |
 | `sched_setaffinity` / `sched_getaffinity` | `122` / `123` | Set or read the [allowed CPUs](#cpu-affinity) of one live task |
 | `sched_yield` | `124` | Voluntarily yield CPU |
@@ -504,6 +505,27 @@ The [personality](../src/personalities/file_locks.zig) resolves `SEEK_SET`, `SEE
 An immediate conflict returns `EAGAIN`. Blocking commands wait regardless of `O_NONBLOCK` and can return `EINTR` or restart after signal handling. Process wait cycles return `EDEADLK`. Whole-file and OFD requests have no cycle detection. A full [registry](vfs-and-drivers.md#advisory-locks) returns `ENOLCK`. No mandatory locks, leases or remote lock manager are implemented.
 
 Suites 229–240 exercise the SDK, [commands](../README.md#advisory-locks), FAT32 across boots and [both musl clients](../user/linux/locks.c). They include queued descriptor rights, signal restart, concurrent close, six competing writers, exhausted split capacity and exit cleanup.
+
+### System logs
+
+The [Linux syslog syscall](https://man7.org/linux/man-pages/man2/syslog.2.html) and the [libc syslog API](https://man7.org/linux/man-pages/man3/syslog.3.html) use different transports. `cater.posix.klogctl` accesses kernel history. Musl `openlog` and `syslog` send AF_UNIX datagrams to a running receiver. [Start a receiver](../README.md#system-logs) before using `logger` without `-k`.
+
+| Kernel interface | Position and lifetime |
+| --- | --- |
+| `/dev/kmsg` | A fresh open starts at the oldest retained entry. `dup`, `fork` and descriptor transfer share a position. Reopening a descriptor path creates a new reader. |
+| `/proc/kmsg` and `klogctl(2, ...)` | All readers share a byte position in the classic stream. The first record can be split across reads. A later record waits if it does not fit. |
+| `klogctl(3, ...)` and `klogctl(4, ...)` | Return the newest whole classic lines that fit after the clear mark. Action 4 advances that mark through the sampled end only after successful copyout. |
+| `klogctl(5, ...)` | Advance the clear mark without discarding history or consuming classic bytes. |
+
+Actions 0 and 1 succeed without changing state. Actions 6 and 7 silence ordinary console diagnostics and restore the previous threshold. Action 8 sets a threshold from 1 through 8. The console emits kernel messages below that number. Actions 9 and 10 report unread classic bytes and the maximum snapshot size in bytes. The [ABI](../src/abi/kmsg.zig) gives each operation a name.
+
+One successful `read` or `readv` from [`/dev/kmsg`](https://github.com/torvalds/linux/blob/v6.18/Documentation/ABI/testing/dev-kmsg) returns one `priority,sequence,microseconds,flags;text` line. The flags field is currently `-`. `SEEK_SET`, `SEEK_DATA` and `SEEK_END` with offset zero select the oldest entry, the clear mark and the next future entry. Other offsets fail with `ESPIPE`. Unsupported origins fail with `ENXIO`. An undersized buffer gets `EINVAL` with the record still pending. Both streams reject positional reads and mappings. Nonblocking reads on an empty stream return `EAGAIN`. Blocking reads support signals and restart.
+
+Readers may use poll or epoll. A reader overtaken by the ring observes `POLLIN | POLLERR | POLLPRI`. Its next read returns `EPIPE` and moves the cursor to the oldest remaining entry. The [SDK reader](../user/lib/logs.zig) reports `Overrun` and borrows its own buffer until the next read. `next(0)` drains, `next(null)` waits and a positive timeout is in nanoseconds.
+
+Each write to `/dev/kmsg` accepts at most 960 input bytes and 960 escaped text bytes. One trailing newline is optional. A decimal priority in angle brackets selects the facility and severity. Missing or invalid prefixes use `user.warning`. The kernel reserves facility zero and maps attempted userspace writes to the user facility. Control bytes, backslashes and bytes outside printable ASCII are escaped. Applications cannot select a kernel console sink.
+
+[Suites 257–272](../user/apps/log_tests.zig) exercise the commands, both BusyBox builds, FAT32 archives and [both musl clients](../user/linux/logs.c). They check partial classic reads, failed copyout, filtering, overrun, restart, four concurrent writers, shared readers, verified credentials and replacement sockets. The receiver runs in the foreground. Its optional count includes filtered datagrams. There is no automatic startup or remote forwarding.
 
 ### File notifications
 

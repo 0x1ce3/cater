@@ -159,74 +159,26 @@ fn disk(first: bool) void {
     }
 }
 
-const Child = struct {
-    pid: i32,
-    fd: i32,
+const Child = @import("command_child.zig").Child;
 
-    fn start(args: [:null]const ?[*:0]const u8) Child {
-        var pipe: [2]i32 = undefined;
-        assert(api.pipe2(&pipe, p.O_CLOEXEC) == 0, "notify: child pipe");
-        const pid = api.fork();
-        assert(pid >= 0, "notify: child fork");
-        if (pid == 0) {
-            if (api.dup3(pipe[1], 1, 0) != 1 or api.dup3(pipe[1], 2, 0) != 2) api.exitGroup(126);
-            const envp = [_:null]?[*:0]const u8{"PATH=/bin"};
-            _ = api.execve(args[0].?, args.ptr, &envp);
-            api.exitGroup(127);
+fn watchReady(self: Child) void {
+    var path: [64]u8 = undefined;
+    var buf: [1024]u8 = undefined;
+    for (0..500) |_| {
+        for (0..16) |fd| {
+            const name = std.fmt.bufPrintSentinel(&path, "/proc/{d}/fdinfo/{d}", .{ self.pid, fd }, 0) catch unreachable;
+            const text = cater.procfs.readFile(p.AT_FDCWD, name, &buf) catch continue;
+            if (mem.indexOf(u8, text, "inotify wd:") != null) return;
         }
-        close(pipe[1]);
-        return .{ .pid = @intCast(pid), .fd = pipe[0] };
+        _ = api.nanosleep(&.{ .tv_nsec = std.time.ns_per_ms });
     }
-
-    fn output(self: Child, expected: []const u8) void {
-        var buf: [512]u8 = undefined;
-        var used: usize = 0;
-        var fds = [_]p.PollFd{.{ .fd = self.fd, .events = p.POLLIN }};
-        while (used < expected.len) {
-            if (api.poll(&fds, 3000) != 1) break;
-            const count = api.read(self.fd, buf[used..expected.len]);
-            if (count <= 0) break;
-            used += @intCast(count);
-        }
-        if (!mem.eql(u8, buf[0..used], expected)) {
-            cater.io.eprint("child {d} expected '{s}' got '{s}'\n", .{ self.pid, expected, buf[0..used] });
-            assert(false, "notify: command output");
-        }
+    var fds = [_]p.PollFd{.{ .fd = self.fd, .events = p.POLLIN }};
+    if (api.poll(&fds, 0) > 0) {
+        const got = api.read(self.fd, &buf);
+        if (got > 0) cater.io.eprint("inotifyd: {s}\n", .{buf[0..@intCast(got)]});
     }
-
-    fn ready(self: Child) void {
-        var path: [64]u8 = undefined;
-        var buf: [1024]u8 = undefined;
-        for (0..500) |_| {
-            for (0..16) |fd| {
-                const name = std.fmt.bufPrintSentinel(&path, "/proc/{d}/fdinfo/{d}", .{ self.pid, fd }, 0) catch unreachable;
-                const text = cater.procfs.readFile(p.AT_FDCWD, name, &buf) catch continue;
-                if (mem.indexOf(u8, text, "inotify wd:") != null) return;
-            }
-            _ = api.nanosleep(&.{ .tv_nsec = std.time.ns_per_ms });
-        }
-        var fds = [_]p.PollFd{.{ .fd = self.fd, .events = p.POLLIN }};
-        if (api.poll(&fds, 0) > 0) {
-            const got = api.read(self.fd, &buf);
-            if (got > 0) cater.io.eprint("inotifyd: {s}\n", .{buf[0..@intCast(got)]});
-        }
-        assert(false, "notify: child watch setup");
-    }
-
-    fn finish(self: Child, stop: bool) void {
-        if (stop) assert(api.kill(@intCast(self.pid), p.SIGTERM) == 0, "notify: terminate follower");
-        var fds = [_]p.PollFd{.{ .fd = self.fd, .events = p.POLLIN }};
-        assert(api.poll(&fds, 3000) == 1, "notify: child exit");
-        var extra: [64]u8 = undefined;
-        const got = api.read(self.fd, &extra);
-        if (got > 0) cater.io.eprint("child extra '{s}'\n", .{extra[0..@intCast(got)]});
-        assert(got == 0, "notify: extra child output");
-        close(self.fd);
-        var status: i32 = -1;
-        assert(api.wait4(self.pid, &status, 0) == self.pid, "notify: child wait");
-        assert(status == (if (stop) @as(i32, p.SIGTERM) else 0), "notify: child status");
-    }
-};
+    assert(false, "notify: child watch setup");
+}
 
 fn commands() void {
     tool(&.{ "/bin/inotify", "-t", "1ms", "-e", "create", "/tmp" }, 124, "");
@@ -244,7 +196,7 @@ fn commands() void {
     child.finish(false);
     for ([_][*:0]const u8{ "/bin/busybox", "/usr/bin/busybox" }) |image| {
         const busy = Child.start(&.{ image, "inotifyd", "-", root ++ ":ndx" });
-        busy.ready();
+        watchReady(busy);
         close(open(file, p.O_CREAT | p.O_RDWR));
         remove(file);
         assert(api.unlink(root, p.AT_REMOVEDIR) == 0, "notify: remove directory");

@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. 编译内核 ELF、55 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
+# 3. 编译内核 ELF、58 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 256 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 272 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -696,6 +696,35 @@ dynamic-test --locks-race
 ```
 
 `--fcntl`、`--start` 或 `--length` 会启用 OFD 字节区间锁，长度为零时也覆盖将来追加的内容。[进程区间锁和 OFD 区间锁](docs/userspace-and-syscalls.md#advisory-locks) 会相互冲突，`flock` 整文件锁独立判定。三种锁都依赖程序主动配合，未申请锁的程序仍可读写。
+
+## 系统日志
+
+先看启动记录，再写一条应用日志。最后一条命令只跟踪新出现的警告及更严重的消息，空闲十秒后退出。
+
+```sh
+dmesg -k --count 10
+logger -k -p local0.warn -t worker queue full
+dmesg -u -f local0 -l warn+
+dmesg -W -l warn+ --timeout 10s
+```
+
+[`dmesg`](user/apps/dmesg.zig) 默认从上次清除的位置开始读。`--all` 从最早保留的记录读起，`-w` 回放后继续等待，`-W` 只看新记录。`-t` 隐藏时间戳，`-r` 显示数字优先级，`--stats` 查看容量和共享读取位置剩余的字节数。`-C` 设置清除标记，`-c` 先读出快照再设置标记。`-D`、`-E` 和 `-n 1` 到 `-n 8` 控制内核控制台输出。应用写入的消息不会直接打印到控制台。
+
+可以把前台[日志服务](user/apps/syslogd.zig)作为 shell 后台任务启动。看到 `listening /dev/log` 后再发送消息。以下示例接收两条消息后释放套接字。空闲超时的退出码为 124。
+
+```sh
+syslogd -v -O /data/messages -s 64 -b 2 --count 2 --timeout 30s &
+logger -p daemon.notice -t backup starting
+busybox logger -t backup finished
+wait
+tail -n 2 /data/messages
+```
+
+默认文件为 `/tmp/messages`。`-s` 以 KiB 指定轮转大小，`-b 2` 保留 `.0` 和 `.1` 两个归档，`.0` 最新。`-b 0` 原地截断，`-s 0` 关闭轮转。单条消息超过上限时会完整写入空文件。外部改名后，`SIGHUP` 会让服务重新打开文件，`SIGINT` 和 `SIGTERM` 会让服务退出。`-O -` 输出到标准输出，`-K` 转发到 `/dev/kmsg`。`-l warn` 接受警告及更严重的消息。每条记录都带有内核提供的发送进程和用户、组编号。
+
+[`logger`](user/apps/logger.zig) 没有消息参数时会逐行读取标准输入，`-s` 同时输出到标准错误。单条消息的 960 字节上限包含优先级前缀和标签。两个命令都可以用 `-u 路径` 选择内存文件系统里的其他本地套接字。内置的 BusyBox 接收端需要显式使用 `busybox syslogd -n -L -O /tmp/busy.log` 才能把应用日志写入本地文件。它退出时可能留下 `/dev/log`。用 `netstat -x` 确认原服务已停止后，可用 `busybox rm /dev/log` 删除残留项。
+
+[内核日志接口](docs/userspace-and-syscalls.md#system-logs) 保留最近 256 条记录，落后的读者会收到丢失提示。重启后只保留已写入数据盘的文件。
 
 ## 文件通知和日志跟随
 

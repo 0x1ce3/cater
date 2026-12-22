@@ -42,7 +42,7 @@ pub noinline fn flock(proc: *Process, raw_fd: u64, operation: u32) !i64 {
     const fd = common.castFd(raw_fd) orelse return error.BadFd;
     const file = try proc.fd_table.getRetained(fd);
     defer file.release();
-    if (file.vnode.kind != .file and file.vnode.kind != .directory) return error.InvalidArgument;
+    if (!file.vnode.hasByteOffsets() and file.vnode.kind != .directory) return error.InvalidArgument;
     const mode: state.Mode = switch (operation & ~p.LOCK_NB) {
         p.LOCK_SH => .read,
         p.LOCK_EX => .write,
@@ -59,7 +59,7 @@ pub noinline fn flock(proc: *Process, raw_fd: u64, operation: u32) !i64 {
 /// Decode an absolute or relative request. Queries preserve caller fields
 /// on a miss, changing only l_type to F_UNLCK. A hit reports SEEK_SET.
 pub noinline fn record(proc: *Process, fd: u32, file: *File, command: u64, address: u64) !i64 {
-    if (file.vnode.kind != .file and file.vnode.kind != .directory) return error.InvalidArgument;
+    if (!file.vnode.hasByteOffsets() and file.vnode.kind != .directory) return error.InvalidArgument;
     const kind: state.Kind = if (command >= p.F_OFD_GETLK) .ofd else .posix;
     const query = command == p.F_GETLK or command == p.F_OFD_GETLK;
     var input = try copy.readUserValue(p.Flock, proc.image.space, address);

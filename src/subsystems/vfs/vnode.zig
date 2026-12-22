@@ -219,6 +219,12 @@ pub const Vnode = struct {
         };
     }
 
+    /// A procfs stream may report a regular file type without providing
+    /// random byte access. Such records cannot back a mapping or pread.
+    pub fn hasByteOffsets(self: *const Vnode) bool {
+        return self.kind == .file and (self.ops.read != null or self.ops.write != null);
+    }
+
     /// Increments the atomic reference count on this node.
     pub fn retain(self: *Vnode) void {
         const prev = self.ref_count.fetchAdd(1, .monotonic);

@@ -7,12 +7,6 @@ const api = @import("posix.zig");
 const p = @import("cater_abi").posix;
 const n = @import("cater_abi").inotify;
 
-fn now() !u64 {
-    var t: p.Timespec = .{};
-    if (api.clockGettime(p.CLOCK_MONOTONIC, &t) != 0 or t.tv_sec < 0 or t.tv_nsec < 0) return error.ClockFailed;
-    return @as(u64, @intCast(t.tv_sec)) *| std.time.ns_per_s +| @as(u64, @intCast(t.tv_nsec));
-}
-
 /// Buffered reader for one independent watch set. Use fd with poll or
 /// epoll after draining records already buffered by next(0).
 pub const Reader = struct {
@@ -55,7 +49,7 @@ pub const Reader = struct {
     /// zero drains without waiting and a finite timeout is in nanoseconds.
     /// A timeout returns null. Overflow is an ordinary event with wd -1.
     pub fn next(self: *Reader, timeout_ns: ?u64) !?n.Event {
-        const until = if (timeout_ns) |ns| if (ns != 0) try now() +| ns else 0 else null;
+        const deadline = try @import("events.zig").Deadline.init(timeout_ns);
         while (self.at == self.end) {
             const got = api.read(self.fd, &self.storage);
             if (got > 0) {
@@ -64,18 +58,9 @@ pub const Reader = struct {
                 break;
             }
             if (got != p.negErrno(.EAGAIN) and got != p.negErrno(.EINTR)) return error.ReadFailed;
-            var remaining: p.Timespec = .{};
-            if (until) |deadline| {
-                if (deadline == 0) return null;
-                const left = deadline -| try now();
-                if (left == 0) return null;
-                remaining = .{ .tv_sec = @intCast(left / std.time.ns_per_s), .tv_nsec = @intCast(left % std.time.ns_per_s) };
-            }
             var fds = [_]p.PollFd{.{ .fd = self.fd, .events = p.POLLIN }};
-            const ready = api.ppoll(&fds, if (until == null) null else &remaining);
-            if (ready == p.negErrno(.EINTR)) continue;
-            if (ready == 0) return null;
-            if (ready < 0 or fds[0].revents & p.POLLIN == 0) return error.PollFailed;
+            if (!try deadline.wait(&fds)) return null;
+            if (fds[0].revents & p.POLLIN == 0) return error.PollFailed;
         }
         var bytes: []const u8 = self.storage[self.at..self.end];
         const result = try n.next(&bytes);

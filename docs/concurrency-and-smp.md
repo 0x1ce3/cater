@@ -61,6 +61,14 @@ The rank-4 [registry](../src/subsystems/vfs/advisory.zig) protects grants, wait 
 
 A blocking request subscribes to a stable inode bucket before testing for conflict. A deferred cancellation retires its wait record on interruption or retry. Release also wakes a blocked process operation whose descriptor closed without a grant. Hash collisions cause a recheck. The registry lock is released before notifying the I/O wait list.
 
+### Kernel log publication
+
+[Kernel logging](../src/ke/log.zig) prepares a bounded printable message before taking the rank-7 diagnostic lock. That lock serializes console output and the [256 retained entries](../src/ke/log_history.zig). Concurrent CPUs may sample time in a different order from publication. Each new timestamp is at least the last published timestamp. Panic output bypasses the ring. Raw console writes never enter the history.
+
+The kernel sets an atomic change flag after publication. CPU 0 drains the flag on a timer tick after the scheduler releases its run queue, then notifies the I/O wait list. An application append wakes readers directly after releasing the diagnostic lock. Neither path acquires the wait list lock while holding the diagnostic lock.
+
+[Log readers](../src/subsystems/vfs/log_stream.zig) register interest before checking for input and release their reader mutex before parking. Each copy samples one bounded record while holding the diagnostic lock, then releases that lock before touching userspace. The per-description mutex protects a shared device position during copyout. A separate mutex protects the system-wide classic position. Overwrite can move the classic position during a fault, so the commit checks both the original sequence and the byte offset. Clear operations only advance a boundary and never rewind it.
+
 ### File notification delivery
 
 A rank-4 [registry](../src/subsystems/vfs/notify.zig) serializes watch updates, ring claims and changes to the parent/component pair. A filesystem may hold its tree lock when publishing a committed directory change. An access or close can read the same pair under the registry lock alone. No queue retains the filesystem target. The last release detaches the queue under the registry lock. A pending wake batch holds numeric keys only. Notifications are sent after dropping the registry lock.

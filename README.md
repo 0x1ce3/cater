@@ -32,10 +32,10 @@ zig build setup-hooks
 zig build fmt-check
 zig build test
 
-# 3. Build kernel ELF, 55 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build kernel ELF, 58 U-mode programs, musl loader, two shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build
 
-# 4. Run 8 kernel and 256 userspace suites twice on 4 harts to check storage, networking and Linux programs
+# 4. Run 8 kernel and 272 userspace suites twice on 4 harts to check storage, networking and Linux programs
 zig build test-qemu
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh
@@ -696,6 +696,35 @@ dynamic-test --locks-race
 ```
 
 `--fcntl`, `--start` or `--length` selects an OFD byte range. Length zero includes future growth. [Process and OFD ranges](docs/userspace-and-syscalls.md#advisory-locks) can block each other. Whole-file `flock` uses an independent set of locks. All three are advisory. A program can still read and write without requesting a lock.
+
+## System logs
+
+Inspect boot diagnostics, write an application record and follow new warnings for up to ten idle seconds.
+
+```sh
+dmesg -k --count 10
+logger -k -p local0.warn -t worker queue full
+dmesg -u -f local0 -l warn+
+dmesg -W -l warn+ --timeout 10s
+```
+
+[`dmesg`](user/apps/dmesg.zig) normally starts at the last clear mark. `--all` starts at the oldest retained entry. `-w` follows after replay and `-W` starts at the end. `-t` omits timestamps, `-r` prints numeric priorities and `--stats` reports the byte capacity and unread classic stream size. `-C` and `-c` advance the clear mark, with `-c` also printing the classic snapshot. `-D`, `-E` and `-n 1` through `-n 8` control kernel console output. User messages stay off the console.
+
+Start the foreground [receiver](user/apps/syslogd.zig) as a shell job. Wait for `listening /dev/log` before sending. It releases the socket after two datagrams. `--timeout` returns 124 on idle expiry.
+
+```sh
+syslogd -v -O /data/messages -s 64 -b 2 --count 2 --timeout 30s &
+logger -p daemon.notice -t backup starting
+busybox logger -t backup finished
+wait
+tail -n 2 /data/messages
+```
+
+The default file is `/tmp/messages`. `-s` sets the rotation size in KiB. `-b 2` keeps `.0` and `.1`, newest first. `-b 0` truncates in place and `-s 0` disables rotation. A single large message stays intact in an empty file. `SIGHUP` reopens the file after an external rename. `SIGINT` and `SIGTERM` stop the service. `-O -` selects stdout and `-K` forwards to `/dev/kmsg`. `-l warn` accepts warnings and more urgent records. Every output line identifies the sender using kernel-provided credentials.
+
+[`logger`](user/apps/logger.zig) reads stdin by line if given no text. Its 960-byte limit includes the priority prefix and tag. `-s` also prints to stderr. Use `-u path` on both tools to select another local socket in RAM. The pinned BusyBox receiver needs `busybox syslogd -n -L -O /tmp/busy.log` for local delivery. It can leave `/dev/log` behind. Check `netstat -x` and remove a stale name with `busybox rm /dev/log` only after its owner has stopped.
+
+The [log interfaces](docs/userspace-and-syscalls.md#system-logs) retain 256 records. Slow readers get a loss indication. Only files on the data disk survive reboot.
 
 ## File notifications and log following
 

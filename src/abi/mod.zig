@@ -16,6 +16,9 @@ pub const net_link = @import("net_link.zig");
 /// File notification records, events and watch options.
 pub const inotify = @import("inotify.zig");
 
+/// Kernel log actions and Linux character-device records.
+pub const kmsg = @import("kmsg.zig");
+
 /// Linux route netlink messages and attribute views.
 pub const netlink = @import("netlink.zig");
 

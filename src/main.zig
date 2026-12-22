@@ -354,7 +354,10 @@ fn reportInterrupt(code: u64, pc: u64) void {
 fn handleTick() void {
     scheduler.onTimerTick();
     // A single hart advances shared timers after releasing its run queue.
-    if (percpu.currentCpuId() == 0) subsystems.proc.process.timers.onTick();
+    if (percpu.currentCpuId() == 0) {
+        @import("subsystems/vfs/log_stream.zig").onTick();
+        subsystems.proc.process.timers.onTick();
+    }
 }
 
 fn returnToUser(frame: *anyopaque) void {

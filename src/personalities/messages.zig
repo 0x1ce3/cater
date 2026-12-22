@@ -36,7 +36,7 @@ pub noinline fn dispatch(proc: *Process, nr: u64, args: [6]u64) i64 {
     defer file.release();
     if (file.vnode.kind == .fifo and (nr == posix.Sys.read or nr == posix.Sys.write))
         return pipe_io.transfer(proc, file, nr == posix.Sys.write, &.{.{ .iov_base = args[1], .iov_len = args[2] }}, null);
-    if (file.vnode.kind == .anonymous and (nr == posix.Sys.read or nr == posix.Sys.write))
+    if (events.hasRecords(file) and (nr == posix.Sys.read or nr == posix.Sys.write))
         return events.transfer(proc, file, nr == posix.Sys.write, &.{.{ .iov_base = args[1], .iov_len = args[2] }});
     return switch (nr) {
         posix.Sys.read => sysRead(proc, file, args[1], args[2], null),
@@ -304,7 +304,7 @@ noinline fn sysRead(proc: *Process, file: *vfs.FileObject, buf_va: u64, count: u
         if (start > std.math.maxInt(i64)) return negErrno(.EINVAL);
         if (file.flags & posix.O_ACCMODE == posix.O_WRONLY) return negErrno(.EBADF);
         if (file.vnode.kind == .directory) return negErrno(.EISDIR);
-        if (file.vnode.kind != .file) return negErrno(.ESPIPE);
+        if (!file.vnode.hasByteOffsets()) return negErrno(.ESPIPE);
     }
     if (count == 0) return 0;
     // Probe the first byte before a potentially blocking device read.
@@ -378,7 +378,7 @@ noinline fn writeFile(proc: *Process, file: *vfs.FileObject, vectors: []const po
 noinline fn sysWrite(proc: *Process, file: *vfs.FileObject, buf_va: u64, count: u64, offset: ?u64) i64 {
     if (offset) |start| {
         if (start > std.math.maxInt(i64)) return negErrno(.EINVAL);
-        if (file.vnode.kind != .file) return negErrno(.ESPIPE);
+        if (!file.vnode.hasByteOffsets()) return negErrno(.ESPIPE);
     }
     const vector = [_]posix.IoVec{.{ .iov_base = buf_va, .iov_len = count }};
     if (file.vnode.kind == .file) return writeFile(proc, file, &vector, .{ .position = offset });
@@ -463,7 +463,7 @@ noinline fn vectorIo(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u6
         // Linux 64-bit targets. Only the v2 calls accept -1 for the cursor.
         if (!v2 or args[3] != std.math.maxInt(u64)) {
             if (args[3] > std.math.maxInt(i64)) return negErrno(.EINVAL);
-            if (file.vnode.kind != .file) return negErrno(.ESPIPE);
+            if (!file.vnode.hasByteOffsets()) return negErrno(.ESPIPE);
             options.position = args[3];
         }
         const flags: u32 = if (v2) @truncate(args[5]) else 0;
@@ -471,7 +471,7 @@ noinline fn vectorIo(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u6
         if (flags & ~allowed != 0 or (!writing and flags != 0)) return negErrno(.EOPNOTSUPP);
         if (flags == allowed) return negErrno(.EINVAL);
         if (flags != 0) {
-            if (file.vnode.kind != .file) return negErrno(.EOPNOTSUPP);
+            if (!file.vnode.hasByteOffsets()) return negErrno(.EOPNOTSUPP);
             options.append = flags == posix.RWF_APPEND;
         }
     }
@@ -487,7 +487,7 @@ noinline fn vectorIo(proc: *Process, file: *vfs.FileObject, nr: u64, args: [6]u6
         mm_usercopy.copyFromUser(proc.image.space, mem.sliceAsBytes(vectors), msg.msg_iov) catch |err| return mapError(err);
     } else if (!message) return 0;
     if (file.vnode.kind == .fifo) return pipe_io.transfer(proc, file, writing, vectors, null);
-    if (file.vnode.kind == .anonymous) return events.transfer(proc, file, writing, vectors);
+    if (events.hasRecords(file)) return events.transfer(proc, file, writing, vectors);
     if (socket != null) {
         const flags = if (message) args[2] else 0;
         if (writing) return sendMessage(proc, socket.?, vectors, .{
