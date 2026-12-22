@@ -1014,9 +1014,12 @@ fn runTestBoot(
         const ports: u8 = if (boot == .second) 3 else 0;
         const initial = try std.fmt.allocPrint(arena, "PCI fixture cleared={d} ports={d}", .{ bars, ports });
         const final = try std.fmt.allocPrint(arena, "PCI memory assigned={d} windows={d} pending=0", .{ bars, ports * 2 });
+        const report = try std.fmt.allocPrint(arena, "PCI resources assigned={d} windows={d} bridges={d} ", .{ bars, ports * 2, ports });
         if (mem.indexOf(u8, captured.items, initial) == null or mem.indexOf(u8, captured.items, final) == null or
+            mem.indexOf(u8, captured.items, report) == null or
             (boot == .second and mem.indexOf(u8, captured.items, "03:00.0 1af4:1041") == null)) return error.PciAssignmentFailed;
     } else if (mem.indexOf(u8, captured.items, "PCI memory assigned=0 windows=0 pending=0") == null or
+        mem.indexOf(u8, captured.items, "PCI resources assigned=0 windows=0 ") == null or
         mem.indexOf(u8, captured.items, "PCI fixture cleared=") != null) return error.PciFirmwareChanged;
     const transport_ok = mem.indexOf(u8, captured.items, disk) != null and mem.indexOf(u8, captured.items, nic) != null and
         mem.indexOf(u8, captured.items, inventory) != null and mem.indexOf(u8, captured.items, entropy) != null and
