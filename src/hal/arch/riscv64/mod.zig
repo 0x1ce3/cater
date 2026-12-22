@@ -13,6 +13,9 @@ const cpu_types = @import("../../cpu.zig");
 /// ELF e_machine identifier for RISC-V user programs.
 pub const elf_machine: u16 = 243;
 
+/// Local supervisor interrupt file operations for AIA-capable harts.
+pub const InterruptFile = @import("imsic.zig");
+
 /// RISC-V 64 CPU control, interrupt masking, and memory barrier primitives.
 pub const Cpu = struct {
     /// Halts the current hart until the next enabled interrupt arrives.
@@ -73,7 +76,7 @@ pub const Cpu = struct {
         if (!sbi.remoteFenceI().isSuccess()) @panic("shared instruction synchronization failed");
     }
 
-    /// Enables Supervisor timer, software (IPI), and external (PLIC) interrupt sources in `sie`.
+    /// Enables Supervisor timer, software (IPI), and external interrupt sources in `sie`.
     pub fn enableCoreInterruptSources() void {
         csr.setSie(csr.Sie.ssie | csr.Sie.stie | csr.Sie.seie);
     }

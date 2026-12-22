@@ -27,7 +27,7 @@ const ethernet = @import("drivers/net/device.zig");
 const virtio_blk = @import("drivers/block/virtio_blk.zig");
 const rng = @import("drivers/entropy/device.zig");
 const virtio_rng = @import("drivers/entropy/virtio_rng.zig");
-const plic = @import("drivers/irq/plic.zig");
+const interrupts = @import("drivers/irq/platform.zig");
 const sifive_test = @import("drivers/system/sifive_test.zig");
 const mm_frame = @import("mm/frame.zig");
 const mm_slab = @import("mm/slab.zig");
@@ -85,6 +85,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     var timebase_hz: u64 = 10_000_000;
     var dtb_total_size: u64 = 0;
     var device_tree: ?fdt.DeviceTree = null;
+    var irq_probe: ?interrupts.Probe = null;
     if (info.dtb_phys) |dtb_phys| {
         if (fdt.DeviceTree.initFromPhys(dtb_phys)) |dt| {
             device_tree = dt;
@@ -96,7 +97,8 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
             if (dt.readTimebaseFrequency()) |hz| {
                 timebase_hz = hz;
             }
-            discoverPlatformDevices(dt);
+            irq_probe = interrupts.Probe.discover(dt);
+            discoverPlatformDevices(dt, irq_probe);
         } else |e| {
             log.err(.fdt, "Failed to validate DTB at 0x{x:0>16}: {s}", .{ dtb_phys.value, @errorName(e) });
         }
@@ -122,8 +124,8 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
         @panic("kernel address space init failed");
     };
 
-    // 6. Map FDT-discovered MMIO devices into kernel VMAR and activate hardware UART, PLIC, and SiFive Test.
-    activatePlatformMmioDevices() catch |e| {
+    // 6. Map FDT-discovered MMIO devices into kernel VMAR and activate UART, interrupt controller and SiFive Test.
+    activatePlatformMmioDevices(irq_probe) catch |e| {
         log.err(.fdt, "Failed to map platform MMIO devices: {s}", .{@errorName(e)});
     };
 
@@ -140,9 +142,9 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     var entropy: ?rng.Device = null;
     if (device_tree) |dt| {
         const allocator = mm_slab.allocator();
-        var slots = virtio_mmio.Iterator{ .tree = dt };
+        var slots = virtio_mmio.Iterator{ .tree = dt, .domain = interrupts.routing() };
         while (slots.next()) |regs| {
-            if (regs.id == 1 and nic_count < nics.len and plic.primary.initialized) {
+            if (regs.id == 1 and nic_count < nics.len and interrupts.controller() != null) {
                 if (virtio_net.probe(.{ .mmio = regs }, regs.irq, allocator)) |dev| {
                     nics[nic_count] = dev;
                     nic_count += 1;
@@ -150,17 +152,17 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
             }
             if (regs.id == 2 and data_disk == null)
                 data_disk = virtio_blk.probe(.{ .mmio = regs }, allocator);
-            if (regs.id == 4 and entropy == null and plic.primary.initialized)
+            if (regs.id == 4 and entropy == null and interrupts.controller() != null)
                 entropy = virtio_rng.probe(.{ .mmio = regs }, regs.irq, allocator);
         }
-        if (pci.Host.discover(dt, allocator)) |host| {
+        if (pci.Host.discover(dt, allocator, interrupts.routing())) |host| {
             var bus = host;
             bus.prepare(build_options.pci_assignment) catch |err| log.warn(.pci, "PCI resource validation failed ({s})", .{@errorName(err)});
             while (bus.next()) |ep| {
                 const id = virtio_pci.deviceId(ep) orelse continue;
-                if (id == 1 and (nic_count == nics.len or !plic.primary.initialized)) continue;
+                if (id == 1 and (nic_count == nics.len or interrupts.controller() == null)) continue;
                 if (id == 2 and data_disk != null) continue;
-                if (id == 4 and (entropy != null or !plic.primary.initialized)) continue;
+                if (id == 4 and (entropy != null or interrupts.controller() == null)) continue;
                 const regs = virtio_pci.Registers.init(ep) catch |err| {
                     log.warn(.pci, "Skipping VirtIO device {x} ({s})", .{ ep.device, @errorName(err) });
                     continue;
@@ -185,7 +187,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
         .root = mm_kernel.rootPageTable(),
         .map_stack = mm_kernel.mapStack,
         .unmap_stack = mm_kernel.unmapStack,
-        .init_secondary = initSecondary,
+        .init_secondary = interrupts.initSecondary,
     };
     scheduler.initBsp(&services) catch @panic("BSP scheduler init failed");
     time.setSchedulerTickHook(handleTick);
@@ -215,7 +217,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
 
     // 9. Initialize Layer 3 Executive Subsystems and Layer 4 ABI Personalities.
     if (entropy) |device| {
-        subsystems.entropy.start(device, plic.primary.asController(), @intCast(percpu.current().arch_id));
+        subsystems.entropy.start(device, interrupts.controller().?, @intCast(percpu.current().arch_id));
     } else log.warn(.entropy, "No entropy device, omitting AT_RANDOM", .{});
     subsystems.initAll(info);
     _ = scheduler.spawn("child-reaper", subsystems.proc.process.reapDetached, 0, 0) catch @panic("failed to spawn child reaper");
@@ -224,7 +226,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
             log.warn(.vfs, "Skipping /data ({s})", .{@errorName(err)});
         };
     }
-    subsystems.net.start(nics[0..nic_count], mm_slab.allocator(), plic.primary.asController(), @intCast(percpu.current().arch_id)) catch |err| {
+    subsystems.net.start(nics[0..nic_count], mm_slab.allocator(), interrupts.controller(), @intCast(percpu.current().arch_id)) catch |err| {
         log.warn(.net, "Network unavailable ({s})", .{@errorName(err)});
     };
     personalities.init();
@@ -269,27 +271,16 @@ fn parseInitPath(cmdline: []const u8) []const u8 {
     return "/bin/init";
 }
 
-fn discoverPlatformDevices(dt: fdt.DeviceTree) void {
+fn discoverPlatformDevices(dt: fdt.DeviceTree, probe: ?interrupts.Probe) void {
     const uart_compat = [_][:0]const u8{ "ns16550a", "ns16550" };
     if (dt.findFirstCompatible(&uart_compat)) |node| {
         if (dt.readFirstReg(node)) |reg| {
-            const irq = dt.readFirstInterrupt(node);
+            const irq = if (probe) |selected| dt.readInterrupt(node, selected.domain) else null;
             ns16550a.primary = ns16550a.Ns16550a.discover(reg.phys_base, reg.size, irq);
             log.info(.fdt, "Discovered NS16550A UART phys=0x{x:0>16} size=0x{x} irq={any}", .{
                 reg.phys_base.value,
                 reg.size,
                 irq,
-            });
-        } else |_| {}
-    }
-
-    const plic_compat = [_][:0]const u8{ "riscv,plic0", "sifive,plic-1.0.0" };
-    if (dt.findFirstCompatible(&plic_compat)) |node| {
-        if (dt.readFirstReg(node)) |reg| {
-            plic.primary = plic.Plic.discover(reg.phys_base, reg.size);
-            log.info(.irq, "Discovered PLIC phys=0x{x:0>16} size=0x{x}", .{
-                reg.phys_base.value,
-                reg.size,
             });
         } else |_| {}
     }
@@ -306,32 +297,37 @@ fn discoverPlatformDevices(dt: fdt.DeviceTree) void {
     }
 }
 
-fn activatePlatformMmioDevices() !void {
+fn activatePlatformMmioDevices(irq_probe: ?interrupts.Probe) !void {
     if (ns16550a.primary.discovered) {
         const va = try mm_kernel.mapMmio(ns16550a.primary.phys_base, ns16550a.primary.mmio_size);
         ns16550a.primary.activateMmio(va);
         log.setSerialSink(ns16550a.primaryWriteByte);
         log.info(.fdt, "Activated MMIO NS16550A UART at virt=0x{x:0>16}", .{va.value});
     }
-    if (plic.primary.discovered) {
-        const va = try mm_kernel.mapMmio(plic.primary.phys_base, plic.primary.mmio_size);
-        plic.primary.activateMmio(va);
-        const bsp_hart: u32 = @intCast(percpu.current().arch_id);
-        plic.primary.initHartContext(bsp_hart);
-        if (ns16550a.primary.initialized) {
-            if (ns16550a.primary.irq_num) |uart_irq| {
-                ns16550a.primary.enableRxInterrupt();
-                plic.primary.enable(bsp_hart, uart_irq, 1);
-                log.info(.irq, "Enabled UART RX interrupt IRQ {d} on BSP hart {d}", .{ uart_irq, bsp_hart });
-            }
-        }
-        log.info(.irq, "Activated MMIO PLIC at virt=0x{x:0>16}", .{va.value});
-    }
     if (sifive_test.primary.discovered) {
         const va = try mm_kernel.mapMmio(sifive_test.primary.phys_base, sifive_test.primary.mmio_size);
         sifive_test.primary.activateMmio(va);
         log.info(.fdt, "Activated MMIO SiFive Test Finisher at virt=0x{x:0>16}", .{va.value});
     }
+    if (irq_probe) |probe| {
+        interrupts.activate(probe, mm_slab.allocator()) catch |err| {
+            log.err(.irq, "Cannot activate {s} ({s})", .{ probe.kind.name(), @errorName(err) });
+            return;
+        };
+        const cpu = percpu.current();
+        const hart: u32 = @intCast(cpu.arch_id);
+        log.info(.irq, "IRQ controller {s} sources={d} cpus={d} hart={d} context={d} messages={d}", .{
+            probe.kind.name(),                                          probe.domain.sources, percpu.totalCount(), hart, probe.contexts[cpu.cpu_id],
+            if (probe.files) |files| files.identities else @as(u16, 0),
+        });
+        if (ns16550a.primary.initialized) {
+            if (ns16550a.primary.irq_num) |uart_irq| {
+                ns16550a.primary.enableRxInterrupt();
+                interrupts.controller().?.enableIrq(hart, uart_irq, 1, .serial);
+                log.info(.irq, "Enabled UART RX interrupt IRQ {d} on BSP hart {d}", .{ uart_irq, hart });
+            }
+        }
+    } else log.warn(.irq, "No supported supervisor interrupt controller", .{});
 }
 
 fn writeFramebuffer(context: *anyopaque, bytes: []const u8) void {
@@ -341,10 +337,6 @@ fn writeFramebuffer(context: *anyopaque, bytes: []const u8) void {
 
 fn reportInterrupt(code: u64, pc: u64) void {
     log.warn(.hal, "Unhandled interrupt code={d} pc=0x{x:0>16}", .{ code, pc });
-}
-
-fn initSecondary(arch_id: u64) void {
-    if (plic.primary.initialized) plic.primary.initHartContext(@intCast(arch_id));
 }
 
 fn handleTick() void {
@@ -360,22 +352,16 @@ fn returnToUser(frame: *anyopaque) void {
 
 fn handleExternalIrq() void {
     _ = percpu.current().external_count.fetchAdd(1, .monotonic);
-    if (!plic.primary.initialized) return;
+    const ctrl = interrupts.controller() orelse return;
     const hart_id: u32 = @intCast(percpu.current().arch_id);
-    const ctrl = plic.primary.asController();
     while (ctrl.claim(hart_id)) |irq_id| {
-        if (ns16550a.primary.irq_num) |uart_irq| {
-            if (irq_id == uart_irq) {
-                ns16550a.primary.handleIrq(subsystems.terminal.receive);
-                ctrl.complete(hart_id, irq_id);
-                continue;
-            }
-        }
+        const serial_irq = ns16550a.primary.irq_num == irq_id;
+        if (serial_irq) ns16550a.primary.handleIrq(subsystems.terminal.receive);
         // PCI INTx lines can be shared. Acknowledge all matching devices
         // before completing the interrupt at the controller.
         const net_irq = subsystems.net.handleIrq(irq_id);
         const entropy_irq = subsystems.entropy.handleIrq(irq_id);
-        if (!net_irq and !entropy_irq) log.debug(.irq, "Serviced external IRQ {d}", .{irq_id});
+        if (!serial_irq and !net_irq and !entropy_irq) log.debug(.irq, "Serviced external IRQ {d}", .{irq_id});
         ctrl.complete(hart_id, irq_id);
     }
 }

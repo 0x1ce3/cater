@@ -1,137 +1,51 @@
-//! RISC-V Platform-Level Interrupt Controller (PLIC) driver.
-//!
-//! Discovered dynamically via Flattened Device Tree (`riscv,plic0` or
-//! `sifive,plic-1.0.0`) and exposed behind `controller.IrqController`.
-//! Targets S-mode contexts (`context = hart_id * 2 + 1` on QEMU virt).
+//! Layer 3 PLIC delivery for validated supervisor contexts. Only the
+//! target hart changes its enables, with local interrupts masked. The
+//! controller owns each claim until the driver completes that source.
 
-const addr = @import("../../mm/addr.zig");
-const controller = @import("controller.zig");
+/// PLIC register operations shared by the platform driver and host model.
+pub fn Plic(comptime Registers: type) type {
+    return struct {
+        const Self = @This();
+        regs: Registers,
+        sources: u16,
 
-const priority_base: usize = 0x0000;
-const enable_base: usize = 0x2000;
-const enable_stride: usize = 0x80;
-const context_base: usize = 0x20_0000;
-const context_stride: usize = 0x1000;
-const reg_threshold_off: usize = 0x0;
-const reg_claim_complete_off: usize = 0x4;
+        fn context(index: usize) usize {
+            return 0x20_0000 + index * 0x1000;
+        }
 
-/// RISC-V PLIC MMIO driver instance.
-pub const Plic = struct {
-    phys_base: addr.PhysAddr = addr.PhysAddr.fromInt(0),
-    virt_base: usize = 0,
-    mmio_size: u64 = 0,
-    discovered: bool = false,
-    initialized: bool = false,
+        fn word(index: usize, id: u32) usize {
+            return 0x2000 + index * 0x80 + (id / 32) * 4;
+        }
 
-    /// Records the discovered FDT physical MMIO region without accessing registers before MMU mapping.
-    pub fn discover(phys_base: addr.PhysAddr, mmio_size: u64) Plic {
-        return .{
-            .phys_base = phys_base,
-            .virt_base = 0,
-            .mmio_size = mmio_size,
-            .discovered = true,
-            .initialized = false,
-        };
-    }
+        /// Discard stale firmware enables before accepting any priority.
+        pub fn initHart(self: Self, index: u16) void {
+            var id: u32 = 0;
+            while (id <= self.sources) : (id += 32) self.regs.write(word(index, id), 0);
+            self.regs.write(context(index), 0);
+        }
 
-    /// Activates the PLIC at its mapped kernel MMIO virtual base address.
-    pub fn activateMmio(self: *Plic, virt: addr.VirtAddr) void {
-        self.virt_base = @intCast(virt.value);
-        self.initialized = true;
-    }
+        /// Set one priority and one bit in the current context.
+        pub fn enable(self: Self, index: u16, id: u32, priority: u32) void {
+            self.regs.write(4 * id, priority);
+            const offset = word(index, id);
+            self.regs.write(offset, self.regs.read(offset) | (@as(u32, 1) << @truncate(id)));
+        }
 
-    /// Configures S-mode priority threshold to 0 (accept all priorities >= 1) for `hart_id`.
-    pub fn initHartContext(self: *const Plic, hart_id: u32) void {
-        if (!self.initialized) return;
-        const ctx = sModeContext(hart_id);
-        self.write32(context_base + ctx * context_stride + reg_threshold_off, 0);
-    }
+        /// Mask one line without changing its priority.
+        pub fn disable(self: Self, index: u16, id: u32) void {
+            const offset = word(index, id);
+            self.regs.write(offset, self.regs.read(offset) & ~(@as(u32, 1) << @truncate(id)));
+        }
 
-    /// Enables external interrupt source `irq_id` for `hart_id` with `priority`.
-    pub fn enable(self: *const Plic, hart_id: u32, irq_id: u32, priority: u32) void {
-        if (!self.initialized or irq_id == 0) return;
-        self.write32(priority_base + @as(usize, irq_id) * 4, priority);
-        const ctx = sModeContext(hart_id);
-        const word_off = enable_base + ctx * enable_stride + (@as(usize, irq_id) / 32) * 4;
-        const bit: u5 = @intCast(irq_id % 32);
-        const cur = self.read32(word_off);
-        self.write32(word_off, cur | (@as(u32, 1) << bit));
-    }
+        /// Claim the highest priority pending wire.
+        pub fn claim(self: Self, index: u16) ?u32 {
+            const id = self.regs.read(context(index) + 4);
+            return if (id == 0) null else id;
+        }
 
-    /// Disables external interrupt source `irq_id` for `hart_id`.
-    pub fn disable(self: *const Plic, hart_id: u32, irq_id: u32) void {
-        if (!self.initialized or irq_id == 0) return;
-        const ctx = sModeContext(hart_id);
-        const word_off = enable_base + ctx * enable_stride + (@as(usize, irq_id) / 32) * 4;
-        const bit: u5 = @intCast(irq_id % 32);
-        const cur = self.read32(word_off);
-        self.write32(word_off, cur & ~(@as(u32, 1) << bit));
-    }
-
-    /// Claims a pending interrupt for `hart_id`, returning `null` if IRQ 0 (spurious).
-    pub fn claimIrq(self: *const Plic, hart_id: u32) ?u32 {
-        if (!self.initialized) return null;
-        const ctx = sModeContext(hart_id);
-        const irq = self.read32(context_base + ctx * context_stride + reg_claim_complete_off);
-        return if (irq == 0) null else irq;
-    }
-
-    /// Completes handling of `irq_id` on `hart_id`.
-    pub fn completeIrq(self: *const Plic, hart_id: u32, irq_id: u32) void {
-        if (!self.initialized or irq_id == 0) return;
-        const ctx = sModeContext(hart_id);
-        self.write32(context_base + ctx * context_stride + reg_claim_complete_off, irq_id);
-    }
-
-    /// Returns a runtime `IrqController` VTable interface backed by this PLIC.
-    pub fn asController(self: *Plic) controller.IrqController {
-        return .{
-            .ctx = @ptrCast(self),
-            .vtable = &vtable,
-        };
-    }
-
-    inline fn sModeContext(hart_id: u32) usize {
-        return @as(usize, hart_id) * 2 + 1;
-    }
-
-    inline fn read32(self: *const Plic, offset: usize) u32 {
-        const ptr: *const volatile u32 = @ptrFromInt(self.virt_base + offset);
-        return ptr.*;
-    }
-
-    inline fn write32(self: *const Plic, offset: usize, val: u32) void {
-        const ptr: *volatile u32 = @ptrFromInt(self.virt_base + offset);
-        ptr.* = val;
-    }
-
-    const vtable = controller.IrqController.VTable{
-        .enableIrq = enableThunk,
-        .disableIrq = disableThunk,
-        .claim = claimThunk,
-        .complete = completeThunk,
+        /// Let the gateway deliver a new interrupt for this identity.
+        pub fn complete(self: Self, index: u16, id: u32) void {
+            self.regs.write(context(index) + 4, id);
+        }
     };
-
-    fn enableThunk(ctx: *anyopaque, hart_id: u32, irq_id: u32, priority: u32) void {
-        const self: *Plic = @ptrCast(@alignCast(ctx));
-        self.enable(hart_id, irq_id, priority);
-    }
-
-    fn disableThunk(ctx: *anyopaque, hart_id: u32, irq_id: u32) void {
-        const self: *Plic = @ptrCast(@alignCast(ctx));
-        self.disable(hart_id, irq_id);
-    }
-
-    fn claimThunk(ctx: *anyopaque, hart_id: u32) ?u32 {
-        const self: *Plic = @ptrCast(@alignCast(ctx));
-        return self.claimIrq(hart_id);
-    }
-
-    fn completeThunk(ctx: *anyopaque, hart_id: u32, irq_id: u32) void {
-        const self: *Plic = @ptrCast(@alignCast(ctx));
-        self.completeIrq(hart_id, irq_id);
-    }
-};
-
-/// Global primary PLIC singleton discovered via FDT.
-pub var primary: Plic = .{};
+}

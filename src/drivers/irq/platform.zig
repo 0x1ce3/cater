@@ -1,0 +1,207 @@
+//! Layer 3 external interrupt controller selection and per-line accounting.
+//! The BSP publishes the initialized fabric once. One target CPU owns all
+//! changes to a route and masks local interrupts while registering users.
+//! Readers observe complete records and atomic hardware claim counters.
+
+const std = @import("std");
+const hal = @import("../../hal/hal.zig");
+const percpu = @import("../../ke/percpu.zig");
+const addr = @import("../../mm/addr.zig");
+const kernel = @import("../../mm/kernel_space.zig");
+const native = @import("../../abi/native.zig");
+const contract = @import("controller.zig");
+const layout = @import("layout.zig");
+const IrqController = contract.IrqController;
+const Plic = @import("plic.zig").Plic(Registers);
+const Aplic = @import("aplic.zig").Aplic(Registers, hal.InterruptFile);
+
+/// The BSP resolves all device tree resources before enabling sources.
+pub const Probe = @import("discovery.zig").Probe;
+
+const Registers = struct {
+    base: addr.VirtAddr,
+
+    /// The probe has already bounded all context and source offsets.
+    pub fn read(self: Registers, offset: usize) u32 {
+        const ptr: *const volatile u32 = self.base.add(offset).toPtr(u32);
+        const value = ptr.*;
+        hal.Cpu.ioBarrier();
+        return value;
+    }
+
+    /// Order the device acknowledgment before a completion or resample.
+    pub fn write(self: Registers, offset: usize, value: u32) void {
+        const ptr: *volatile u32 = self.base.add(offset).toPtr(u32);
+        hal.Cpu.ioBarrier();
+        ptr.* = value;
+        hal.Cpu.ioBarrier();
+    }
+};
+
+const Line = struct {
+    source: u32,
+    owners: std.atomic.Value(u8),
+    count: std.atomic.Value(u64) = .init(0),
+    masked: bool = false,
+};
+
+const Hardware = union(enum) {
+    plic: Plic,
+    aplic: Aplic,
+};
+
+const Fabric = struct {
+    probe: Probe,
+    hardware: Hardware,
+    target: u32,
+    lines: [native.irq_capacity]Line = undefined,
+    count: std.atomic.Value(usize) = .init(0),
+
+    fn initializeLocal(self: *const Fabric) void {
+        const index = self.probe.contexts[percpu.currentCpuId()];
+        switch (self.hardware) {
+            inline else => |hw| hw.initHart(index),
+        }
+    }
+
+    fn line(self: *Fabric, id: u32) ?*Line {
+        for (self.lines[0..self.count.load(.acquire)]) |*entry| {
+            if (entry.source == id) return entry;
+        }
+        return null;
+    }
+
+    fn localIndex(self: *const Fabric, hart: u32) u16 {
+        const cpu = percpu.current();
+        std.debug.assert(cpu.arch_id == hart);
+        return self.probe.contexts[cpu.cpu_id];
+    }
+
+    fn enable(ctx: *anyopaque, hart: u32, id: u32, priority: u32, client: contract.Client) void {
+        const self: *Fabric = @ptrCast(@alignCast(ctx));
+        const saved = hal.Cpu.saveAndDisableIrq();
+        defer hal.Cpu.restoreIrq(saved);
+        const index = self.localIndex(hart);
+        std.debug.assert(self.target == percpu.currentCpuId());
+        std.debug.assert(id != 0 and id <= self.probe.domain.sources and priority > 0 and priority < 8);
+        const owner: u8 = switch (client) {
+            .serial => native.IrqInfo.serial,
+            .entropy => native.IrqInfo.entropy,
+            .ethernet => |slot| native.IrqInfo.ethernet << slot,
+        };
+        if (self.line(id)) |existing| {
+            // Reprogramming a live line could lose an interrupt while a
+            // second driver is starting.
+            _ = existing.owners.fetchOr(owner, .release);
+            if (!existing.masked) return;
+            existing.masked = false;
+        } else {
+            const next = self.count.load(.monotonic);
+            self.lines[next] = .{ .source = id, .owners = .init(owner) };
+            self.count.store(next + 1, .release);
+        }
+        switch (self.hardware) {
+            inline else => |hw| hw.enable(index, id, priority),
+        }
+    }
+
+    fn disable(ctx: *anyopaque, hart: u32, id: u32) void {
+        const self: *Fabric = @ptrCast(@alignCast(ctx));
+        const saved = hal.Cpu.saveAndDisableIrq();
+        defer hal.Cpu.restoreIrq(saved);
+        if (percpu.currentCpuId() != self.target) return;
+        const route = self.line(id) orelse return;
+        route.masked = true;
+        const index = self.localIndex(hart);
+        switch (self.hardware) {
+            inline else => |hw| hw.disable(index, id),
+        }
+    }
+
+    fn claim(ctx: *anyopaque, hart: u32) ?u32 {
+        const self: *Fabric = @ptrCast(@alignCast(ctx));
+        const index = self.localIndex(hart);
+        const source = switch (self.hardware) {
+            inline else => |hw| hw.claim(index),
+        } orelse return null;
+        if (self.line(source)) |entry| _ = entry.count.fetchAdd(1, .monotonic);
+        return source;
+    }
+
+    fn complete(ctx: *anyopaque, hart: u32, id: u32) void {
+        const self: *Fabric = @ptrCast(@alignCast(ctx));
+        const index = self.localIndex(hart);
+        switch (self.hardware) {
+            inline else => |hw| hw.complete(index, id),
+        }
+    }
+
+    const vtable = IrqController.VTable{
+        .enableIrq = enable,
+        .disableIrq = disable,
+        .claim = claim,
+        .complete = complete,
+    };
+};
+
+var active = std.atomic.Value(?*Fabric).init(null);
+
+/// Map exactly the selected supervisor domain and set up the boot CPU.
+pub fn activate(probe: Probe, allocator: std.mem.Allocator) !void {
+    const state = try allocator.create(Fabric);
+    errdefer allocator.destroy(state);
+    const registers: Registers = .{ .base = try kernel.mapMmio(probe.reg.phys_base, probe.reg.size) };
+    const sources = probe.domain.sources;
+    state.* = .{
+        .probe = probe,
+        .target = percpu.currentCpuId(),
+        .hardware = switch (probe.kind) {
+            .plic => .{ .plic = .{ .regs = registers, .sources = sources } },
+            .aplic, .imsic => .{ .aplic = .{
+                .regs = registers,
+                .sources = sources,
+                .identities = if (probe.files) |files| files.identities else 0,
+            } },
+        },
+    };
+    if (state.hardware == .aplic) try state.hardware.aplic.init();
+    state.initializeLocal();
+    active.store(state, .release);
+}
+
+/// Initialize the current secondary CPU before unmasking its interrupts.
+pub fn initSecondary(hart: u64) void {
+    std.debug.assert(percpu.current().arch_id == hart);
+    const state = active.load(.acquire) orelse return;
+    state.initializeLocal();
+}
+
+/// Return the common VTable only after the BSP is ready.
+pub fn controller() ?IrqController {
+    const state = active.load(.acquire) orelse return null;
+    return .{ .ctx = state, .vtable = &Fabric.vtable };
+}
+
+/// Only a successfully activated domain can route PCI or MMIO devices.
+pub fn routing() layout.Routing {
+    const state = active.load(.acquire) orelse return .{};
+    return state.probe.domain;
+}
+
+/// Read a single line without touching the controller or consuming an IRQ.
+pub fn info(index: u64) ?native.IrqInfo {
+    const state = active.load(.acquire) orelse return null;
+    if (index >= state.count.load(.acquire)) return null;
+    const entry = &state.lines[@intCast(index)];
+    return .{
+        .source = entry.source,
+        .hart = percpu.byId(state.target).arch_id,
+        .cpu = state.target,
+        .context = state.probe.contexts[state.target],
+        .kind = state.probe.kind,
+        .wired_limit = state.probe.domain.sources,
+        .message_limit = if (state.probe.files) |files| files.identities else 0,
+        .owners = entry.owners.load(.acquire),
+        .deliveries = entry.count.load(.monotonic),
+    };
+}

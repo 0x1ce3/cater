@@ -127,7 +127,7 @@ pub const Host = struct {
     ranges: []const u8,
     interrupt_map: []const u8,
     interrupt_mask: []const u8,
-    plic: u32,
+    domain: @import("../irq/layout.zig").Routing,
     allocator: std.mem.Allocator,
     bus_pages: []?addr.VirtAddr = &.{},
     devices: std.ArrayList(Function) = .empty,
@@ -135,19 +135,13 @@ pub const Host = struct {
     available: bool = false,
 
     /// Discovers the first enabled generic PCIe host on the QEMU platform.
-    pub fn discover(dt: fdt.DeviceTree, allocator: std.mem.Allocator) ?Host {
+    pub fn discover(dt: fdt.DeviceTree, allocator: std.mem.Allocator, domain: @import("../irq/layout.zig").Routing) ?Host {
         const node = dt.nextCompatible(null, "pci-host-ecam-generic") orelse return null;
         if (dt.readU32Property(node, "#address-cells") != 3 or dt.readU32Property(node, "#size-cells") != 2 or
             dt.readU32Property(node, "#interrupt-cells") != 1) return null;
         const reg = dt.readFirstReg(node) catch return null;
         const buses = layout.BusRange.parse(dt.getProperty(node, "bus-range") orelse return null, reg.size) orelse return null;
         if (!reg.phys_base.isAligned(bus_bytes) or reg.phys_base.value > std.math.maxInt(u64) - reg.size) return null;
-        const controller = dt.findFirstCompatible(&.{ "riscv,plic0", "sifive,plic-1.0.0" });
-        const phandle = if (controller) |c| blk: {
-            if ((dt.readU32Property(c, "#address-cells") orelse 0) != 0 or
-                dt.readU32Property(c, "#interrupt-cells") != 1) break :blk 0;
-            break :blk dt.readU32Property(c, "phandle") orelse 0;
-        } else 0;
         log.info(.pci, "PCIe ECAM at 0x{x}, buses {d}-{d}", .{ reg.phys_base.value, buses.first, buses.last });
         return .{
             .allocator = allocator,
@@ -156,7 +150,7 @@ pub const Host = struct {
             .ranges = dt.getProperty(node, "ranges") orelse return null,
             .interrupt_map = dt.getProperty(node, "interrupt-map") orelse &.{},
             .interrupt_mask = dt.getProperty(node, "interrupt-map-mask") orelse &.{},
-            .plic = phandle,
+            .domain = domain,
         };
     }
 
@@ -181,7 +175,7 @@ pub const Host = struct {
             pin = (pin - 1 + bdf.slot) % 4 + 1;
             bdf = bridge;
         }
-        return layout.route(self.interrupt_map, self.interrupt_mask, self.plic, bdf, pin);
+        return layout.route(self.interrupt_map, self.interrupt_mask, self.domain, bdf, pin);
     }
 
     fn scanBus(self: *Host, bus: u8) !void {

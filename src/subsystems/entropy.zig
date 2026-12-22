@@ -46,7 +46,7 @@ pub fn start(device: rng.Device, controller: IrqController, hart_id: u32) void {
     defer lock.unlock(guard);
     std.debug.assert(source == null);
     source = .{ .device = device };
-    controller.enableIrq(hart_id, device.irq, 1);
+    controller.enableIrq(hart_id, device.irq, 1, .entropy);
     device.request();
 }
 

@@ -2,7 +2,7 @@
 //!
 //! Implements `serial.SerialDevice` and supports runtime virtual base remapping
 //! when Cater switches from Limine's boot page tables to its own kernel MMIO
-//! mapping. The PLIC routes RX to a single hart. The interrupt caller owns
+//! mapping. The interrupt controller routes RX to a single hart. The interrupt caller owns
 //! the input consumer and the driver never calls it with a lock held.
 
 const addr = @import("../../mm/addr.zig");

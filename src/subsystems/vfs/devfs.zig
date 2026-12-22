@@ -4,7 +4,7 @@
 //! Exposes core pseudo-devices and hardware console endpoints:
 //!   - `/dev/ptmx` allocates a pair with a numbered slave in `/dev/pts`
 //!   - `/dev/tty` refers to the calling process's controlling terminal
-//!   - `/dev/console`: PLIC interrupt-driven NS16550A RX + dual serial/Flanterm TX
+//!   - `/dev/console`: Interrupt-driven NS16550A RX + dual serial/Flanterm TX
 //!   - `/dev/null`:    Bit-bucket sink (writes succeed, reads return immediate EOF)
 //!   - `/dev/zero`:    Infinite zero byte source
 //!   - `/dev/random` and `/dev/urandom` share the optional entropy device.

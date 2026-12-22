@@ -10,6 +10,7 @@ const kernel_space = @import("../../mm/kernel_space.zig");
 /// Enumerates enabled, nonempty legacy and modern MMIO devices.
 pub const Iterator = struct {
     tree: fdt.DeviceTree,
+    domain: @import("../irq/layout.zig").Routing,
     cursor: ?c_int = null,
 
     /// Skips unavailable slots without disturbing other device types.
@@ -22,7 +23,7 @@ pub const Iterator = struct {
                 .base = kernel_space.mapMmio(range.phys_base, 0x108) catch continue,
                 .id = 0,
                 .modern = false,
-                .irq = self.tree.readFirstInterrupt(node),
+                .irq = self.tree.readInterrupt(node, self.domain),
             };
             if (regs.read(.magic) != 0x7472_6976) continue;
             const version = regs.read(.version);

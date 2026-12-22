@@ -117,23 +117,28 @@ pub fn translate(ranges: []const u8, base: u64, size: u64) ?addr.PhysAddr {
     return null;
 }
 
-/// Resolves the masked root-bus slot and INTx pin against a single PLIC
-/// with zero address cells and one interrupt cell.
-pub fn route(map: []const u8, mask: []const u8, plic: u32, bdf: Bdf, pin: u8) ?u32 {
-    if (map.len % 24 != 0 or mask.len != 16 or plic == 0 or pin < 1 or pin > 4) return null;
+const Routing = @import("../irq/layout.zig").Routing;
+
+/// Resolve one masked INTx pin in a host whose wired interrupt parents
+/// all use the selected domain with no parent unit address cells.
+pub fn route(map: []const u8, mask: []const u8, domain: Routing, bdf: Bdf, pin: u8) ?u32 {
+    if (domain.cells != 1 and domain.cells != 2) return null;
+    const width = 20 + @as(usize, domain.cells) * 4;
+    if (map.len % width != 0 or mask.len != 16 or pin < 1 or pin > 4) return null;
     const key = [_]u32{ bdf.high(), 0, 0, pin };
     var pos: usize = 0;
-    while (pos < map.len) : (pos += 24) {
-        const row = map[pos..];
-        if (cell(row[16..]) != plic) return null;
+    var result: ?u32 = null;
+    while (pos < map.len) : (pos += width) {
+        const row = map[pos..][0..width];
+        const irq = domain.decode(cell(row[16..]), row[20..]) orelse return null;
         for (key, 0..) |value, i| {
             if ((value ^ cell(row[i * 4 ..])) & cell(mask[i * 4 ..]) != 0) break;
         } else {
-            const irq = cell(row[20..]);
-            return if (irq > 0 and irq < 1024) irq else null;
+            if (result != null) return null;
+            result = irq;
         }
     }
-    return null;
+    return result;
 }
 
 /// A type-0 or type-1 memory BAR after a size probe with decoding off.
@@ -252,10 +257,18 @@ test "PCI validates ECAM extent and routes INTx using the masked root BDF" {
     try testing.expectEqual(0x133000, bdf.offset(buses.first));
     const entries = encode(12, .{ 0, 0, 0, 1, 9, 32, 0x1000, 0, 0, 1, 9, 34 });
     const mask = encode(4, .{ 0x1800, 0, 0, 7 });
-    try testing.expectEqual(34, route(&entries, &mask, 9, bdf, 1).?);
-    try testing.expect(route(&entries, &mask, 9, bdf, 2) == null);
-    try testing.expect(route(&entries, &mask, 8, bdf, 1) == null);
-    try testing.expect(route(entries[0..47], &mask, 9, bdf, 1) == null);
+    const legacy: Routing = .{ .phandle = 9, .sources = 95, .cells = 1 };
+    const aia: Routing = .{ .phandle = 12, .sources = 96, .cells = 2 };
+    const extended = encode(14, .{ 0, 0, 0, 1, 12, 32, 4, 0x1000, 0, 0, 1, 12, 34, 4 });
+    try testing.expectEqual(34, route(&extended, &mask, aia, bdf, 1).?);
+    try testing.expect(route(extended[0..55], &mask, aia, bdf, 1) == null);
+    try testing.expect(route(&extended, &mask, legacy, bdf, 1) == null);
+    const duplicate = extended[28..].* ++ extended[28..].*;
+    try testing.expect(route(&duplicate, &mask, aia, bdf, 1) == null);
+    try testing.expectEqual(34, route(&entries, &mask, legacy, bdf, 1).?);
+    try testing.expect(route(&entries, &mask, legacy, bdf, 2) == null);
+    try testing.expect(route(&entries, &mask, .{ .phandle = 8, .sources = 95, .cells = 1 }, bdf, 1) == null);
+    try testing.expect(route(entries[0..47], &mask, legacy, bdf, 1) == null);
 }
 
 test "PCI translates assigned 32-bit and 64-bit BARs without crossing windows" {

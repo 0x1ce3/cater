@@ -22,6 +22,9 @@ comptime {
 /// CPU control, interrupt masking, and memory barrier primitives.
 pub const Cpu = arch_impl.Cpu;
 
+/// Local message interrupt delivery, used only after platform discovery.
+pub const InterruptFile = arch_impl.InterruptFile;
+
 /// Target name exported by uname and the processor inventory.
 pub const machine_name = @tagName(build_options.arch);
 
@@ -58,6 +61,7 @@ fn verifyArchContract(comptime Impl: type) void {
         @compileError("HAL requires a nonzero 16-bit ELF machine code");
     const required_namespaces = [_][]const u8{
         "Cpu",
+        "InterruptFile",
         "PerCpu",
         "Trap",
         "Mmu",
@@ -86,6 +90,12 @@ fn verifyArchContract(comptime Impl: type) void {
         expectFn(Impl.Cpu.ioBarrier, &.{}, void);
         expectFn(Impl.Cpu.syncInstructionCache, &.{}, void);
         expectFn(Impl.Cpu.syncSharedInstructions, &.{}, void);
+    }
+
+    comptime {
+        expectFn(Impl.InterruptFile.init, &.{u32}, void);
+        expectFn(Impl.InterruptFile.setEnabled, &.{ u32, bool }, void);
+        expectFn(Impl.InterruptFile.claim, &.{}, ?u32);
     }
 
     // Verify PerCpu primitives.
