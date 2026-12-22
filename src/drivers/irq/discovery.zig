@@ -1,4 +1,4 @@
-//! Layer 3 device tree selection for wired supervisor interrupt domains.
+//! Layer 3 firmware selection for wired supervisor interrupt domains.
 //! The boot CPU resolves each topology entry before touching any register.
 //! A machine-level domain or an incomplete set of harts is never activated.
 
@@ -19,10 +19,12 @@ pub const Probe = struct {
     timer: ?u32 = null,
     translation: ?@import("its.zig").Resource = null,
     lpi_limit: u16 = 0,
+    lapic: ?@import("../../mm/addr.zig").PhysAddr = null,
     edge: std.bit_set.Static(1024) = .empty,
 
     /// Highest identity actually supported by the active message controller.
     pub fn messageLimit(self: *const Probe) u16 {
+        if (self.lapic != null) return @import("ioapic.zig").last_message;
         return if (self.files) |files| files.identities else self.lpi_limit;
     }
 

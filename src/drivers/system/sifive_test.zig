@@ -58,8 +58,3 @@ pub const SifiveTest = struct {
 
 /// Global primary SiFive Test device singleton discovered via FDT.
 pub var primary: SifiveTest = .{};
-
-/// Static fail-exit callback compatible with `ke.panic.setFailShutdownHook`.
-pub fn failExitCallback(code: u16) noreturn {
-    primary.failExit(code);
-}

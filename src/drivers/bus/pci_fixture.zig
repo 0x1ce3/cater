@@ -22,6 +22,18 @@ fn retained(info: PciInfo) bool {
         info.vendor == 0x1b36 and info.device == 0x000c;
 }
 
+// The soldered Q35 LPC, SATA and SMBus functions remain firmware-owned.
+// Never clear their decoders or accept an arbitrary device at the same slot.
+fn chipset(info: PciInfo) bool {
+    if (info.bus != 0 or info.slot != 31 or info.vendor != 0x8086 or info.header_type != 0) return false;
+    return switch (info.function) {
+        0 => info.device == 0x2918,
+        2 => info.device == 0x2922,
+        3 => info.device == 0x2930,
+        else => false,
+    };
+}
+
 /// Reproduce missing firmware allocations on the real emulated PCI bus.
 /// Only the test topology may enter this path. Leave display BARs intact.
 pub fn clear(devices: anytype) !void {
@@ -40,7 +52,7 @@ pub fn clear(devices: anytype) !void {
             if (retained(info)) {
                 reserved += 1;
             } else ports += 1;
-        } else if (info.bus != 0 or (info.class_code != 3 and !(info.class_code == 6 and info.subclass == 0))) {
+        } else if (info.bus != 0 or (!chipset(info) and info.class_code != 3 and !(info.class_code == 6 and info.subclass == 0))) {
             return error.UnexpectedPciFixture;
         }
     }

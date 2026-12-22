@@ -244,7 +244,7 @@ const ChangeDuringDelivery = struct {
     file: *vfs.FileObject,
 
     fn deliver(self: ChangeDuringDelivery, index: usize, event: posix_abi.EpollEvent) !void {
-        if (event.data != index + 1 or event.events != posix_abi.POLLIN or event.padding != 0) return error.BadEvent;
+        if (event.data != index + 1 or event.events != posix_abi.POLLIN or (@hasField(posix_abi.EpollEvent, "padding") and event.padding != 0)) return error.BadEvent;
         if (index == 1) return error.BadUserPointer;
         // The pending one-shot commit must not disable a replacement entry.
         try self.set.control(posix_abi.EPOLL_CTL_MOD, 3, self.file, .{ .events = posix_abi.POLLIN, .data = 3 });

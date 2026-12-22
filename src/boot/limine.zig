@@ -20,11 +20,12 @@ const max_modules: usize = 8;
 const arch = @import("build_options").arch;
 const paging_mode: u64 = if (arch == .riscv64) 1 else 0;
 
-// RISC-V has a 64-bit processor ID. ARM stores a 32-bit processor ID
-// and padding in this unused first word. Both place the CPU ID at byte 8.
+// The first word contains both IDs on x86. Arm pads the processor ID
+// to a full word, placing MPIDR at the same offset as a RISC-V hart ID.
+const MpId = if (arch == .x86_64) u32 else u64;
 const LimineMpInfo = extern struct {
-    processor: u64,
-    arch_id: u64,
+    processor: MpId,
+    arch_id: MpId,
     reserved: u64,
     goto_address: ?*const fn (*LimineMpInfo) callconv(.c) noreturn,
     extra_argument: u64,
@@ -228,8 +229,8 @@ const LimineFramebufferRequest = extern struct {
 
 const LimineMpResponse = extern struct {
     revision: u64,
-    flags: u64,
-    bsp_id: u64,
+    flags: MpId,
+    bsp_id: MpId,
     cpu_count: u64,
     cpus: [*]*LimineMpInfo,
 };
@@ -555,6 +556,6 @@ fn translateMemmapKind(limine_type: u64) boot_info.MemoryKind {
 
 fn haltForever() noreturn {
     while (true) {
-        asm volatile ("wfi");
+        @import("../hal/hal.zig").Cpu.halt();
     }
 }

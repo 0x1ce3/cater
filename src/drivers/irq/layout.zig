@@ -172,6 +172,7 @@ pub const Messages = struct {
     address: ?addr.PhysAddr = null,
     next: u32 = 0,
     limit: u32 = 0,
+    data_offset: u8 = 0,
     translator: ?Translator = null,
     pending: ?u16 = null,
 
@@ -195,6 +196,7 @@ pub const Messages = struct {
     pub fn reserve(self: *Messages, requester: u16) ?Message {
         std.debug.assert(self.pending == null);
         var msg = self.offer() orelse return null;
+        if (self.data_offset != 0) msg.event = self.data_offset + msg.id;
         if (self.translator) |translator| {
             if (!translator.map(translator.ctx, requester, msg.id)) return null;
             self.pending = requester;

@@ -16,9 +16,8 @@ const time = @import("ke/time.zig");
 const percpu = @import("ke/percpu.zig");
 const scheduler = @import("ke/sched/scheduler.zig");
 const FbConsole = @import("drivers/video/fb_console.zig").FbConsole;
-const fdt = @import("drivers/bus/fdt.zig");
+const platform = @import("drivers/platform.zig");
 const serial = @import("drivers/serial/console.zig");
-const pci = @import("drivers/bus/pci.zig");
 const virtio_mmio = @import("drivers/bus/virtio_mmio.zig");
 const virtio_pci = @import("drivers/bus/virtio_pci.zig");
 const block = @import("drivers/block/device.zig");
@@ -28,7 +27,7 @@ const virtio_blk = @import("drivers/block/virtio_blk.zig");
 const rng = @import("drivers/entropy/device.zig");
 const virtio_rng = @import("drivers/entropy/virtio_rng.zig");
 const interrupts = @import("drivers/irq/platform.zig");
-const sifive_test = @import("drivers/system/sifive_test.zig");
+const power = @import("drivers/system/power.zig");
 const mm_frame = @import("mm/frame.zig");
 const mm_slab = @import("mm/slab.zig");
 const mm_kernel = @import("mm/kernel_space.zig");
@@ -47,10 +46,10 @@ pub const panic = std.debug.FullPanic(panic_mod.panicHandler);
 /// Architecture-neutral kernel entry point invoked after bootloader translation.
 export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     // 1. Bring up early serial sink, panic handler, Per-CPU BSP binding, and trap vector immediately.
-    log.setSerialSink(hal.Console.writeByte);
+    log.setSerialSink(if (serial.probeIsa()) &serial.writeByte else &hal.Console.writeByte);
     panic_mod.setKernelElf(info.kernel_elf_bytes);
     if (build_options.ktest) {
-        panic_mod.setFailShutdownHook(sifive_test.failExitCallback);
+        panic_mod.setFailShutdownHook(power.failExit);
     }
     percpu.initBsp(info);
     log.setCpuIdProvider(percpu.currentCpuId);
@@ -81,32 +80,12 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
         });
     }
 
-    // 3. Discover platform hardware topology via Flattened Device Tree (`libfdt`).
-    var timebase_hz = hal.Time.frequency();
-    var dtb_total_size: u64 = 0;
-    var device_tree: ?fdt.DeviceTree = null;
-    var irq_probe: ?interrupts.Probe = null;
-    if (info.dtb_phys) |dtb_phys| {
-        if (fdt.DeviceTree.initFromPhys(dtb_phys)) |dt| {
-            device_tree = dt;
-            dtb_total_size = dt.total_size;
-            log.info(.fdt, "Validated DTB at phys=0x{x:0>16} ({d} bytes)", .{
-                dtb_phys.value,
-                dt.total_size,
-            });
-            if (dt.readTimebaseFrequency()) |hz| {
-                timebase_hz = hz;
-            }
-            irq_probe = interrupts.Probe.discover(dt);
-            discoverPlatformDevices(dt);
-        } else |e| {
-            log.err(.fdt, "Failed to validate DTB at 0x{x:0>16}: {s}", .{ dtb_phys.value, @errorName(e) });
-        }
+    // Discover the FDT before switching roots. ACPI clocks need the kernel MMIO mapper.
+    var board = platform.Board.discover(info);
+    if (board.frequency != 0) {
+        time.init(board.frequency);
+        log.setUptimeProvider(time.uptimeUs);
     }
-
-    // 4. Calibrate monotonic time and bring up Tier 1 & Tier 2 memory (Buddy PMM + Slab heap).
-    time.init(timebase_hz);
-    log.setUptimeProvider(time.uptimeUs);
 
     mm_frame.setIrqHooks(hal.Cpu.saveAndDisableIrq, hal.Cpu.restoreIrq);
     const pmm_stats = mm_frame.initFromBootInfo(info);
@@ -119,20 +98,23 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     });
 
     // 5. Build and activate Cater's own W^X kernel page table and dynamic kernel VMAR.
-    mm_kernel.init(info, dtb_total_size) catch |e| {
+    mm_kernel.init(info, if (board.tree) |dt| dt.total_size else 0) catch |e| {
         log.fatal(.mm, "Failed to initialize kernel address space: {s}", .{@errorName(e)});
         @panic("kernel address space init failed");
     };
 
-    // 6. Map FDT-discovered MMIO devices into kernel VMAR and activate UART, interrupt controller and SiFive Test.
-    activatePlatformMmioDevices(device_tree, irq_probe) catch |e| {
-        log.err(.fdt, "Failed to map platform MMIO devices: {s}", .{@errorName(e)});
+    const needs_calibration = board.frequency == 0;
+    board.activate(info) catch |err| {
+        log.err(.boot, "Platform activation failed ({s})", .{@errorName(err)});
+        if (needs_calibration) @panic("missing platform clock");
     };
+    if (needs_calibration) {
+        time.init(board.frequency);
+        log.setUptimeProvider(time.uptimeUs);
+    }
 
-    const rtc_ns = if (build_options.clock == .auto and device_tree != null) blk: {
-        const clock = @import("drivers/system/goldfish_rtc.zig").probe(device_tree.?) orelse
-            @import("drivers/system/pl031.zig").probe(device_tree.?) orelse
-            @import("drivers/system/firmware_clock.zig").probe(info.firmware_clock) orelse break :blk null;
+    const rtc_ns = if (build_options.clock == .auto) blk: {
+        const clock = board.clock(info) orelse break :blk null;
         break :blk @import("subsystems/rtc.zig").start(clock);
     } else null;
     const source = time.initWall(rtc_ns, if (build_options.clock == .uptime) null else info.boot_timestamp);
@@ -142,8 +124,8 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     var nics: [@import("abi/net_link.zig").capacity]ethernet.Device = undefined;
     var nic_count: usize = 0;
     var entropy: ?rng.Device = null;
-    if (device_tree) |dt| {
-        const allocator = mm_slab.allocator();
+    const allocator = mm_slab.allocator();
+    if (board.tree) |dt| {
         var slots = virtio_mmio.Iterator{ .tree = dt, .domain = interrupts.routing() };
         while (slots.next()) |regs| {
             if (regs.id == 1 and nic_count < nics.len and interrupts.controller() != null) {
@@ -157,42 +139,42 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
             if (regs.id == 4 and entropy == null and interrupts.controller() != null)
                 entropy = virtio_rng.probe(.{ .mmio = regs }, regs.irq, allocator);
         }
-        if (pci.Host.discover(dt, allocator, interrupts.routing())) |host| {
-            var bus = host;
-            bus.prepare(build_options.pci_assignment) catch |err| log.warn(.pci, "PCI resource validation failed ({s})", .{@errorName(err)});
-            var messages = interrupts.messages(bus.msi_parent);
-            while (bus.next()) |ep| {
-                const id = virtio_pci.deviceId(ep) orelse continue;
-                if (id == 1 and (nic_count == nics.len or interrupts.controller() == null)) continue;
-                if (id == 2 and data_disk != null) continue;
-                if (id == 4 and (entropy != null or interrupts.controller() == null)) continue;
-                defer messages.cancel();
-                const regs = virtio_pci.Registers.init(ep, &messages) catch |err| {
-                    log.warn(.pci, "Skipping VirtIO device {x} ({s})", .{ ep.device, @errorName(err) });
-                    continue;
-                };
-                if (id == 1) {
-                    if (virtio_net.probe(.{ .pci = regs }, ep.irq, allocator)) |dev| {
-                        regs.describe(ep, dev.irq);
-                        messages.commit(dev.irq);
-                        nics[nic_count] = dev;
-                        nic_count += 1;
-                    }
-                }
-                if (id == 2) {
-                    data_disk = virtio_blk.probe(.{ .pci = regs }, allocator);
-                    if (data_disk != null) regs.describe(ep, null);
-                }
-                if (id == 4) {
-                    entropy = virtio_rng.probe(.{ .pci = regs }, ep.irq, allocator);
-                    if (entropy) |dev| {
-                        regs.describe(ep, dev.irq);
-                        messages.commit(dev.irq);
-                    }
+    }
+    if (board.pciHost(allocator)) |host| {
+        var bus = host;
+        bus.prepare(build_options.pci_assignment) catch |err| log.warn(.pci, "PCI resource validation failed ({s})", .{@errorName(err)});
+        var messages = interrupts.messages(bus.msi_parent);
+        while (bus.next()) |ep| {
+            const id = virtio_pci.deviceId(ep) orelse continue;
+            if (id == 1 and (nic_count == nics.len or interrupts.controller() == null)) continue;
+            if (id == 2 and data_disk != null) continue;
+            if (id == 4 and (entropy != null or interrupts.controller() == null)) continue;
+            defer messages.cancel();
+            const regs = virtio_pci.Registers.init(ep, &messages) catch |err| {
+                log.warn(.pci, "Skipping VirtIO device {x} ({s})", .{ ep.device, @errorName(err) });
+                continue;
+            };
+            if (id == 1) {
+                if (virtio_net.probe(.{ .pci = regs }, ep.irq, allocator)) |dev| {
+                    regs.describe(ep, dev.irq);
+                    messages.commit(dev.irq);
+                    nics[nic_count] = dev;
+                    nic_count += 1;
                 }
             }
-            bus.publish();
+            if (id == 2) {
+                data_disk = virtio_blk.probe(.{ .pci = regs }, allocator);
+                if (data_disk != null) regs.describe(ep, null);
+            }
+            if (id == 4) {
+                entropy = virtio_rng.probe(.{ .pci = regs }, ep.irq, allocator);
+                if (entropy) |dev| {
+                    regs.describe(ep, dev.irq);
+                    messages.commit(dev.irq);
+                }
+            }
         }
+        bus.publish();
     }
 
     // 7. Wire scheduler, IPI, timer, and panic stop hooks, then enable interrupts on BSP.
@@ -284,51 +266,6 @@ fn parseInitPath(cmdline: []const u8) []const u8 {
         }
     }
     return "/bin/init";
-}
-
-fn discoverPlatformDevices(dt: fdt.DeviceTree) void {
-    const test_compat = [_][:0]const u8{ "sifive,test1", "sifive,test0" };
-    if (dt.findFirstCompatible(&test_compat)) |node| {
-        if (dt.readFirstReg(node)) |reg| {
-            sifive_test.primary = sifive_test.SifiveTest.discover(reg.phys_base, reg.size);
-            log.info(.fdt, "Discovered SiFive Test device phys=0x{x:0>16} size=0x{x}", .{
-                reg.phys_base.value,
-                reg.size,
-            });
-        } else |_| {}
-    }
-}
-
-fn activatePlatformMmioDevices(tree: ?fdt.DeviceTree, irq_probe: ?interrupts.Probe) !void {
-    if (tree) |dt| {
-        const domain = if (irq_probe) |probe| probe.domain else @as(@import("drivers/irq/layout.zig").Routing, .{});
-        if (try serial.activate(dt, domain)) |name| {
-            log.setSerialSink(serial.writeByte);
-            if (@hasDecl(hal.Console, "drain")) hal.Console.drain(serial.writeByte);
-            log.info(.fdt, "Activated MMIO {s} UART", .{name});
-        }
-    }
-    if (sifive_test.primary.discovered) {
-        const va = try mm_kernel.mapMmio(sifive_test.primary.phys_base, sifive_test.primary.mmio_size);
-        sifive_test.primary.activateMmio(va);
-        log.info(.fdt, "Activated MMIO SiFive Test Finisher at virt=0x{x:0>16}", .{va.value});
-    }
-    if (irq_probe) |probe| {
-        const resolved = interrupts.activate(probe, mm_slab.allocator()) catch |err| {
-            log.err(.irq, "Cannot activate {s} ({s})", .{ probe.kind.name(), @errorName(err) });
-            return;
-        };
-        const cpu = percpu.current();
-        const hart: u32 = @intCast(cpu.arch_id);
-        log.info(.irq, "IRQ controller {s} sources={d} cpus={d} hart={d} context={d} messages={d}", .{
-            resolved.kind.name(),    resolved.domain.sources, percpu.totalCount(), hart, resolved.contexts[cpu.cpu_id],
-            resolved.messageLimit(),
-        });
-        if (serial.enableRx()) |uart_irq| {
-            interrupts.controller().?.enableIrq(hart, uart_irq, 1, .serial);
-            log.info(.irq, "Enabled UART RX interrupt IRQ {d} on BSP hart {d}", .{ uart_irq, hart });
-        }
-    } else log.warn(.irq, "No supported supervisor interrupt controller", .{});
 }
 
 fn writeFramebuffer(context: *anyopaque, bytes: []const u8) void {
