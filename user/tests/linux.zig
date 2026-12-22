@@ -21,7 +21,6 @@ pub fn run() void {
     suite40Entropy();
     suite41Linking();
     suite42Protection();
-    @import("threads.zig").run();
 }
 
 fn suite36Linux() void {

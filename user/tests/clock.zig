@@ -9,10 +9,7 @@ const assert = support.assert;
 const tool = support.tool;
 const passed = support.passed;
 
-fn probe(flag: [*:0]const u8, expected: []const u8) void {
-    for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path|
-        support.captureTool(&.{ path, flag }, null, 0, expected, true);
-}
+const probe = @import("support.zig").probe;
 
 fn tools() void {
     const date = "/bin/date";

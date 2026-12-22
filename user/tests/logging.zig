@@ -13,7 +13,7 @@ const assert = support.assert;
 const passed = support.passed;
 const tool = support.tool;
 const capture = support.captureTool;
-const probe = @import("network.zig").probe;
+const probe = @import("support.zig").probe;
 const Child = @import("command.zig").Child;
 const busyboxes = [_][*:0]const u8{ "/bin/busybox", "/usr/bin/busybox" };
 

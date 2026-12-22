@@ -9,10 +9,7 @@ const support = @import("support.zig");
 const assert = support.assert;
 const passed = support.passed;
 
-fn probe(option: [*:0]const u8, expected: []const u8) void {
-    for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path|
-        support.captureTool(&.{ path, option }, null, 0, expected, true);
-}
+const probe = @import("support.zig").probe;
 
 fn collected() p.Rusage {
     var children: p.Rusage = undefined;

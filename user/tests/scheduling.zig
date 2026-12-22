@@ -64,10 +64,7 @@ fn inspect() void {
     assert(api.schedGetScheduler(pid) == p.negErrno(.ESRCH), "scheduler: reaped");
 }
 
-fn probe(arg: [*:0]const u8, expected: []const u8) void {
-    for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path|
-        support.captureTool(&.{ path, arg }, null, 0, expected, true);
-}
+const probe = @import("support.zig").probe;
 
 fn commands() void {
     support.captureTool(&.{ "/bin/nice", "nice" }, null, 0, "10\n", true);

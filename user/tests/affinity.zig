@@ -114,10 +114,7 @@ fn checkRemote() void {
     collect(child);
 }
 
-fn probe(arg: [*:0]const u8, expected: []const u8) void {
-    for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path|
-        support.captureTool(&.{ path, arg }, null, 0, expected, true);
-}
+const probe = @import("support.zig").probe;
 
 /// Verify placement across both ABIs, musl runtimes and taskset programs.
 pub fn run() void {

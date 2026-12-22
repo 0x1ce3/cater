@@ -27,8 +27,7 @@ fn put(path: [*:0]const u8, bytes: []const u8) void {
 }
 
 fn probe(flag: [*:0]const u8, expected: []const u8) void {
-    for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path|
-        capture(&.{ path, flag }, null, 0, expected, true);
+    @import("support.zig").probe(flag, expected);
     var info: [2]cater.abi.native.TerminalInfo = undefined;
     assert(cater.native.terminals(&info) == 1, "recording: both terminals released");
 }

@@ -10,7 +10,7 @@ const support = @import("support.zig");
 const assert = support.assert;
 const tool = support.tool;
 const passed = support.passed;
-const probe = @import("network.zig").probe;
+const probe = @import("support.zig").probe;
 
 fn open(path: [*:0]const u8, flags: u32) i32 {
     const result = api.open(path, flags, 0o600);

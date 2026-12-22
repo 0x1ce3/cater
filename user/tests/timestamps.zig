@@ -12,10 +12,7 @@ const tool = support.tool;
 const capture = support.captureTool;
 const passed = support.passed;
 
-fn probe(flag: [*:0]const u8, expected: []const u8) void {
-    for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path|
-        capture(&.{ path, flag }, null, 0, expected, true);
-}
+const probe = @import("support.zig").probe;
 
 fn remove(path: [*:0]const u8, directory: bool) void {
     assert(api.unlink(path, if (directory) p.AT_REMOVEDIR else 0) == 0, "file times: cleanup");

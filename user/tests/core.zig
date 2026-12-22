@@ -1,0 +1,320 @@
+//! U-mode core integration checks. PID 1 runs these serially and owns child cleanup.
+
+const std = @import("std");
+const mem = std.mem;
+const cater = @import("cater");
+const posix = cater.abi.posix;
+const native = cater.abi.native;
+const support = @import("support.zig");
+const passed = support.passed;
+const assert = support.assert;
+const ro_sentinel = support.ro_sentinel;
+
+/// Exercise privilege and usercopy.
+pub fn checkPrivilegeAndUsercopy() void {
+    assert(cater.posix.getpid() == 1, "suite1: expected PID 1");
+
+    var uts: posix.UtsName = .{};
+    assert(cater.posix.uname(&uts) == 0, "suite1: uname failed");
+    assert(mem.startsWith(u8, &uts.sysname, "Cater\x00"), "suite1: uname sysname mismatch");
+    assert(mem.startsWith(u8, &uts.machine, "riscv64\x00"), "suite1: uname machine mismatch");
+
+    // Kernel higher-half address must return -EFAULT.
+    const efault = posix.negErrno(.EFAULT);
+    assert(cater.posix.writeRaw(1, 0xFFFF_FFFF_8000_0000, 16) == efault, "suite1: kernel ptr write did not return -EFAULT");
+    assert(cater.posix.readRaw(0, 0, 16) == efault, "suite1: NULL ptr read did not return -EFAULT");
+    // Writing into a read-only `.rodata` page through `SYS_read` must fail immediately with -EFAULT.
+    assert(
+        cater.posix.readRaw(0, @intFromPtr(ro_sentinel.ptr), 8) == efault,
+        "suite1: read into .rodata did not return -EFAULT",
+    );
+
+    cater.io.writeAll(1, passed(1) ++ "U-mode PID 1, uname & SUM=0 usercopy -EFAULT guards\n");
+}
+
+/// Exercise dynamic memory and W^X.
+pub fn checkDynamicMemoryAndWx() void {
+    const initial_brk = cater.posix.brk(0);
+    assert(initial_brk >= 0x40_0000, "suite2: invalid initial brk");
+
+    const grown = cater.posix.brk(initial_brk + 8192);
+    assert(grown == initial_brk + 8192, "suite2: brk grow failed");
+
+    const heap_ptr: [*]volatile u8 = @ptrFromInt(initial_brk);
+    heap_ptr[0] = 0xA5;
+    heap_ptr[4096] = 0x5A;
+    heap_ptr[8191] = 0xCC;
+    assert(heap_ptr[0] == 0xA5 and heap_ptr[4096] == 0x5A and heap_ptr[8191] == 0xCC, "suite2: brk memory mismatch");
+    assert(cater.posix.brk(initial_brk) == initial_brk, "suite2: brk shrink failed");
+
+    // Anonymous mmap + munmap.
+    const map_rc = cater.posix.mmap(
+        0,
+        16384,
+        posix.PROT_READ | posix.PROT_WRITE,
+        posix.MAP_PRIVATE | posix.MAP_ANONYMOUS,
+        -1,
+        0,
+    );
+    assert(map_rc > 0, "suite2: anonymous mmap failed");
+    const map_va: u64 = @intCast(map_rc);
+    const map_ptr: [*]volatile u64 = @ptrFromInt(map_va);
+    map_ptr[0] = 0x1122_3344_5566_7788;
+    map_ptr[2047] = 0x8877_6655_4433_2211;
+    assert(map_ptr[0] == 0x1122_3344_5566_7788 and map_ptr[2047] == 0x8877_6655_4433_2211, "suite2: mmap readback failed");
+    assert(cater.posix.munmap(map_va, 16384) == 0, "suite2: munmap failed");
+
+    // W^X enforcement: PROT_WRITE | PROT_EXEC must be denied with -EACCES.
+    const rwx_rc = cater.posix.mmap(
+        0,
+        4096,
+        posix.PROT_READ | posix.PROT_WRITE | posix.PROT_EXEC,
+        posix.MAP_PRIVATE | posix.MAP_ANONYMOUS,
+        -1,
+        0,
+    );
+    assert(rwx_rc == posix.negErrno(.EACCES), "suite2: RWX mmap was not rejected");
+
+    cater.io.writeAll(1, passed(2) ++ "Dynamic memory (brk, mmap, munmap) & W^X enforcement\n");
+}
+
+/// Exercise VFS and mmap file.
+pub fn checkVfsAndMmapFile() void {
+    // 1. Read + file-backed mmap `/etc/motd` from tarfs.
+    const motd_fd: i32 = @intCast(cater.posix.open("/etc/motd", posix.O_RDONLY, 0));
+    assert(motd_fd >= 0, "suite3: open /etc/motd failed");
+    var motd_buf: [128]u8 = undefined;
+    const motd_n = cater.posix.read(motd_fd, &motd_buf);
+    assert(motd_n > 10, "suite3: read /etc/motd failed");
+    const motd_len: usize = @intCast(motd_n);
+
+    const mapped_rc = cater.posix.mmap(0, 4096, posix.PROT_READ, posix.MAP_PRIVATE, motd_fd, 0);
+    assert(mapped_rc > 0, "suite3: file mmap /etc/motd failed");
+    const mapped_va: u64 = @intCast(mapped_rc);
+    const mapped_bytes: [*]const u8 = @ptrFromInt(mapped_va);
+    assert(mem.eql(u8, mapped_bytes[0..motd_len], motd_buf[0..motd_len]), "suite3: file mmap mismatch");
+    assert(cater.posix.munmap(mapped_va, 4096) == 0, "suite3: file munmap failed");
+    assert(cater.posix.close(motd_fd) == 0, "suite3: close motd failed");
+
+    // 2. Create, write, lseek, read, fstat, getdents64, unlink in `/tmp` (ramfs).
+    const tmp_fd: i32 = @intCast(cater.posix.open(
+        "/tmp/utest.txt",
+        posix.O_RDWR | posix.O_CREAT | posix.O_TRUNC,
+        0o644,
+    ));
+    assert(tmp_fd >= 0, "suite3: open /tmp/utest.txt failed");
+    const msg = "cater-ramfs-umode-check";
+    assert(cater.posix.write(tmp_fd, msg) == msg.len, "suite3: ramfs write failed");
+    assert(cater.posix.lseek(tmp_fd, 0, posix.SEEK_SET) == 0, "suite3: ramfs lseek failed");
+    var read_back: [msg.len]u8 = undefined;
+    assert(cater.posix.read(tmp_fd, &read_back) == msg.len, "suite3: ramfs read failed");
+    assert(mem.eql(u8, &read_back, msg), "suite3: ramfs payload mismatch");
+
+    var st: posix.Stat = .{};
+    assert(cater.posix.fstat(tmp_fd, &st) == 0 and st.st_size == msg.len, "suite3: fstat size mismatch");
+    assert(cater.posix.close(tmp_fd) == 0, "suite3: close tmp_fd failed");
+
+    // Verify `/tmp` directory listing contains `utest.txt`.
+    const dir_fd: i32 = @intCast(cater.posix.open("/tmp", posix.O_RDONLY | posix.O_DIRECTORY, 0));
+    assert(dir_fd >= 0, "suite3: open /tmp dir failed");
+    var dbuf: [512]u8 = undefined;
+    const dn = cater.posix.getdents64(dir_fd, &dbuf);
+    assert(dn > 0 and mem.indexOf(u8, dbuf[0..@intCast(dn)], "utest.txt") != null, "suite3: getdents64 missing utest.txt");
+    assert(cater.posix.close(dir_fd) == 0, "suite3: close /tmp dir failed");
+    assert(cater.posix.unlink("/tmp/utest.txt", 0) == 0, "suite3: unlink /tmp/utest.txt failed");
+
+    // 3. `/dev/zero`, `/dev/null`, and `pipe2`.
+    const zfd: i32 = @intCast(cater.posix.open("/dev/zero", posix.O_RDONLY, 0));
+    var zbuf: [8]u8 = @splat(0xFF);
+    assert(zfd >= 0 and cater.posix.read(zfd, &zbuf) == 8 and zbuf[0] == 0 and zbuf[7] == 0, "suite3: /dev/zero failed");
+    _ = cater.posix.close(zfd);
+
+    const nfd: i32 = @intCast(cater.posix.open("/dev/null", posix.O_RDWR, 0));
+    assert(nfd >= 0 and cater.posix.write(nfd, "drop") == 4 and cater.posix.read(nfd, &zbuf) == 0, "suite3: /dev/null failed");
+    _ = cater.posix.close(nfd);
+
+    var pfds: [2]i32 = .{ -1, -1 };
+    assert(cater.posix.pipe2(&pfds, 0) == 0, "suite3: pipe2 failed");
+    assert(cater.posix.write(pfds[1], "pipe-ok") == 7, "suite3: pipe write failed");
+    var pbuf: [16]u8 = undefined;
+    assert(cater.posix.read(pfds[0], &pbuf) == 7 and mem.eql(u8, pbuf[0..7], "pipe-ok"), "suite3: pipe read failed");
+    _ = cater.posix.close(pfds[1]);
+    assert(cater.posix.read(pfds[0], &pbuf) == 0, "suite3: pipe EOF expected");
+    _ = cater.posix.close(pfds[0]);
+
+    cater.io.writeAll(1, passed(3) ++ "VFS (tarfs, file mmap, ramfs, devfs & pipe2)\n");
+}
+
+/// Exercise CoW fork and wait4.
+pub fn checkCowForkAndWait4() void {
+    const page_rc = cater.posix.mmap(
+        0,
+        4096,
+        posix.PROT_READ | posix.PROT_WRITE,
+        posix.MAP_PRIVATE | posix.MAP_ANONYMOUS,
+        -1,
+        0,
+    );
+    assert(page_rc > 0, "suite4: mmap failed");
+    const page_va: u64 = @intCast(page_rc);
+    const cell: *volatile u64 = @ptrFromInt(page_va);
+    cell.* = 0xCAFE_BABE_1234_5678;
+
+    const pid = cater.posix.fork();
+    assert(pid >= 0, "suite4: fork failed");
+    if (pid == 0) {
+        // Child initially sees parent's CoW shared value, then mutates (triggering U-mode store fault -> CoW break).
+        assert(cell.* == 0xCAFE_BABE_1234_5678, "suite4: child initial CoW value mismatch");
+        cell.* = 0xDEAD_BEEF_8765_4321;
+        assert(cell.* == 0xDEAD_BEEF_8765_4321, "suite4: child post-CoW write mismatch");
+        cater.posix.exitGroup(42);
+    }
+
+    var wstatus: i32 = 0;
+    const reaped = cater.posix.wait4(@intCast(pid), &wstatus, 0);
+    assert(reaped == pid, "suite4: wait4 returned wrong pid");
+    assert(((wstatus >> 8) & 0xFF) == 42, "suite4: child exit code != 42");
+    assert(cell.* == 0xCAFE_BABE_1234_5678, "suite4: child CoW write leaked into parent page");
+    assert(cater.posix.munmap(page_va, 4096) == 0, "suite4: munmap failed");
+
+    cater.io.writeAll(1, passed(4) ++ "Copy-on-Write fork, U-mode CoW page break & wait4\n");
+}
+
+/// Exercise execve, pipe redirection and the process ABI.
+pub fn checkExecvePipeAndPsAbi() void {
+    var fds: [2]i32 = .{ -1, -1 };
+    assert(cater.posix.pipe2(&fds, 0) == 0, "suite5: pipe2 failed");
+
+    const pid = cater.posix.fork();
+    assert(pid >= 0, "suite5: fork failed");
+    if (pid == 0) {
+        assert(cater.posix.dup3(fds[1], 1, 0) == 1, "suite5: dup3 stdout failed");
+        _ = cater.posix.close(fds[0]);
+        _ = cater.posix.close(fds[1]);
+        const argv = [_:null]?[*:0]const u8{ "echo", "cater-umode-exec-ok", null };
+        const envp = [_:null]?[*:0]const u8{ "PATH=/bin", null };
+        _ = cater.posix.execve("/bin/echo", &argv, &envp);
+        cater.posix.exitGroup(127);
+    }
+
+    _ = cater.posix.close(fds[1]);
+    var out_buf: [64]u8 = undefined;
+    var total: usize = 0;
+    while (total < out_buf.len) {
+        const n = cater.posix.read(fds[0], out_buf[total..]);
+        if (n <= 0) break;
+        total += @intCast(n);
+    }
+    _ = cater.posix.close(fds[0]);
+
+    var wstatus: i32 = 0;
+    assert(cater.posix.wait4(@intCast(pid), &wstatus, 0) == pid, "suite5: wait4 failed");
+    assert(wstatus == 0, "suite5: /bin/echo exited non-zero");
+    assert(mem.eql(u8, out_buf[0..total], "cater-umode-exec-ok\n"), "suite5: piped execve output mismatch");
+
+    cater.io.writeAll(1, passed(5) ++ "execve(/bin/echo), psABI argv & pipe2/dup3 stdout capture\n");
+}
+
+/// Exercise U-mode fault containment.
+pub fn checkUmodeFaultContainment() void {
+    const pid = cater.posix.fork();
+    assert(pid >= 0, "suite6: fork failed");
+    if (pid == 0) {
+        const null_ptr: *allowzero volatile u64 = @ptrFromInt(0);
+        null_ptr.* = 0xBAD0_CAFE;
+        cater.posix.exitGroup(0);
+    }
+
+    var wstatus: i32 = 0;
+    const reaped = cater.posix.wait4(@intCast(pid), &wstatus, 0);
+    assert(reaped == pid, "suite6: wait4 failed");
+    assert((wstatus & 0x7F) == posix.SIGSEGV, "suite6: expected SIGSEGV termination status");
+
+    cater.io.writeAll(1, passed(6) ++ "U-mode fault containment (child SIGSEGV isolated cleanly)\n");
+}
+
+/// Exercise Cater native capabilities.
+pub fn checkCaterNativeCapabilities() void {
+    // 1. Native `sys_info`.
+    var info: native.SysInfo = .{};
+    assert(cater.native.sysInfo(&info) == 0, "suite7: sysInfo failed");
+    assert(info.version_minor == 2 and info.online_cpus == 4 and info.free_frames > 0, "suite7: sysInfo fields invalid");
+
+    // 2. Native `vmo_create`, `vmo_write`, `vmo_map`, and monotonic `handle_dup` rights attenuation.
+    const vmo_rc = cater.native.vmoCreate(4096);
+    assert(vmo_rc > 0, "suite7: vmoCreate failed");
+    const vmo_h: u32 = @intCast(vmo_rc);
+
+    const secret = "Cater-Native-IPC-VMO-Secret";
+    assert(cater.native.vmoWrite(vmo_h, 0, secret) == secret.len, "suite7: vmoWrite failed");
+
+    const map_rc = cater.native.vmoMap(vmo_h, 4096, posix.PROT_READ | posix.PROT_WRITE);
+    assert(map_rc > 0, "suite7: vmoMap failed");
+    const mapped_ptr: [*]const u8 = @ptrFromInt(@as(u64, @intCast(map_rc)));
+    assert(mem.eql(u8, mapped_ptr[0..secret.len], secret), "suite7: vmoMap content mismatch");
+    assert(cater.posix.munmap(@intCast(map_rc), 4096) == 0, "suite7: munmap vmo failed");
+
+    const ro_rc = cater.native.handleDup(vmo_h, native.Rights.read | native.Rights.transfer);
+    assert(ro_rc > 0, "suite7: handleDup failed");
+    const vmo_ro: u32 = @intCast(ro_rc);
+    assert(cater.native.vmoWrite(vmo_ro, 0, "nope") == posix.negErrno(.EACCES), "suite7: attenuated RO VMO allowed write");
+
+    // 3. VFS -> VMO export (`file_as_vmo`).
+    const motd_fd: i32 = @intCast(cater.posix.open("/etc/motd", posix.O_RDONLY, 0));
+    assert(motd_fd >= 0, "suite7: open /etc/motd failed");
+    const f_vmo_rc = cater.native.fileAsVmo(motd_fd);
+    assert(f_vmo_rc > 0, "suite7: fileAsVmo failed");
+    var f_vmo_buf: [16]u8 = undefined;
+    assert(cater.native.vmoRead(@intCast(f_vmo_rc), 0, &f_vmo_buf) == 16, "suite7: file VMO read failed");
+    assert(mem.startsWith(u8, &f_vmo_buf, "Welcome to Cater"), "suite7: file VMO payload mismatch");
+    _ = cater.native.handleClose(@intCast(f_vmo_rc));
+    _ = cater.posix.close(motd_fd);
+
+    // 4. Cross-process `channel_create` + `channel_send`/`channel_recv` with attenuated VMO handle transfer!
+    var ch: [2]u32 = .{ 0, 0 };
+    assert(cater.native.channelCreate(&ch) == 0, "suite7: channelCreate failed");
+
+    const pid = cater.posix.fork();
+    assert(pid >= 0, "suite7: fork for channel IPC failed");
+    if (pid == 0) {
+        _ = cater.native.handleClose(ch[1]);
+        const send_rc = cater.native.channelSend(ch[0], "cap-transfer", &.{vmo_ro});
+        assert(send_rc == 0, "suite7: child channelSend failed");
+        _ = cater.native.handleClose(ch[0]);
+        cater.posix.exitGroup(0);
+    }
+
+    _ = cater.native.handleClose(ch[0]);
+    var rx_bytes: [64]u8 = undefined;
+    var rx_handles: [4]u32 = undefined;
+    var got_bytes: usize = 0;
+    var got_handles: usize = 0;
+    const recv_rc = cater.native.channelRecv(ch[1], &rx_bytes, &rx_handles, 0, &got_bytes, &got_handles);
+    assert(recv_rc == 0, "suite7: parent channelRecv failed");
+    assert(got_bytes == 12 and mem.eql(u8, rx_bytes[0..12], "cap-transfer"), "suite7: channel payload mismatch");
+    assert(got_handles == 1, "suite7: expected 1 transferred handle");
+
+    var xfer_buf: [secret.len]u8 = undefined;
+    assert(cater.native.vmoRead(rx_handles[0], 0, &xfer_buf) == secret.len, "suite7: transferred VMO read failed");
+    assert(mem.eql(u8, &xfer_buf, secret), "suite7: transferred VMO data mismatch");
+    assert(
+        cater.native.vmoWrite(rx_handles[0], 0, "deny") == posix.negErrno(.EACCES),
+        "suite7: transferred attenuated VMO allowed write",
+    );
+    _ = cater.native.handleClose(rx_handles[0]);
+    _ = cater.native.handleClose(ch[1]);
+    _ = cater.native.handleClose(vmo_ro);
+    _ = cater.native.handleClose(vmo_h);
+
+    var wstatus: i32 = 0;
+    assert(cater.posix.wait4(@intCast(pid), &wstatus, 0) == pid and wstatus == 0, "suite7: channel child reap failed");
+
+    // 5. Native zero-copy `process_spawn`.
+    const spawn_argv = [_:null]?[*:0]const u8{ "echo", "[UTEST] Native zero-copy process_spawn ok", null };
+    const spawn_envp = [_:null]?[*:0]const u8{ "PATH=/bin", null };
+    const sp_pid = cater.native.processSpawn("/bin/echo", &spawn_argv, &spawn_envp);
+    assert(sp_pid > 0, "suite7: processSpawn failed");
+    assert(cater.posix.wait4(@intCast(sp_pid), &wstatus, 0) == sp_pid and wstatus == 0, "suite7: spawned child reap failed");
+
+    cater.io.writeAll(1, passed(7) ++ "Cater Native ABI (sys_info, VMO, file_as_vmo, Channel cap transfer & spawn)\n");
+}

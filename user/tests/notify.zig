@@ -14,7 +14,7 @@ const assert = support.assert;
 const tool = support.tool;
 const capture = support.captureTool;
 const passed = support.passed;
-const probe = @import("network.zig").probe;
+const probe = @import("support.zig").probe;
 
 fn open(path: [*:0]const u8, flags: u32) i32 {
     const fd = api.open(path, flags | p.O_CLOEXEC, 0o600);
