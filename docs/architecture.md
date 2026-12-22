@@ -31,7 +31,7 @@ Four foundational invariants govern every module in the tree:
 |   - procfs: Process records, task directories and descriptor links      |
 |   - vfs:  FileObject, tarfs, ramfs, devfs, FAT32, pipe, mount           |
 |   - net:  Ethernet, ARP, IPv4, ICMP, DHCP, UDP and TCP sockets          |
-|   - drivers: FDT, PLIC, NS16550A, Flanterm, SiFive, VirtIO-MMIO/PCI     |
+|   - drivers: FDT, PLIC/AIA, NS16550A, Flanterm, VirtIO-MMIO/PCI         |
 +-------------------------------------------------------------------------+
 | Layer 2: Object, Memory & IPC Core (src/ob, src/mm, src/ipc)            |
 |   - ob:  ObjectHeader, Rights bitmask, generation-tagged HandleTable    |
