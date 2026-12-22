@@ -1,6 +1,6 @@
-//! Per-CPU control block and logical CPU topology registry.
+//! Layer 1 per-CPU control block and logical CPU topology registry.
 //!
-//! Each online CPU binds its architectural Per-CPU register (`tp` on riscv64)
+//! Each online CPU binds its dedicated HAL register
 //! to a 64-byte cache-line-aligned `PerCpu` entry, eliminating false sharing
 //! and enabling O(1) lock-free access to `cpu_id`, `spinlock_depth`, and the
 //! active thread pointer.

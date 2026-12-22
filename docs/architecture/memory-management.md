@@ -12,7 +12,16 @@ Raw integer addresses are a major source of kernel bugs (accidentally dereferenc
 
 ## 2. Virtual Address Space Layout
 
-Cater negotiates **Sv48** via Limine with graceful fallback to **Sv39**:
+The [shared walker](../../src/hal/page_table.zig) owns allocation, traversal
+and teardown. Each HAL encodes its own descriptors. AArch64 uses four levels
+of 4 KiB translation tables. `TTBR1_EL1` keeps the kernel mapped across
+switches and `TTBR0_EL1` holds only the current process. Kernel-only contexts
+disable lower-address walks. PAN stays set during user copies through the
+HHDM. The HAL uses inner-shareable TLB invalidation before reclaiming shared
+translations. Device, framebuffer and ordinary RAM mappings have separate
+memory attributes.
+
+RISC-V negotiates **Sv48** via Limine with a fallback to **Sv39**.
 
 | Region | Sv39 Range | Sv48 Range | Attributes |
 | :--- | :--- | :--- | :--- |
@@ -42,7 +51,7 @@ Inspired by Zircon and Windows NT, virtual memory semantics are cleanly split fr
   - `.anonymous`: Demand or eagerly allocated physical frames managed via `PageFrame` refcounts.
   - `.physical`: Contiguous physical/MMIO address range (used for device MMIO mappings and DMA).
 - **`VmAddressRegion` (VMAR)**: A reference-counted address-range manager backed by Zig's intrusive `std.Treap` (`key = base VirtAddr`). Tracks all mapped regions, enforces non-overlapping intervals, allocates free virtual gaps (including unmapped guard pages for kernel stacks), and commits/unmaps PTEs through `hal.Mmu`.
-- **Kernel Page Table Switch**: Before waking secondary CPUs, Cater constructs its own kernel root page table with strict **W^X** enforcement across kernel ELF sections (`.text` R+X, `.rodata` R, `.data`/`.bss` R+W), maps HHDM using 2 MiB / 1 GiB huge pages where aligned, maps discovered MMIO peripherals, and activates `satp` cleanly.
+- **Kernel Page Table Switch**: Before waking secondary CPUs, Cater constructs its own kernel root page table with strict **W^X** enforcement across kernel ELF sections (`.text` R+X, `.rodata` R, `.data`/`.bss` R+W), maps HHDM using 2 MiB / 1 GiB huge pages where aligned, maps discovered MMIO peripherals, and activates the kernel root through the HAL.
 
 ### Mapping budgets
 
@@ -60,7 +69,7 @@ The address-space lock serializes `mprotect` with faults and page-table changes.
 
 ### Shared address spaces
 
-The first thread clone marks the page-table root as shared before the new task becomes runnable. The mark lasts through the final context switch. Fork demotions, CoW replacement and protection changes use synchronous HAL translation fences across CPUs. The RISC-V HAL also synchronizes instruction fetch across harts when publishing executable pages. A user copyout revalidates a writable translation under the VM lock and holds it for at most one page, preventing fork or unmap from redirecting the store.
+The first thread clone marks the page-table root as shared before the new task becomes runnable. The mark lasts through the final context switch. Fork demotions, CoW replacement and protection changes use synchronous HAL translation fences across CPUs. The HAL also synchronizes instruction fetch across CPUs when publishing executable pages. A user copyout revalidates a writable translation under the VM lock and holds it for at most one page, preventing fork or unmap from redirecting the store.
 
 Unmap retains up to 32 retired frames per batch until the remote fence completes. A subsequent stack allocation can reuse the released address range and intermediate page tables. A thread's exit word and each futex use the same aligned HHDM access path. See [thread lifetime](concurrency-and-smp.md#thread-lifetime) for the final root handoff.
 

@@ -4,7 +4,7 @@
 //!
 //! Validates native 64-bit little-endian ELF executables (`ET_EXEC` and `ET_DYN`),
 //! rejects any segment violating W^X (`PF_W | PF_X`), maps all `PT_LOAD` segments
-//! into a target `mm.AddressSpace`, synchronizes instruction caches (`fence.i`),
+//! into a target `mm.AddressSpace`, synchronizes instruction caches through the HAL,
 //! initializes `brk`, and builds a 16-byte-aligned Linux ELF psABI user stack
 //! containing `argc`, `argv[]`, `envp[]`, and `auxv[]`.
 

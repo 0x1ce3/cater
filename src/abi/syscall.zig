@@ -1,6 +1,6 @@
 //! Layer 0 syscall numbering shared by the kernel and userspace. All values are immutable.
 
-/// Upstream Linux `riscv64` (`asm-generic/unistd.h`) syscall numbers.
+/// Upstream Linux `asm-generic/unistd.h` syscall numbers.
 pub const Sys = struct {
     /// Linux getcwd syscall number.
     pub const getcwd: u64 = 17;

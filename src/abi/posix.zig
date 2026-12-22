@@ -2,7 +2,7 @@
 //!
 //! Layer 0 shared contract imported by both the kernel (`src/personalities/posix.zig`)
 //! and standalone userspace programs (`user/lib/posix.zig`) via the `cater_abi`
-//! module. Follows upstream Linux `asm-generic/unistd.h` numbering for `riscv64`.
+//! module. The build selects wire layouts for the target guest.
 
 const std = @import("std");
 const arch = @import("guest").arch;
@@ -734,7 +734,7 @@ pub const SignalFdInfo = extern struct {
     _reserved: [28]u8 = @splat(0),
 };
 
-test "signal descriptors preserve Linux RISC-V 64 record alignment" {
+test "signal descriptors preserve Linux 64-bit record alignment" {
     const t = std.testing;
     try t.expectEqual(74, Sys.signalfd4);
     try t.expectEqual(240, Sys.rt_tgsigqueueinfo);
@@ -997,7 +997,7 @@ pub const EPOLLONESHOT: u32 = 1 << 30;
 /// Request edge-triggered delivery.
 pub const EPOLLET: u32 = 1 << 31;
 
-/// Linux RISC-V 64 epoll_event uses a naturally aligned data union.
+/// Linux asm-generic epoll_event uses a naturally aligned data union.
 /// The padding is always initialized before copying an event to userspace.
 pub const EpollEvent = extern struct {
     events: u32,
@@ -1057,7 +1057,7 @@ test "Linux signal and interval timer syscall layouts" {
     try t.expectEqual(111, Sys.timer_delete);
 }
 
-test "Linux event descriptors use the RISC-V 64 record and syscall layout" {
+test "Linux event descriptors use the target record and syscall layout" {
     const t = std.testing;
     try t.expectEqual(16, @sizeOf(EpollEvent));
     try t.expectEqual(8, @offsetOf(EpollEvent, "data"));
@@ -1168,7 +1168,7 @@ pub const POLLNVAL: u16 = 0x020;
 /// The stream's read direction has reached shutdown.
 pub const POLLRDHUP: u16 = 0x2000;
 
-/// RISC-V 64 Linux fd_set. The syscall transfers only complete words
+/// 64-bit Linux fd_set. The syscall transfers only complete words
 /// covering the requested descriptor range. Callers own all three sets.
 pub const FdSet = extern struct {
     /// Number of descriptor bits in the libc ABI.
@@ -1466,7 +1466,7 @@ comptime {
     std.debug.assert(@sizeOf(Dirent64Header) == 19);
 }
 
-test "Linux IPv4 sockaddr layout and RISC-V socket numbers" {
+test "Linux IPv4 sockaddr layout and Linux socket numbers" {
     const t = std.testing;
     const endpoint = SockAddrIn.init(0x0a2a012a, 0x1234);
     try t.expectEqual(2, endpoint.sin_family);

@@ -1,4 +1,4 @@
-# Milestones M1–M68
+# Milestones M1–M69
 
 ## Milestone map
 
@@ -12,7 +12,8 @@ flowchart TB
         user["✓ M7–M12<br/>Userspace and system calls"]
         disk["✓ M13–M14<br/>Persistent storage"]
         pci["✓ M61–M64<br/>PCI resources and interrupts"]
-        core --> user --> disk --> pci
+        arm["✓ M69<br/>AArch64 on QEMU virt"]
+        core --> user --> disk --> pci --> arm
     end
     subgraph runtime["Linux and process services"]
         direction TB
@@ -32,7 +33,7 @@ flowchart TB
         net --> fs --> ipv6 --> files --> logs
     end
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
-    class core,user,disk,pci,linux,local,cpu,monitor,net,fs,ipv6,files,logs complete
+    class core,user,disk,pci,arm,linux,local,cpu,monitor,net,fs,ipv6,files,logs complete
 ```
 
 ## Completed milestones
@@ -153,3 +154,7 @@ flowchart TB
 
 - [x] **M67 — File notifications.** [Linux file watches](../userspace/files.md#file-notifications) report file and directory activity, paired renames, queue overflow and descriptor state. [inotify and tail](../guides/io.md#file-notifications-and-log-following) watch directories and follow open files or replacement paths.
 - [x] **M68 — System logs.** [System log interfaces](../userspace/files.md#system-logs) expose boot diagnostics, private device readers and a shared classic cursor. [dmesg, logger and syslogd](../guides/io.md#system-logs) filter, follow, forward and rotate application records.
+
+### Architecture ports
+
+- [x] **M69 — AArch64.** [Boot and exception handling](../architecture/boot-and-hal.md) support four CPUs, user isolation and both ABIs. [Verification](verification/m69.md) covers MMIO, PCI, GICv3 with ITS and the RISC-V baseline.

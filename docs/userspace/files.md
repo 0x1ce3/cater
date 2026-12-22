@@ -18,7 +18,7 @@ Use `fcntl(F_GETPIPE_SZ)` or `fcntl(F_SETPIPE_SZ)` on either end to read or chan
 
 ## Advisory locks
 
-The [SDK](../../user/lib/posix.zig) provides `flock(fd, operation)` and `recordLock(fd, command, &lock)`. The latter passes the [32-byte RISC-V layout](../../src/abi/posix.zig) to `fcntl`. The signed 64-bit start and length occupy offsets 8 and 16. The signed PID begins at offset 24. Set `l_pid` to zero on input for all OFD commands.
+The [SDK](../../user/lib/posix.zig) provides `flock(fd, operation)` and `recordLock(fd, command, &lock)`. The latter passes the [32-byte Linux record](../../src/abi/posix.zig) to `fcntl`. The signed 64-bit start and length occupy offsets 8 and 16. The signed PID begins at offset 24. Set `l_pid` to zero on input for all OFD commands.
 
 | Interface | Request | Ownership and conflicts |
 | --- | --- | --- |
@@ -57,7 +57,7 @@ Each write to `/dev/kmsg` accepts at most 960 input bytes and 960 escaped text b
 
 ## File notifications
 
-The [inotify ABI](../../src/abi/inotify.zig) uses Linux RISC-V syscall numbers 26–28. [`inotifyInit1`](../../user/lib/posix.zig) accepts `O_NONBLOCK` and `O_CLOEXEC`. The returned read-only descriptor supports `dup`, fork, descriptor passing, `F_SETFL`, `FIONREAD`, `poll`, `select` and epoll. Aliases compete for the same stream. A separate open queue receives an independent copy.
+The [inotify ABI](../../src/abi/inotify.zig) uses Linux asm-generic syscall numbers 26–28. [`inotifyInit1`](../../user/lib/posix.zig) accepts `O_NONBLOCK` and `O_CLOEXEC`. The returned read-only descriptor supports `dup`, fork, descriptor passing, `F_SETFL`, `FIONREAD`, `poll`, `select` and epoll. Aliases compete for the same stream. A separate open queue receives an independent copy.
 
 Use `inotifyAddWatch(fd, path, mask)` to obtain a positive watch descriptor. Relative names use the caller's working directory. A second request for the same inode replaces its mask unless `IN_MASK_ADD` extends it or `IN_MASK_CREATE` rejects it with `EEXIST`. Combining the two, passing zero or specifying unknown bits returns `EINVAL`. Defined report bits are accepted on input for Linux compatibility. `IN_ONLYDIR` requires a directory, `IN_DONT_FOLLOW` stops before following the last link and `IN_EXCL_UNLINK` suppresses later activity on an unlinked child. `IN_ONESHOT` retires a watch after one match. `inotifyRmWatch(fd, wd)` removes it explicitly. Both paths queue `IN_IGNORED`. Unknown watch numbers return `EINVAL`.
 
@@ -174,7 +174,7 @@ Suites 63–69 run [musl probes](../../user/linux/signal_files.c) for set conver
 
 ### Poll sets
 
-Use `epollCreate1` with zero or `O_CLOEXEC`. Pass [`epollCtl`](https://man7.org/linux/man-pages/man2/epoll_ctl.2.html) a target fd and an `EpollEvent` with event bits and a 64-bit caller token. RISC-V uses a 16-byte record with the token at offset eight. Add, modify or delete a subscription with `EPOLL_CTL_ADD`, `EPOLL_CTL_MOD` or `EPOLL_CTL_DEL`. Deletion ignores the event pointer.
+Use `epollCreate1` with zero or `O_CLOEXEC`. Pass [`epollCtl`](https://man7.org/linux/man-pages/man2/epoll_ctl.2.html) a target fd and an `EpollEvent` with event bits and a 64-bit caller token. RISC-V and AArch64 use a 16-byte record with the token at offset eight. Add, modify or delete a subscription with `EPOLL_CTL_ADD`, `EPOLL_CTL_MOD` or `EPOLL_CTL_DEL`. Deletion ignores the event pointer.
 
 The default delivers level-triggered events. `EPOLLET` reports new activity. Use nonblocking files and drain until `EAGAIN`. `EPOLLONESHOT` disables an interest after a successful delivery. Modify it to rearm it. Errors and hangups are reported even without an explicit request. `POLLRDHUP` requires an explicit request. `ppoll` on the set itself previews readability without consuming events.
 

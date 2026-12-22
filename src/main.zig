@@ -3,7 +3,7 @@
 //! Exports `kernelMain` invoked by the bootloader adapter (`src/boot/`) with a
 //! normalized `BootInfo` structure, wires Zig's root `panic` handler, and
 //! coordinates layered initialization across diagnostics, HAL, FDT drivers,
-//! traps/timers, 3-tier memory management, 4-hart SMP, preemptive scheduling,
+//! traps/timers, 3-tier memory management, multi-CPU startup, preemptive scheduling,
 //! objects and IPC, executive subsystems, and ABI personalities.
 
 const std = @import("std");
@@ -342,7 +342,7 @@ fn reportInterrupt(code: u64, pc: u64) void {
 
 fn handleTick() void {
     scheduler.onTimerTick();
-    // A single hart advances shared timers after releasing its run queue.
+    // A single CPU advances shared timers after releasing its run queue.
     if (percpu.currentCpuId() == 0) {
         @import("subsystems/vfs/log_stream.zig").onTick();
         subsystems.proc.process.timers.onTick();

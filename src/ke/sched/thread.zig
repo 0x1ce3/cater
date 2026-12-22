@@ -58,7 +58,7 @@ pub const Thread = struct {
     is_idle: bool = false,
     /// Saved kernel stack pointer during context switches (`hal.Context.switchContext`).
     saved_sp: usize = 0,
-    /// Top of usable kernel stack below the 16-byte saved-kernel-`tp` header (`raw_top - 16`).
+    /// Top of usable kernel stack below the 16-byte trap entry header (`raw_top - 16`).
     kernel_stack_top: usize = 0,
     /// Weight, virtual service and ready tree link under the owning queue.
     fair: scheduling.Entity = .{},
@@ -128,7 +128,7 @@ pub const Thread = struct {
 
         const stack_base = try resources.get().map_stack(default_stack_size, stack_guard_size);
 
-        // Reserve 16 bytes at the top of every kernel stack for the U-mode trap `tp` save slot.
+        // Keep a 16-byte aligned header for HAL trap entry scratch space.
         const trap_stack_top: usize = @as(usize, @intCast(stack_base.add(default_stack_size).value)) - 16;
         const initial_sp = hal.Context.initKernelStack(trap_stack_top, entry_fn, arg);
 

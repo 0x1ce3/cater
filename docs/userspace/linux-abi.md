@@ -2,11 +2,24 @@
 
 ## 5. Dual Coexisting Syscall Personalities (`src/abi/`, `src/personalities/`)
 
-`personalities.handleUserSyscall` advances `sepc += 4` prior to dispatch (ensuring `fork` children resume after `ecall` and `execve` can cleanly replace `sepc`), enables interrupts in thread context, and routes by `a7`:
+The HAL prepares the resume address before `personalities.handleUserSyscall`
+dispatches a call. On RISC-V it advances `sepc` past `ecall`. On AArch64
+`ELR_EL1` already points past `svc #0`. Both personalities read the same
+six arguments from the saved frame using the HAL. The native range starts
+at `0xCA7E_0000` on both CPUs.
 
-## Linux RISC-V 64 POSIX Personality (`a7 < 0xCA7E_0000`, `src/personalities/posix.zig`)
+| Architecture | Number | Arguments | Return |
+| --- | --- | --- | --- |
+| RISC-V 64 | `a7` | `a0` through `a5` | `a0` |
+| AArch64 | `x8` | `x0` through `x5` | `x0` |
 
-| Syscall | ID (`a7`) | Description |
+The [ABI module](../../src/abi/posix.zig) selects open flags, signal action
+layout and minimum signal stack size at build time. AArch64 also supports
+`renameat` (38) with the same semantics as `renameat2` with zero flags.
+
+## Linux POSIX personality
+
+| Syscall | Linux ID | Description |
 | :--- | :---: | :--- |
 | `getcwd` / `chdir` / `fchdir` | `17` / `49` / `50` | Query the working directory or change it by path or descriptor |
 | `eventfd2` | `19` | Open an [event counter or semaphore](files.md#event-descriptors) |
@@ -59,7 +72,7 @@
 | `setpriority` / `getpriority` | `140` / `141` | Change or read [nice values](processes.md#scheduling-and-priority) |
 | `times` | `153` | Elapsed, process and child ticks |
 | `setpgid` / `getpgid` / `getsid` / `setsid` | `154`–`157` | Manage process groups and sessions |
-| `uname` | `160` | Report `Cater 0.2.0 riscv64` system identification |
+| `uname` | `160` | Report `Cater 0.2.0` with the selected machine name |
 | `getrlimit` / `setrlimit` | `163` / `164` | Query or change a [resource limit](processes.md#resource-limits) |
 | `getrusage` | `165` | Measure thread, process or collected child resources |
 | `umask` | `166` | Exchange the process creation mask |

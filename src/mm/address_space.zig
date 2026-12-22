@@ -1,10 +1,10 @@
 //! Per-process isolated U-mode virtual `AddressSpace` with Copy-on-Write (CoW).
 //!
-//! Layer 2 memory manager owning a per-process hardware page-table root (sharing
-//! kernel higher-half entries `[256..512]`), tracked user VMA regions across
+//! Layer 2 memory manager owning a private hardware root under shared kernel
+//! mappings, tracked user VMA regions across
 //! `[user_va_min, user_va_max)`, dynamic `brk` heap, `mmap`/`munmap` regions,
 //! CoW `cloneCow()`, hardware page-fault resolution, and safe frame pinning for
-//! permanent `SUM=0` `usercopy`.
+//! HHDM `usercopy`.
 //!
 //! Concurrency invariant: protected by a Rank-2 `IrqSpinLock` (`.vmar`),
 //! strictly obeying Cater's 7-rank lock hierarchy (`vmar < memory_alloc`).
@@ -890,7 +890,7 @@ pub const AddressSpace = struct {
     fn unmapPagesRangeLocked(self: *AddressSpace, start_va: u64, end_va: u64) void {
         var va = start_va;
         // Keep revoked frames alive until every hart has dropped its old
-        // translation. Batching bounds both kernel stack use and SBI calls.
+        // translation. Batching bounds both kernel stack use and remote translation fences.
         while (va < end_va) {
             var retired: [32]PhysAddr = undefined;
             var count: usize = 0;

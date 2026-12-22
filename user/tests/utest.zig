@@ -1,6 +1,6 @@
 //! Automated U-Mode Integration Self-Test Suite (`/bin/utest`).
 //!
-//! Runs as PID 1 in hardware RISC-V U-mode (`SPP=0`, `SUM=0`) during
+//! Runs serially as PID 1 in hardware user mode during
 //! `zig build test-qemu`, verifying end-to-end userspace suites across both
 //! `posix_linux` and `cater_native` personalities before powering off QEMU.
 
