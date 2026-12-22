@@ -18,7 +18,8 @@ pub const Options = struct {
 
 const signal = @import("signal_arg.zig").signal;
 
-fn duration(arg: []const u8) !u64 {
+/// Parse an elapsed duration into nanoseconds without rounding down.
+pub fn duration(arg: []const u8) !u64 {
     var value = arg;
     var scale: u64 = std.time.ns_per_s;
     for ([_][]const u8{ "ms", "s", "m", "h" }, [_]u64{ std.time.ns_per_ms, std.time.ns_per_s, std.time.ns_per_min, std.time.ns_per_hour }) |unit, ns| {

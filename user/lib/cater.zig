@@ -44,6 +44,8 @@ pub const datetime = @import("datetime.zig");
 pub const monitor = @import("monitor.zig");
 /// Bounded reads of process records, links and descriptor metadata.
 pub const procfs = @import("procfs.zig");
+/// Decode grants and waiters from /proc/locks.
+pub const locks = @import("locks.zig");
 /// Checked directory iteration and depth-first traversal.
 pub const directory = @import("directory.zig");
 /// Parent and child synchronization for process group launch.
