@@ -23,10 +23,18 @@
     } \
 } while (0)
 
+#if defined(__x86_64__)
+_Static_assert(offsetof(ucontext_t, uc_mcontext) == 40, "machine context");
+#else
 _Static_assert(offsetof(ucontext_t, uc_mcontext) == 176, "machine context");
+#endif
 _Static_assert(sizeof(siginfo_t) == 128, "siginfo");
 
-#if defined(__aarch64__)
+#if defined(__x86_64__)
+#define SAVED_PC(ctx) ((ctx)->uc_mcontext.gregs[REG_RIP])
+#define SAVED_THREAD(ctx) (__builtin_thread_pointer() && (ctx)->uc_mcontext.gregs[REG_RSP])
+#define BREAKPOINT "int3"
+#elif defined(__aarch64__)
 #define SAVED_PC(ctx) ((ctx)->uc_mcontext.pc)
 /* AArch64 keeps TLS outside the general register array. */
 #define SAVED_THREAD(ctx) (__builtin_thread_pointer() && (ctx)->uc_mcontext.sp)
@@ -78,9 +86,11 @@ static void recurse(int sig) {
 static void breakpoint(int sig, siginfo_t *info, void *raw) {
     ucontext_t *ctx = raw;
     if (sig != SIGTRAP || info->si_signo != sig ||
-        (uintptr_t)info->si_addr != SAVED_PC(ctx)) failed = 1;
-    /* Skip the non-compressed breakpoint to resume at the next instruction. */
+        (uintptr_t)info->si_addr != (uintptr_t)SAVED_PC(ctx)) failed = 1;
+#if !defined(__x86_64__)
+    /* INT3 already saved the address following the breakpoint. */
     SAVED_PC(ctx) += 4;
+#endif
     hits++;
 }
 

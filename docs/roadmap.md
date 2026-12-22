@@ -43,6 +43,13 @@ Each HAL owns its descriptors, exception frames and context switches.
 one scheduling failure that passed on repetition and the remaining
 hardware limits. Hosted CI is pending.
 
+## M70 in progress
+
+The x86_64 Linux and native user archive builds with a matching SDK,
+musl runtime and two pinned BusyBox executables. Host tests passed with all
+three ABI selections. All 61 ELF files in the new archive identify x86-64.
+Kernel entry, platform devices and guest execution remain to be verified.
+
 ## Open work
 
 The following items remain outside M69.

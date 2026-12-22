@@ -63,6 +63,7 @@ pub fn extent(kind: Kind, index: u16, sources: u32) ?u64 {
     if (sources == 0 or sources > 1023 or index > 0x3fff) return null;
     return switch (kind) {
         .gicv3 => 0x10000,
+        .ioapic => 0x14,
         .plic => 0x20_0000 + @as(u64, index) * 0x1000 + 8,
         .aplic => 0x4000 + @as(u64, index) * 32 + 32,
         .imsic => 0x3004 + @as(u64, sources) * 4,

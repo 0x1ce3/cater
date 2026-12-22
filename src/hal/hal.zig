@@ -10,6 +10,7 @@ const build_options = @import("build_options");
 const arch_impl = switch (build_options.arch) {
     .riscv64 => @import("arch/riscv64/mod.zig"),
     .aarch64 => @import("arch/aarch64/mod.zig"),
+    .x86_64 => @compileError("use the initrd step for the x86_64 guest ABI"),
 };
 
 /// Neutral CPU descriptors and boot contexts.

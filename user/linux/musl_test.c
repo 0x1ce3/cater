@@ -78,7 +78,10 @@ static int exercise_memory(void) {
     return 0;
 }
 
-#if defined(__aarch64__)
+#if defined(__x86_64__)
+#define GUEST_MACHINE EM_X86_64
+#define GUEST_INTERP "/lib/ld-musl-x86_64.so.1"
+#elif defined(__aarch64__)
 #define GUEST_MACHINE EM_AARCH64
 #define GUEST_INTERP "/lib/ld-musl-aarch64.so.1"
 #elif defined(__riscv)

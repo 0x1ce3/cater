@@ -14,7 +14,7 @@ const Output = struct {
     archive: bool = false,
 };
 
-const archive_names = [_][]const u8{ "cater-riscv64.img", "cater-riscv64-ktest.img", "cater-aarch64.img", "cater-aarch64-ktest.img", "initrd.tar" };
+const archive_names = [_][]const u8{ "cater-riscv64.img", "cater-riscv64-ktest.img", "cater-aarch64.img", "cater-aarch64-ktest.img", "cater-x86_64.img", "cater-x86_64-ktest.img", "initrd.tar" };
 const outputs = blk: {
     const target_names = artifacts.user_apps ++ [_][]const u8{ "cater.elf", "cater-ktest.elf", "musl-test", "dynamic-test", "libplugin.so", "libcounter.so" };
     const tools = [_][]const u8{ "qemu-runner", "fatcheck", "mktar", "mkimage", "test", "root", "configurer", "prune" };

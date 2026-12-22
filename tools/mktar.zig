@@ -151,6 +151,11 @@ const LinuxBinary = enum {
 
     fn read(self: LinuxBinary, allocator: mem.Allocator, reader: *Io.Reader) ![]u8 {
         const expected: []const u8 = switch (arch) {
+            .x86_64 => switch (self) {
+                .busybox => "a8f8e4d190ee9a769d8e9487c3fd4b7031c7f3c3163bd20ab8a86d309c0a28eb",
+                .musl => "095b047c631447e4fa50401fa7ffce01f678587040d65ba18c574981dc630de5",
+                .alpine_busybox => "01a989eb4d1d04b0d146c790ac536abd88f374ec74a2e110c58910b840d42045",
+            },
             .aarch64 => switch (self) {
                 .busybox => "4153c38e5fae82970d47f082bd2de92cc52339220a601290b415de70e3990db0",
                 .musl => "53282acc2be8a08a9fdcf880334bf35bbfd0a13862b7f3616be3919fcda11793",

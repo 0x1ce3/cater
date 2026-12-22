@@ -211,7 +211,11 @@ int test_timerfd(void) {
     return 0;
 }
 
+#if defined(__x86_64__)
+_Static_assert(sizeof(struct epoll_event) == 12, "Linux epoll layout");
+#else
 _Static_assert(sizeof(struct epoll_event) == 16, "Linux epoll layout");
+#endif
 
 static void watch(int set, int op, int fd, uint32_t events, uint64_t data) {
     struct epoll_event e = { .events = events, .data.u64 = data };

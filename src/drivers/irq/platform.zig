@@ -177,7 +177,7 @@ pub fn activate(probe: Probe, allocator: std.mem.Allocator) !*const Probe {
         if (probe.kind != .gicv3) return error.UnsupportedController;
         break :blk .{ .gic = try @import("gicv3.zig").Gic(Registers, hal.Gic).init(registers, &resolved) };
     } else switch (probe.kind) {
-        .gicv3 => return error.UnsupportedController,
+        .gicv3, .ioapic => return error.UnsupportedController,
         .plic => .{ .plic = .{ .regs = registers, .sources = sources } },
         .aplic, .imsic => .{ .aplic = .{
             .regs = registers,

@@ -1,5 +1,5 @@
 //! Host QEMU interrupt topology selection. Build steps and the runner
-//! share the allowed modes. Guest detection always comes from the FDT.
+//! share the allowed modes. Guest detection uses the firmware handoff.
 
 const std = @import("std");
 
@@ -9,12 +9,14 @@ pub const Mode = enum {
     aplic,
     imsic,
     gicv3,
+    ioapic,
 
     /// Build a complete machine argument without accepting arbitrary options.
     pub fn machine(self: Mode, allocator: std.mem.Allocator, guests: u8) ![]const u8 {
         if (guests > 7 or (guests != 0 and self != .imsic)) return error.InvalidGuestCount;
         return switch (self) {
             .gicv3 => "virt,acpi=off,gic-version=3",
+            .ioapic => "q35",
             .plic => "virt,acpi=off",
             .aplic => "virt,acpi=off,aia=aplic",
             .imsic => try std.fmt.allocPrint(allocator, "virt,acpi=off,aia=aplic-imsic,aia-guests={d}", .{guests}),
@@ -23,13 +25,18 @@ pub const Mode = enum {
 
     /// QEMU routes slot five and the bridged peer to the same input.
     pub fn sharedPin(self: Mode) u32 {
-        return if (self == .gicv3) 36 else 33;
+        return switch (self) {
+            .gicv3 => 36,
+            .ioapic => 21,
+            else => 33,
+        };
     }
 
     fn validMessage(self: Mode, id: u32) bool {
         return switch (self) {
             .imsic => id >= 97 and id <= 255,
             .gicv3 => id >= 8192 and id < 8198,
+            .ioapic => id >= 32 and id < 38,
             else => false,
         };
     }
@@ -38,6 +45,7 @@ pub const Mode = enum {
     pub fn marker(self: Mode) []const u8 {
         return switch (self) {
             .gicv3 => "IRQ controller GICv3 ",
+            .ioapic => "IRQ controller IOAPIC ",
             .plic => "IRQ controller PLIC ",
             .aplic => "IRQ controller APLIC ",
             .imsic => "IRQ controller APLIC-IMSIC ",
@@ -65,7 +73,7 @@ pub const Options = struct {
 
     /// PCI endpoints can bypass the wired controller only with both features.
     pub fn directMessages(self: Options) bool {
-        return (self.controller == .imsic or self.controller == .gicv3) and self.msix;
+        return (self.controller == .imsic or self.controller == .gicv3 or self.controller == .ioapic) and self.msix;
     }
 
     /// Both disks retain a table BAR. A NIC or entropy device exposing
@@ -78,11 +86,11 @@ pub const Options = struct {
 };
 
 test "PCI vector visibility changes BAR counts independently of the interrupt file" {
-    for ([_]Mode{ .plic, .aplic, .imsic, .gicv3 }) |controller| {
+    for ([_]Mode{ .plic, .aplic, .imsic, .gicv3, .ioapic }) |controller| {
         var config: Options = .{ .controller = controller };
         try std.testing.expectEqual(8, config.assignedBars(true));
         try std.testing.expectEqual(6, config.assignedBars(false));
-        try std.testing.expectEqual(controller == .imsic or controller == .gicv3, config.directMessages());
+        try std.testing.expectEqual(controller == .imsic or controller == .gicv3 or controller == .ioapic, config.directMessages());
         config.msix = false;
         try std.testing.expectEqual(6, config.assignedBars(true));
         try std.testing.expectEqual(5, config.assignedBars(false));
@@ -137,7 +145,11 @@ fn checkCounters(mode: Mode, log: []const u8) !void {
 pub fn verifyMixed(mode: Mode, log: []const u8, rng: bool) !void {
     var description: [64]u8 = undefined;
     const wire = try std.fmt.bufPrint(&description, "  INTx IRQ {d} (no MSI-X capability)", .{mode.sharedPin()});
-    const owners = if (mode == .gicv3) "GICv3  eth0,eth1" else "APLIC-IMSIC  eth0,eth1";
+    const owners = switch (mode) {
+        .gicv3 => "GICv3  eth0,eth1",
+        .ioapic => "IOAPIC  eth0,eth1",
+        else => "APLIC-IMSIC  eth0,eth1",
+    };
     if (std.mem.count(u8, log, wire) != 2 or
         std.mem.count(u8, log, "  MSI-X IRQ ") != (if (rng) @as(usize, 3) else 2) or
         std.mem.count(u8, log, "queue 0 vector 0 of 1 ") != 1 or
