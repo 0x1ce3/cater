@@ -396,6 +396,7 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 | `epoll_create1` / `epoll_ctl` / `epoll_pwait` | `20` / `21` / `22` | Create, change or wait on an interest set |
 | `dup` / `dup3` | `23` / `24` | Duplicate POSIX file descriptors with optional `O_CLOEXEC` |
 | `fcntl` | `25` | Duplicate descriptors, control close-on-exec and change blocking mode, resize pipes and manage [record locks](#advisory-locks) |
+| `inotify_init1` / `inotify_add_watch` / `inotify_rm_watch` | `26` / `27` / `28` | Open a [file notification queue](#file-notifications), add or update a watch, or remove one |
 | `ioctl` | `29` | Read or change the [terminal session, foreground job, line modes and window](#terminal-control) or manage [pseudoterminals](#pseudoterminals), or read the [hardware clock](#wall-clock-and-deadlines) |
 | `flock` | `32` | Acquire, convert or release a [whole-file lock](#advisory-locks) |
 | `mkdirat` / `unlinkat` | `34` / `35` | Create or unlink files and empty directories on writable mounts |
@@ -504,6 +505,18 @@ An immediate conflict returns `EAGAIN`. Blocking commands wait regardless of `O_
 
 Suites 229–240 exercise the SDK, [commands](../README.md#advisory-locks), FAT32 across boots and [both musl clients](../user/linux/locks.c). They include queued descriptor rights, signal restart, concurrent close, six competing writers, exhausted split capacity and exit cleanup.
 
+### File notifications
+
+The [inotify ABI](../src/abi/inotify.zig) uses Linux RISC-V syscall numbers 26–28. [`inotifyInit1`](../user/lib/posix.zig) accepts `O_NONBLOCK` and `O_CLOEXEC`. The returned read-only descriptor supports `dup`, fork, descriptor passing, `F_SETFL`, `FIONREAD`, `poll`, `select` and epoll. Aliases compete for the same stream. A separate open queue receives an independent copy.
+
+Use `inotifyAddWatch(fd, path, mask)` to obtain a positive watch descriptor. Relative names use the caller's working directory. A second request for the same inode replaces its mask unless `IN_MASK_ADD` extends it or `IN_MASK_CREATE` rejects it with `EEXIST`. Combining the two, passing zero or specifying unknown bits returns `EINVAL`. Defined report bits are accepted on input for Linux compatibility. `IN_ONLYDIR` requires a directory, `IN_DONT_FOLLOW` stops before following the last link and `IN_EXCL_UNLINK` suppresses later activity on an unlinked child. `IN_ONESHOT` retires a watch after one match. `inotifyRmWatch(fd, wd)` removes it explicitly. Both paths queue `IN_IGNORED`. Unknown watch numbers return `EINVAL`.
+
+Each [event](https://man7.org/linux/man-pages/man7/inotify.7.html) starts with a signed watch number and unsigned mask, cookie and name length, each 32 bits. The optional direct child name includes its terminator and zero padding to a multiple of 16 bytes. A watch on the subject itself reports no name. `read` and `readv` deliver whole records. If the first record does not fit, the call fails with `EINVAL`. A bad destination preserves the failed record. A caller may receive the successful prefix before the error. Empty nonblocking reads return `EAGAIN`. Blocking reads are interruptible. `FIONREAD` reports queued wire bytes.
+
+The [SDK reader](../user/lib/notify.zig) owns a nonblocking, close-on-exec queue. `next(null)` waits indefinitely, `next(0)` drains without sleeping and a positive timeout uses a monotonic nanosecond budget. The borrowed name remains valid until the next call. Treat `IN_Q_OVERFLOW` as a request to rescan the underlying state. [`inotify` and `tail`](../README.md#file-notifications-and-log-following) demonstrate filtering and log rotation.
+
+[Suites 241–256](../user/apps/notify_tests.zig) check the SDK, file transfers, FAT32 across boots, both BusyBox builds, command output, file truncation and replacement. [Both musl clients](../user/linux/notify.c) exercise record boundaries, scattered copy failures, epoll, descriptor lifetime, queue pressure, concurrent readers and signal restart.
+
 ### File timestamps
 
 The [metadata personality](../src/personalities/file_metadata.zig) shares one retained target between lookup and the filesystem operation. `stat`, `fstat` and `fstatat` return signed seconds and normalized nanoseconds. [`statx`](https://man7.org/linux/man-pages/man2/statx.2.html) returns a 256-byte record. It reports `STATX_BASIC_STATS` and adds `STATX_BTIME` only for a known birth date. Unsupported extension fields are zero. The reserved request bit and simultaneous force-sync and cache-only flags return `EINVAL`. Local metadata is already in memory. Neither flag forces data writeback.
@@ -570,7 +583,7 @@ The [SDK](../user/lib/posix.zig) exposes [`fcntl`](https://man7.org/linux/man-pa
 | `F_GETLK`, `F_SETLK`, `F_SETLKW` | Query, change or wait for [process record locks](#advisory-locks). |
 | `F_OFD_GETLK`, `F_OFD_SETLK`, `F_OFD_SETLKW` | Use the same signed intervals with an open file description as the owner. |
 | `F_GETPIPE_SZ`, `F_SETPIPE_SZ` | Inspect or resize a [pipe](#file-and-pipe-transfers) using either end. |
-| `F_GETFL`, `F_SETFL` | Read file status flags or change `O_NONBLOCK` on a socket, pipe end or character device. Aliases from `dup` and `fork` see the same mode. The access mode stays fixed. The 64-bit ABI accepts the `O_LARGEFILE` bit supplied by musl without changing file behavior. Other mutable flags are unsupported. |
+| `F_GETFL`, `F_SETFL` | Read file status flags or change `O_NONBLOCK` on a socket, pipe end, event descriptor or supported character device. Aliases from `dup` and `fork` see the same mode. The access mode stays fixed. The 64-bit ABI accepts the `O_LARGEFILE` bit supplied by musl without changing file behavior. Other mutable flags are unsupported. |
 
 Each `PollFd` occupies eight bytes. Set `fd` and `events` before calling `ppoll(fds, timeout)`. The result counts entries with nonzero `revents`, including duplicate descriptors. The kernel ignores negative numbers, reports `POLLNVAL` for an invalid nonnegative descriptor and writes only `revents`. `POLLERR` and `POLLHUP` are reported even if omitted from `events`.
 
