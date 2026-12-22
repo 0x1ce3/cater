@@ -24,7 +24,7 @@ for reproducible examples.
 
 ## Repository maintenance
 
-**Implemented, awaiting final verification.** Guest tests have their own
+**Locally verified.** Guest tests have their own
 entry points in [src/ktest](../src/ktest/) and [user/tests](../user/tests/).
 Host tests use four roots. The build keeps the installed program names and
 the existing syscall numbers. Changes also cover command parsing, TCP stream
@@ -56,11 +56,14 @@ The [test guide](development/testing.md) describes local gates.
 
 - Passed locally on Windows with Zig 0.17.1, using one build job at a time.
   Formatting, 366 host tests, debug and safe images, normal and safe QEMU,
-  PCI, resource assignment, APLIC and mixed MSI-X checks passed.
+  PCI resource assignment, APLIC, IMSIC, mixed MSI-X and INTx fallback passed.
+  Multi-link, multicast and IPv6 checks passed over both MMIO and PCI.
 - The documentation links, commit checks, workflow selection tests and actionlint passed.
-- The M1–M68 message migration was tested in isolation. All original trees
-  and merge edges were verified. Published history remains unchanged.
-- Pending checks include IMSIC, Ethernet fixtures and hosted CI.
+- The isolated M1–M68 migration preserved the trees and parent order of
+  all 436 commits. The published branches retain their original history.
+- The maintenance merge requests full hosted acceptance. Check the
+  [CI runs](https://github.com/0x1ce3/cater/actions/workflows/ci.yml)
+  for both host platforms and all twelve guest configurations.
 
 ## History
 
