@@ -3,6 +3,9 @@
 //! Exports `Cpu`, `PerCpu`, `Trap`, `Mmu`, `Context`, `Smp`, `Time`, `Console`,
 //! and `Power` verified statically by `src/hal/hal.zig`.
 
+/// Instruction images used by the kernel integration tests.
+pub const TestImages = @import("test_images.zig");
+
 const csr = @import("csr.zig");
 const sbi = @import("sbi.zig");
 const trap = @import("trap.zig");

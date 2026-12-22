@@ -734,6 +734,10 @@ fn multipleSegments(output: []const u8) bool {
 }
 
 fn completeSuites(output: []const u8, first: bool, rng: bool) bool {
+    if (@import("suite_report.zig").kernelMismatch(output)) |index| {
+        std.debug.print("Missing or mismatched kernel suite marker {d}\n", .{index});
+        return false;
+    }
     if (@import("suite_report.zig").mismatch(output, first, rng)) |index| {
         std.debug.print("Missing or mismatched U-mode suite marker {d}\n", .{index});
         return false;

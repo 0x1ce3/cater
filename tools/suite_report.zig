@@ -323,17 +323,31 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
     return check(output, &titles);
 }
 
+/// Match the kernel report before PID 1 takes over the console.
+pub fn kernelMismatch(output: []const u8) ?usize {
+    const titles = [_][]const u8{
+        "SMP topology",    "Buddy PMM", "8 preemptive workers", "ObjectHeader",
+        "Per-process CoW", "VFS (",     "Hardware U-mode",      "Dual syscall personalities",
+    };
+    const boundary = mem.indexOf(u8, output, "[UTEST]") orelse output.len;
+    return matchReport(output[0..boundary], &titles, "[ktest]", "Kernel");
+}
+
 fn check(output: []const u8, titles: []const []const u8) ?usize {
+    return matchReport(output, titles, "[UTEST]", "U-Mode");
+}
+
+fn matchReport(output: []const u8, titles: []const []const u8, comptime tag: []const u8, comptime mode: []const u8) ?usize {
     var tail = output;
     var buffer: [128]u8 = undefined;
     for (titles, 1..) |title, index| {
-        const at = mem.indexOf(u8, tail, "[UTEST] [PASS ") orelse return index;
-        const marker = std.fmt.bufPrint(&buffer, "[UTEST] [PASS {d}/{d}] {s}", .{ index, titles.len, title }) catch unreachable;
+        const at = mem.indexOf(u8, tail, tag ++ " [PASS ") orelse return index;
+        const marker = std.fmt.bufPrint(&buffer, tag ++ " [PASS {d}/{d}] {s}", .{ index, titles.len, title }) catch unreachable;
         if (!mem.startsWith(u8, tail[at..], marker)) return index;
         tail = tail[at + marker.len ..];
     }
-    const summary = std.fmt.bufPrint(&buffer, "[UTEST] === All {d} U-Mode Integration Suites Passed ===", .{titles.len}) catch unreachable;
-    if (mem.indexOf(u8, tail, "[UTEST] [PASS ") != null or mem.indexOf(u8, tail, summary) == null)
+    const summary = std.fmt.bufPrint(&buffer, tag ++ " === All {d} " ++ mode ++ " Integration Suites Passed ===", .{titles.len}) catch unreachable;
+    if (mem.indexOf(u8, tail, tag ++ " [PASS ") != null or mem.indexOf(u8, tail, summary) == null)
         return titles.len + 1;
     return null;
 }
@@ -351,4 +365,20 @@ test "suite reports reject skips, duplicates, wrong totals, incorrect titles and
     try t.expectEqual(2, check(a ++ "[UTEST] [PASS 2/2] wrong\n" ++ end, &titles).?);
     try t.expectEqual(3, check(a ++ b, &titles).?);
     try t.expectEqual(3, check(a ++ b ++ b ++ end, &titles).?);
+}
+
+test "kernel reports require all eight markers in order before PID 1" {
+    const t = std.testing;
+    const a = "[ktest] [PASS 1/8] SMP topology\n";
+    const b = "[ktest] [PASS 2/8] Buddy PMM\n";
+    const rest = "[ktest] [PASS 3/8] 8 preemptive workers\n[ktest] [PASS 4/8] ObjectHeader\n" ++
+        "[ktest] [PASS 5/8] Per-process CoW\n[ktest] [PASS 6/8] VFS (\n" ++
+        "[ktest] [PASS 7/8] Hardware U-mode\n[ktest] [PASS 8/8] Dual syscall personalities\n";
+    const end = "[ktest] === All 8 Kernel Integration Suites Passed ===\n";
+    try t.expect(kernelMismatch(a ++ b ++ rest ++ end ++ "[UTEST] start") == null);
+    try t.expectEqual(1, kernelMismatch(b ++ a ++ rest ++ end).?);
+    try t.expectEqual(2, kernelMismatch(a ++ a ++ b ++ rest ++ end).?);
+    try t.expectEqual(2, kernelMismatch(a ++ rest ++ end).?);
+    try t.expectEqual(2, kernelMismatch(a ++ "[ktest] [PASS 2/9] Buddy PMM\n").?);
+    try t.expectEqual(9, kernelMismatch(a ++ b ++ rest ++ "[UTEST]" ++ end).?);
 }

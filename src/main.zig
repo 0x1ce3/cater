@@ -34,7 +34,7 @@ const mm_slab = @import("mm/slab.zig");
 const mm_kernel = @import("mm/kernel_space.zig");
 const subsystems = @import("subsystems/mod.zig");
 const personalities = @import("personalities/mod.zig");
-const ktest = @import("ktest.zig");
+const ktest = @import("ktest/mod.zig");
 
 // Ensure the Limine boot adapter and its request sections are linked into the kernel binary.
 comptime {

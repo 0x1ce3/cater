@@ -19,6 +19,9 @@ comptime {
     verifyArchContract(arch_impl);
 }
 
+/// Architecture-specific user programs for integration tests.
+pub const TestImages = if (build_options.ktest) arch_impl.TestImages else void;
+
 /// CPU control, interrupt masking, and memory barrier primitives.
 pub const Cpu = arch_impl.Cpu;
 
