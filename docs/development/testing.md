@@ -51,4 +51,4 @@ Use `-j1` on memory-constrained hosts. Keep QEMU tests sequential because they s
 | `zig build run -Dudp-port=53537` | Forward host loopback port 53537 to guest UDP port 2223 for `udpechod`. |
 | `zig build run` | Launch interactive QEMU (`-machine virt,acpi=off -smp 4`) booting PID 1 `/bin/init` -> `/bin/sh` with `bochs-display` Flanterm output and interrupt-driven stdio serial. |
 | `zig build prune` | After builds stop, retain at least two local copies per image, initrd, kernel, app and host tool. Include Zig's local configuration program and the cache cleaner. Reserve as many test binaries as test roots for both naming conventions. Preserve the running cleaner and compiler outputs with live manifests. Retire matching objects and debug files with each removed binary and invalidate retired archive steps. Use `zig build prune -- --dry-run` for a preview. |
-| `zig build setup-hooks` | Point Git `core.hooksPath` to `scripts/git-hooks` so `pre-commit` checks formatting automatically. |
+| `zig build setup-hooks` | Enable the formatting and commit message hooks. The latter uses Python 3. |

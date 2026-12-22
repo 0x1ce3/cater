@@ -8,7 +8,7 @@
 
 On Ubuntu 26.04, CI installs the emulator, UEFI firmware and Bochs display ROM with `sudo apt-get install qemu-system-riscv qemu-efi-riscv64 seabios`.
 
-## Quick Start
+## Quick start
 
 ```sh
 # 1. Enable formatting and message hooks for contributors with Python 3
@@ -29,6 +29,11 @@ zig build run -j1
 ```
 
 > `tools/qemu_runner.zig` automatically searches standard Windows (`C:\Program Files\qemu\share\`) and Linux (`/usr/share/qemu-efi-riscv64/`, `/usr/share/qemu/`) EDK2 paths. Override with `-Dfw-code=<path>` and `-Dfw-vars=<path>` if installed elsewhere.
+
+To use another QEMU executable without changing your system installation,
+run `zig build test-qemu -j1 -Dqemu=/path/to/qemu-system-riscv64`.
+If a boot produces no serial output, first check the selected executable
+with `--version`, then check firmware discovery.
 
 The default initrd omits debug information from the Cater apps. Use `zig build -Duser-symbols=timeout` to keep it for one named app. The kernel's debug settings and runtime safety checks are independent of this option.
 
