@@ -10,18 +10,10 @@ const procfs = cater.procfs;
 const io = cater.io;
 
 const usage = "usage: pfiles [-v] [pid]\n" ++
-    "List open files. Use 0 for this process and -v for offsets, octal flags, inodes and pipe occupancy.\n";
+    "List open files. Use 0 for this process and -v for offsets, octal flags, inodes, pipe occupancy and watch queues.\n";
 
 fn target(path: []const u8) !void {
-    var start: usize = 0;
-    for (path, 0..) |c, i| {
-        if (c >= ' ' and c <= '~' and c != '\\') continue;
-        try io.writeFully(1, path[start..i]);
-        const hex = "0123456789abcdef";
-        try io.writeFully(1, &.{ '\\', 'x', hex[c >> 4], hex[c & 15] });
-        start = i + 1;
-    }
-    try io.writeFully(1, path[start..]);
+    try io.writeEscaped(1, path);
     try io.writeFully(1, "\n");
 }
 
@@ -49,6 +41,8 @@ fn printRow(dir: i32, fd: u32, verbose: bool) !void {
         try io.writeFully(1, try std.fmt.bufPrint(&prefix, "{d:>2} {d:>10} {o:0>8} {d:>12} ", .{
             fd, info.pos, info.flags, info.ino,
         }));
+        if (info.notify_bytes) |bytes|
+            try io.writeFully(1, try std.fmt.bufPrint(&prefix, "[{d} watches, {d} bytes] ", .{ info.watches, bytes }));
         if (info.pipe_size) |capacity|
             try io.writeFully(1, try std.fmt.bufPrint(&prefix, "[{d}/{d} bytes] ", .{ info.pipe_bytes.?, capacity }));
         return target(path);

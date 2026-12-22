@@ -30,6 +30,20 @@ pub fn writeFully(fd: i32, str: []const u8) error{WriteFailed}!void {
     }
 }
 
+/// Write a path component without emitting control sequences or embedded
+/// newlines. Escape backslashes so each escaped byte is unambiguous.
+pub fn writeEscaped(fd: i32, text: []const u8) !void {
+    var start: usize = 0;
+    for (text, 0..) |c, i| {
+        if (c >= ' ' and c <= '~' and c != '\\') continue;
+        try writeFully(fd, text[start..i]);
+        const hex = "0123456789abcdef";
+        try writeFully(fd, &.{ '\\', 'x', hex[c >> 4], hex[c & 15] });
+        start = i + 1;
+    }
+    try writeFully(fd, text[start..]);
+}
+
 /// Formats and writes to stdout (`fd 1`) using a fixed 512-byte stack buffer.
 pub fn print(comptime fmt: []const u8, args: anytype) void {
     var buf: [512]u8 = undefined;

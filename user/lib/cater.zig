@@ -10,6 +10,8 @@ pub const abi = @import("cater_abi");
 pub const posix = @import("posix.zig");
 /// Counter and timer records and fixed-capacity epoll loops.
 pub const events = @import("events.zig");
+/// Buffered file and directory watches with optional timeouts.
+pub const notify = @import("notify.zig");
 /// Joinable freestanding user threads with guarded stacks.
 pub const Thread = @import("thread.zig").Thread;
 /// Unix98 pseudoterminals and controlling-session launch.
