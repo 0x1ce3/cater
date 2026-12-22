@@ -1,6 +1,6 @@
 //! Layer 3 PCI memory decoder transactions. Only the boot CPU may call
 //! these routines, before drivers and secondary CPUs can touch a device.
-//! Configuration probes always restore decoding, even on malformed masks.
+//! Probes resume decoding only after verifying the original register images.
 //! All allocations for a commit finish before the first register write.
 
 const std = @import("std");
@@ -9,17 +9,25 @@ const planner = @import("pci_resources.zig");
 const Resource = planner.Resource;
 const Span = planner.Span;
 const Allocator = std.mem.Allocator;
-const memory_enable: u16 = 2;
+// Downstream MMIO and upstream DMA require both bridge command bits.
+// Endpoint bus mastering remains a driver decision after queue setup.
+const bridge_enable: u16 = 6;
 const decode_and_dma: u16 = 7;
 
-fn probePair(cfg: anytype, offset: u8, low: u32, high: u32, wide: bool) u64 {
+fn probePair(cfg: anytype, offset: u8, low: u32, high: u32, wide: bool) !u64 {
     cfg.write(u32, offset, 0xffffffff);
     if (wide) cfg.write(u32, offset + 4, 0xffffffff);
     const lo = cfg.read(u32, offset);
     const hi: u64 = if (wide) cfg.read(u32, offset + 4) else 0;
     if (wide) cfg.write(u32, offset + 4, high);
     cfg.write(u32, offset, low);
+    if (cfg.read(u32, offset) != low or (wide and cfg.read(u32, offset + 4) != high)) return error.RollbackFailed;
     return hi << 32 | lo;
+}
+
+fn restoreCommand(cfg: anytype, command: u16) !void {
+    cfg.write(u16, 4, command);
+    if (cfg.read(u16, 4) != command) return error.RollbackFailed;
 }
 
 /// Measure a type-0 or type-1 function with decoding and DMA stopped.
@@ -28,7 +36,16 @@ fn probePair(cfg: anytype, offset: u8, low: u32, high: u32, wide: bool) u64 {
 pub fn measure(cfg: anytype, owner: usize, bus: u8, bridge: bool, secondary: u8, ranges: []const u8, buf: *[7]Resource) ![]Resource {
     const command = cfg.read(u16, 4);
     cfg.write(u16, 4, command & ~decode_and_dma);
-    defer cfg.write(u16, 4, command);
+    const rows = measureStopped(cfg, owner, bus, bridge, secondary, ranges, buf) catch |err| {
+        // Never re-enable a decoder that still holds the probe mask.
+        if (err != error.RollbackFailed) try restoreCommand(cfg, command);
+        return err;
+    };
+    try restoreCommand(cfg, command);
+    return rows;
+}
+
+fn measureStopped(cfg: anytype, owner: usize, bus: u8, bridge: bool, secondary: u8, ranges: []const u8, buf: *[7]Resource) ![]Resource {
     if (cfg.read(u16, 4) & decode_and_dma != 0) return error.DecodeActive;
     var count: usize = 0;
     const limit: u8 = if (bridge) 2 else 6;
@@ -40,7 +57,7 @@ pub fn measure(cfg: anytype, owner: usize, bus: u8, bridge: bool, secondary: u8,
         const wide = low & 6 == 4;
         if (wide and slot + 1 >= limit) return error.InvalidBar;
         const high = if (wide) cfg.read(u32, offset + 4) else 0;
-        const mask = probePair(cfg, offset, low, high, wide);
+        const mask = try probePair(cfg, offset, low, high, wide);
         const raw = @as(u64, high) << 32 | low;
         if (try layout.Bar.measure(raw, mask)) |bar| {
             buf[count] = .{
@@ -66,6 +83,7 @@ pub fn measure(cfg: anytype, owner: usize, bus: u8, bridge: bool, secondary: u8,
         cfg.write(u32, rom_offset, 0xfffff800);
         const mask = cfg.read(u32, rom_offset) & 0xfffff800;
         cfg.write(u32, rom_offset, rom);
+        if (cfg.read(u32, rom_offset) != rom) return error.RollbackFailed;
         if (mask == 0 or rom_base == 0) return error.InvalidRom;
         const size: u32 = ~mask + 1;
         if (!std.math.isPowerOfTwo(size) or rom_base & (size - 1) != 0) return error.InvalidRom;
@@ -178,7 +196,7 @@ pub fn commit(allocator: Allocator, devices: anytype, resources: []const Resourc
     for (resources) |res| {
         const span = res.span orelse continue;
         const cfg = devices[res.owner].config;
-        const forward = res.kind == .bridge and cfg.read(u16, 4) & memory_enable == 0;
+        const forward = res.kind == .bridge and cfg.read(u16, 4) & bridge_enable != bridge_enable;
         if (!res.changed() and !forward) continue;
         const cmd = &commands[res.owner];
         if (!cmd.used) {
@@ -193,7 +211,7 @@ pub fn commit(allocator: Allocator, devices: anytype, resources: []const Resourc
                 try addWrite(allocator, &changes, cfg, res.owner, offset, @as(u32, @truncate(span.first)) | flags);
             },
             .bridge => {
-                cmd.after |= memory_enable;
+                cmd.after |= bridge_enable;
                 if (res.wide) {
                     try addWrite(allocator, &changes, cfg, res.owner, 0x28, @truncate(span.first >> 32));
                     try addWrite(allocator, &changes, cfg, res.owner, 0x2c, @truncate(span.last >> 32));
@@ -229,6 +247,8 @@ const Mock = struct {
     words: [64]u32 = @splat(0),
     masks: [64]u32 = @splat(0),
     rejected: ?u8 = null,
+    fail_restore: ?u8 = null,
+    seen: bool = false,
     unsafe: bool = false,
     locked: bool = false,
 
@@ -238,6 +258,10 @@ const Mock = struct {
 
     fn write(self: *Mock, comptime T: type, offset: u8, value: T) void {
         const index = offset / 4;
+        if (self.fail_restore == offset) {
+            if (self.seen) return;
+            self.seen = true;
+        }
         if (T == u16) {
             std.debug.assert(offset == 4);
             if (!self.locked) self.words[1] = (self.words[1] & 0xffff0000) | value;
@@ -283,9 +307,27 @@ test "PCI probe restores a mixed function with ROM, I/O and paired memory BARs" 
     try t.expect(!config.unsafe);
 }
 
+test "PCI probes leave decoding off when a BAR, ROM or command refuses restoration" {
+    for ([_]u8{ 4, 0x14, 0x20, 0x24, 0x30 }) |offset| {
+        var cfg: Mock = .{ .fail_restore = offset };
+        cfg.words[1] = 0xcafe0407;
+        cfg.words[5] = 0x40100000;
+        cfg.masks[5] = 0xfffff000;
+        cfg.words[8] = 12;
+        cfg.masks[8] = 0xffffc000;
+        cfg.masks[9] = 0xffffffff;
+        cfg.words[12] = 0x40200001;
+        cfg.masks[12] = 0xfffc0001;
+        var buf: [7]Resource = undefined;
+        try t.expectError(error.RollbackFailed, measure(&cfg, 0, 0, false, 0, &.{}, &buf));
+        try t.expectEqual(0xcafe0400, cfg.words[1]);
+        try t.expect(!cfg.unsafe);
+    }
+}
+
 test "PCI failed low BAR write restores the high half, sibling BAR and parent bridge" {
     var port: Mock = .{};
-    port.words[1] = 0x35700004;
+    port.words[1] = 0x35700000;
     port.words[8] = 0x0000fff0;
     port.words[9] = 0x0001fff1;
     port.masks[8] = 0xfff0fff0;

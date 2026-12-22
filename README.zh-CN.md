@@ -35,7 +35,7 @@ zig build test
 # 3. 编译内核 ELF、49 个用户态程序、musl 加载器、两个共享库、initrd.tar 及 64 MiB GPT+FAT32 UEFI 启动镜像
 zig build
 
-# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 211 组用户态测试，验证文件持久化、网络收发和 Linux 程序
+# 4. 四核 QEMU 启动两次，每次运行 8 组内核测试和 212 组用户态测试，验证文件持久化、网络收发和 Linux 程序
 zig build test-qemu
 
 # 5. 启动交互式 QEMU（引导 PID 1 /bin/init -> 交互式 /bin/sh，同时展示 Flanterm 与串口）
@@ -405,9 +405,9 @@ zig build run -Dvirtio-pci=true
 
 进入 Cater 后执行 `lspci`，可查看主桥、显示控制器、两个 VirtIO 磁盘、网卡和随机数设备的总线地址、设备编号和中断号。两种模式都可以使用 `netinfo` 和 `ping`，并共用同一个 `cater-data.img`。切换模式前请执行 `poweroff` 关机。
 
-执行 `lspci -v` 可查看各内存 BAR 的容量、位宽、桥转发窗口及分配来源。用 `lspci` 输出的总线号、插槽号和功能号可以筛选单个设备，例如 `lspci -s 00:00.0 -v`。若 BAR 标有 `unassigned`，内核会跳过该设备的驱动绑定。
+执行 `lspci -v` 可查看各内存 BAR 的容量、位宽、桥转发窗口及分配来源。桥下的 `Buses 01-03 kernel` 表示内核分配了 `01` 至 `03` 这段总线号，`firmware` 表示沿用固件分配。用 `lspci` 输出的总线号、插槽号和功能号可以筛选单个设备，例如 `lspci -s 00:00.0 -v`。若 BAR 标有 `unassigned`，内核会跳过该设备的驱动绑定。
 
-执行 `zig build test-pci` 可在专用测试内核中清除 VirtIO 内存分配，再验证 Cater 能否重新分配资源并使用两个磁盘、网卡和随机数设备。第二次启动时，网卡位于三级 PCIe 桥后，每座桥的两个内存转发窗口也会被清空。可加 `-Dvirtio-rng=false` 验证未挂载随机数设备的情况。
+执行 `zig build test-pci` 可在专用测试内核中清除 VirtIO 内存分配，再验证 Cater 能否重新分配资源并使用两个磁盘、网卡和随机数设备。第二次启动时，网卡位于三级 PCIe 桥后，测试会同时清空这三座桥的总线编号和各自的两个内存转发窗口，并验证另一座根端口仍保留固件原先分配的总线号。可加 `-Dvirtio-rng=false` 验证未挂载随机数设备的情况。
 
 执行 `zig build test-qemu -Dvirtio-pci=true` 可在临时数据盘上测试网卡直连和经过 PCIe 桥的两种配置。启动或测试时可加 `-Dqemu=<路径>` 指定 QEMU 可执行文件。详见 [PCIe 驱动说明](docs/vfs-and-drivers.md#7-pcie-and-virtio-pci)。
 

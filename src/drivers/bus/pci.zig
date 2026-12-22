@@ -10,6 +10,7 @@ const log = @import("../../ke/log.zig");
 const fdt = @import("fdt.zig");
 const layout = @import("pci_layout.zig");
 const planner = @import("pci_resources.zig");
+const numbering = @import("pci_buses.zig");
 const config_io = @import("pci_config.zig");
 const native = @import("../../abi/native.zig");
 const Bdf = layout.Bdf;
@@ -60,7 +61,7 @@ pub const Access = struct {
     }
 };
 
-/// A type-0 function on a firmware-configured bus. The configuration page
+/// A type-0 function on a validated bus. The configuration page
 /// remains mapped while the driver owns this function.
 pub const Endpoint = struct {
     config: Access,
@@ -83,7 +84,12 @@ const Function = struct {
     config: Access,
     location: Bdf,
     entry: Entry,
+    bus_before: ?u32 = null,
     bars: [6]?layout.Bar = @splat(null),
+
+    fn lessThan(_: void, a: Function, b: Function) bool {
+        return a.location.offset(0) < b.location.offset(0);
+    }
 
     fn include(self: *Function, resource: planner.Resource) void {
         const report = &self.entry.resources;
@@ -123,6 +129,7 @@ pub const Host = struct {
     interrupt_mask: []const u8,
     plic: u32,
     allocator: std.mem.Allocator,
+    bus_pages: []?addr.VirtAddr = &.{},
     devices: std.ArrayList(Function) = .empty,
     cursor: usize = 0,
     available: bool = false,
@@ -177,46 +184,39 @@ pub const Host = struct {
         return layout.route(self.interrupt_map, self.interrupt_mask, self.plic, bdf, pin);
     }
 
-    fn scan(self: *Host) !void {
-        const buses = self.topology.buses;
-        var bus: u16 = buses.first;
-        while (bus <= buses.last) : (bus += 1) {
-            if (bus != buses.first and self.topology.upstream[bus] == null) continue;
-            const base = self.ecam.add(@as(u64, bus - buses.first) * bus_bytes);
-            const current = try kernel.mapMmio(base, bus_bytes);
-            var devfn: u16 = 0;
-            while (devfn < 256) {
-                const bdf = Bdf{ .bus = @intCast(bus), .slot = @intCast(devfn >> 3), .function = @truncate(devfn) };
-                const cfg = Access{ .base = current.add(bdf.offset(bdf.bus)) };
-                const id = cfg.read(u32, 0);
-                const present = id & 0xffff != 0xffff and id & 0xffff != 0;
-                const header = if (present) cfg.read(u8, 0x0e) else 0;
-                devfn += if (bdf.function == 0 and header & 0x80 == 0) @as(u16, 8) else 1;
-                if (!present) continue;
-                log.info(.pci, "{x:0>2}:{x:0>2}.{d} {x:0>4}:{x:0>4}", .{ bdf.bus, bdf.slot, bdf.function, id & 0xffff, id >> 16 });
-                const class = cfg.read(u32, 8);
-                var entry = Entry{ .info = .{
-                    .vendor = @truncate(id),
-                    .device = @truncate(id >> 16),
-                    .bus = bdf.bus,
-                    .slot = bdf.slot,
-                    .function = bdf.function,
-                    .class_code = @truncate(class >> 24),
-                    .subclass = @truncate(class >> 16),
-                    .prog_if = @truncate(class >> 8),
-                    .revision = @truncate(class),
-                    .header_type = header & 0x7f,
-                    .irq = self.route(bdf, cfg.read(u8, 0x3d)) orelse 0,
-                } };
-                if (entry.info.header_type == 1) {
-                    const secondary = cfg.read(u8, 0x19);
-                    const last = cfg.read(u8, 0x1a);
-                    try self.topology.attach(bdf, cfg.read(u8, 0x18), secondary, last);
-                    entry.resources.secondary = secondary;
-                    entry.resources.subordinate = last;
-                }
-                try self.devices.append(self.allocator, .{ .config = cfg, .location = bdf, .entry = entry });
-            }
+    fn scanBus(self: *Host, bus: u8) !void {
+        const index = bus - self.topology.buses.first;
+        // A retry can route a different bridge through the same ECAM
+        // page. Reuse the mapping but always reread the configuration.
+        if (self.bus_pages[index] == null) {
+            const base = self.ecam.add(@as(u64, index) * bus_bytes);
+            self.bus_pages[index] = try kernel.mapMmio(base, bus_bytes);
+        }
+        const current = self.bus_pages[index].?;
+        var devfn: u16 = 0;
+        while (devfn < 256) {
+            const bdf = Bdf{ .bus = bus, .slot = @intCast(devfn >> 3), .function = @truncate(devfn) };
+            const cfg = Access{ .base = current.add(bdf.offset(bdf.bus)) };
+            const id = cfg.read(u32, 0);
+            const present = id & 0xffff != 0xffff and id & 0xffff != 0;
+            const header = if (present) cfg.read(u8, 0x0e) else 0;
+            devfn += if (bdf.function == 0 and header & 0x80 == 0) @as(u16, 8) else 1;
+            if (!present) continue;
+            const class = cfg.read(u32, 8);
+            const entry = Entry{ .info = .{
+                .vendor = @truncate(id),
+                .device = @truncate(id >> 16),
+                .bus = bdf.bus,
+                .slot = bdf.slot,
+                .function = bdf.function,
+                .class_code = @truncate(class >> 24),
+                .subclass = @truncate(class >> 16),
+                .prog_if = @truncate(class >> 8),
+                .revision = @truncate(class),
+                .header_type = header & 0x7f,
+                .irq = self.route(bdf, cfg.read(u8, 0x3d)) orelse 0,
+            } };
+            try self.devices.append(self.allocator, .{ .config = cfg, .location = bdf, .entry = entry });
         }
     }
 
@@ -233,8 +233,44 @@ pub const Host = struct {
     /// Enumerate and reserve all memory resources before any driver can
     /// enable bus mastering. Firmware-owned assignments never move.
     pub fn prepare(self: *Host, comptime pci_assignment: bool) !void {
-        try self.scan();
-        if (pci_assignment) try @import("pci_fixture.zig").clear(self.devices.items);
+        const buses = self.topology.buses;
+        self.bus_pages = try self.allocator.alloc(?addr.VirtAddr, @as(usize, buses.last) + 1 - buses.first);
+        defer {
+            self.allocator.free(self.bus_pages);
+            self.bus_pages = &.{};
+        }
+        @memset(self.bus_pages, null);
+        self.configure(pci_assignment) catch |err| {
+            for (self.devices.items) |device| {
+                if (device.bus_before != null) {
+                    try numbering.rollback(self);
+                    break;
+                }
+            }
+            return err;
+        };
+    }
+
+    fn configure(self: *Host, comptime pci_assignment: bool) !void {
+        if (pci_assignment) {
+            try numbering.scan(self, scanBus);
+            try @import("pci_fixture.zig").clear(self.devices.items);
+            self.devices.clearRetainingCapacity();
+            self.topology = .{ .buses = self.topology.buses };
+        }
+        try numbering.scan(self, scanBus);
+        // Sorting by BDF preserves driver priority and guarantees parents
+        // precede children in both register journals.
+        std.sort.heap(Function, self.devices.items, {}, Function.lessThan);
+        var assigned_buses: usize = 0;
+        var retained_buses: usize = 0;
+        for (self.devices.items) |device| {
+            const f = device.entry.info;
+            log.info(.pci, "{x:0>2}:{x:0>2}.{d} {x:0>4}:{x:0>4}", .{ f.bus, f.slot, f.function, f.vendor, f.device });
+            if (f.header_type != 1) continue;
+            if (device.bus_before != null) assigned_buses += 1 else retained_buses += 1;
+        }
+        log.info(.pci, "PCI buses assigned={d} retained={d}", .{ assigned_buses, retained_buses });
         var windows: std.ArrayList(layout.Window) = .empty;
         defer windows.deinit(self.allocator);
         if (self.ranges.len % 28 != 0) return error.InvalidWindow;
@@ -263,7 +299,7 @@ pub const Host = struct {
             plan.reset();
             if (err != error.WriteRejected or !plan.firmwareRouted()) return err;
             for (self.devices.items) |device| {
-                if (device.entry.info.header_type == 1 and device.config.read(u16, 4) & 2 == 0) return err;
+                if (device.entry.info.header_type == 1 and device.config.read(u16, 4) & 6 != 6) return err;
             }
             log.warn(.pci, "PCI resource update rolled back", .{});
         };

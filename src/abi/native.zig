@@ -263,6 +263,8 @@ pub const PciResources = extern struct {
     pub const prefetch_changed: u8 = 4;
     /// The prefetchable aperture supports upper address registers.
     pub const prefetch_wide: u8 = 8;
+    /// The kernel numbered this bridge during enumeration.
+    pub const bus_assigned: u8 = 16;
 };
 
 /// Primary interface snapshot. IPv4 addresses are numeric with the first

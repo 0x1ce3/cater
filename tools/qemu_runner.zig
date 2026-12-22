@@ -306,12 +306,13 @@ pub fn main(init: std.process.Init) !void {
     // A different lease and prefix expose a guest that still hardcodes SLIRP defaults.
     argv.items[netdev_index] = "user,id=net0,ipv4=on,ipv6=on,net=10.42.0.0/16,host=10.42.0.2,dns=10.42.0.3,dhcpstart=10.42.1.42,hostfwd=tcp:127.0.0.1:53536-10.42.1.42:2222,hostfwd=udp:127.0.0.1:53537-10.42.1.42:2223";
     if (pci) {
-        // The second boot must find the NIC behind a firmware-configured
-        // bridge and route its INTx pin through a different root slot.
+        // Exercise a new INTx route through a root port. The assignment
+        // test keeps an additional firmware range beside the switch.
         argv.shrinkRetainingCapacity(common_len);
         if (pci_assignment) {
             try argv.appendSlice(arena, &.{
                 "-device", "pcie-root-port,id=pcieroot,addr=6,chassis=1",
+                "-device", "pcie-root-port,id=spare,addr=7,chassis=3",
                 "-device", "x3130-upstream,id=switchbus,bus=pcieroot,addr=0",
                 "-device", "xio3130-downstream,id=netport,bus=switchbus,addr=1,chassis=2",
             });
@@ -1014,11 +1015,18 @@ fn runTestBoot(
         const ports: u8 = if (boot == .second) 3 else 0;
         const initial = try std.fmt.allocPrint(arena, "PCI fixture cleared={d} ports={d}", .{ bars, ports });
         const final = try std.fmt.allocPrint(arena, "PCI memory assigned={d} windows={d} pending=0", .{ bars, ports * 2 });
-        const report = try std.fmt.allocPrint(arena, "PCI resources assigned={d} windows={d} bridges={d} ", .{ bars, ports * 2, ports });
+        const bridges: u8 = if (boot == .second) 4 else 0;
+        const paths = if (boot == .second) "PCI paths assigned=3 retained=1 nics=1 depth=3" else "PCI paths assigned=0 retained=0 nics=1 depth=0";
+        const bus_state = if (boot == .second) "PCI buses assigned=3 retained=1" else "PCI buses assigned=0 retained=0";
+        const report = try std.fmt.allocPrint(arena, "PCI resources assigned={d} windows={d} bridges={d} ", .{ bars, ports * 2, bridges });
         if (mem.indexOf(u8, captured.items, initial) == null or mem.indexOf(u8, captured.items, final) == null or
-            mem.indexOf(u8, captured.items, report) == null or
-            (boot == .second and mem.indexOf(u8, captured.items, "03:00.0 1af4:1041") == null)) return error.PciAssignmentFailed;
-    } else if (mem.indexOf(u8, captured.items, "PCI memory assigned=0 windows=0 pending=0") == null or
+            mem.indexOf(u8, captured.items, paths) == null or
+            mem.indexOf(u8, captured.items, bus_state) == null or mem.indexOf(u8, captured.items, report) == null or
+            (boot == .second and (mem.indexOf(u8, captured.items, "03:00.0 1af4:1041") == null or
+                mem.indexOf(u8, captured.items, "VirtIO Ethernet (PCI, IRQ 35)") == null))) return error.PciAssignmentFailed;
+    } else if (mem.indexOf(u8, captured.items, "PCI paths assigned=0 ") == null or
+        mem.indexOf(u8, captured.items, "PCI buses assigned=0 ") == null or
+        mem.indexOf(u8, captured.items, "PCI memory assigned=0 windows=0 pending=0") == null or
         mem.indexOf(u8, captured.items, "PCI resources assigned=0 windows=0 ") == null or
         mem.indexOf(u8, captured.items, "PCI fixture cleared=") != null) return error.PciFirmwareChanged;
     const transport_ok = mem.indexOf(u8, captured.items, disk) != null and mem.indexOf(u8, captured.items, nic) != null and

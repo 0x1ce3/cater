@@ -97,10 +97,79 @@ fn commands() void {
     }
 }
 
+fn topology() void {
+    const absent = std.math.maxInt(u8);
+    var parents: [256]u8 = @splat(absent);
+    var limits: [256]u8 = @splat(0);
+    var assigned: [256]bool = @splat(false);
+    var paths: usize = 0;
+    var changed: usize = 0;
+    var retained: usize = 0;
+    var depth: usize = 0;
+    var previous: ?u16 = null;
+    var index: u64 = 0;
+    while (index < 65536) : (index += 1) {
+        var entry: native.PciInfo = undefined;
+        const rc = sdk.pciInfo(index, &entry);
+        if (rc == 0) break;
+        var res: Resources = undefined;
+        assert(rc == 1 and sdk.pciResources(index, &res) == 1, "pci: topology inventory");
+        const location = (@as(u16, entry.bus) << 8) | (@as(u16, entry.slot) << 3) | entry.function;
+        if (previous) |before| assert(location > before, "pci: unordered or repeated function");
+        previous = location;
+        if (entry.bus != 0) assert(parents[entry.bus] != absent, "pci: detached function");
+        const changed_bus = res.flags & Resources.bus_assigned != 0;
+        if (entry.header_type != 1) {
+            assert(!changed_bus, "pci: misplaced bus owner");
+            if (entry.vendor == 0x1af4 and entry.device == 0x1041) {
+                var bus = entry.bus;
+                while (bus != 0) {
+                    assert(parents[bus] < bus, "pci: cyclic IRQ route");
+                    bus = parents[bus];
+                    depth += 1;
+                }
+                assert(entry.irq != 0, "pci: NIC missing INTx route");
+                paths += 1;
+            }
+            continue;
+        }
+        const first = res.secondary;
+        const last = res.subordinate;
+        assert(first > entry.bus and last >= first, "pci: reversed range");
+        if (entry.bus != 0) assert(last <= limits[entry.bus], "pci: range outside parent");
+        for (parents, 0..) |upstream, child| {
+            if (upstream == entry.bus)
+                assert(last < child or first > limits[child], "pci: overlapping siblings");
+        }
+        assert(parents[first] == absent, "pci: duplicate secondary bus");
+        parents[first] = entry.bus;
+        limits[first] = last;
+        assigned[first] = changed_bus;
+        if (changed_bus) changed += 1 else retained += 1;
+        var name: [8]u8 = undefined;
+        var label: [32]u8 = undefined;
+        const address = std.fmt.bufPrintSentinel(&name, "{x:0>2}:{x:0>2}.{d}", .{ entry.bus, entry.slot, entry.function }, 0) catch unreachable;
+        const source: []const u8 = if (changed_bus) "kernel" else "firmware";
+        const expected = std.fmt.bufPrint(&label, "Buses {x:0>2}-{x:0>2} {s}", .{ first, last, source }) catch unreachable;
+        tool(&.{ "/bin/lspci", "-s", address.ptr, "-v" }, 0, expected);
+    }
+    for (assigned, 0..) |owned, bus| {
+        if (!owned) continue;
+        var highest = bus;
+        for (parents, 0..) |parent, child| {
+            if (parent == bus and parent != absent) highest = @max(highest, limits[child]);
+        }
+        assert(limits[bus] == highest, "pci: temporary range retained");
+    }
+    cater.io.print("[UTEST] PCI paths assigned={d} retained={d} nics={d} depth={d}\n", .{ changed, retained, paths, depth });
+}
+
 /// Validate the two snapshots and the installed command on every boot.
 pub fn run() void {
     inventory();
     cater.io.writeAll(1, passed(210) ++ "PCI memory inventory, assigned and retained BARs, paired registers and bridge windows\n");
     commands();
     cater.io.writeAll(1, passed(211) ++ "PCI command selection, verbose memory summaries and invalid selectors\n");
+    topology();
+    cater.io.writeAll(1, passed(212) ++ "PCI bus ownership, reserved ranges, route depth and bridge selection\n");
 }

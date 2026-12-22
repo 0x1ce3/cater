@@ -88,7 +88,7 @@ pub fn bridgeLow(span: Span, wide: bool) u32 {
     return @as(u32, @truncate(((span.first >> 16) & 0xfff0) | (span.last & 0xfff00000))) | bits;
 }
 
-/// Staged reservations for one PCI host with firmware-numbered buses.
+/// Staged reservations for one PCI host with validated bus numbers.
 pub const Plan = struct {
     root: u8,
     windows: []const Window,
