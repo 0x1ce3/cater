@@ -21,7 +21,7 @@ const steps = [_]Step{
     .{ .expect = "[TTY] start shell" },
     .{ .expect = prompt, .send = "echo discard\x03" },
     .{ .expect = "^C" },
-    .{ .expect = prompt, .send = "utest --terminal-worker | cat\n" },
+    .{ .expect = prompt, .send = "utest --terminal-worker | tee | cat\n" },
     .{ .expect = "[TTY] worker ready", .send = "\x1a" },
     .{ .expect = "[1] Stopped" },
     .{ .expect = prompt, .send = "jobs\n" },
@@ -77,6 +77,13 @@ const steps = [_]Step{
     .{ .expect = "/dev/console\r\n" },
     .{ .expect = prompt, .send = "echo 'a&b' | cat\n" },
     .{ .expect = "\r\na&b\r\n" },
+    .{ .expect = prompt, .send = "echo pipe-copy | tee /tmp/tee-out | cat | cat | cat | cat | cat | cat\n" },
+    .{ .expect = "\r\npipe-copy\r\n" },
+    .{ .expect = prompt, .send = "cat /tmp/tee-out\n" },
+    .{ .expect = "\r\npipe-copy\r\n" },
+    .{ .expect = prompt, .send = "rm /tmp/tee-out\n" },
+    .{ .expect = prompt, .send = "a|b|c|d|e|f|g|h|i\n" },
+    .{ .expect = "at most 8 commands per pipeline" },
     .{ .expect = prompt, .send = "\x04" },
 };
 

@@ -1,7 +1,7 @@
 //! Interactive Cater U-mode Shell (`/bin/sh`).
 //!
 //! The shell owns a foreground group and a bounded table of background
-//! jobs. A command or two-command pipeline can redirect its final stdout.
+//! jobs. A pipeline redirects only its final stdout.
 //! External programs install their own descriptors after fork. Built-ins
 //! temporarily save stdout and restore it before printing the next prompt.
 
@@ -58,14 +58,15 @@ pub fn main(args: []const [:0]const u8, env: cater.command.Environment) u8 {
             switch (err) {
                 error.UnclosedQuote => cater.io.eprint("sh: unclosed quote\n", .{}),
                 error.TooManyArguments => cater.io.eprint("sh: too many arguments\n", .{}),
-                else => cater.io.eprint("sh: expected command [| command] [> file or >> file] [&]\n", .{}),
+                error.TooManyStages => cater.io.eprint("sh: at most {d} commands per pipeline\n", .{parser.max_stages}),
+                else => cater.io.eprint("sh: expected command [| command ...] [> file or >> file] [&]\n", .{}),
             }
             continue;
         };
         const output = parsed.output;
-        const tokens = parsed.left.args();
+        const tokens = parsed.stages[0].args();
         const argc = tokens.len;
-        const maybe_cmd = if (parsed.right.count == 0) std.meta.stringToEnum(Builtin, tokens[0]) else null;
+        const maybe_cmd = if (parsed.count == 1) std.meta.stringToEnum(Builtin, tokens[0]) else null;
         const cmd = maybe_cmd orelse {
             manager.launch(line, &parsed, execCommandOrDie) catch |err|
                 cater.io.eprint("sh: cannot launch job ({s})\n", .{@errorName(err)});
@@ -109,10 +110,11 @@ pub fn main(args: []const [:0]const u8, env: cater.command.Environment) u8 {
                 1,
                 "Built-ins: help, cd [dir], pwd, mkdir dir, rmdir dir, rm file\n" ++
                     "           mv [-n] old new, sync path, sysinfo, clear, poweroff, exit\n" ++
+                    "Pipes:     command [| command ...] [> file or >> file], up to 8 commands\n" ++
                     "Jobs:      command &, jobs, fg [%job], bg [%job], wait [%job], kill [-SIGNAL] %job|pid\n" ++
                     "Terminal:  tty [-s|-v|-a], busybox stty -a, Ctrl-C interrupts, Ctrl-Z stops, Ctrl-D ends input\n" ++
                     "Recording: script [-aqef] [-t timing] [-c command] [output] [-- program args...], scriptreplay [--check] timing [output]\n" ++
-                    "Commands:  ls, cat, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, timeout, time, date, stat, touch, prlimit, ps, pfiles, top, free, uptime, vmstat, taskset, nice, renice, chrt, setsid, lspci, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
+                    "Commands:  ls, cat, tee, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, timeout, time, date, stat, touch, prlimit, ps, pfiles, top, free, uptime, vmstat, taskset, nice, renice, chrt, setsid, lspci, irqstat, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
                     "UDP:       udp [-6] [--info] [--ttl hops] [--tos class] host port message [timeout-ms]\n" ++
                     "IPv6:      netinfo -6, netstat -6t, ping -6 ::1, nslookup -6 host, udp -6 --listen --info ff02::123%lo 4000\n" ++
                     "Streams:   tcp [-6] [--bench] host port ..., httpget http://[::1]:8080/, echod [-6] [--fork], udpechod [-6], muxd [-6|--dual]\n" ++
