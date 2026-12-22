@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 jobs:
-  riscv64:
-    name: ${{ matrix.arch == 'riscv64' && 'RISC-V 64' || 'AArch64' }} (${{ matrix.group }})
+  guest:
+    name: ${{ matrix.arch == 'riscv64' && 'RISC-V 64' || matrix.arch == 'aarch64' && 'AArch64' || 'x86-64' }} (${{ matrix.group }})
     env:
       GUEST: ${{ matrix.arch }}
     runs-on: ubuntu-latest
@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        arch: ${{ fromJSON(inputs.full && '["riscv64","aarch64"]' || '["riscv64"]') }}
+        arch: ${{ fromJSON(inputs.full && '["riscv64","aarch64","x86_64"]' || '["riscv64"]') }}
         group: ${{ fromJSON(inputs.full && '["base","hardware"]' || '["base"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -43,6 +43,7 @@ jobs:
           case "$GUEST" in
             riscv64) packages=(qemu-system-riscv qemu-efi-riscv64) ;;
             aarch64) packages=(qemu-system-arm qemu-efi-aarch64) ;;
+            x86_64) packages=(qemu-system-x86 ovmf) ;;
             *) exit 1 ;;
           esac
           sudo apt-get "${apt_options[@]}" install -y "${packages[@]}" seabios
@@ -59,9 +60,14 @@ jobs:
         run: zig build -j1 -Darch="$GUEST" test-qemu -Doptimize=safe 2>&1 | tee qemu.log
 
       - name: Verify PCI storage and direct and bridged VirtIO networking
-        if: inputs.full && matrix.group == 'base'
+        if: inputs.full && matrix.group == 'base' && matrix.arch != 'x86_64'
         shell: bash
         run: zig build -j1 -Darch="$GUEST" test-qemu -Dvirtio-pci=true 2>&1 | tee qemu.log
+
+      - name: Check Q35 storage and network interrupts without MSI-X
+        if: matrix.group == 'base' && matrix.arch == 'x86_64'
+        shell: bash
+        run: zig build -j1 -Darch="$GUEST" test-qemu -Dmsix=false 2>&1 | tee qemu.log
 
       - name: Verify broadcast and multicast on a private Ethernet link
         if: inputs.full && matrix.group == 'base'
@@ -98,13 +104,13 @@ jobs:
         shell: bash
         run: zig build -j1 -Darch="$GUEST" test-links -Dirq=imsic -Dvirtio-pci=true -Dmsix=false 2>&1 | tee qemu.log
 
-      - name: Check shared Arm PCI pins without MSI-X capabilities
-        if: matrix.group == 'hardware' && matrix.arch == 'aarch64'
+      - name: Check shared PCI pins without MSI-X capabilities
+        if: matrix.group == 'hardware' && matrix.arch != 'riscv64'
         shell: bash
         run: zig build -j1 -Darch="$GUEST" test-links -Dvirtio-pci=true -Dmsix=false 2>&1 | tee qemu.log
 
       - name: Check loopback and multiple Ethernet links over MMIO
-        if: matrix.group == 'hardware'
+        if: matrix.group == 'hardware' && matrix.arch != 'x86_64'
         shell: bash
         run: zig build -j1 -Darch="$GUEST" test-links 2>&1 | tee qemu.log
 
