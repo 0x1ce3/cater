@@ -49,7 +49,7 @@ const Plan = struct {
                     plan.count = try std.fmt.parseInt(u64, args[i], 10);
                     if (plan.count.? == 0) return error.InvalidCount;
                 } else if (eq(u8, opt, "-t")) {
-                    plan.idle = try @import("timeout_args.zig").duration(args[i]);
+                    plan.idle = try @import("duration.zig").parse(args[i]);
                 } else return error.InvalidOption;
             }
         }
