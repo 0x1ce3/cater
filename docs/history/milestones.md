@@ -1,4 +1,4 @@
-# Milestones M1–M70
+# Milestones M1–M71
 
 ## Milestone map
 
@@ -14,7 +14,8 @@ flowchart TB
         pci["✓ M61–M64<br/>PCI resources and interrupts"]
         arm["✓ M69<br/>AArch64 on QEMU virt"]
         pc["✓ M70<br/>x86-64 on QEMU Q35"]
-        core --> user --> disk --> pci --> arm --> pc
+        matrix["✓ M71<br/>Platform compatibility"]
+        core --> user --> disk --> pci --> arm --> pc --> matrix
     end
     subgraph runtime["Linux and process services"]
         direction TB
@@ -160,3 +161,4 @@ flowchart TB
 
 - [x] **M69 — AArch64.** [Boot and exception handling](../architecture/boot-and-hal.md) support four CPUs, user isolation and both ABIs. [Verification](verification/m69.md) covers MMIO, PCI, GICv3 with ITS and the RISC-V baseline.
 - [x] **M70 — x86-64.** [Q35 discovery](../subsystems/drivers.md#interrupt-routing) provides PCI, serial and interrupt routing. [Verification](verification/m70.md) covers both ABIs, three-target boot and device tests, shared data and foreign ELF rejection.
+- [x] **M71 — Platform compatibility.** [Profile tests](../development/testing.md#comparing-installations) select a QEMU and EDK2 installation together. [Verification](verification/m71.md) covers two versions, file exchange, interrupts and split OVMF banks.
