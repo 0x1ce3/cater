@@ -43,6 +43,7 @@ pub fn main(init: std.process.Init) !void {
     var memory_str: []const u8 = "256M";
     var test_mode: bool = false;
     var exchange: ?@import("terminal_script.zig").Exchange = null;
+    var services = false;
     var private: ?Link = null;
     var links_test = false;
     var mixed = false;
@@ -137,6 +138,9 @@ pub fn main(init: std.process.Init) !void {
             if (private != null) return error.InvalidArguments;
             private = std.meta.stringToEnum(Link, arg[2..]) orelse return error.InvalidArguments;
             headless = true;
+        } else if (mem.eql(u8, arg, "--services")) {
+            services = true;
+            headless = true;
         } else if (mem.eql(u8, arg, "--exchange")) {
             if (exchange != null or idx + 3 != args.len) return error.InvalidExchange;
             exchange = try @import("terminal_script.zig").Exchange.parse(args[idx + 1], args[idx + 2]);
@@ -153,7 +157,8 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    if (exchange != null and (test_mode or mixed or private != null or links_test)) return error.InvalidArguments;
+    if (services and exchange != null) return error.InvalidArguments;
+    if ((exchange != null or services) and (test_mode or mixed or private != null or links_test)) return error.InvalidArguments;
     if (pci_assignment and (!pci or !test_mode)) return error.InvalidArguments;
     if (mixed and (links_test or !pci or !irq.directMessages() or net_links != 1)) return error.InvalidArguments;
     if ((mixed or links_test) and (private != null or test_mode or !ethernet or udp_port != null or echo_port != null)) return error.InvalidArguments;
@@ -172,13 +177,14 @@ pub fn main(init: std.process.Init) !void {
 
     // Test boots share only their own scratch disk. Interactive data lives
     // outside the build cache so installing a new kernel preserves user files.
+    const temporary = test_mode or private != null or links_test or mixed or services;
     const data_path = if (exchange) |run| blk: {
         const path = try std.fmt.allocPrint(arena, "zig-out/img/exchange-{s}.img", .{run.id});
         if (arch == .riscv64 and run.phase == .save) {
             try mkimage.createDataDisk(io, arena, path);
         } else if (!fileExists(io, path)) return error.MissingExchange;
         break :blk path;
-    } else if (test_mode or private != null or links_test or mixed) blk: {
+    } else if (temporary) blk: {
         var nonce: u64 = undefined;
         io.random(mem.asBytes(&nonce));
         const path = try std.fmt.allocPrint(arena, "zig-out/img/ktest-{x}.img", .{nonce});
@@ -189,7 +195,7 @@ pub fn main(init: std.process.Init) !void {
         if (!fileExists(io, path)) try mkimage.createDataDisk(io, arena, path);
         break :blk path;
     };
-    defer if (test_mode or private != null or links_test or mixed) Io.Dir.cwd().deleteFile(io, data_path) catch {};
+    defer if (temporary) Io.Dir.cwd().deleteFile(io, data_path) catch {};
 
     const pflash0 = try std.fmt.allocPrint(arena, "if=pflash,format=raw,unit=0,readonly=on,file={s}", .{fw_code});
     const pflash1 = try std.fmt.allocPrint(arena, "if=pflash,format=raw,unit=1,file={s}", .{vars_out_path});
@@ -290,6 +296,21 @@ pub fn main(init: std.process.Init) !void {
     if (ethernet) try argv.appendSlice(arena, &.{ "-device", if (links_test and pci) pci_net ++ ",addr=5" else if (pci) pci_net else mmio_net });
     if (links_test or net_links > 1) try extraLinks(arena, &argv, pci, if (links_test) 2 else net_links, if (links_test) .bridged else .normal);
     if (links_test) return runLinks(io, arena, argv.items, timeout_sec, pci, irq);
+    if (services) {
+        for ([_]bool{ false, true }) |restored| {
+            var script = @import("terminal_script.zig").Script.servicesTest(restored);
+            const result = try captureBoot(io, arena, argv.items, timeout_sec, if (restored) "service restore" else "service setup", &script);
+            if (!result.term.success() or script.missing() != null or
+                mem.indexOf(u8, result.captured.items, "KERNEL PANIC:") != null or
+                mem.indexOf(u8, result.captured.items, "[USER PANIC]") != null or
+                mem.indexOf(u8, result.captured.items, "spawned PID 1 (/bin/init)") == null)
+                return error.ServiceTestFailed;
+            const report = try inspect_disk.expect(io, data_path, .clean);
+            if (report.files != 2) return error.ServiceTestFailed;
+        }
+        std.debug.print("[qemu_runner] PASS: service supervision and persistent configuration\n", .{});
+        return;
+    }
     if (exchange) |run| {
         var script = run.script(machine);
         const result = try captureBoot(io, arena, argv.items, timeout_sec, @tagName(run.phase), &script);

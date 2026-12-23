@@ -191,6 +191,102 @@ const group_steps = [_]Step{
     .{ .expect = prompt, .send = "poweroff\n" },
 };
 
+// Exercise the normal PID 1, which the self-test image replaces with utest.
+// Only the configuration and the log on /data can survive the second boot.
+const service_setup = [_]Step{
+    .{ .expect = prompt, .send = "svc status\n" },
+    .{ .expect = "no services configured" },
+    .{ .expect = prompt, .send = "echo 'logs auto on-failure /bin/syslogd -O /data/messages' > /tmp/config\n" },
+    .{ .expect = prompt, .send = "echo \"retry auto on-failure /bin/sh -c 'if test -e /tmp/started; then exec /bin/busybox sleep 90; fi; echo x > /tmp/started; exit 2'\" >> /tmp/config\n" },
+    .{ .expect = prompt, .send = "echo 'job manual always /bin/busybox sleep 90' >> /tmp/config\n" },
+    .{ .expect = prompt, .send = "echo \"guard manual never /bin/sh -c 'echo poweroff > /tmp/request; exec /bin/sh < /tmp/request'\" >> /tmp/config\n" },
+    .{ .expect = prompt, .send = "echo \"stubborn manual never /bin/sh -c 'trap : TERM; while true; do /bin/busybox sleep 90; done'\" >> /tmp/config\n" },
+    .{ .expect = prompt, .send = "svc check /tmp/config\n" },
+    .{ .expect = "valid configuration: 5 services" },
+    .{ .expect = prompt, .send = "svc apply /tmp/config\n" },
+    .{ .expect = "loaded 5 services" },
+    .{ .expect = prompt, .send = "busybox sleep 1\n" },
+    .{ .expect = prompt, .send = "svc status logs\n" },
+    .{ .expect = "logs running pid=" },
+    .{ .expect = prompt, .send = "logger -t startup first-boot\n" },
+    .{ .expect = prompt, .send = "svc status retry\n" },
+    .{ .expect = "retry running pid=" },
+    .{ .expect = "starts=2 last=2 auto on-failure" },
+    .{ .expect = prompt, .send = "svc start job\n" },
+    .{ .expect = "job running pid=" },
+    .{ .expect = prompt, .send = "svc restart job\n" },
+    .{ .expect = "job stopping pid=" },
+    .{ .expect = prompt, .send = "busybox sleep 0.3\n" },
+    .{ .expect = prompt, .send = "svc status job\n" },
+    .{ .expect = "job running pid=" },
+    .{ .expect = "starts=2 last=143 manual always" },
+    .{ .expect = prompt, .send = "svc stop job\n" },
+    .{ .expect = "job stopping pid=" },
+    .{ .expect = prompt, .send = "svc start guard\n" },
+    .{ .expect = "guard running pid=" },
+    .{ .expect = prompt, .send = "svc start stubborn\n" },
+    .{ .expect = "stubborn running pid=" },
+    .{ .expect = prompt, .send = "busybox sleep 0.25\n" },
+    .{ .expect = prompt, .send = "svc stop stubborn\n" },
+    .{ .expect = "stubborn stopping pid=" },
+    .{ .expect = prompt, .send = "busybox sleep 1.25\n" },
+    .{ .expect = prompt, .send = "svc status stubborn\n" },
+    .{ .expect = "stubborn stopped pid=0 starts=1 last=137" },
+    .{ .expect = prompt, .send = "cat /tmp/guard.log\n" },
+    .{ .expect = "Powering off Cater..." },
+    .{ .expect = prompt, .send = "svc status guard\n" },
+    .{ .expect = "guard stopped pid=0 starts=1 last=0" },
+    .{ .expect = prompt, .send = "svc status missing\n" },
+    .{ .expect = "svc: UnknownService" },
+    .{ .expect = prompt, .send = "echo 'bad auto never relative' > /tmp/bad\n" },
+    .{ .expect = prompt, .send = "svc apply /tmp/bad\n" },
+    .{ .expect = "svc: line 1: AbsolutePathRequired" },
+    .{ .expect = prompt, .send = "svc reload\n" },
+    .{ .expect = "loaded 5 services" },
+    .{ .expect = prompt, .send = "exit\n" },
+    .{ .expect = "init: /bin/sh exited" },
+    .{ .expect = prompt, .send = "svc status job\n" },
+    .{ .expect = "job stopped pid=0 starts=2 last=143" },
+    .{ .expect = prompt, .send = "svc status retry\n" },
+    .{ .expect = "starts=2 last=2 auto on-failure" },
+    .{ .expect = prompt, .send = "poweroff\n" },
+    .{ .expect = "Powering off Cater..." },
+};
+
+const service_restore = [_]Step{
+    .{ .expect = prompt, .send = "svc status logs\n" },
+    .{ .expect = "logs running pid=" },
+    .{ .expect = "starts=1 last=null auto on-failure" },
+    .{ .expect = prompt, .send = "svc status job\n" },
+    .{ .expect = "job stopped pid=0 starts=0" },
+    .{ .expect = prompt, .send = "busybox sleep 0.25\n" },
+    .{ .expect = prompt, .send = "logger -t startup second-boot\n" },
+    .{ .expect = prompt, .send = "busybox sleep 1\n" },
+    .{ .expect = prompt, .send = "cat /data/messages\n" },
+    .{ .expect = "first-boot" },
+    .{ .expect = "second-boot" },
+    .{ .expect = prompt, .send = "svc status retry\n" },
+    .{ .expect = "starts=2 last=2 auto on-failure" },
+    .{ .expect = prompt, .send = "echo 'invalid' > /data/services.conf\n" },
+    .{ .expect = prompt, .send = "svc reload\n" },
+    .{ .expect = "svc: line 1: InvalidService" },
+    .{ .expect = prompt, .send = "svc status logs\n" },
+    .{ .expect = "logs running pid=" },
+    .{ .expect = prompt, .send = "echo 'dead auto always /no-program' > /tmp/badexec\n" },
+    .{ .expect = prompt, .send = "svc apply /tmp/badexec\n" },
+    .{ .expect = "loaded 1 services" },
+    .{ .expect = prompt, .send = "busybox sleep 5\n" },
+    .{ .expect = prompt, .send = "svc status dead\n" },
+    .{ .expect = "dead failed pid=0 starts=5 last=127" },
+    .{ .expect = prompt, .send = "echo '# empty' > /tmp/empty\n" },
+    .{ .expect = prompt, .send = "svc apply /tmp/empty\n" },
+    .{ .expect = "loaded 0 services" },
+    .{ .expect = prompt, .send = "svc status\n" },
+    .{ .expect = "no services configured" },
+    .{ .expect = prompt, .send = "poweroff\n" },
+    .{ .expect = "Powering off Cater..." },
+};
+
 fn exchangeRead(comptime target: []const u8, comptime source: []const u8) [4]Step {
     const path = "/data/" ++ source;
     return .{
@@ -241,6 +337,11 @@ pub const Script = struct {
     // include the complete command spelling, so they still need cursor.
     pending: []const u8 = "",
     echo_at: usize = 0,
+
+    /// Check the live PID 1 and a persistent configuration across two normal boots.
+    pub fn servicesTest(restored: bool) Script {
+        return .{ .plan = if (restored) &service_restore else &service_setup };
+    }
 
     /// Verify routing and interface enumeration with no Ethernet device.
     pub fn offlineTest() Script {
