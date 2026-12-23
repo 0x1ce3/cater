@@ -469,6 +469,12 @@ pub const MAP_SHARED: u32 = 0x01;
 pub const MAP_PRIVATE: u32 = 0x02;
 pub const MAP_FIXED: u32 = 0x10;
 pub const MAP_ANONYMOUS: u32 = 0x20;
+/// Legacy loader hint, ignored by Linux.
+pub const MAP_DENYWRITE: u32 = 0x0800;
+/// Legacy executable hint. Page permissions still come from PROT_*.
+pub const MAP_EXECUTABLE: u32 = 0x1000;
+/// Linux userspace stack hint. The caller supplies the guard mapping.
+pub const MAP_STACK: u32 = 0x20000;
 /// Wait for file writeback and the device cache barrier.
 pub const MS_SYNC: u32 = 4;
 
@@ -485,6 +491,8 @@ pub const Futex = struct {
     pub const requeue: u32 = 3;
     /// Require a matching source value before requeueing.
     pub const cmp_requeue: u32 = 4;
+    /// Update the second word and wake one or both queues atomically.
+    pub const wake_op: u32 = 5;
     /// Subscribe to selected wake bits with an absolute deadline.
     pub const wait_bitset: u32 = 9;
     /// Notify only waiters with intersecting bits.
@@ -495,6 +503,53 @@ pub const Futex = struct {
     pub const clock_realtime: u32 = 256;
     /// A wake mask matching all waiters.
     pub const any: u32 = 0xffff_ffff;
+
+    /// Linux FUTEX_WAKE_OP operands are signed twelve-bit literals.
+    pub const WakeOp = struct {
+        op: enum(u3) { set, add, bit_or, bit_clear, bit_xor },
+        cmp: enum(u4) { eq, ne, lt, le, gt, ge },
+        operand: u32,
+        value: i32,
+
+        /// Reject unassigned operation and comparison codes before a write.
+        pub fn decode(raw: u32) ?WakeOp {
+            const code: u3 = @truncate(raw >> 28);
+            const cmp: u4 = @truncate(raw >> 24);
+            if (code > 4 or cmp > 5) return null;
+            const arg: i12 = @bitCast(@as(u12, @truncate(raw >> 12)));
+            const val: i12 = @bitCast(@as(u12, @truncate(raw)));
+            return .{
+                .op = @fromBackingInt(@intCast(code)),
+                .cmp = @fromBackingInt(@intCast(cmp)),
+                .operand = if (raw >> 31 != 0) @as(u32, 1) << @as(u5, @truncate(raw >> 12)) else @bitCast(@as(i32, arg)),
+                .value = val,
+            };
+        }
+
+        /// Compute the replacement modulo one unsigned 32-bit word.
+        pub fn replacement(self: WakeOp, old: u32) u32 {
+            return switch (self.op) {
+                .set => self.operand,
+                .add => old +% self.operand,
+                .bit_or => old | self.operand,
+                .bit_clear => old & ~self.operand,
+                .bit_xor => old ^ self.operand,
+            };
+        }
+
+        /// Test the previous signed value before waking the second queue.
+        pub fn matches(self: WakeOp, before: u32) bool {
+            const v: i32 = @bitCast(before);
+            return switch (self.cmp) {
+                .eq => v == self.value,
+                .ne => v != self.value,
+                .lt => v < self.value,
+                .le => v <= self.value,
+                .gt => v > self.value,
+                .ge => v >= self.value,
+            };
+        }
+    };
 };
 
 /// Linux robust_list_head on a 64-bit user ABI.
@@ -504,7 +559,57 @@ pub const RobustListHead = extern struct {
     pending: u64,
 };
 
-/// Linux clone flags for a single thread group with shared resources.
+/// Linux clone3 version 2. The kernel zero-extends older structures.
+pub const CloneArgs = extern struct {
+    flags: u64 = 0,
+    pidfd: u64 = 0,
+    child_tid: u64 = 0,
+    parent_tid: u64 = 0,
+    exit_signal: u64 = 0,
+    stack: u64 = 0,
+    stack_size: u64 = 0,
+    tls: u64 = 0,
+    set_tid: u64 = 0,
+    set_tid_size: u64 = 0,
+    cgroup: u64 = 0,
+
+    /// Convert the base of the stack region to the legacy top and move
+    /// the exit signal to the low flag byte in the shared calling convention.
+    pub fn normalize(self: CloneArgs) ?[6]u64 {
+        if (self.flags & (0xff | Clone.detached) != 0 or self.exit_signal > 64 or
+            self.set_tid_size != 0 or (self.stack == 0) != (self.stack_size == 0)) return null;
+        const top = std.math.add(u64, self.stack, self.stack_size) catch return null;
+        return .{ self.flags | self.exit_signal, top, self.parent_tid, self.tls, self.child_tid, 0 };
+    }
+};
+
+test "clone3 supplies the stack base, a separate signal and canonical TID order" {
+    const t = std.testing;
+    try t.expectEqual(88, @sizeOf(CloneArgs));
+    var request: CloneArgs = .{ .flags = Clone.child_settid, .exit_signal = SIGCHLD, .parent_tid = 1, .child_tid = 2, .stack = 0x1000, .stack_size = 8192 };
+    try t.expectEqualDeep([6]u64{ Clone.child_settid | SIGCHLD, 0x3000, 1, 0, 2, 0 }, request.normalize().?);
+    request.stack = std.math.maxInt(u64);
+    try t.expect(request.normalize() == null);
+    request.stack = 0;
+    try t.expect(request.normalize() == null);
+    request.stack_size = 0;
+    request.flags |= SIGCHLD;
+    try t.expect(request.normalize() == null);
+}
+
+test "futex wake operation sign extension, shift and previous value comparison" {
+    const t = std.testing;
+    const add = Futex.WakeOp.decode(0x12fff000).?;
+    try t.expectEqual(@as(u32, 0xffff_ffff), add.replacement(0));
+    try t.expect(add.matches(0xffff_ffff) and !add.matches(1));
+    const bit = Futex.WakeOp.decode(0xa001ffff).?;
+    try t.expectEqual(@as(u32, 0x8000_0001), bit.replacement(1));
+    try t.expect(bit.matches(0xffff_ffff));
+    try t.expect(Futex.WakeOp.decode(0x0600_0000) == null);
+    try t.expect(Futex.WakeOp.decode(0x7000_0000) == null);
+}
+
+/// Linux clone flags for processes and shared thread groups.
 pub const Clone = struct {
     /// The System V clone stub pushes one argument before the syscall and
     /// pops it before calling the entry point. Other targets require 16 bytes.
@@ -526,6 +631,9 @@ pub const Clone = struct {
     pub const detached: u64 = 0x40_0000;
     /// Publish the TID to the child before its first user instruction.
     pub const child_settid: u64 = 0x100_0000;
+
+    /// Reset caught dispositions while retaining ignored signals.
+    pub const clear_sighand: u64 = 0x1_0000_0000;
 
     /// Reject unimplemented resource-sharing combinations and exit signals.
     pub fn isThread(flags: u64) bool {

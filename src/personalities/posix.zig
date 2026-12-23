@@ -193,11 +193,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, call: @impo
         posix.Sys.msync => sysMsync(proc, args[0], args[1], args[2]),
         posix.Sys.munmap => sysMunmap(proc, args[0], args[1]),
         posix.Sys.mprotect => sysMprotect(proc, args[0], args[1], args[2]),
-        posix.Sys.clone => switch (args[0]) {
-            posix.SIGCHLD => proc_mod.cloneProcess(proc, frame, .fork, args[1]) catch |err| return mapError(err),
-            posix.Clone.vfork => proc_mod.cloneProcess(proc, frame, .vfork, args[1]) catch |err| return mapError(err),
-            else => proc_mod.cloneThread(proc, frame, args) catch |err| return mapError(err),
-        },
+        posix.Sys.clone, posix.Sys.clone3 => threads.create(proc, frame, nr, args) catch |err| return mapError(err),
         posix.Sys.execve => sysExecve(proc, frame, args[0], args[1], args[2]),
         posix.Sys.mmap => sysMmap(proc, args[0], args[1], args[2], args[3], args[4], args[5]),
         posix.Sys.getrlimit, posix.Sys.setrlimit, posix.Sys.prlimit64 => @import("limits.zig").dispatch(proc, nr, args),
@@ -643,7 +639,8 @@ fn sysMmap(
     const sharing = flags & (posix.MAP_SHARED | posix.MAP_PRIVATE);
     if (sharing != posix.MAP_SHARED and sharing != posix.MAP_PRIVATE) return negErrno(.EINVAL);
     const shared = sharing == posix.MAP_SHARED;
-    if (flags & ~@as(u64, posix.MAP_SHARED | posix.MAP_PRIVATE | posix.MAP_FIXED | posix.MAP_ANONYMOUS) != 0)
+    const hints = posix.MAP_DENYWRITE | posix.MAP_EXECUTABLE | posix.MAP_STACK;
+    if (flags & ~@as(u64, posix.MAP_SHARED | posix.MAP_PRIVATE | posix.MAP_FIXED | posix.MAP_ANONYMOUS | hints) != 0)
         return negErrno(.EINVAL);
     const fixed: ?u64 = if (flags & posix.MAP_FIXED != 0) addr_hint else null;
     if (fixed) |base| {

@@ -12,6 +12,41 @@ const percpu = @import("../ke/percpu.zig");
 const neg = abi.negErrno;
 const F = abi.Futex;
 
+/// Translate both process creation calls before entering the process
+/// layer. Check future extension bytes using bounded kernel stack space.
+pub fn create(p: *proc.Process, frame: *const @import("../hal/hal.zig").Trap.TrapFrame, nr: u64, raw: [6]u64) !i64 {
+    const C = abi.Clone;
+    const args = if (nr == abi.Sys.clone) raw else blk: {
+        const size = raw[1];
+        if (size < 64) return neg(.EINVAL);
+        if (size > 4096) return neg(.E2BIG);
+        var record: abi.CloneArgs = .{};
+        const bytes = std.mem.asBytes(&record);
+        try copy.copyFromUser(p.image.space, bytes[0..@min(size, bytes.len)], raw[0]);
+        var at: usize = bytes.len;
+        while (at < size) {
+            var buf: [64]u8 = undefined;
+            const chunk = buf[0..@min(buf.len, size - at)];
+            try copy.copyFromUser(p.image.space, chunk, raw[0] + at);
+            if (!std.mem.allEqual(u8, chunk, 0)) return neg(.E2BIG);
+            at += chunk.len;
+        }
+        break :blk record.normalize() orelse return neg(.EINVAL);
+    };
+    if (C.isThread(args[0])) return try proc.cloneThread(p, frame, args);
+    const mask = C.parent_settid | C.child_settid | C.child_cleartid | C.clear_sighand;
+    const kind = args[0] & ~mask;
+    if (kind != abi.SIGCHLD and kind != C.vfork) return neg(.EINVAL);
+    return try proc.cloneProcess(p, frame, .{
+        .borrow = kind == C.vfork,
+        .stack = args[1],
+        .parent_tid = if (args[0] & C.parent_settid != 0) args[2] else null,
+        .child_tid = if (args[0] & C.child_settid != 0) args[4] else null,
+        .clear_tid = if (args[0] & C.child_cleartid != 0) args[4] else 0,
+        .clear_handlers = args[0] & C.clear_sighand != 0,
+    });
+}
+
 /// Decode the two meanings of argument four before entering a futex queue.
 pub fn operate(p: *proc.Process, args: [6]u64) !i64 {
     const op: u32 = @truncate(args[1]);
@@ -33,6 +68,12 @@ pub fn operate(p: *proc.Process, args: [6]u64) !i64 {
             return 0;
         },
         F.wake, F.wake_bitset => return try futex.wake(space, args[0], private, value, bits),
+        F.wake_op => {
+            const limit: u32 = @truncate(args[3]);
+            if (value > std.math.maxInt(i32) or limit > std.math.maxInt(i32)) return neg(.EINVAL);
+            const update = F.WakeOp.decode(@truncate(args[5])) orelse return neg(.ENOSYS);
+            return try futex.wakeOp(space, args[0], private, value, args[4], limit, update);
+        },
         F.requeue, F.cmp_requeue => {
             const limit: u32 = @truncate(args[3]);
             if (value > std.math.maxInt(i32) or limit > std.math.maxInt(i32)) return neg(.EINVAL);

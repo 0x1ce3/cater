@@ -8,7 +8,22 @@ A [process](../../src/subsystems/proc/process.zig) owns the address space, file 
 - A fork from a worker creates one child thread with its own PID, the caller's mask and an independent copy-on-write address space. A successful exec stops the other tasks and waits for the [last context switches](../architecture/concurrency-and-smp.md#thread-lifetime). The surviving thread takes the process ID. Failed image validation leaves the group intact.
 - `exit` leaves the group running until its last thread exits. `exit_group` and unhandled fatal signals interrupt sibling waits. The parent receives one wait status. `set_tid_address` installs a 32-bit word for an exit-time zero store and wake. Exec discards that pointer.
 
-The [futex queues](../../src/subsystems/proc/futex.zig) support [compare and wait](https://man7.org/linux/man-pages/man2/FUTEX_WAIT.2const.html), bounded wakes, [bitsets](https://man7.org/linux/man-pages/man2/FUTEX_WAIT_BITSET.2const.html) and [conditional or unconditional requeue](https://man7.org/linux/man-pages/man2/FUTEX_CMP_REQUEUE.2const.html). Ordinary waits use relative time. Bitset waits use absolute monotonic deadlines by default. `FUTEX_CLOCK_REALTIME` selects an absolute [Unix deadline](#wall-clock-and-deadlines). Check the word again after waking. Mismatches return `EAGAIN`, expiry returns `ETIMEDOUT` and invalid alignment or a zero bitset returns `EINVAL`. The kernel handles non-PI [robust lists](https://man7.org/linux/man-pages/man2/set_robust_list.2.html) on exit and exec, examining at most 2048 links plus the pending entry. Priority inheritance, wake operations with arithmetic and `clone3` remain unsupported.
+The [futex queues](../../src/subsystems/proc/futex.zig) support [compare and wait](https://man7.org/linux/man-pages/man2/FUTEX_WAIT.2const.html), bounded wakes, [bitsets](https://man7.org/linux/man-pages/man2/FUTEX_WAIT_BITSET.2const.html) and [conditional or unconditional requeue](https://man7.org/linux/man-pages/man2/FUTEX_CMP_REQUEUE.2const.html). Ordinary waits use relative time. Bitset waits use absolute monotonic deadlines by default. `FUTEX_CLOCK_REALTIME` selects an absolute [Unix deadline](#wall-clock-and-deadlines). Check the word again after waking. Mismatches return `EAGAIN`, expiry returns `ETIMEDOUT` and invalid alignment or a zero bitset returns `EINVAL`. The kernel handles non-PI [robust lists](https://man7.org/linux/man-pages/man2/set_robust_list.2.html) on exit and exec, examining at most 2048 links plus the pending entry. Priority inheritance remains unsupported.
+
+[Wake operations](https://man7.org/linux/man-pages/man2/FUTEX_WAKE_OP.2const.html)
+atomically set, add, OR, clear or XOR bits on a second writable word.
+The signed comparison uses the old value. The kernel wakes the first
+queue and, on a match, the second under the same lock. Both addresses
+can refer to the same word. Unknown operations return `ENOSYS`.
+
+The [clone3 record](https://man7.org/linux/man-pages/man2/clone.2.html)
+starts at 64 bytes. Shorter than version 0 returns `EINVAL`. Unknown
+trailing bytes must be zero and the maximum size is one page. The
+separate stack base and size convert to the top used by `clone`.
+Both process creation paths support parent and child TID stores, child
+clear-on-exit and clearing caught dispositions in a new process.
+A fork writes the child TID into the private image. Unsupported resources
+include PID descriptors, explicit namespace TIDs and cgroup placement.
 
 The [SDK](../../user/lib/thread.zig) exposes `cater.Thread.start` and `join` for one owner. Keep the thread object and its argument at stable addresses until join completes. The worker returns a machine word. Its 64 KiB stack has a 4 KiB inaccessible guard. Freestanding workers use explicit arguments. The musl runtime supplies TLS to its own pthreads. Try the [shell commands](../guides/linux.md#threads) or inspect the [synchronization](../../user/linux/threads.c), [futex](../../user/linux/futex.c) and [lifecycle](../../user/linux/lifecycle.c) checks.
 
@@ -41,7 +56,7 @@ Suites 111–116 cover [SDK and command behavior](../../user/tests/scheduling.zi
 
 Musl implements [`vfork`](https://man7.org/linux/man-pages/man2/vfork.2.html) and its spawn operations with `clone(CLONE_VM | CLONE_VFORK | SIGCHLD, stack, ...)`. The child gets a PID, descriptor table, handles, working directory reference and signal state of its own. It shares the parent's [process image](../../src/subsystems/proc/image.zig) and file mappings. The caller waits for a successful exec or final exit. Sibling threads can keep running. A failed exec returns its error to the child, which still has to exec or exit. Only a successful replacement detaches the child from the borrowed image.
 
-A nonzero raw `clone` stack requires writable space below its top and 16-byte alignment on RISC-V and Arm. On x86-64, musl places a word on the new stack before `clone`, so the supplied pointer may be eight-byte aligned. Program entry after `execve` remains 16-byte aligned on every target. Use `execve` or `_exit` immediately in a `vfork` child. Code that needs setup should use `posix_spawn`. The [launch checks](../../user/linux/launch.c) exercise file actions, a changed directory, process groups, a signal mask, PATH lookup, execution failure, automatic reaping, shared file writeback and termination of the creator. Arbitrary combinations of shared resources and `clone3` remain unsupported.
+A nonzero raw `clone` stack requires writable space below its top and 16-byte alignment on RISC-V and Arm. On x86-64, musl places a word on the new stack before `clone`, so the supplied pointer may be eight-byte aligned. Program entry after `execve` remains 16-byte aligned on every target. Use `execve` or `_exit` immediately in a `vfork` child. Code that needs setup should use `posix_spawn`. The [launch checks](../../user/linux/launch.c) exercise file actions, a changed directory, process groups, a signal mask, PATH lookup, execution failure, automatic reaping, shared file writeback and termination of the creator. Arbitrary combinations of shared resources remain unsupported.
 
 ## Wall clock and deadlines
 

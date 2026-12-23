@@ -126,7 +126,7 @@ The [interactive examples](../guides/linux.md#dynamic-linux-programs) use the ta
 
 The [ELF loader](../../src/subsystems/proc/elf_loader.zig) maps the program and the interpreter in a new address space before replacing the calling image. The kernel accepts one absolute, NUL-terminated `PT_INTERP` path of at most 255 bytes excluding NUL. A missing path returns `ENOENT`. A malformed, repeated or nested interpreter, an out-of-range dynamic table or a table without a terminating entry returns `ENOEXEC`. The interpreter must be an `ET_DYN` image with its program headers at the expected offset. The HAL provides the machine identifier. The old process and close-on-exec descriptors survive validation errors.
 
-[Dynamic linking](https://gabi.xinuos.com/elf/08-dynamic.html) starts at the interpreter entry. `AT_BASE` holds its load bias, 256 MiB below the mmap window. `AT_PHDR`, `AT_PHNUM`, `AT_PHENT`, `AT_ENTRY` and the initial program break refer to the main program. The [musl runtime linker](https://github.com/ifduyue/musl/blob/v1.2.6/ldso/dynlink.c) opens libraries, applies relocations, establishes TLS and requests read-only protection for RELRO. Static images retain an `AT_BASE` of zero. Fixed load biases provide no address randomization. Other runtime linkers are untested.
+[Dynamic linking](https://gabi.xinuos.com/elf/08-dynamic.html) starts at the interpreter entry. `AT_BASE` holds its load bias, 256 MiB below the mmap window. `AT_PHDR`, `AT_PHNUM`, `AT_PHENT`, `AT_ENTRY` and the initial program break refer to the main program. The [musl runtime linker](https://github.com/ifduyue/musl/blob/v1.2.6/ldso/dynlink.c) opens libraries, applies relocations, establishes TLS and requests read-only protection for RELRO. Static images retain an `AT_BASE` of zero. Fixed load biases provide no address randomization. The [GNU runtime](#gnu-runtime) uses the same ELF handoff. Other runtime linkers are untested.
 
 ## Entropy and startup data
 
@@ -138,3 +138,28 @@ The [VirtIO entropy driver](../subsystems/drivers.md#8-virtio-entropy) supplies 
 - With no device, nonempty requests return `ENODEV`. Device nodes and `AT_RANDOM` are absent. Failure of an already attached source during startup fails the exec with `EIO`.
 
 Use [the shell checks](../guides/hardware.md#entropy) for the normal case. The second test boot limits QEMU to 127 bytes every 10 ms. The runner requires the matching device and guest markers. Run `zig build test-qemu -Dvirtio-rng=false` to exercise the absent-device path.
+
+## GNU runtime
+
+The same [pinned Docker Library trees](../../build.zig.zon) used for
+static BusyBox carry GNU layers in `latest-1/glibc/<platform>`. The
+[packer](../../tools/mktar.zig) streams each layer once and checks
+regular file names, sizes and target-specific SHA-256 values. Applet
+links are skipped. The build uses Zig's GNU 2.36 symbol baseline and
+the guest runs the packaged 2.41 runtime.
+
+| Guest files | Role |
+| --- | --- |
+| `/bin/glibc-test` | [PIE and NPTL test](../../user/linux/glibc_test.c) linked by Zig |
+| `/bin/getconf`, `/usr/gnu/busybox` | Unmodified commands from the selected archive |
+| `/lib/ld-linux-riscv64-lp64d.so.1`, `/lib/ld-linux-aarch64.so.1`, `/lib64/ld-linux-x86-64.so.2` | One interpreter selected by target |
+| `/lib/libc.so.6`, `/lib/libm.so.6`, `/lib/libpthread.so.0`, `/lib/libresolv.so.2` | GNU runtime and compatibility libraries |
+
+The kernel accepts [Linux mmap hints](https://man7.org/linux/man-pages/man2/mmap.2.html)
+`MAP_DENYWRITE`, `MAP_EXECUTABLE` and `MAP_STACK` without changing page
+permissions. The loader still enforces W^X. [Suites 273–278](../../user/tests/glibc.zig)
+exercise the [commands](../guides/linux.md#gnu-programs), process creation
+and thread synchronization. The archive does not provide a full GNU
+distribution, locale database, additional NSS backends or arbitrary
+third-party dependencies. GNU runtime sources and notices are available
+from [Debian glibc](https://sources.debian.org/src/glibc/).

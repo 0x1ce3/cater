@@ -626,6 +626,11 @@ pub fn futexWake(word: *const u32, count: u32) i64 {
     return syscall6(posix.Sys.futex, @intFromPtr(word), posix.Futex.wake | posix.Futex.private, count, 0, 0, 0);
 }
 
+/// Atomically update a private word and conditionally wake its queue.
+pub fn futexWakeOp(word: *const u32, wake: u32, next: *u32, limit: u32, encoded: u32) i64 {
+    return syscall6(posix.Sys.futex, @intFromPtr(word), posix.Futex.wake_op | posix.Futex.private, wake, limit, @intFromPtr(next), encoded);
+}
+
 /// Atomically check the source word, wake a prefix and move additional waiters.
 pub fn futexRequeue(word: *const u32, expected: u32, wake: u32, next: *const u32, count: u32) i64 {
     return syscall6(posix.Sys.futex, @intFromPtr(word), posix.Futex.cmp_requeue | posix.Futex.private, wake, count, @intFromPtr(next), expected);
@@ -927,6 +932,11 @@ pub fn sigtimedwait(set: *const u64, info: ?*posix.SigInfo, timeout: ?*const pos
 /// Install an alternate signal stack or query the current one.
 pub fn sigaltstack(stack: ?*const posix.SigStack, old: ?*posix.SigStack) i64 {
     return syscall2(posix.Sys.sigaltstack, @intFromPtr(stack), @intFromPtr(old));
+}
+
+/// Create a Linux child or thread from the versioned clone3 record.
+pub fn clone3(request: *const posix.CloneArgs) i64 {
+    return syscall2(posix.Sys.clone3, @intFromPtr(request), @sizeOf(posix.CloneArgs));
 }
 
 /// Forks the calling process using Copy-on-Write (`SYS_clone`), returning `0` in child and child PID in parent.

@@ -319,6 +319,12 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "Concurrent system logging",
         "Local log endpoints",
         "Musl syslog",
+        "GNU loader",
+        "GNU getconf",
+        "GNU pthreads",
+        "GNU fork",
+        "Clone3 version",
+        "Futex wake operation",
     };
     return check(output, &titles);
 }

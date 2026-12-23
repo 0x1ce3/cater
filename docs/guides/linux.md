@@ -46,6 +46,26 @@ busybox sh -c "trap 'echo caught' USR1; kill -USR1 $$; /bin/echo hello Cater | /
 
 The image includes a [musl C program](../../user/linux/musl_test.c) and the target's pinned BusyBox 1.37.0 musl executable. Zig builds the probe and extracts BusyBox without Docker or a separate cross compiler. Plain `cp`, `cat` and `ls` still select the Cater tools. See [Linux compatibility](../userspace/overview.md#static-linux-programs) for the tested subset, dependency details and limitations.
 
+## GNU programs
+
+These commands use the target's glibc 2.41 loader and libraries.
+
+```sh
+getconf GNU_LIBC_VERSION
+glibc-test
+glibc-test --threads
+glibc-test --processes
+/usr/gnu/busybox sh -c "printf 'one\\ntwo\\n' | /usr/gnu/busybox wc -l"
+```
+
+Expect `glibc 2.41`, three pass messages and the line count `2`.
+The [C probe](../../user/linux/glibc_test.c) checks TLS, mutex owner
+death, condition variables, barriers, a semaphore timeout, reader-writer
+locks, fork isolation and spawning an executable. The absolute BusyBox
+path selects the GNU build. The default `busybox` command still uses
+the static musl binary. See the [installed runtime](../userspace/overview.md#gnu-runtime)
+for library and syscall limits.
+
 ## Dynamic Linux programs
 
 Run these commands in the Cater shell to check shared libraries and try Alpine's dynamically linked BusyBox. In the second command, use `/lib/ld-musl-aarch64.so.1` on Arm and `/lib/ld-musl-x86_64.so.1` on x86-64.

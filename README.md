@@ -15,7 +15,7 @@ binaries in the same session.
 ## Features
 
 - **Processes** use isolated page tables, copy-on-write fork, preemptive scheduling, threads and CPU affinity.
-- **Two syscall interfaces** support native capabilities and IPC alongside a target-specific Linux ABI subset tested with musl and BusyBox.
+- **Two syscall interfaces** support native capabilities and IPC alongside a target-specific Linux ABI subset tested with musl, glibc and BusyBox.
 - **Storage** includes a read-only boot archive, temporary RAM storage and a persistent, journaled FAT32 volume.
 - **Networking** covers IPv4 and IPv6, multiple Ethernet links, local sockets, UDP, TCP and DNS.
 - **Devices** are discovered at boot. VirtIO uses MMIO or PCI on `virt` and PCI on `q35`. Interrupts use PLIC, APLIC or IMSIC on RISC-V, GICv3 with ITS on Arm and local APIC with I/O APIC on x86-64.
@@ -98,6 +98,7 @@ write. Run one QEMU test at a time on a given host.
 - [Kernel architecture](docs/architecture/overview.md) and [SMP synchronization](docs/architecture/concurrency-and-smp.md)
 - [Linux syscall reference](docs/userspace/linux-abi.md) and [native calls](docs/userspace/native-abi.md)
 - [Networking](docs/guides/networking.md), [file operations](docs/guides/io.md) and [persistent storage](docs/guides/storage.md)
+- [Run GNU programs and test glibc threads](docs/guides/linux.md#gnu-programs)
 - [Start programs at boot and manage services with `svc`](docs/guides/services.md)
 - [Shell and terminal sessions](docs/guides/terminal.md) and [system monitoring](docs/guides/monitoring.md)
 

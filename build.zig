@@ -438,13 +438,39 @@ fn buildInitrd(
     run_mktar.addArg("--file");
     run_mktar.addPrefixedFileArg("etc/musl-COPYRIGHT=", b.graph.path(.zig_lib, "libc/musl/COPYRIGHT"));
 
-    run_mktar.addArg("--busybox");
-    run_mktar.addFileArg(switch (arch) {
-        .x86_64 => (b.lazyDependency("busybox_x86_64", .{}) orelse return null).path("latest-1/musl/amd64/rootfs.tar.gz"),
-        .riscv64 => b.dependency("busybox", .{}).path("latest-1/musl/riscv64/rootfs.tar.gz"),
-        .aarch64 => (b.lazyDependency("busybox_aarch64", .{}) orelse return null).path("latest-1/musl/arm64v8/rootfs.tar.gz"),
+    const gnu = b.resolveTargetQuery(.{
+        .cpu_arch = user_target.result.cpu.arch,
+        .os_tag = .linux,
+        .abi = .gnu,
+        .glibc_version = .{ .major = 2, .minor = 36, .patch = 0 },
     });
+    const glibc = b.addExecutable(.{
+        .name = "glibc-test",
+        .linkage = .dynamic,
+        .root_module = b.createModule(.{ .target = gnu, .optimize = .small, .link_libc = true, .strip = true, .pic = true }),
+    });
+    glibc.pie = true;
+    glibc.each_lib_rpath = false;
+    glibc.root_module.addCSourceFile(.{ .file = b.path("user/linux/glibc_test.c"), .flags = warnings });
+    run_mktar.addArg("--file");
+    run_mktar.addPrefixedArtifactArg("bin/glibc-test=", glibc);
 
+    const busybox = switch (arch) {
+        .x86_64 => b.lazyDependency("busybox_x86_64", .{}) orelse return null,
+        .riscv64 => b.dependency("busybox", .{}),
+        .aarch64 => b.lazyDependency("busybox_aarch64", .{}) orelse return null,
+    };
+    const platform = switch (arch) {
+        .riscv64 => "riscv64",
+        .aarch64 => "arm64v8",
+        .x86_64 => "amd64",
+    };
+    run_mktar.addArgs(&.{ "--dir", "usr/gnu" });
+    if (arch == .x86_64) run_mktar.addArgs(&.{ "--dir", "lib64" });
+    run_mktar.addArg("--busybox");
+    run_mktar.addFileArg(busybox.path(b.fmt("latest-1/musl/{s}/rootfs.tar.gz", .{platform})));
+    run_mktar.addArg("--glibc");
+    run_mktar.addFileArg(busybox.path(b.fmt("latest-1/glibc/{s}/rootfs.tar.gz", .{platform})));
     run_mktar.addArg("--out");
     return run_mktar.addOutputFileArg("initrd.tar");
 }

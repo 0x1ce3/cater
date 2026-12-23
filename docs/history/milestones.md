@@ -1,4 +1,4 @@
-# Milestones M1–M72
+# Milestones M1–M73
 
 ## Milestone map
 
@@ -24,7 +24,8 @@ flowchart TB
         cpu["✓ M43–M48<br/>Timers, limits and scheduling"]
         monitor["✓ M49–M54<br/>Terminals, monitoring and clocks"]
         services["✓ M72<br/>Service supervision"]
-        linux --> local --> cpu --> monitor --> services
+        gnu["✓ M73<br/>GNU runtime and thread operations"]
+        linux --> local --> cpu --> monitor --> services --> gnu
     end
     subgraph io["Storage and networking"]
         direction TB
@@ -36,7 +37,7 @@ flowchart TB
         net --> fs --> ipv6 --> files --> logs
     end
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
-    class core,user,disk,pci,arm,pc,matrix,linux,local,cpu,monitor,services,net,fs,ipv6,files,logs complete
+    class core,user,disk,pci,arm,pc,matrix,linux,local,cpu,monitor,services,gnu,net,fs,ipv6,files,logs complete
 ```
 
 ## Completed milestones
@@ -167,3 +168,4 @@ flowchart TB
 ### Service management and Linux programs
 
 - [x] **M72 — Service supervision.** [PID 1 and svc](../guides/services.md) start, stop and restart foreground groups from a persistent configuration. [Verification](verification/m72.md) covers normal boots, invalid updates and failure recovery.
+- [x] **M73 — GNU runtime.** [GNU programs](../guides/linux.md#gnu-programs) run with a pinned glibc loader, NPTL, `clone3` and atomic futex wake operations. [Verification](verification/m73.md) covers all three target ABIs and Linux error handling.

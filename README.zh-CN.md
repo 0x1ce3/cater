@@ -12,7 +12,7 @@ Cater 是一个用 Zig 编写的 64 位操作系统内核。支持 QEMU `virt` �
 ## 主要功能
 
 - **进程管理**支持独立页表、写时复制、抢占式调度、线程和 CPU 亲和性。
-- **双系统调用接口**提供原生的权限句柄与进程间通信，并兼容目标架构的部分 Linux 系统调用。兼容性测试覆盖 musl 和 BusyBox。
+- **双系统调用接口**提供原生的权限句柄与进程间通信，并兼容目标架构的部分 Linux 系统调用。兼容性测试覆盖 musl、glibc 和 BusyBox。
 - **存储**包括只读启动归档、临时内存文件系统和带日志的持久化 FAT32 卷。
 - **网络**支持 IPv4、IPv6、多网卡、本地套接字、UDP、TCP 和 DNS。
 - **设备管理**支持启动时发现硬件。VirtIO 在 `virt` 上使用 MMIO 或 PCI，在 `q35` 上使用 PCI。中断控制器包括 RISC-V 的 PLIC、APLIC、IMSIC，Arm 的 GICv3 和 ITS，以及 x86-64 的本地 APIC 和 I/O APIC。
@@ -85,6 +85,7 @@ zig build test-qemu -j1
 - [内核架构](docs/architecture/overview.md)和[多核同步](docs/architecture/concurrency-and-smp.md)
 - [Linux 系统调用](docs/userspace/linux-abi.md)和[原生接口](docs/userspace/native-abi.md)
 - [网络命令](docs/guides/networking.md)、[文件操作](docs/guides/io.md)和[持久化存储](docs/guides/storage.md)
+- [运行 GNU 程序和测试 glibc 线程](docs/guides/linux.md#gnu-programs)
 - [使用 `svc` 配置开机自启动和管理服务](docs/guides/services.md)
 - [Shell 与终端会话](docs/guides/terminal.md)和[系统监控](docs/guides/monitoring.md)
 
