@@ -130,7 +130,7 @@ fn receive(fd: i32, sink: *Sink, level: u3) !bool {
     return true;
 }
 
-fn serve(plan: *const Plan) !u8 {
+fn serve(plan: *const Plan, env: cater.command.Environment) !u8 {
     const mask = p.signalBit(p.SIGHUP) | p.signalBit(p.SIGINT) | p.signalBit(p.SIGTERM);
     var old: u64 = 0;
     if (api.sigprocmask(p.SIG_BLOCK, &mask, &old) != 0) return error.SignalMask;
@@ -151,6 +151,7 @@ fn serve(plan: *const Plan) !u8 {
     }
     var sink = try Sink.open(plan);
     defer sink.close();
+    try cater.service.ready(env);
     if (plan.verbose) {
         try io.writeFully(1, "listening ");
         try io.writeEscaped(1, plan.path);
@@ -181,7 +182,7 @@ fn serve(plan: *const Plan) !u8 {
 }
 
 /// Run one foreground listener and release its socket on every normal exit.
-pub fn main(args: []const [:0]const u8, _: cater.command.Environment) u8 {
+pub fn main(args: []const [:0]const u8, env: cater.command.Environment) u8 {
     if (args.len == 2 and eq(u8, args[1], "--help")) {
         io.writeAll(1, usage);
         return 0;
@@ -190,7 +191,7 @@ pub fn main(args: []const [:0]const u8, _: cater.command.Environment) u8 {
         io.writeAll(2, usage);
         return 2;
     };
-    return serve(&plan) catch |err| {
+    return serve(&plan, env) catch |err| {
         io.eprint("syslogd: {s}\n", .{@errorName(err)});
         return 1;
     };

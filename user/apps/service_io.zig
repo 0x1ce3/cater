@@ -27,7 +27,7 @@ pub fn read(path: [*:0]const u8, buf: *[policy.max_file + 1]u8) ![]const u8 {
     return error.ConfigurationTooLarge;
 }
 
-/// Sync and close the staging inode before FAT32 replaces the old name.
+/// Sync and close the staging inode before the data volume replaces the old name.
 /// A stale file from an interrupted write belongs to the previous boot.
 pub fn publish(bytes: []const u8, stamp: u64) !void {
     var path: [64]u8 = undefined;

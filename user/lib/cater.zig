@@ -38,6 +38,8 @@ pub const ipv4 = @import("ipv4.zig");
 pub const ipv6 = @import("ipv6.zig");
 /// Connected local sockets, credentials and descriptor passing.
 pub const local = @import("local.zig");
+/// Service control and startup notification for supervised programs.
+pub const service = @import("service.zig");
 /// UDP per-packet send settings and decoded receive metadata.
 pub const udp = @import("udp.zig");
 /// Scoped IPv6 UDP, packet metadata and group membership.
