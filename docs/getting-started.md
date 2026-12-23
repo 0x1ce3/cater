@@ -10,17 +10,22 @@
 | --- | --- | --- | --- |
 | RISC-V 64 (default) | `qemu-system-riscv qemu-efi-riscv64 seabios` | `qemu-system-riscv64` | `RISCV_VIRT_CODE.fd` or `edk2-riscv64-code.fd` |
 | AArch64 | `qemu-system-arm qemu-efi-aarch64 seabios` | `qemu-system-aarch64` | `AAVMF_CODE.fd` or `edk2-aarch64-code.fd` |
+| x86-64 | `qemu-system-x86 ovmf seabios` | `qemu-system-x86_64` | `OVMF_CODE_4M.fd` or `edk2-x86_64-code.fd` |
 
 Select one row and install those packages. The AArch64 launcher uses
 `virt`, Cortex-A76, GICv3 and a device tree. It needs a 64 MiB pflash
-image and keeps the writable variable store separate from RISC-V.
+image. The x86-64 launcher uses `q35`, `-cpu max`, ACPI and PCI VirtIO.
+It expects a split 4 MiB OVMF image with a 528 KiB variable store.
+Use `OVMF_VARS_4M.fd` or `edk2-i386-vars.fd` if supplied. When a package
+ships only the code image, the [runner](../tools/ovmf.zig) constructs an
+empty store in its own scratch file. Each guest has separate EFI variables.
 All interactive runs share `cater-data.img` in the working directory.
 
 ## Quick start
 
 ```sh
 # 1. Enable formatting and message hooks for contributors with Python 3
-zig build setup-hooks
+zig build setup-hooks -j1
 
 # 2. Verify code formatting and run native host unit tests
 zig build fmt-check -j1
@@ -36,16 +41,18 @@ zig build test-qemu -j1
 zig build run -j1
 ```
 
-Add `-Darch=aarch64` to each command for an Arm guest. For example,
-`zig build test-qemu -Darch=aarch64 -j1` runs the complete two-boot check.
+Add `-Darch=aarch64` for Arm or `-Darch=x86_64` for Q35. For example,
+`zig build test-qemu -Darch=x86_64 -j1` runs the complete two-boot check.
 `zig build initrd -Darch=aarch64 -j1` builds only the guest archive.
+Use `zig build -Darch=x86_64 -j1` to install the Q35 image or
+`zig build run -Darch=x86_64 -j1` to boot it from the build cache.
 The disk images include the target name. The standalone kernel and
 `zig-out/img/initrd.tar` belong to the last installed target. To retain
-both sets, use separate install prefixes, for example
+several sets, use separate install prefixes, for example
 `zig build -Darch=aarch64 --prefix zig-out/aarch64 -j1`.
 Do not start another build while a guest is running.
 
-> `tools/qemu_runner.zig` automatically searches standard Windows (`C:\Program Files\qemu\share\`) and Linux (`/usr/share/qemu-efi-riscv64/`, `/usr/share/AAVMF/`, `/usr/share/qemu/`) EDK2 paths. Override with `-Dfw-code=<path>` and `-Dfw-vars=<path>` if installed elsewhere.
+> `tools/qemu_runner.zig` automatically searches standard Windows (`C:\Program Files\qemu\share\`) and Linux (`/usr/share/qemu-efi-riscv64/`, `/usr/share/AAVMF/`, `/usr/share/OVMF/`, `/usr/share/qemu/`) EDK2 paths. Override with `-Dfw-code=<path>` and `-Dfw-vars=<path>` if installed elsewhere.
 
 To use another QEMU executable without changing your system installation,
 run `zig build test-qemu -j1 -Dqemu=/path/to/qemu-system-riscv64`.

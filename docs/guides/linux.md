@@ -1,5 +1,30 @@
 # Linux programs and threads
 
+## Choosing a binary
+
+Run `busybox uname -m` in Cater to check the current machine. A data disk
+can move between guests, but ELF programs and shared libraries must match
+that machine. For example, a copy of `/bin/echo` saved on AArch64 still
+needs an AArch64 guest. The interactive shell reports an invalid format
+or wrong architecture for `ENOEXEC`. A missing command has a separate
+diagnostic.
+
+To check file exchange, start `zig build run -Darch=aarch64 -j1` and
+use a new directory on the interactive data disk.
+
+```sh
+mkdir /data/arm-demo
+echo shared > /data/arm-demo/message
+cp /bin/echo /data/arm-demo/echo
+/data/arm-demo/echo hello
+poweroff
+```
+
+From the same host directory start `zig build run -Darch=x86_64 -j1`.
+Read the message with `cat /data/arm-demo/message`. Running
+`/data/arm-demo/echo hello` now reports the incompatible executable.
+Run `/bin/echo hello` to use the current guest's binary.
+
 ## Static Linux programs
 
 Run these commands in the Cater shell after `zig build run`. The first prints `musl-test passed`. The pipeline and the final read should both print `hello Cater`.
@@ -23,7 +48,7 @@ The image includes a [musl C program](../../user/linux/musl_test.c) and the targ
 
 ## Dynamic Linux programs
 
-Run these commands in the Cater shell to check shared libraries and try Alpine's dynamically linked BusyBox. On AArch64 use `/lib/ld-musl-aarch64.so.1` in the second command.
+Run these commands in the Cater shell to check shared libraries and try Alpine's dynamically linked BusyBox. In the second command, use `/lib/ld-musl-aarch64.so.1` on Arm and `/lib/ld-musl-x86_64.so.1` on x86-64.
 
 ```sh
 dynamic-test

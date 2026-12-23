@@ -174,7 +174,7 @@ Suites 63–69 run [musl probes](../../user/linux/signal_files.c) for set conver
 
 ### Poll sets
 
-Use `epollCreate1` with zero or `O_CLOEXEC`. Pass [`epollCtl`](https://man7.org/linux/man-pages/man2/epoll_ctl.2.html) a target fd and an `EpollEvent` with event bits and a 64-bit caller token. RISC-V and AArch64 use a 16-byte record with the token at offset eight. Add, modify or delete a subscription with `EPOLL_CTL_ADD`, `EPOLL_CTL_MOD` or `EPOLL_CTL_DEL`. Deletion ignores the event pointer.
+Use `epollCreate1` with zero or `O_CLOEXEC`. Pass [`epollCtl`](https://man7.org/linux/man-pages/man2/epoll_ctl.2.html) a target fd and an `EpollEvent` with event bits and a 64-bit caller token. RISC-V and AArch64 use a 16-byte record with the token at offset eight. The x86-64 record is packed into 12 bytes with the token at offset four. Add, modify or delete a subscription with `EPOLL_CTL_ADD`, `EPOLL_CTL_MOD` or `EPOLL_CTL_DEL`. Deletion ignores the event pointer.
 
 The default delivers level-triggered events. `EPOLLET` reports new activity. Use nonblocking files and drain until `EAGAIN`. `EPOLLONESHOT` disables an interest after a successful delivery. Modify it to rearm it. Errors and hangups are reported even without an explicit request. `POLLRDHUP` requires an explicit request. `ppoll` on the set itself previews readability without consuming events.
 

@@ -8,7 +8,7 @@ Four foundational invariants govern every module in the tree:
 
 1. **Strict Layering**: Every source directory belongs to one of five architectural layers (`L0`–`L4`). Imports may only point downward (`L(n) -> L(k)` where `k <= n`), with upward interaction restricted to VTables, callbacks, or trap dispatch hooks.
 2. **Object & Capability Uniformity**: Kernel resources (`Thread`, `Process`, `FileObject`, `VmObject`, `VmAddressRegion`, `Channel`, and future `Port`) share an intrusive `ob.ObjectHeader` (reference counting, globally unique `koid`, runtime type tag, destroy VTable) and are accessed across privilege boundaries via generation-tagged capability handles (`ob.HandleTable`).
-3. **64-Bit Higher-Half + HHDM**: All targets are 64-bit MMU platforms (`riscv64` and `aarch64`, with `x86_64` and `loongarch64` planned). Physical RAM is linearly mapped into the Higher-Half Direct Map (HHDM), eliminating 32-bit `HIGHMEM` temporary mapping complexity.
+3. **64-Bit Higher-Half + HHDM**: All targets are 64-bit MMU platforms (`riscv64`, `aarch64` and `x86_64`, with `loongarch64` planned). Physical RAM is linearly mapped into the Higher-Half Direct Map (HHDM), eliminating 32-bit `HIGHMEM` temporary mapping complexity.
 4. **Day-1 SMP**: Per-CPU contexts (`ke.PerCpu`), lock-rank discipline (`ke.sync.lock_order`), atomic refcounting, and cross-CPU IPIs are built into the foundation rather than retrofitted later.
 
 ## 2. Layered System Topology
@@ -31,7 +31,7 @@ Four foundational invariants govern every module in the tree:
 |   - procfs: Process records, task directories and descriptor links      |
 |   - vfs:  FileObject, tarfs, ramfs, devfs, FAT32, pipe, mount           |
 |   - net:  Ethernet, ARP, IPv4, ICMP, DHCP, UDP and TCP sockets          |
-|   - drivers: FDT, PLIC/AIA/GICv3, UART, Flanterm, VirtIO-MMIO/PCI       |
+|   - drivers: FDT/ACPI, PLIC/AIA/GICv3/APIC, UART, Flanterm, VirtIO      |
 +-------------------------------------------------------------------------+
 | Layer 2: Object, Memory & IPC Core (src/ob, src/mm, src/ipc)            |
 |   - ob:  ObjectHeader, Rights bitmask, generation-tagged HandleTable    |
@@ -58,7 +58,7 @@ Four foundational invariants govern every module in the tree:
 Cater separates kernel mechanisms, services and system call interfaces.
 
 - **Core (L0–L2)** provides scheduling, memory, objects, handles and channels.
-- **Subsystems (L3)** implement file and process operations. Drivers discover hardware through the device tree.
+- **Subsystems (L3)** implement file and process operations. Drivers discover hardware through the device tree or ACPI.
 - **System calls (L4)** translate Linux and Cater ABI requests into operations on these shared resources.
 
 [Kernel startup](../../src/main.zig) supplies the scheduler with a [read-only service table](../../src/ke/sched/resources.zig) containing the allocator, kernel root, guarded stack operations and secondary CPU initialization. The VMAR holds the stack VMO until the owning thread is off its CPU. The logger receives a device callback. The HAL reports unexpected interrupts through a trap hook and passes fatal register dumps to the emergency panic handler.

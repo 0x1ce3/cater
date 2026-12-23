@@ -21,6 +21,13 @@ HHDM. The HAL uses inner-shareable TLB invalidation before reclaiming shared
 translations. Device, framebuffer and ordinary RAM mappings have separate
 memory attributes.
 
+The [x86-64 HAL](../../src/hal/arch/x86_64/mmu.zig) uses four levels.
+Each CR3 maps a private low half and shared supervisor entries above it.
+SMEP and SMAP stay enabled while usercopy walks user mappings and copies
+through the HHDM. The kernel keeps PCID and PGE off so a CR3 reload also
+flushes shared translations. Remote CPUs acknowledge a reload before a
+removed mapping can be reused. See [SMP](concurrency-and-smp.md).
+
 RISC-V negotiates **Sv48** via Limine with a fallback to **Sv39**.
 
 | Region | Sv39 Range | Sv48 Range | Attributes |
