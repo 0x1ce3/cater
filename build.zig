@@ -89,8 +89,20 @@ pub fn build(b: *std.Build) void {
 
     mktar_exe.root_module.addImport("guest", guest_mod);
 
-    const fat_check = b.createModule(.{
-        .root_source_file = b.path("src/fat_check.zig"),
+    const ext_image = b.createModule(.{
+        .root_source_file = b.path("src/ext2_image.zig"),
+        .target = host_target,
+        .optimize = .safe,
+    });
+    const ext_check = b.addExecutable(.{ .name = "ext2check", .root_module = ext_image });
+    b.installArtifact(ext_check);
+    const ext_run = b.addRunArtifact(ext_check);
+    ext_run.addPassthruArgs();
+    ext_run.has_side_effects = true;
+    b.step("ext2check", "Check an offline ext2 disk or create one with --create IMAGE").dependOn(&ext_run.step);
+
+    const disk_tools = b.createModule(.{
+        .root_source_file = b.path("src/disk_tools.zig"),
         .target = host_target,
         .optimize = .safe,
     });
@@ -102,7 +114,7 @@ pub fn build(b: *std.Build) void {
             .optimize = .safe,
         }),
     });
-    checker.root_module.addImport("fat_check", fat_check);
+    checker.root_module.addImport("disk_tools", disk_tools);
     b.installArtifact(checker);
     const check_disk = b.addRunArtifact(checker);
     check_disk.addPassthruArgs();
@@ -131,7 +143,7 @@ pub fn build(b: *std.Build) void {
     });
 
     qemu_runner_exe.root_module.addImport("guest", guest_mod);
-    qemu_runner_exe.root_module.addImport("fat_check", fat_check);
+    qemu_runner_exe.root_module.addImport("disk_tools", disk_tools);
 
     // An opt-in loopback peer for interactive transfers and measurements.
     const echo_step = b.step("tcp-echo", "Serve TCP echo on host loopback port 53538");
@@ -158,7 +170,9 @@ pub fn build(b: *std.Build) void {
 
     // Interactive QEMU run step.
     const run_step = b.step("run", "Boot Cater in interactive QEMU (Flanterm + serial)");
+    const data_fs = b.option(enum { fat32, ext2 }, "data-fs", "Interactive data filesystem (fat32 or ext2)") orelse .fat32;
     const run_qemu = b.addRunArtifact(qemu_runner_exe);
+    if (!ktest and data_fs == .ext2) run_qemu.addArg("--data-ext2");
     run_qemu.addArgs(irq_args);
     run_qemu.addArg("--image");
     run_qemu.addFileArg(normal_img.disk_img);

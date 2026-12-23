@@ -44,6 +44,8 @@ pub fn main(init: std.process.Init) !void {
     var test_mode: bool = false;
     var exchange: ?@import("terminal_script.zig").Exchange = null;
     var services = false;
+    var use_ext = false;
+    const ext = @import("disk_tools").ext;
     var private: ?Link = null;
     var links_test = false;
     var mixed = false;
@@ -138,6 +140,8 @@ pub fn main(init: std.process.Init) !void {
             if (private != null) return error.InvalidArguments;
             private = std.meta.stringToEnum(Link, arg[2..]) orelse return error.InvalidArguments;
             headless = true;
+        } else if (mem.eql(u8, arg, "--data-ext2")) {
+            use_ext = true;
         } else if (mem.eql(u8, arg, "--services")) {
             services = true;
             headless = true;
@@ -160,6 +164,8 @@ pub fn main(init: std.process.Init) !void {
     // The full self-test image can take over two minutes per boot under
     // shared AArch64 emulation. Short interactive fixtures keep their bound.
     const timeout_sec = timeout_override orelse @as(u64, if (test_mode) 240 else 120);
+    if (use_ext and (test_mode or mixed or private != null or links_test or services or exchange != null))
+        return error.InvalidArguments;
     if (services and exchange != null) return error.InvalidArguments;
     if ((exchange != null or services) and (test_mode or mixed or private != null or links_test)) return error.InvalidArguments;
     if (pci_assignment and (!pci or !test_mode)) return error.InvalidArguments;
@@ -192,6 +198,11 @@ pub fn main(init: std.process.Init) !void {
         io.random(mem.asBytes(&nonce));
         const path = try std.fmt.allocPrint(arena, "zig-out/img/ktest-{x}.img", .{nonce});
         try mkimage.createDataDisk(io, arena, path);
+        break :blk path;
+    } else if (use_ext) blk: {
+        const path = "cater-ext2.img";
+        if (!fileExists(io, path)) try ext.create(io, arena, path, null);
+        try ext.inspect(io, arena, path);
         break :blk path;
     } else blk: {
         const path = "cater-data.img";
