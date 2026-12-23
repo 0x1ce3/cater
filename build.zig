@@ -60,6 +60,8 @@ pub fn build(b: *std.Build) void {
     const ktest = b.option(bool, "ktest", "Enable in-kernel QEMU integration self-test suite") orelse false;
     const fw_code = b.option([]const u8, "fw-code", "Override path to EDK2 UEFI code firmware");
     const fw_vars = b.option([]const u8, "fw-vars", "Override path to EDK2 UEFI vars firmware");
+    const fw_dir = b.option([]const u8, "fw-dir", "Limit EDK2 discovery to one installation");
+    if (fw_dir != null and (fw_code != null or fw_vars != null)) @panic("use -Dfw-dir or explicit firmware paths");
 
     const host_target = b.graph.host;
     const guest = b.addOptions();
@@ -170,6 +172,7 @@ pub fn build(b: *std.Build) void {
     if (!virtio_net) run_qemu.addArg("--no-net");
     if (net_links > 1) run_qemu.addArgs(&.{ "--net-links", b.fmt("{d}", .{net_links}) });
     if (fw_code) |p| run_qemu.addArgs(&.{ "--fw-code", p });
+    if (fw_dir) |p| run_qemu.addArgs(&.{ "--fw-dir", p });
     if (fw_vars) |p| run_qemu.addArgs(&.{ "--fw-vars", p });
     run_step.dependOn(&run_qemu.step);
 
@@ -191,6 +194,7 @@ pub fn build(b: *std.Build) void {
         if (assignment) runner.addArg("--pci-assignment");
         if (!virtio_rng) runner.addArg("--no-rng");
         if (fw_code) |p| runner.addArgs(&.{ "--fw-code", p });
+        if (fw_dir) |p| runner.addArgs(&.{ "--fw-dir", p });
         if (fw_vars) |p| runner.addArgs(&.{ "--fw-vars", p });
         step.dependOn(&runner.step);
     }
@@ -220,6 +224,7 @@ pub fn build(b: *std.Build) void {
         if (mixed or virtio_pci) runner.addArg("--virtio-pci");
         if (!virtio_rng) runner.addArg("--no-rng");
         if (fw_code) |p| runner.addArgs(&.{ "--fw-code", p });
+        if (fw_dir) |p| runner.addArgs(&.{ "--fw-dir", p });
         if (fw_vars) |p| runner.addArgs(&.{ "--fw-vars", p });
         runner.addArg("--" ++ fixture[0]);
         if (comptime std.mem.eql(u8, fixture[0], "exchange")) runner.addPassthruArgs();

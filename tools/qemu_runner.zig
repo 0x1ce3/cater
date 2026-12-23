@@ -36,6 +36,7 @@ pub fn main(init: std.process.Init) !void {
     var image_path: ?[]const u8 = null;
     var vars_out_path: []const u8 = "zig-out/firmware/edk2-" ++ machine ++ "-vars.fd";
     var fw_code_override: ?[]const u8 = null;
+    var fw_dir: ?[]const u8 = null;
     var fw_vars_override: ?[]const u8 = null;
     var irq: IrqOptions = .{};
     var smp_str: []const u8 = "4";
@@ -80,6 +81,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (mem.eql(u8, arg, "--vars-out") and idx + 1 < args.len) {
             idx += 1;
             vars_out_path = args[idx];
+        } else if (mem.eql(u8, arg, "--fw-dir") and idx + 1 < args.len) {
+            idx += 1;
+            fw_dir = args[idx];
         } else if (mem.eql(u8, arg, "--fw-code") and idx + 1 < args.len) {
             idx += 1;
             fw_code_override = args[idx];
@@ -161,7 +165,7 @@ pub fn main(init: std.process.Init) !void {
         return error.MissingImage;
     };
 
-    const fw_code = @import("firmware.zig").prepare(io, arena, fw_code_override, fw_vars_override, vars_out_path) catch |err| {
+    const fw_code = @import("firmware.zig").prepare(io, arena, fw_dir, fw_code_override, fw_vars_override, vars_out_path) catch |err| {
         std.debug.print("qemu_runner: check the " ++ machine ++ " firmware pair (-Dfw-code and -Dfw-vars)\n", .{});
         return err;
     };

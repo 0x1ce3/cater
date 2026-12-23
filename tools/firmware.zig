@@ -47,6 +47,7 @@ const names = switch (arch) {
     .riscv64 => [_]Pair{
         .{ .code = "RISCV_VIRT_CODE.fd", .vars = "RISCV_VIRT_VARS.fd" },
         bundle,
+        .{ .code = "edk2-riscv-code.fd", .vars = "edk2-riscv-vars.fd" },
     },
 };
 
@@ -84,8 +85,8 @@ fn geometry(comptime target: @TypeOf(arch), code: u64, vars: ?u64) !Bank {
     return .{ .size = size, .initialize = target == .x86_64 and vars == null };
 }
 
-fn findCode(io: Io, arena: mem.Allocator) ![]const u8 {
-    for (directories) |dir| {
+fn findCode(io: Io, arena: mem.Allocator, roots: []const []const u8) ![]const u8 {
+    for (roots) |dir| {
         for (names) |pair| {
             const path = try std.fs.path.join(arena, &.{ dir, pair.code });
             if (try optionalSize(io, path) != null) return path;
@@ -104,12 +105,18 @@ fn sibling(arena: mem.Allocator, code: []const u8) !?[]const u8 {
 
 /// Resolve one firmware pair before creating a writable bank. An explicit
 /// missing override is an error even when another installation is usable.
-pub fn prepare(io: Io, arena: mem.Allocator, code_arg: ?[]const u8, vars_arg: ?[]const u8, dst: []const u8) ![]const u8 {
-    const code = code_arg orelse try findCode(io, arena);
+pub fn prepare(io: Io, arena: mem.Allocator, dir: ?[]const u8, code_arg: ?[]const u8, vars_arg: ?[]const u8, dst: []const u8) ![]const u8 {
+    if (dir != null and (code_arg != null or vars_arg != null)) return error.InvalidArguments;
+    const code = code_arg orelse try findCode(io, arena, if (dir) |root| &.{root} else &directories);
     const code_len = try optionalSize(io, code) orelse return error.FirmwareNotFound;
-    const template = vars_arg orelse try sibling(arena, code);
-    const vars_len = if (template) |path| try optionalSize(io, path) else null;
+    var template = vars_arg orelse try sibling(arena, code);
+    var vars_len = if (template) |path| try optionalSize(io, path) else null;
     if (vars_arg != null and vars_len == null) return error.MissingVarsTemplate;
+    // QEMU 10 ships a common Arm template next to the AArch64 code.
+    if (arch == .aarch64 and vars_len == null and mem.eql(u8, std.fs.path.basename(code), bundle.code)) {
+        template = try std.fs.path.join(arena, &.{ std.fs.path.dirname(code) orelse ".", "edk2-arm-vars.fd" });
+        vars_len = try optionalSize(io, template.?);
+    }
     const bank = geometry(arch, code_len, vars_len) catch |err| {
         std.debug.print("[firmware] incompatible code={s} ({d} bytes) vars={s} ({?d} bytes)\n", .{ code, code_len, template orelse "none", vars_len });
         return err;
