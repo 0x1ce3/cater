@@ -1,4 +1,4 @@
-//! Layer 3 block transactions for ext2. The volume mutex covers staging,
+//! Layer 3 block transactions for ext volumes. The volume mutex covers staging,
 //! publication and replay. The device must provide atomic 512-byte writes
 //! and durable flushes. No home block changes before durable publication.
 
@@ -17,9 +17,9 @@ const per_sector = @sizeOf(Sector) / 4;
 // reclamation for a whole group and multi-block directory updates.
 const capacity = 1152;
 
-/// Extra sectors outside the ext2 block count. Linux sees a normal ext2 volume.
+/// Extra sectors outside the filesystem block count. Linux sees a normal ext volume.
 pub const tail_sectors = table_size + capacity * sectors;
-/// The supported ext2 block size, shared by staging and replay.
+/// A staging unit covers one to four filesystem blocks.
 pub const Block = [sectors * @sizeOf(Sector)]u8;
 /// A cached block remains private until the owning operation commits.
 pub const Page = struct {
@@ -72,7 +72,7 @@ pub const Log = struct {
         try log.publish(disk, 0, 0);
     }
 
-    /// Legacy disks end at the last ext2 block. Never guess that trailing
+    /// Legacy disks end at the last filesystem block. Never guess that trailing
     /// bytes on an external disk are available as scratch space.
     pub fn open(disk: Device, blocks: u32, uuid: [16]u8) !Log {
         const base = @as(u64, blocks) * sectors;
@@ -112,7 +112,7 @@ pub const Log = struct {
         if (crc.final() != self.digest) return error.InvalidVolume;
     }
 
-    // Legacy media cannot store redo images. Keep the ext2 valid bit
+    // Legacy media cannot store redo images. Keep the valid bit
     // clear across every home write so a crash requires an offline check.
     fn markRaw(disk: Device, clean: bool) !void {
         var sb: Sector = undefined;

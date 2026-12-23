@@ -12,7 +12,7 @@
 
 #define CHECK(expr) do { \
     if (!(expr)) { \
-        fprintf(stderr, "ext2 failed at %d: %s (errno %d)\n", __LINE__, #expr, errno); \
+        fprintf(stderr, "ext failed at %d: %s (errno %d)\n", __LINE__, #expr, errno); \
         return 1; \
     } \
 } while (0)
@@ -104,7 +104,7 @@ static int check_tmp(void) {
     return 0;
 }
 
-int test_ext2(int restore) {
+int test_ext(int restore) {
     if (check_tmp()) return 1;
     struct stat text, st;
     char buf[sizeof(target)];
@@ -125,6 +125,7 @@ int test_ext2(int restore) {
     CHECK(!memcmp(buf, target, sizeof(target) - 1));
     int fd = openat(root, "tree/sparse", O_RDONLY);
     CHECK(fd >= 0 && fstat(fd, &st) == 0 && st.st_blocks > 0 && st.st_blocks <= 64);
+    printf("sparse sectors=%lld end\n", (long long)st.st_blocks);
     CHECK(pread(fd, buf, 6, 9 * 1024 * 1024) == 6 && !memcmp(buf, "double", 6));
     CHECK(pread(fd, buf, 12, offset - 7) == 12);
     CHECK(!memcmp(buf, "\0\0\0\0\0\0\0after", 12) && close(fd) == 0);
@@ -132,7 +133,7 @@ int test_ext2(int restore) {
     pid_t child = fork();
     CHECK(child >= 0);
     if (!child) {
-        execl("/data/run", "run", "executed from ext2", (char *)NULL);
+        execl("/data/run", "run", "executed from ext", (char *)NULL);
         _exit(127);
     }
     int status;
@@ -147,6 +148,6 @@ int test_ext2(int restore) {
         if (!strcmp(entry->d_name, "soft") && entry->d_type == DT_LNK) link++;
     }
     CHECK(dot == 1 && up == 1 && link == 1 && closedir(dir) == 0);
-    puts(restore ? "ext2 restore passed" : "ext2 setup passed");
+    puts(restore ? "ext restore passed" : "ext setup passed");
     return 0;
 }

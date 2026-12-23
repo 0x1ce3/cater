@@ -1,4 +1,4 @@
-//! Host checks for the layer 3 ext2 codec using an isolated sector array.
+//! Host checks for the layer 3 lwext4 adapter using an isolated sector array.
 //! Each test owns its disk, serializes edits and remounts persisted bytes.
 
 const std = @import("std");

@@ -330,7 +330,7 @@ pub fn main(init: std.process.Init) !void {
         for ([_]bool{ false, true }) |restored| {
             const Script = @import("terminal_script.zig").Script;
             var script = if (services) Script.servicesTest(restored) else Script.extTest(restored);
-            const phase = if (ext_test) @as([]const u8, if (restored) "ext2 restore" else "ext2 setup") else if (restored) "service restore" else "service setup";
+            const phase = if (ext_test) @as([]const u8, if (restored) "ext restore" else "ext setup") else if (restored) "service restore" else "service setup";
             const result = try captureBoot(io, arena, argv.items, timeout_sec, phase, &script);
             if (!result.term.success() or script.missing() != null or
                 mem.indexOf(u8, result.captured.items, "KERNEL PANIC:") != null or
@@ -339,13 +339,19 @@ pub fn main(init: std.process.Init) !void {
                 return error.InteractiveTestFailed;
             if (ext_test) {
                 const mount = try std.fmt.allocPrint(arena, "Mounted /data ({s})", .{@tagName(family)});
-                if (mem.indexOf(u8, result.captured.items, mount) == null) return error.Ext2MountFailed;
-                const pass = if (restored) @as([]const u8, "ext2 restore passed") else "ext2 setup passed";
-                if (mem.indexOf(u8, result.captured.items, pass) == null) return error.Ext2ProbeFailed;
+                if (mem.indexOf(u8, result.captured.items, mount) == null) return error.ExtMountFailed;
+                const pass = if (restored) @as([]const u8, "ext restore passed") else "ext setup passed";
+                if (mem.indexOf(u8, result.captured.items, pass) == null) return error.ExtProbeFailed;
                 if ((mem.indexOf(u8, result.captured.items, "ext recovery completed") != null) != restored)
-                    return error.Ext2RecoveryFailed;
-                try ext.inspect(io, arena, data_path);
-                if (!restored) try @import("disk_tools").interruptExt2(io, arena, data_path);
+                    return error.ExtRecoveryFailed;
+                const checked = try ext.check(io, arena, data_path);
+                if (checked.pending != 0 or checked.family != family) return error.ExtAuditFailed;
+                // Two non-adjacent data blocks plus indirect indexes for
+                // non-extent files, reported in 512-byte Linux units.
+                const units: u32 = if (family == .ext4) 2 else 5;
+                const expected = try std.fmt.allocPrint(arena, "sparse sectors={d} end", .{units * checked.unit / 512});
+                if (mem.indexOf(u8, result.captured.items, expected) == null) return error.ExtAllocationFailed;
+                if (!restored) try @import("disk_tools").interruptExt(io, arena, data_path);
                 continue;
             }
             const report = try inspect_disk.expect(io, data_path, .clean);

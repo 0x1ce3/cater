@@ -3,7 +3,7 @@
 
 /// FAT32 integrity and replay inspection.
 pub const fat = @import("fat_check.zig");
-/// ext2 formatting and allocation checks.
+/// ext formatting and allocation checks.
 pub const ext = @import("ext_image.zig");
 
 const std = @import("std");
@@ -39,7 +39,7 @@ const Interrupted = struct {
 };
 
 /// Interrupt a real transaction on a stopped test disk between normal boots.
-pub fn interruptExt2(io: std.Io, allocator: std.mem.Allocator, path: []const u8) !void {
+pub fn interruptExt(io: std.Io, allocator: std.mem.Allocator, path: []const u8) !void {
     const file = try std.Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write });
     defer file.close(io);
     var host: ext.Host = .{ .file = file, .io = io, .readonly = false };
@@ -61,5 +61,5 @@ pub fn interruptExt2(io: std.Io, allocator: std.mem.Allocator, path: []const u8)
     }
     try disk.flush();
     if ((try codec.Volume.inspect(allocator, disk)).pending == 0) return error.MissingCommit;
-    std.debug.print("[qemu_runner] interrupted ext2 after three home sectors\n", .{});
+    std.debug.print("[qemu_runner] interrupted ext after three home sectors\n", .{});
 }
