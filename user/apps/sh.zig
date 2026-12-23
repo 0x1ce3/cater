@@ -114,7 +114,7 @@ pub fn main(args: []const [:0]const u8, env: cater.command.Environment) u8 {
                     "Jobs:      command &, jobs, fg [%job], bg [%job], wait [%job], kill [-SIGNAL] %job|pid\n" ++
                     "Terminal:  tty [-s|-v|-a], busybox stty -a, Ctrl-C interrupts, Ctrl-Z stops, Ctrl-D ends input\n" ++
                     "Recording: script [-aqef] [-t timing] [-c command] [output] [-- program args...], scriptreplay [--check] timing [output]\n" ++
-                    "Commands:  ls, cat, tee, flock, lslocks, inotify, tail, dmesg, logger, syslogd, svc, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, timeout, time, date, stat, touch, prlimit, ps, pfiles, top, free, uptime, vmstat, taskset, nice, renice, chrt, setsid, lspci, irqstat, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
+                    "Commands:  ls, cat, tee, flock, lslocks, inotify, tail, dmesg, logger, syslogd, svc, ln, chmod, readlink, fdcat, cp, cmp, find, mmap, truncate, echo, threads, events, timeout, time, date, stat, touch, prlimit, ps, pfiles, top, free, uptime, vmstat, taskset, nice, renice, chrt, setsid, lspci, irqstat, netinfo, netstat, nslookup, ping, httpget, tcp, echod, udp, udpechod, muxd\n" ++
                     "UDP:       udp [-6] [--info] [--ttl hops] [--tos class] host port message [timeout-ms]\n" ++
                     "IPv6:      netinfo -6, netstat -6t, ping -6 ::1, nslookup -6 host, udp -6 --listen --info ff02::123%lo 4000\n" ++
                     "Streams:   tcp [-6] [--bench] host port ..., httpget http://[::1]:8080/, echod [-6] [--fork], udpechod [-6], muxd [-6|--dual]\n" ++
@@ -123,6 +123,7 @@ pub fn main(args: []const [:0]const u8, env: cater.command.Environment) u8 {
                     "Watches:   inotify [-v] [-e events] [-n count] [-t idle] path, tail [-n lines|-c bytes] [-f|-F] [file]\n" ++
                     "Locks:     flock [-s|-x] [-n|-w duration] [--fcntl] path command, lslocks [-b] [-p pid] [-i inode]\n" ++
                     "Events:    events [samples [period-ms]], timeout [--cpu] [-g] [-v] [-k grace] duration command [args...]\n" ++
+                    "Files:     ln [-s|-L] TARGET LINK, chmod OCTAL PATH..., readlink PATH\n" ++
                     "Files:     ls [-lduc], cp [-rnp], stat [-L] [-c FORMAT] FILE..., touch [-acmh] [-d TIME | -r REF] FILE...\n" ++
                     "Clock:     date [-u] [-I] [--rtc | -d TIME | -r FILE] [+FORMAT], busybox hwclock -ru\n" ++
                     "Monitor:   top [-b1m] [-n count] [-d delay] [-p pid] [-l rows], free [-b|-k|-m|-h], uptime [-p], vmstat [delay [count]]\n" ++
@@ -267,6 +268,10 @@ fn execCommandOrDie(args: []const [:0]const u8, output: ?Output) noreturn {
     }
     const envp = [_:null]?[*:0]const u8{ "PATH=/bin", "TERM=ansi" };
     const result = cater.command.exec(args, &envp);
+    if (result == posix.negErrno(.EACCES)) {
+        cater.io.eprint("sh: permission denied: {s}\n", .{args[0]});
+        cater.posix.exitGroup(126);
+    }
     if (result == posix.negErrno(.ENOEXEC)) {
         cater.io.eprint("sh: cannot execute {s} (invalid format or wrong architecture)\n", .{args[0]});
         cater.posix.exitGroup(126);
