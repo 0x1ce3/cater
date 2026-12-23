@@ -8,7 +8,7 @@ const Sector = block.Sector;
 const Buffer = @This();
 
 data: []Sector,
-allocator: std.mem.Allocator,
+allocator: ?std.mem.Allocator,
 
 /// Allocate the zeroed backing store for a fresh volume.
 pub fn init(allocator: std.mem.Allocator, bytes: usize) !Buffer {
@@ -18,9 +18,14 @@ pub fn init(allocator: std.mem.Allocator, bytes: usize) !Buffer {
     return .{ .data = data, .allocator = allocator };
 }
 
+/// Borrow a sector-aligned range inside a caller-owned partition image.
+pub fn borrow(bytes: []u8) Buffer {
+    return .{ .data = std.mem.bytesAsSlice(Sector, bytes), .allocator = null };
+}
+
 /// Release storage after the last operation.
 pub fn deinit(self: *Buffer) void {
-    self.allocator.free(self.data);
+    if (self.allocator) |alloc| alloc.free(self.data);
 }
 
 /// Borrow a device with a sector limit enforced by the common driver API.

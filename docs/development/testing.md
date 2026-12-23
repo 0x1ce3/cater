@@ -9,7 +9,7 @@ Pass `-j1` to each build and test on memory-constrained hosts. Select the same `
 | `zig build fmt` | Format all Zig files in place (`build.zig`, `src/`, `tools/`, `user/`). |
 | `zig build fmt-check` | Verify zero formatting diffs (CI & pre-commit gate). |
 | `zig build test` | Run four host test roots covering the kernel, user code, tooling and the dependency graph. Exercise the offline FAT checker on a malformed volume. See [host coverage](coverage.md). |
-| `zig build fatcheck -- --json cater-data.img` | Inspect an offline data disk without writing it. Stop QEMU first. Use [the installed executable](../guides/storage.md#checking-a-data-disk) for exact exit codes. |
+| `zig build fatcheck -- --json cater-fat32.img` | Inspect an offline data disk without writing it. Stop QEMU first. Use [the installed executable](../guides/storage.md#checking-a-data-disk) for exact exit codes. |
 | `zig build initrd -Darch=aarch64 -j1` | Install the standalone guest archive for the selected target. |
 | `zig build test-qemu -Darch=aarch64 -j1` | Use the same suites, order and recovery checks with GICv3, PL011 and the Arm timer. Repeat with `-Doptimize=safe` and with `-Dvirtio-pci=true`. |
 | `zig build test-msix -Darch=aarch64 -j1` | Check two devices sharing one SPI and two independently delivered LPIs. Also run `test-pci`, `test-groups`, `test-ipv6` and `test-links` for this target. Repeat `test-links` over PCI with MSI-X enabled and disabled. |
@@ -54,6 +54,7 @@ Pass `-j1` to each build and test on memory-constrained hosts. Select the same `
 | `zig build run -Decho-port=53536 -Dudp-port=53537` | Forward both loopback ports for `muxd`. Press `q` in the guest to stop accepting and drain active clients. |
 | `zig build run -Decho-port=53536` | Forward host loopback port 53536 to guest TCP port 2222 for `echod`. |
 | `zig build run -Dudp-port=53537` | Forward host loopback port 53537 to guest UDP port 2223 for `udpechod`. |
+| `zig build test-fat12 -j1`, `test-fat16`, `test-fat32`, `test-exfat` | Run two normal boots with [FatFs](../guides/storage.md#choosing-a-fat-disk). Verify directory moves, name matching, replacement, services and interrupted writes. Use `-- --seed SOURCE --save NEW` to keep the result. Inspect with `fatcheck`, export to a new raw image and run `fsck.fat -n` or `fsck.exfat -n`. |
 | `zig build test-ext2 -j1` | Boot the normal image twice on a separate [ext2 volume](../guides/storage.md#using-ext2). Verify links, permissions, directory moves, orphaned files, sparse allocation, program execution, service startup, interrupted home writes and replay. Repeat on each target. |
 | `zig build test-ext3 -j1`, `zig build test-ext4 -j1` | Run the same checks with lwext4 journaled formats. Pass `-- --seed SOURCE --save NEW` to exercise an external image and verify the output with `e2fsck -fn NEW`. |
 | `zig build -Dext4=false test -j1` | Run all host checks with both GPL modules excluded. Repeat `test-ext2` in this configuration and inspect [distribution contents](../../DISTRIBUTION.md). |

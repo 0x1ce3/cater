@@ -38,6 +38,10 @@
             .url = "git+https://github.com/docker-library/busybox.git#8767d2837db77ae4e6a3444c3e4bf5c7f240b753",
             .hash = "N-V-__8AAN_XeAD_OimhSyKPEmkDKThlUUT-HnFC_umx8D-l",
         },
+        .fatfs = .{
+            .url = "https://codeload.github.com/zephyrproject-rtos/fatfs/tar.gz/4f60a12c58c3de4246857ad87c40239ecd93349b",
+            .hash = "N-V-__8AAMEBIwDuVkOvJkZuUw0HiLBvAN8NzOiCVGxqPTOk",
+        },
         .lwext4 = .{
             .url = "https://codeload.github.com/gkostka/lwext4/tar.gz/b2d8fe025940cf4091fc40334aedd64d56034cdc",
             .hash = "N-V-__8AANpxFgB2eA53zjguaH_8Q8JHLuCYhbgbbR7MlzMk",

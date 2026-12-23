@@ -5,41 +5,14 @@ const std = @import("std");
 const Io = std.Io;
 const block = @import("drivers/block/device.zig");
 const ext = @import("subsystems/vfs/lwext4.zig");
-const journal = @import("subsystems/vfs/ext_journal.zig");
+const journal = @import("subsystems/vfs/block_journal.zig");
 /// Supported filesystem options for private fixtures.
 pub const Family = ext.Family;
 
 const tail_bytes = journal.tail_sectors * @sizeOf(block.Sector);
 const image_size = 32 * 1024 * 1024;
 
-/// Borrowed file adapter used by offline checks and isolated boot fixtures.
-pub const Host = struct {
-    file: Io.File,
-    io: Io,
-    readonly: bool,
-
-    /// Borrow this adapter for the declared byte range.
-    pub fn device(self: *Host, size: u64) block.Device {
-        return .{ .context = self, .sectors = size / 512, .ops = &.{ .read = read, .write = write, .flush = flush } };
-    }
-
-    fn read(ptr: *anyopaque, lba: u64, dst: *block.Sector) block.Error!void {
-        const self: *Host = @ptrCast(@alignCast(ptr));
-        const n = self.file.readPositionalAll(self.io, dst, lba * 512) catch return error.IoError;
-        if (n != dst.len) return error.IoError;
-    }
-
-    fn write(ptr: *anyopaque, lba: u64, src: *const block.Sector) block.Error!void {
-        const self: *Host = @ptrCast(@alignCast(ptr));
-        if (self.readonly) return error.IoError;
-        self.file.writePositionalAll(self.io, src, lba * 512) catch return error.IoError;
-    }
-
-    fn flush(ptr: *anyopaque) block.Error!void {
-        const self: *Host = @ptrCast(@alignCast(ptr));
-        self.file.sync(self.io) catch return error.IoError;
-    }
-};
+const Host = @import("drivers/block/file.zig");
 
 /// Format a fresh volume or copy a verified external image for a guest
 /// test. Atomic publication rejects every existing file, including a link.

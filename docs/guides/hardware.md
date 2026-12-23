@@ -55,7 +55,7 @@ By default, the disks, network adapter and entropy source use VirtIO-MMIO. To at
 zig build run -Dvirtio-pci=true
 ```
 
-Run `lspci` in the guest to list the host bridge, display controller, two VirtIO disks, network adapter and entropy source. `netinfo` and `ping` work in either mode. Both modes reuse the same `cater-data.img`. Shut down with `poweroff` before switching modes.
+Run `lspci` in the guest to list the host bridge, display controller, two VirtIO disks, network adapter and entropy source. `netinfo` and `ping` work in either mode. Both modes reuse the same `cater-fat32.img` by default. Shut down with `poweroff` before switching modes.
 
 Use `lspci -v` to see the size and width of each memory BAR, the bridge windows and which assignments Cater made at boot. A bridge line such as `Buses 01-03 kernel` means Cater assigned that downstream range. A `firmware` label marks an existing assignment. Select one function with the bus, slot and function shown by `lspci`, for example `lspci -s 00:00.0 -v`. A BAR marked `unassigned` prevents the endpoint from binding to a driver.
 

@@ -16,7 +16,7 @@ binaries in the same session.
 
 - **Processes** use isolated page tables, copy-on-write fork, preemptive scheduling, threads and CPU affinity.
 - **Two syscall interfaces** support native capabilities and IPC alongside a target-specific Linux ABI subset tested with musl, glibc and BusyBox.
-- **Storage** includes a read-only boot archive, temporary RAM storage and a persistent data disk. Journaled FAT32 is the default. Use [ext2, ext3 or ext4](docs/guides/storage.md#using-ext2) for Unix modes, hard links and symbolic links.
+- **Storage** includes a read-only boot archive, temporary RAM storage and a persistent data disk. FatFs provides [FAT12, FAT16, FAT32 and exFAT](docs/guides/storage.md#choosing-a-fat-disk). New disks include a recovery log. Use [ext2, ext3 or ext4](docs/guides/storage.md#using-ext2) for Unix modes, hard links and symbolic links.
 - **Networking** covers IPv4 and IPv6, multiple Ethernet links, local sockets, UDP, TCP and DNS.
 - **Devices** are discovered at boot. VirtIO uses MMIO or PCI on `virt` and PCI on `q35`. Interrupts use PLIC, APLIC or IMSIC on RISC-V, GICv3 with ITS on Arm and local APIC with I/O APIC on x86-64.
 
@@ -50,7 +50,7 @@ zig build run -j1
 | AArch64 | `zig build run -Darch=aarch64 -j1` | `cater-aarch64.img` |
 | x86-64 | `zig build run -Darch=x86_64 -j1` | `cater-x86_64.img` |
 
-`zig build run -j1 -Ddata-fs=ext4` uses `cater-ext4.img` and preserves `cater-data.img`. The `ext2` and `ext3` options also use separate disks.
+`-Ddata-fs` selects `fat12`, `fat16`, `fat32` (default), `exfat`, `ext2`, `ext3` or `ext4`. Each format uses a separate disk. For example, `zig build run -j1 -Ddata-fs=ext4` uses `cater-ext4.img`.
 
 Use the same `-Darch` option with `zig build`, `test` and `test-qemu`.
 Run builds and guests sequentially on one host.
@@ -67,7 +67,7 @@ cat /data/hello
 ```
 
 Files under `/tmp` disappear at shutdown. Files under `/data` persist in
-`cater-data.img` between interactive runs. Stop QEMU before
+`cater-fat32.img` by default between interactive runs. Stop QEMU before
 [checking the disk](docs/guides/storage.md#checking-a-data-disk).
 
 ## Tests

@@ -1,12 +1,12 @@
-//! Host-only adapter for offline FAT32 checks. Open one read-only file,
+//! Host-only adapter for offline FAT family checks. Open one read-only file,
 //! inspect a bounded snapshot and re-read its contents to detect changes.
 
 const std = @import("std");
 const audit = @import("disk_tools").fat;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
-// At most 1024 sectors per FAT and one data sector per FAT entry.
-const max_bytes = (32 + 2 * 1024 + 1024 * 128) * 512;
+// Match the driver's one-GiB home area and optional recovery log.
+const max_bytes = (2 * 1024 * 1024 + audit.tail_sectors) * 512;
 
 /// File contents and digest agreed across two independent reads.
 pub const Result = struct {
@@ -26,7 +26,7 @@ pub fn check(io: std.Io, alloc: std.mem.Allocator, path: []const u8) !Result {
     if (try file.readPositionalAll(io, bytes, 0) != size) return error.ImageChanged;
     var digest: [32]u8 = undefined;
     Sha256.hash(bytes, &digest, .{});
-    const report = try audit.inspectImage(alloc, bytes);
+    const report = try @import("disk_tools").images.inspectSnapshot(alloc, bytes);
 
     var verify = Sha256.init(.{});
     var pos: usize = 0;

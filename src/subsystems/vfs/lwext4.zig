@@ -5,7 +5,7 @@
 const std = @import("std");
 const block = @import("../../drivers/block/device.zig");
 const mem = std.mem;
-const journal = @import("ext_journal.zig");
+const journal = @import("block_journal.zig");
 const Page = journal.Page;
 const Allocator = mem.Allocator;
 
@@ -346,10 +346,41 @@ pub const Volume = struct {
     pub fn commit(self: *Volume) Error!void {
         if (self.failed) return error.IoError;
         if (self.session) |s| try self.port.result(cater_ext_flush(s));
-        self.log.commit(self.disk, self.head) catch |err| {
+        const result = if (self.log.protected) self.log.commit(self.disk, self.head) else self.commitRaw();
+        result catch |err| {
             if (err == error.IoError) self.failed = true;
             return err;
         };
+    }
+
+    // Only ext defines this superblock state bit. An interrupted raw disk
+    // needs an offline check even when the first page was part of the edit.
+    fn markRaw(self: *Volume, clean: bool) Error!void {
+        var sb: block.Sector = undefined;
+        try self.disk.read(2, &sb);
+        mem.writeInt(u16, sb[58..60], @intFromBool(clean), .little);
+        try self.disk.write(2, &sb);
+        try self.disk.flush();
+    }
+
+    fn commitRaw(self: *Volume) Error!void {
+        var dirty = false;
+        var ptr = self.head;
+        while (ptr) |p| : (ptr = p.next) {
+            if (!p.dirty) continue;
+            if (!dirty) try self.markRaw(false);
+            dirty = true;
+            if (p.index == 0) {
+                const state = p.data[1024 + 58 ..][0..2].*;
+                defer p.data[1024 + 58 ..][0..2].* = state;
+                @memset(p.data[1024 + 58 ..][0..2], 0);
+                try transfer(self.disk, 0, &p.data, true);
+            } else try transfer(self.disk, p.index, &p.data, true);
+        }
+        if (dirty) {
+            try self.disk.flush();
+            try self.markRaw(true);
+        }
     }
 
     /// Fetch a snapshot without exposing library inode buffers.

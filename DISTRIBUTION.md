@@ -61,6 +61,15 @@ for every file, including the special attribution for the derivative of
 the RSA Data Security, Inc. MD4 Message-Digest Algorithm in `ext4_hash.c`.
 Both builds use libfdt under BSD-2-Clause and retain Flanterm's license.
 
+## FatFs in both builds
+
+The kernel, image builder, FAT checker and QEMU launcher use
+[FatFs R0.16](https://github.com/zephyrproject-rtos/fatfs/tree/4f60a12c58c3de4246857ad87c40239ecd93349b).
+Both profiles install `ff.c`, `option/ffunicode.c` and the original headers
+in the profile's `fatfs/` directory. Preserve ChaN's copyright, condition
+and disclaimer when redistributing these sources. Cater's configuration
+and private bridge are in the matching source tree.
+
 ## Boot images and separate programs
 
 The source step covers the kernel and Cater host programs. A boot disk,

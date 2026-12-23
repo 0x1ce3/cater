@@ -46,7 +46,7 @@ jobs:
             x86_64) packages=(qemu-system-x86 ovmf) ;;
             *) exit 1 ;;
           esac
-          sudo apt-get "${apt_options[@]}" install -y "${packages[@]}" seabios e2fsprogs
+          sudo apt-get "${apt_options[@]}" install -y "${packages[@]}" seabios e2fsprogs dosfstools exfatprogs
           "qemu-system-$GUEST" --version
 
       - name: Build kernel image and run four-CPU QEMU self-test
@@ -74,6 +74,39 @@ jobs:
         if: inputs.full && matrix.group == 'base'
         shell: bash
         run: zig build -j1 -Darch="$GUEST" test-services 2>&1 | tee qemu.log
+
+      - name: Verify FAT family recovery, external seeds and raw exports
+        if: inputs.full && matrix.group == 'base'
+        shell: bash
+        run: |
+          for family in fat12 fat16 fat32 exfat; do
+            options=(--save "$family.img")
+            if [[ "$GUEST" == riscv64 ]]; then
+              case "$family" in
+                fat12) sectors=2880 ;;
+                fat16) sectors=32768 ;;
+                fat32) sectors=128000 ;;
+                exfat) sectors=131072 ;;
+              esac
+              truncate -s "$((sectors * 512))" "$family-seed.img"
+              if [[ "$family" == exfat ]]; then
+                mkfs.exfat -c 4096 "$family-seed.img"
+              else
+                mkfs.fat -F "${family#fat}" -s 1 "$family-seed.img"
+              fi
+              sha256sum "$family-seed.img" > seed.sha256
+              options+=(--seed "$family-seed.img")
+            fi
+            zig build -j1 -Darch="$GUEST" "test-$family" -- "${options[@]}" 2>&1 | tee qemu.log
+            if [[ "$GUEST" == riscv64 ]]; then sha256sum -c seed.sha256; fi
+            zig build -j1 fatcheck -- --json "$family.img"
+            zig build -j1 fatcheck -- --export "$family.img" "$family-raw.img"
+            if [[ "$family" == exfat ]]; then
+              fsck.exfat -n "$family-raw.img" 2>&1 | tee -a qemu.log
+            else
+              fsck.fat -n "$family-raw.img" 2>&1 | tee -a qemu.log
+            fi
+          done
 
       - name: Verify writable ext2 across boots and check the image offline
         if: inputs.full && matrix.group == 'base'

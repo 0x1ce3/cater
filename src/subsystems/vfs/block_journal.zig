@@ -1,4 +1,4 @@
-//! Layer 3 block transactions for ext volumes. The volume mutex covers staging,
+//! Layer 3 block transactions for persistent volumes. The volume mutex covers staging,
 //! publication and replay. The device must provide atomic 512-byte writes
 //! and durable flushes. No home block changes before durable publication.
 
@@ -15,9 +15,10 @@ const table_size = 16;
 const per_sector = @sizeOf(Sector) / 4;
 // The largest guest transfer is 4096 bytes. The tail also covers index
 // reclamation for a whole group and multi-block directory updates.
-const capacity = 1152;
+/// Maximum number of dirty pages per transaction.
+pub const capacity = 1152;
 
-/// Extra sectors outside the filesystem block count. Linux sees a normal ext volume.
+/// Extra sectors outside the filesystem block count. The filesystem never allocates these.
 pub const tail_sectors = table_size + capacity * sectors;
 /// A staging unit covers one to four filesystem blocks.
 pub const Block = [sectors * @sizeOf(Sector)]u8;
@@ -72,7 +73,7 @@ pub const Log = struct {
         try log.publish(disk, 0, 0);
     }
 
-    /// Legacy disks end at the last filesystem block. Never guess that trailing
+    /// Raw disks end at the last filesystem block. Never guess that trailing
     /// bytes on an external disk are available as scratch space.
     pub fn open(disk: Device, blocks: u32, uuid: [16]u8) !Log {
         const base = @as(u64, blocks) * sectors;
@@ -112,30 +113,16 @@ pub const Log = struct {
         if (crc.final() != self.digest) return error.InvalidVolume;
     }
 
-    // Legacy media cannot store redo images. Keep the valid bit
-    // clear across every home write so a crash requires an offline check.
-    fn markRaw(disk: Device, clean: bool) !void {
-        var sb: Sector = undefined;
-        try disk.read(2, &sb);
-        mem.writeInt(u16, sb[58..60], @intFromBool(clean), .little);
-        try disk.write(2, &sb);
-        try disk.flush();
-    }
-
     /// Replay is idempotent until all home blocks have reached stable storage.
     pub fn apply(self: Log, disk: Device, head: ?*Page) !void {
+        std.debug.assert(self.protected);
         var ptr = head;
         while (ptr) |p| : (ptr = p.next) {
             if (!p.dirty) continue;
-            if (!self.protected and p.index == 0) {
-                const state = p.data[1024 + 58 ..][0..2].*;
-                defer p.data[1024 + 58 ..][0..2].* = state;
-                @memset(p.data[1024 + 58 ..][0..2], 0);
-                try transfer(disk, 0, &p.data, true);
-            } else try transfer(disk, @as(u64, p.index) * sectors, &p.data, true);
+            try transfer(disk, @as(u64, p.index) * sectors, &p.data, true);
         }
         try disk.flush();
-        if (self.protected) try self.publish(disk, 0, 0) else try markRaw(disk, true);
+        try self.publish(disk, 0, 0);
     }
 
     /// Data and destination numbers reach disk before the single-sector
@@ -148,10 +135,7 @@ pub const Log = struct {
             if (p.dirty) count += 1;
         }
         if (count == 0) return;
-        if (!self.protected) {
-            try markRaw(disk, false);
-            return self.apply(disk, head);
-        }
+        std.debug.assert(self.protected);
         if (count > capacity) return error.NoSpace;
         var crc = Crc.init();
         var ids: Sector = @splat(0);

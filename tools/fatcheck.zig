@@ -1,11 +1,15 @@
-//! Host CLI for Cater data images. Only the read-only adapter opens the
-//! image. Standard output carries one report, with diagnostics on stderr.
+//! Host CLI for offline FAT disks. Reads use immutable projections. Only
+//! explicit creation and copy commands can publish a new output image.
 
 const std = @import("std");
+const images = @import("disk_tools").images;
 const disk = @import("inspect_disk.zig");
 const usage =
     \\Usage: fatcheck [--json] [image]
-    \\Inspect an offline Cater FAT32 data disk (default cater-data.img).
+    \\       fatcheck --create fat12|fat16|fat32|exfat NEW
+    \\       fatcheck --protect SOURCE NEW
+    \\       fatcheck --export SOURCE NEW
+    \\Inspect a stopped FAT data disk (default cater-fat32.img).
     \\Exit codes: 0 clean, 1 recovery pending, 2 corrupt, 3 usage or I/O error.
     \\
 ;
@@ -14,6 +18,19 @@ fn run(init: std.process.Init) !u8 {
     const alloc = init.arena.allocator();
     const args = try init.minimal.args.toSlice(alloc);
     const out = std.Io.File.stdout();
+    if (args.len == 4) {
+        const action = args[1];
+        if (std.mem.eql(u8, action, "--create")) {
+            const family = std.meta.stringToEnum(images.Family, args[2]) orelse return error.InvalidArguments;
+            try images.create(init.io, alloc, args[3], family);
+            return 0;
+        }
+        const protect = std.mem.eql(u8, action, "--protect");
+        if (protect or std.mem.eql(u8, action, "--export")) {
+            try images.copy(init.io, alloc, args[2], args[3], protect, null);
+            return 0;
+        }
+    }
     var json = false;
     var image: ?[]const u8 = null;
     for (args[1..]) |arg| {
@@ -29,7 +46,7 @@ fn run(init: std.process.Init) !u8 {
             return 3;
         }
     }
-    const path = image orelse "cater-data.img";
+    const path = image orelse "cater-fat32.img";
     const result = disk.check(init.io, std.heap.page_allocator, path) catch |err| {
         std.debug.print("fatcheck: {s}: {s}\n", .{ path, @errorName(err) });
         return 3;
@@ -43,7 +60,7 @@ fn run(init: std.process.Init) !u8 {
     } else {
         var buffer: [2048]u8 = undefined;
         var w = std.Io.Writer.fixed(&buffer);
-        try w.print("FAT32 {s}  sectors={d} fat_sectors={d}\n", .{ @tagName(report.status), report.sectors, report.fat_sectors });
+        try w.print("{s} {s}  sectors={d} fat_sectors={d}\n", .{ if (report.family) |family| family.label() else "FAT", @tagName(report.status), report.sectors, report.fat_sectors });
         if (report.problem) |problem| {
             const loc = report.location.?;
             try w.print("{s}  sector={d}", .{ problem, loc.sector });
@@ -64,7 +81,7 @@ fn run(init: std.process.Init) !u8 {
     }
     return switch (report.status) {
         .clean => 0,
-        .rollback, .replay => 1,
+        .replay => 1,
         .corrupt => 2,
     };
 }

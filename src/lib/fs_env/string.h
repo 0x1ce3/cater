@@ -6,6 +6,13 @@ void *memcpy(void *, const void *, size_t);
 void *memmove(void *, const void *, size_t);
 void *memset(void *, int, size_t);
 int memcmp(const void *, const void *, size_t);
+#define strchr cater_fs_strchr
+static inline char *strchr(const char *s, int ch) {
+    do {
+        if ((unsigned char)*s == (unsigned char)ch) return (char *)s;
+    } while (*s++);
+    return NULL;
+}
 #define strlen cater_fs_strlen
 #define strcmp cater_fs_strcmp
 #define strncmp cater_fs_strncmp

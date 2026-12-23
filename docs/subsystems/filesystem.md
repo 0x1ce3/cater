@@ -20,7 +20,7 @@ The [component walker](../../src/subsystems/vfs/mount.zig) starts at the namespa
 
 Each procfs link resolves directly to a retained target. The walker follows up to 40 links per path, including intermediate components, and releases the previous vnode after acquiring its successor. `readlinkat` and `AT_SYMLINK_NOFOLLOW` can select the final link. A trailing slash requires a directory target. `O_NOFOLLOW` on a final link returns `ELOOP`, while `O_CREAT | O_EXCL` recognizes an existing link. On ext volumes and `/tmp` the walker resolves relative targets from the directory containing each link. Absolute targets restart at the namespace root. Two alternating buffers bound expansion to 4095 bytes without recursion.
 
-Boot registers each mounted root and its containing directory. Descending through a mount point selects its root. Directory enumeration uses the mounted inode and type so that a child lookup and a directory entry agree. Ascending from that root returns the containing directory, and `/..` stays at `/`. The boot archive stores immutable names and parent links. RAM directory moves update both under the tree lock. On FAT32 each subdirectory points to its owning record, so opening its parent follows the current record even after a cross-directory move.
+Boot registers each mounted root and its containing directory. Descending through a mount point selects its root. Directory enumeration uses the mounted inode and type so that a child lookup and a directory entry agree. Ascending from that root returns the containing directory, and `/..` stays at `/`. The boot archive stores immutable names and parent links. RAM directory moves update both under the tree lock. On FAT volumes each subdirectory points to its owning record, so opening its parent follows the current record even after a cross-directory move.
 
 | Mountpoint | Implementation | Characteristics |
 | :--- | :--- | :--- |
@@ -28,7 +28,7 @@ Boot registers each mounted root and its containing directory. Descending throug
 | `/tmp` | `ramfs` (`src/subsystems/vfs/ramfs.zig`) | Writable heap-backed filesystem supporting `create`, `mkdir`, `write`, `truncate`, `readdir`, `rename`, `unlink` and `asVmo`. Rank-3 locks protect the tree and individual file contents. No blocking I/O occurs under these locks. |
 | `/dev` | `devfs` (`src/subsystems/vfs/devfs.zig`) | `/dev/null`, `/dev/zero`, `/dev/console`, `/dev/tty`, [pseudoterminals](drivers.md#pseudoterminal-lifetime), optional [random devices](drivers.md#8-virtio-entropy) and the optional [hardware clock](../userspace/processes.md#wall-clock-and-deadlines). |
 | `/proc` | [`procfs`](../../src/subsystems/procfs/mod.zig) | Read-only [process and thread records](../userspace/processes.md#process-inspection), live links and descriptor inspection. |
-| `/data` | [fatfs](../../src/subsystems/vfs/fatfs.zig) or [extfs](../../src/subsystems/vfs/extfs.zig) | The optional VirtIO disk holds FAT32 by default or a separate ext2, ext3 or ext4 volume. |
+| `/data` | [FatFs](../../src/subsystems/vfs/fat_vfs.zig) or [extfs](../../src/subsystems/vfs/extfs.zig) | The optional VirtIO disk holds FAT32 by default. Other choices are FAT12, FAT16, exFAT, ext2, ext3 and ext4. |
 | *(anonymous)* | [`pipe`](../../src/subsystems/vfs/pipe.zig) | Two directions share an inode, capacity and queue. Closing the last writer gives EOF after draining. Closing the last reader breaks subsequent writes. |
 
 ## ext2
@@ -57,7 +57,7 @@ offline `e2fsck`. The Linux [superblock fields](https://docs.kernel.org/filesyst
 identify clean orphan files and UUID-derived seeds. Treat imported volumes
 as trusted system inputs and keep a backup.
 
-The [redo log](../../src/subsystems/vfs/ext_journal.zig) occupies 9232
+The [redo log](../../src/subsystems/vfs/block_journal.zig) occupies 9232
 sectors outside the filesystem. A transaction stages dirty 4096-byte pages.
 It writes up to 1152 page images and destination numbers, flushes, publishes
 a checksummed single-sector record, flushes, updates home blocks, flushes
@@ -79,7 +79,7 @@ name can identify the same inode. Before deleting the last name of an
 open regular file, the driver reserves space for the contents in RAM.
 Existing descriptions keep the old identity and release it without
 blocking on disk I/O. Open directories remain busy. The driver supports
-private mappings and native snapshots. Shared file mappings require FAT32.
+private mappings and native snapshots. Shared file mappings use the FatFs backend.
 
 ## Anonymous pipes
 
@@ -91,7 +91,7 @@ A [circular buffer](../../src/subsystems/vfs/pipe_buffer.zig) starts with one pa
 
 ## Advisory locks
 
-[The lock registry](../../src/subsystems/vfs/advisory.zig) uses the VFS inode number. A rename or a new FAT32 vnode wrapper preserves the identity of the file. Replacing a name gives its new occupant a different identity. A lock is an in-memory grant and disappears across reboot. An unlinked file can retain locks through an open description.
+[The lock registry](../../src/subsystems/vfs/advisory.zig) uses the VFS inode number. A rename or a new FAT vnode wrapper preserves the identity of the file. Replacing a name gives its new occupant a different identity. A lock is an in-memory grant and disappears across reboot. An unlinked file can retain locks through an open description.
 
 [Range updates](../../src/subsystems/vfs/lock_state.zig) operate on inclusive byte intervals. To replace a range, copy unaffected grants, clip overlapping grants from the same owner and merge adjacent ranges of equal mode. The inactive bank becomes visible only after the entire change fits. A failed split leaves the old records intact. The system admits 256 grants and 128 waiting requests across all processes.
 
@@ -107,7 +107,7 @@ The [file receiver](../../user/apps/syslog_file.zig) opens only regular files fo
 
 ## File notifications
 
-RAM nodes, boot archive entries and FAT32 records own a [notification target](../../src/subsystems/vfs/notify_state.zig) with the parent inode and current component. Watches use inode numbers. They never retain a vnode or prevent FAT32 unlink. Long and short FAT names share a watch. A rename publishes the old and new parent names under one nonzero cookie and reports `IN_MOVE_SELF` to the subject. A replacement retires the displaced inode. RAM files may keep their descriptor after unlink, delaying `IN_DELETE_SELF` and `IN_IGNORED` until the final release.
+RAM nodes, boot archive entries and FAT records own a [notification target](../../src/subsystems/vfs/notify_state.zig) with the parent inode and current component. Watches use inode numbers. They never retain a vnode or prevent FAT32 unlink. Long and short FAT names share a watch. A rename publishes the old and new parent names under one nonzero cookie and reports `IN_MOVE_SELF` to the subject. A replacement retires the displaced inode. RAM files may keep their descriptor after unlink, delaying `IN_DELETE_SELF` and `IN_IGNORED` until the final release.
 
 The [registry](../../src/subsystems/vfs/notify.zig) accepts 32 queues, each with 64 watches and 128 regular records. Each queue reserves space for one overflow marker with watch number `-1`. Consecutive identical unread records may coalesce. The descriptor table limit and instance limit both return `EMFILE`. Exhausting the watch set returns `ENOSPC`. Inspect the `anon_inode:inotify` link, `inotify-bytes` and hexadecimal watch rows in `/proc/PID/fdinfo/N`. The [queue interface](../userspace/files.md#file-notifications) reports successful opens, final closes, data transfers, directory reads, truncation and explicit timestamp changes. A fresh creation does not truncate its already empty file again.
 
@@ -126,7 +126,13 @@ There are no recursive watches, unmount events or notifications for memory-mappe
 
 ## Disk lifecycle
 
-`tools/qemu_runner.zig` attaches the generated EFI image read-only. For interactive runs it reuses `cater-data.img` in the project root. If the file is missing, `tools/mkimage.zig` initializes a 128,990-sector FAT32 volume and publishes it with an atomic link that cannot replace an existing file. This image has a FAT boot sector at LBA 0 and no partition table. Rebuilding or cleaning `zig-out` leaves it intact.
+The [launcher](../../tools/qemu_runner.zig) attaches the generated EFI
+image read-only. [FatFs](../../src/fat_image.zig) populates the FAT32
+partition within the GPT disk. Interactive data volumes are separate,
+unpartitioned files. Each [choice](../../tools/data_disk.zig) has a
+dedicated path. The default is `cater-fat32.img`. A new disk is published
+atomically, without replacing an existing path. Existing disks must match
+the requested family. Rebuilding and cleaning `zig-out` leaves them intact.
 
 The kernel probes enabled `virtio,mmio` nodes first, then PCI endpoints. It selects the first writable block device that supports flush. An absent device or failed volume check leaves the read-only initrd mountpoint in place. The kernel never formats media.
 
@@ -138,50 +144,103 @@ The kernel probes enabled `virtio,mmio` nodes first, then PCI endpoints. It sele
 
 ## Supported volume
 
-`fat32.zig` validates the boot sector, geometry, both FAT copies and every live chain before mounting. An iterative scan checks the directory tree without consuming a kernel stack frame per level. The scan rejects cycles, shared clusters, invalid parent links, duplicate names or aliases, out-of-range links and chains that disagree with file sizes. The [FAT layout reference](https://elm-chan.org/docs/fat_e.html) covers directory entries and long names.
+The [FatFs binding](../../src/subsystems/vfs/fatfs.zig) translates file
+operations, UTF-8 names and allocation queries through a [private C
+bridge](../../src/subsystems/vfs/fatfs_bridge.c). The upstream
+[FatFs library](https://elm-chan.org/fsw/ff/) owns all on-disk allocation,
+formatting and directory changes. Host and kernel code use the same
+block interface. A mount owns one drive slot. The mount mutex serializes
+the library, the [directory tree](../../src/subsystems/vfs/fat_volume.zig)
+and [shared mappings](../../src/subsystems/vfs/fat_vfs.zig).
 
-- **Directories.** The launcher creates a `CATER DATA` volume with 512-byte clusters and an eight-cluster root. Each new subdirectory starts with one cluster containing `.` and `..`. All directories can grow and reuse deleted entries. Metadata stays in memory while the volume is mounted.
-- **Names.** `vfat.zig` converts UTF-8 to VFAT UTF-16 slots, associates each sequence with a unique 8.3 alias and verifies slot order, padding and the alias checksum at mount. Directory listings preserve long names and show short-only entries in lowercase. Both names refer to the same inode and open count. ASCII letters match case-insensitively. Other characters match exactly. Each name may occupy up to 128 UTF-8 bytes. Trailing spaces, trailing periods and reserved FAT characters are invalid.
-- **Operations.** Files support creation, reads, writes, append, seek, stat, [resizing](../userspace/files.md#changing-the-file-size) and unlink. Directories support creation, traversal, listing and removal when empty. Removing a nonempty directory returns `ENOTEMPTY`. Removing an open file or open empty directory returns `EBUSY`. A [rename](../userspace/files.md#moving-files) moves the source record itself. Open descriptors and shared mappings continue to address that record. The volume mutex serializes both parent updates, alias allocation and changes to the moved directory’s `..` link.
-- **Compatibility.** M14 reads existing M13 images in place. An M13 kernel expects an eight-cluster root containing only short file entries. Back up the disk before using subdirectories, long names or an expanded root if you need to return to M13.
+- **Layout.** The home area is at most 1 GiB, in 512-byte sectors. Protected
+  disks use an integral number of 4 KiB pages. FAT12 and FAT16 have a
+  fixed root directory. FAT32 and exFAT can grow the root. See
+  [formatter defaults](../guides/storage.md#choosing-a-fat-disk).
+- **Import.** Use clean, trusted, unpartitioned volumes. Protected FAT32
+  uses two FATs, root cluster 2, at least eight reserved sectors, and
+  conventional FSInfo and backup offsets when present. exFAT requires
+  a single FAT, a contiguous allocation bitmap and fully initialized file
+  streams. Pending foreign repairs require the original filesystem tools.
+- **Names.** Each component fits in 128 UTF-8 bytes. The VFS rejects
+  invalid UTF-8, reserved characters and trailing spaces or periods.
+  FatFs handles Unicode comparison and short-name allocation. DOS aliases
+  use code page 437. exFAT has no short names.
+- **Identity.** An open record retains its inode, file mapping and watch
+  targets across a move. A file cannot be deleted or replaced while open.
+  Nonempty directories and cycles are rejected. DOS read-only files reject
+  writes. Use an ext volume for Unix modes and links.
 
 ## File times
 
 [File timestamps](../../src/subsystems/vfs/timestamps.zig) distinguish data modification, metadata change, access and optional birth. Filesystem owners serialize a complete pair of [requested times](../userspace/files.md#file-timestamps). Content changes update modification and change times. Moving a name changes the source record's change time and updates the affected parent directories. Reads use relative access time, updating after a change or after a day. The read-only archive keeps its deterministic zero times.
 
 - [Ramfs](../../src/subsystems/vfs/ramfs.zig) stores nanoseconds. The tree lock owns directory times and link changes. The per-node lock owns regular file times. A stat samples these locks separately and reports the later change time. An unlinked open file reports zero links.
-- [FAT32](../../src/subsystems/vfs/fat_time.zig) uses UTC dates in 1980–2107 and clamps out-of-range values. It stores creation in hundredths of a second, modification in two-second units and access as a date. See the [Linux FAT time conversions](https://github.com/torvalds/linux/blob/master/fs/fat/misc.c). An omitted field keeps its original bytes. An absent or invalid birth date stays unavailable. The root has no short entry, so its times last until unmount. Change time is live in memory and starts from last write after a remount.
-- Short-entry dates share the journal transaction with their data or namespace change. Repeated reads within a day need no additional disk writes. A shared mapping updates modification time on dirty writeback. Setting explicit times first drains earlier mapped writes under the volume mutex. Comparing clean pages to disk leaves the timestamps intact.
+- [The FAT family](../../src/subsystems/vfs/fat_time.zig) uses UTC dates in 1980–2107 and clamps out-of-range values. It stores creation in hundredths of a second, modification in two-second units and access as a date. See the [Linux FAT time conversions](https://github.com/torvalds/linux/blob/master/fs/fat/misc.c). An omitted field keeps its original bytes. An absent or invalid birth date stays unavailable. The root has no short entry, so its times last until unmount. Change time is live in memory and starts from last write after a remount.
+- Entry dates share the journal transaction with their data or namespace change. Repeated reads within a day need no additional disk writes. A shared mapping updates modification time on dirty writeback. Setting explicit times first drains earlier mapped writes under the volume mutex. Comparing clean pages to disk leaves the timestamps intact.
 
 ## Write ordering and failures
 
-The [journal](../../src/subsystems/vfs/fat_journal.zig) uses reserved sectors of the unpartitioned `CATER DATA` image. Sectors 0–7 retain the boot record, FSInfo and backups. Sector 8 holds a checksummed decision record with geometry, the changed FAT-sector bitmap, the selected copy’s checksum and up to 23 destination addresses and checksums. Sectors 9–31 hold the corresponding images. A clean header is all zeroes, including on existing Cater disks.
+The [sector adapter](../../src/subsystems/vfs/fat_storage.zig) keeps
+FatFs writes private to one operation. The library sees earlier writes
+during the same edit. The adapter mirrors updated FAT32 FSInfo when a
+backup exists. Allocation, short writes, metadata changes and errors are
+resolved before changing the cached namespace. An aborted operation drops
+its pages and restores the FatFs window and free-space hints.
 
-1. Reserve memory and check free space. Write newly allocated file data and zero-filled holes into clusters that the old FAT cannot reach. Stage changed directory sectors and overwritten data sectors in the log. Repeated updates to a sector use the same slot.
-2. For an allocation change, publish and flush a prepare record before changing the second FAT. Until commit, the first FAT supplies the original links. Recovery in this state restores the second copy and ignores staged sectors.
-3. Flush the second FAT, new data and staged images. Publish and flush the committed header. The second copy now supplies the new links. Operations that leave FAT links unchanged skip the prepare phase.
-4. Check every selected source and destination before applying changes. Copy the selected links to the other FAT and replay committed sectors. Flush the device, clear the header and flush again. Replay never overwrites its own sources, so another interruption can restart recovery.
+The [block log](../../src/subsystems/vfs/block_journal.zig) uses the same
+publish, flush and replay sequence as the [ext backend](#ext2). Its
+volume identity includes the family marker, sector count and serial number.
+An interrupted transaction is either invisible or fully projected onto
+the disk before validation. Only a validated projection can be replayed.
+A failed device commit freezes that mount. Raw disks have no recovery
+tail. A crash on raw media can require offline repair.
 
-Mount validates geometry before reading the log and checks both FATs and the directory tree after recovery. A nonempty valid log produces a `FAT32 recovery completed` message with `rollback` or `replay`. Invalid records and damaged replay data return `EIO` without authorizing repairs. An I/O failure freezes further transfers through that mount. Cluster exhaustion returns `ENOSPC`. FSInfo hints remain unknown.
-
-The protocol assumes atomic 512-byte sector writes, an exclusive writer and working flush barriers. A move, creation, unlink or resize is one transaction. Growth uses the zero-filled hole write path. Shrinking cuts the chain after the last retained cluster and commits the size and freed suffix together. Regrowth clears the old partial sector before exposing its bytes. Writes and mapping writeback use transactions of at most 4096 payload bytes. A crash can preserve a prefix of a larger operation. Unsynchronized user stores may be lost. Keep backups, and recover interrupted images with a journal-aware kernel before using older releases.
+Create, rename, unlink and resize each use one transaction. New bytes
+read as zero even across truncate and regrowth. A transaction can stage
+1152 pages including metadata. A large zero-filled gap or extension can
+exceed that budget and return `ENOSPC` without changing the file. Data
+writes and mapping writeback commit up to 4096 payload bytes at a time.
+An interruption can leave a committed prefix. The device must provide
+atomic 512-byte writes, working flushes and an exclusive writer.
 
 ## Offline integrity checks
 
-Run [`fatcheck`](../guides/storage.md#checking-a-data-disk) on an offline `CATER DATA` image. The [host adapter](../../tools/inspect_disk.zig) opens it read-only, checks the size against the supported geometry, takes an in-memory snapshot and verifies a second full read against the original SHA-256. The image limit is 133152 sectors of 512 bytes. Changes detected during the scan give `ImageChanged`. The two reads cannot exclude a concurrent writer, so stop all writers before inspection.
+[fatcheck](../guides/storage.md#checking-a-data-disk) reads a stopped disk
+into a [private snapshot](../../tools/inspect_disk.zig) and checks a second
+read against its SHA-256. A mismatch produces `ImageChanged`. Matching
+reads cannot exclude a concurrent writer. No inspection operation applies
+a pending log or repairs the source.
 
-1. The [scanner](../../src/fat_check.zig) uses the kernel's boot record decoder. It verifies the actual sector count, FAT size and bounds, the optional backup boot record and FSInfo signatures, copies and hint ranges. Free space is counted from the FAT. The hints are advisory.
-2. The [journal decoder](../../src/subsystems/vfs/fat_journal.zig) validates the decision, selected FAT digest and, for replay, all destination bounds, uniqueness and payload checksums. A prepared transaction projects selected FAT 1 sectors over FAT 2. A committed transaction projects FAT 2 over FAT 1 and redirects reads of affected home sectors to the logged images. All other sectors come from their original addresses. Mount applies a validated decision to disk. Inspection only reads from this projected view.
-3. The scanner compares both projected FATs and walks the directory tree iteratively. It verifies dot links, directory sizes, VFAT sequences across clusters, short aliases and case-insensitive ASCII name uniqueness. Every live cluster records the directory entry that claimed it. A second claim by the same entry is a cycle. A different owner is a cross-link. File chains must match their byte lengths. After the walk, allocated clusters without owners are reported as orphans, even though the kernel can leave these clusters reserved.
-4. The first structural error stops the scan. Coordinates are zero-based home sectors, zero-based slots within a sector and FAT cluster numbers. A second location can identify the conflicting entry or mirror. Sector zero represents the root owner. An orphan report includes the total number of unclaimed clusters. Partial counts on corrupt images are diagnostic only.
+The [FAT32 scanner](../../src/subsystems/vfs/fat_audit.zig) verifies
+geometry, backup records, FSInfo signatures and hints, FAT copies,
+directory slots, dot entries, aliases and live chain ownership. It reports
+cycles, cross-links, length mismatches and unclaimed clusters with sector
+and slot coordinates. Other families use FatFs chain traversal, an
+independent ownership bitmap and a comparison against FAT copies or
+the exFAT allocation bitmap. The iterative walk rejects duplicate owners
+before descending into their directories.
 
-`--json` writes one object with `image`, `sha256`, `unchanged` and `report`. Use `report.status` for the outcome, `report.problem` for the first error and `report.location` for its coordinates. A pending status means that the projected tree passed inspection while the physical image still needs recovery. A structurally invalid projected tree is reported as corrupt. General FAT32 variants, partitioned images, payload verification against an external manifest and in-place repairs are outside this tool's scope.
+Use `--json` to read `image`, `sha256`, `unchanged` and `report`. The
+report includes the family, status, file and directory counts and cluster
+usage. A corrupt image can have incomplete counts. This is a structural
+check. It cannot validate arbitrary file contents. Use the independent
+host tools on a [raw export](../guides/storage.md#importing-and-exporting-fat-images).
 
 ## Verification
 
-The fault-injection tests stop before each sector write or flush during eight operations including growth and partial shrink, then interrupt replay again. Each interrupted image is inspected before remount. The host checks that every byte remains unchanged, no device writes occur and the projected decision and free count agree with the real mount. Each remount checks old or new bytes, namespace, parent links and free space. Additional cases corrupt the header, a redo image and a selected FAT sector. All three must fail before any repair writes.
+The [host suite](../../src/subsystems/vfs/fat_volume_test.zig) interrupts
+ten FAT32 operations at each sector write and flush and interrupts replay
+again. The test compares bytes, parent links, names and free space after
+remount. It also checks interrupted growth on all four formats, including
+the exFAT boot sector's usage percentage.
 
-The [QEMU runner](../../tools/qemu_runner.zig) constructs a committed transaction on the temporary data disk after the first guest exits. It blanks the first FAT sector and root sector while retaining the second FAT and a logged root image. The next boot must report replay, verify all saved files and pass the mapping tests. After shutdown the host checks both FAT heads, the restored directory and the cleared header. Offline checks must return `clean`, `replay` and `clean` at the three checkpoints. The staged image must project the same file, directory, long-name, byte and free-cluster counts as before staging. After guest cleanup only the 1031-byte test file remains. Interactive disks never enter this fixture.
+The [QEMU runner](../../tools/qemu_runner.zig) interrupts a private log
+commit after three home-sector writes. It blanks the first FAT sector and
+the root sector while retaining their committed images. The next boot must
+report replay and restore the saved data. The full self-test requires
+`clean`, `replay` and `clean` reports. The projected counts must agree with
+the original. Only the 1031-byte test file remains after guest cleanup.
 
 `zig build test` covers fragmented directories, aliases, UTF-16 sequences spanning slots, malformed metadata, allocation failures, partial writes and failed flushes on an in-memory disk. Ten mutations include equal-length overwrite and explicit retiming. Each sector or flush interruption must recover the corresponding data, directory membership and dates together. It also tests shell quoting and syntax errors before redirection.
 

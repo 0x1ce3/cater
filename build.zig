@@ -96,7 +96,7 @@ pub fn build(b: *std.Build) void {
         .target = host_target,
         .optimize = .safe,
     });
-    addStorage(b, ext_image, &.{}, ext4);
+    addLwext4(b, ext_image, &.{}, ext4);
     const ext_check = b.addExecutable(.{ .name = "extcheck", .root_module = ext_image });
     b.installArtifact(ext_check);
     const ext_run = b.addRunArtifact(ext_check);
@@ -109,6 +109,8 @@ pub fn build(b: *std.Build) void {
         .target = host_target,
         .optimize = .safe,
     });
+    addFatFs(b, disk_tools, &.{});
+    mkimage_exe.root_module.addImport("disk_tools", disk_tools);
     const checker = b.addExecutable(.{
         .name = "fatcheck",
         .root_module = b.createModule(.{
@@ -145,7 +147,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
-    addStorage(b, qemu_runner_exe.root_module, &.{}, ext4);
+    addLwext4(b, qemu_runner_exe.root_module, &.{}, ext4);
     qemu_runner_exe.root_module.addImport("guest", guest_mod);
     qemu_runner_exe.root_module.addImport("disk_tools", disk_tools);
 
@@ -174,7 +176,8 @@ pub fn build(b: *std.Build) void {
 
     // Interactive QEMU run step.
     const run_step = b.step("run", "Boot Cater in interactive QEMU (Flanterm + serial)");
-    const data_fs = b.option(enum { fat32, ext2, ext3, ext4 }, "data-fs", "Interactive data filesystem (fat32, ext2, ext3 or ext4)") orelse .fat32;
+    const DataFs = enum { fat12, fat16, fat32, exfat, ext2, ext3, ext4 };
+    const data_fs = b.option(DataFs, "data-fs", "Interactive filesystem (fat12, fat16, fat32, exfat, ext2, ext3 or ext4)") orelse .fat32;
     const run_qemu = b.addRunArtifact(qemu_runner_exe);
     if (!ktest and data_fs != .fat32) run_qemu.addArg(b.fmt("--data-{s}", .{@tagName(data_fs)}));
     run_qemu.addArgs(irq_args);
@@ -224,6 +227,10 @@ pub fn build(b: *std.Build) void {
         .{ "groups", "Verify IPv4 broadcast, multicast and IGMP on an isolated Ethernet link" },
         .{ "ipv6", "Verify IPv6 discovery, routing, UDP and MLD on an isolated Ethernet link" },
         .{ "exchange", "Exchange files on a private disk (-- save|check ID)" },
+        .{ "fat12", "Check a private fat12 disk over two boots (-- [--seed IMAGE] [--save NEW])" },
+        .{ "fat16", "Check a private fat16 disk over two boots (-- [--seed IMAGE] [--save NEW])" },
+        .{ "fat32", "Check a private fat32 disk over two boots (-- [--seed IMAGE] [--save NEW])" },
+        .{ "exfat", "Check a private exfat disk over two boots (-- [--seed IMAGE] [--save NEW])" },
         .{ "ext2", "Check a private ext2 disk over two boots (-- [--seed IMAGE] [--save NEW])" },
         .{ "ext3", "Check a private ext3 disk over two boots (-- [--seed IMAGE] [--save NEW])" },
         .{ "ext4", "Check a private ext4 disk over two boots (-- [--seed IMAGE] [--save NEW])" },
@@ -249,7 +256,7 @@ pub fn build(b: *std.Build) void {
         if (fw_dir) |p| runner.addArgs(&.{ "--fw-dir", p });
         if (fw_vars) |p| runner.addArgs(&.{ "--fw-vars", p });
         runner.addArg("--" ++ fixture[0]);
-        if (comptime std.mem.eql(u8, fixture[0], "exchange") or std.mem.startsWith(u8, fixture[0], "ext")) runner.addPassthruArgs();
+        if (comptime std.mem.eql(u8, fixture[0], "exchange") or @hasField(DataFs, fixture[0])) runner.addPassthruArgs();
         step.dependOn(&runner.step);
     }
 
@@ -271,7 +278,11 @@ pub fn build(b: *std.Build) void {
                 .optimize = .debug,
             }),
         });
-        if (std.mem.eql(u8, path, "src/host_tests.zig")) addStorage(b, t.root_module, &.{}, ext4);
+        if (std.mem.eql(u8, path, "src/host_tests.zig")) {
+            addLwext4(b, t.root_module, &.{}, ext4);
+            addFatFs(b, t.root_module, &.{});
+        }
+        if (std.mem.eql(u8, path, "tools/host_tests.zig")) t.root_module.addImport("disk_tools", disk_tools);
         t.root_module.addImport("guest", guest_mod);
         if (std.mem.startsWith(u8, path, "user/")) t.root_module.addImport("cater_abi", abi_mod);
         const tests = b.addRunArtifact(t);
@@ -544,10 +555,10 @@ fn installDistribution(b: *std.Build, arch: Arch, optimize: std.lang.Optimize, e
             .exclude_extensions = if (ext4) &.{} else &.{ "ext4_extent.c", "ext4_xattr.c" },
         }).step);
     }
-    inline for (.{ .{ "lwext4", "LICENSE" }, .{ "lwext4", "README.md" }, .{ "flanterm", "LICENSE" }, .{ "dtc", "BSD-2-Clause" }, .{ "dtc", "README.license" } }) |pair| {
+    inline for (.{ .{ "fatfs", "ff.c" }, .{ "fatfs", "option/ffunicode.c" }, .{ "lwext4", "LICENSE" }, .{ "lwext4", "README.md" }, .{ "flanterm", "LICENSE" }, .{ "dtc", "BSD-2-Clause" }, .{ "dtc", "README.license" } }) |pair| {
         notes.dependOn(&b.addInstallFile(b.dependency(pair[0], .{}).path(pair[1]), b.pathJoin(&.{ label, pair[0], pair[1] })).step);
     }
-    inline for (.{ .{ "flanterm", "src" }, .{ "dtc", "libfdt" } }) |pair| {
+    inline for (.{ .{ "fatfs", "include" }, .{ "flanterm", "src" }, .{ "dtc", "libfdt" } }) |pair| {
         notes.dependOn(&b.addInstallDirectory(.{
             .source_dir = b.dependency(pair[0], .{}).path(pair[1]),
             .install_dir = .prefix,
@@ -567,7 +578,21 @@ fn installDistribution(b: *std.Build, arch: Arch, optimize: std.lang.Optimize, e
     }
 }
 
-fn addStorage(b: *std.Build, mod: *std.Build.Module, target_flags: []const []const u8, ext4: bool) void {
+fn addFatFs(b: *std.Build, mod: *std.Build.Module, target_flags: []const []const u8) void {
+    const dep = b.dependency("fatfs", .{});
+    mod.addIncludePath(b.path("src/lib/fs_env"));
+    mod.addIncludePath(dep.path("include"));
+    mod.addIncludePath(dep.path(""));
+    const flags = std.mem.concat(b.allocator, []const u8, &.{
+        if (target_flags.len != 0) target_flags else &.{ "-std=c11", "-O2", "-ffreestanding", "-fno-stack-protector" },
+        &.{ "-U_WIN32", "-DZEPHYR_CONFIG_OVERRIDE=cater_fat.h" },
+    }) catch @panic("out of memory");
+    // The private bridge includes ff.c to keep FatFs windows inside C.
+    mod.addCSourceFile(.{ .file = b.path("src/subsystems/vfs/fatfs_bridge.c"), .flags = flags });
+    mod.addCSourceFile(.{ .file = dep.path("option/ffunicode.c"), .flags = flags });
+}
+
+fn addLwext4(b: *std.Build, mod: *std.Build.Module, target_flags: []const []const u8, ext4: bool) void {
     const dep = b.dependency("lwext4", .{});
     mod.addIncludePath(b.path("src/lib/fs_env"));
     mod.addIncludePath(dep.path("include"));
@@ -653,7 +678,8 @@ fn buildKernelAndImage(
         .x86_64 => &(common_flags ++ .{ "-mcmodel=kernel", "-mno-red-zone", "-mgeneral-regs-only" }),
     };
 
-    addStorage(b, kernel_mod, freestanding_c_flags, ext4);
+    addFatFs(b, kernel_mod, freestanding_c_flags);
+    addLwext4(b, kernel_mod, freestanding_c_flags, ext4);
 
     // Compile freestanding Flanterm ANSI framebuffer terminal library.
     kernel_mod.addIncludePath(flanterm_dep.path("src"));

@@ -76,6 +76,10 @@ jobs:
           zig build sources -j1 -p lean -Dext4=false
           test -f full/source/build.zig.zon
           test -f full/share/cater/ext4/lwext4/LICENSE
+          for file in ff.c include/ff.h include/ffconf.h option/ffunicode.c; do
+            test -f "full/share/cater/ext4/fatfs/$file"
+            test -f "lean/share/cater/lean/fatfs/$file"
+          done
           test -f lean/share/cater/lean/lwext4/src/ext4.c
           for file in ext4_extent.c ext4_xattr.c; do
             test -f "full/share/cater/ext4/lwext4/src/$file"

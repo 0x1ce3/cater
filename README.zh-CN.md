@@ -13,7 +13,7 @@ Cater 是一个用 Zig 编写的 64 位操作系统内核。支持 QEMU `virt` �
 
 - **进程管理**支持独立页表、写时复制、抢占式调度、线程和 CPU 亲和性。
 - **双系统调用接口**提供原生的权限句柄与进程间通信，并兼容目标架构的部分 Linux 系统调用。兼容性测试覆盖 musl、glibc 和 BusyBox。
-- **存储**包括只读启动归档、临时内存文件系统和持久化数据盘。默认使用带日志的 FAT32，也可选用支持 Unix 权限、硬链接和符号链接的 [ext2、ext3 或 ext4](docs/guides/storage.md#using-ext2)。
+- **存储**包括只读启动归档、临时内存文件系统和持久化数据盘。FatFs 提供 [FAT12、FAT16、FAT32 和 exFAT](docs/guides/storage.md#choosing-a-fat-disk)。新建数据盘带有恢复日志。需要 Unix 权限、硬链接和符号链接时，可选用 [ext2、ext3 或 ext4](docs/guides/storage.md#using-ext2)。
 - **网络**支持 IPv4、IPv6、多网卡、本地套接字、UDP、TCP 和 DNS。
 - **设备管理**支持启动时发现硬件。VirtIO 在 `virt` 上使用 MMIO 或 PCI，在 `q35` 上使用 PCI。中断控制器包括 RISC-V 的 PLIC、APLIC、IMSIC，Arm 的 GICv3 和 ITS，以及 x86-64 的本地 APIC 和 I/O APIC。
 
@@ -42,7 +42,7 @@ zig build run -j1
 | AArch64 | `zig build run -Darch=aarch64 -j1` | `cater-aarch64.img` |
 | x86-64 | `zig build run -Darch=x86_64 -j1` | `cater-x86_64.img` |
 
-`zig build run -j1 -Ddata-fs=ext4` 单独使用 `cater-ext4.img`，保留已有的 `cater-data.img`。`ext2` 和 `ext3` 选项也各自使用独立磁盘。
+`-Ddata-fs` 可选 `fat12`、`fat16`、`fat32`（默认）、`exfat`、`ext2`、`ext3` 或 `ext4`。每种格式使用独立的数据盘。例如，`zig build run -j1 -Ddata-fs=ext4` 使用 `cater-ext4.img`。
 
 `zig build`、`test` 和 `test-qemu` 使用相同的 `-Darch` 选项。同一宿主机上的构建和虚拟机请依次运行。
 
@@ -57,7 +57,7 @@ echo Cater > /data/hello
 cat /data/hello
 ```
 
-关机后 `/tmp` 中的文件会消失，`/data` 中的文件保存在宿主机的 `cater-data.img` 中，下次交互启动时仍可读取。请先停止 QEMU，再[离线检查数据盘](docs/guides/storage.md#checking-a-data-disk)。
+关机后 `/tmp` 中的文件会消失，`/data` 中的文件默认保存在宿主机的 `cater-fat32.img` 中，下次交互启动时仍可读取。请先停止 QEMU，再[离线检查数据盘](docs/guides/storage.md#checking-a-data-disk)。
 
 ## 测试
 

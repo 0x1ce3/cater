@@ -82,5 +82,6 @@ comptime {
     _ = @import("subsystems/procfs/network.zig");
     _ = @import("subsystems/vfs/mount.zig");
     _ = @import("subsystems/vfs/vnode.zig");
-    _ = @import("subsystems/vfs/fat32_test.zig");
+    _ = @import("subsystems/vfs/fatfs.zig");
+    _ = @import("subsystems/vfs/fat_volume_test.zig");
 }

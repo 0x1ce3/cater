@@ -6,7 +6,7 @@ The [SDK](../../user/lib/posix.zig) exposes the Linux calls directly. Callers lo
 
 | Call | Sources and destinations | Important cases |
 | --- | --- | --- |
-| [`copy_file_range`](https://man7.org/linux/man-pages/man2/copy_file_range.2.html) | Regular files including RAM, FAT32 and ext volumes | Flags must be zero. Append destinations return `EBADF`. For a shared inode, the entire range after EOF and file size clipping must be disjoint, including bytes beyond this call's buffer. |
+| [`copy_file_range`](https://man7.org/linux/man-pages/man2/copy_file_range.2.html) | Regular files including RAM, FAT and ext volumes | Flags must be zero. Append destinations return `EBADF`. For a shared inode, the entire range after EOF and file size clipping must be disjoint, including bytes beyond this call's buffer. |
 | [`sendfile`](https://man7.org/linux/man-pages/man2/sendfile.2.html) | A regular input, optional input offset and writable destination | Self-copy, append and negative offsets fail with `EINVAL`. An output pipe can take a short prefix. |
 | [`splice`](https://man7.org/linux/man-pages/man2/splice.2.html) | At least one anonymous pipe. The other end may be a different pipe, a regular file, `/dev/null`, `/dev/zero`, a local stream or TCP over IPv4 or IPv6. | Offsets on streams return `ESPIPE`. The input retains any unaccepted bytes. |
 | [`tee`](https://man7.org/linux/man-pages/man2/tee.2.html) | Two distinct pipes | Duplicate a prefix and leave the input readable. The caller must arrange to consume that prefix before duplicating the next one. |
@@ -117,14 +117,14 @@ fourth argument. See the [ext2 example](../guides/storage.md#using-ext2).
 
 The [SDK](../../user/lib/posix.zig) implements `rename(old, new)` using `renameat2` with `AT_FDCWD` twice and flags zero. `RENAME_NOREPLACE` rejects an existing destination with `EEXIST`. Other flags return `EINVAL`. The [shell examples](../guides/storage.md#moving-and-editing-files) use the same calls.
 
-A successful move retains the source inode, offset and any open views. A closed file or empty directory of the same type can be replaced. A busy destination or mount root returns `EBUSY`, a nonempty directory returns `ENOTEMPTY` and moving a directory inside itself returns `EINVAL`. Moving across mounts returns `EXDEV`. Both `/tmp` and `/data` support moves. FAT32 rejects an open replacement target. In `/tmp` and on ext volumes an open regular file can be replaced and its old descriptors retain their original contents. Both mounts protect directories held open or used as working directories from removal or replacement.
+A successful move retains the source inode, offset and any open views. A closed file or empty directory of the same type can be replaced. A busy destination or mount root returns `EBUSY`, a nonempty directory returns `ENOTEMPTY` and moving a directory inside itself returns `EINVAL`. Moving across mounts returns `EXDEV`. Both `/tmp` and `/data` support moves. All FatFs formats reject an open replacement target. In `/tmp` and on ext volumes an open regular file can be replaced and its old descriptors retain their original contents. Both mounts protect directories held open or used as working directories from removal or replacement.
 
 ## File mappings and writeback
 
 Use a readable regular file, a nonzero length, a page-aligned byte offset and exactly one of `MAP_PRIVATE` and `MAP_SHARED`. `MAP_FIXED` is available for private mappings. Overwriting a shared file range fails with `EBUSY`.
 
 - `MAP_PRIVATE` and native `file_as_vmo` make eager snapshots, including pending shared edits. Only the requested private pages are copied. The final partial page is zero-filled. Access to a whole page beyond the snapshot raises `SIGBUS`. A private store stays local and follows copy-on-write across `fork`. Resizing the original leaves a snapshot unchanged.
-- `MAP_SHARED` on `/data` reserves the requested address range. The file interval must fit the 32-bit FAT32 offset space. Empty files and ranges extending beyond EOF are allowed. The [pager](../architecture/memory-management.md#shared-file-pages) loads pages on first access from either userspace or a kernel user copy. Shared writes require `O_RDWR`. Shared executable views are rejected.
+- `MAP_SHARED` on a FatFs data disk reserves the requested address range. The file interval must fit the 32-bit mapping offset space. Empty files and ranges extending beyond EOF are allowed. The [pager](../architecture/memory-management.md#shared-file-pages) loads pages on first access from either userspace or a kernel user copy. Shared writes require `O_RDWR`. Shared executable views are rejected.
 
 [`mprotect`](https://man7.org/linux/man-pages/man2/mprotect.2.html) checks a page-aligned private range before changing permissions. An unmapped gap returns `ENOMEM`, an invalid mask or alignment returns `EINVAL`, and writable executable pages or shared mappings return `EACCES`. `PROT_NONE` retains the underlying frames and rejects both user instructions and kernel copies. See [private page protections](../architecture/memory-management.md#private-page-protections).
 
@@ -132,7 +132,7 @@ For shared mappings, independent opens, aliases and children share file contents
 
 ### Changing the file size
 
-`truncate(path, bytes)` resizes an existing regular file on `/data` or `/tmp`. `ftruncate(fd, bytes)` requires a writable descriptor and preserves its position. A negative length or a read-only descriptor gives `EINVAL`. Sizes exceeding 32 bits give `EFBIG`. Insufficient FAT32 space gives `ENOSPC` and leaves the previous size intact. If a conflicting kernel copy still pins an affected page, retry after `EBUSY`.
+`truncate(path, bytes)` resizes an existing regular file on `/data` or `/tmp`. `ftruncate(fd, bytes)` requires a writable descriptor and preserves its position. A negative length or a read-only descriptor gives `EINVAL`. Sizes exceeding 32 bits give `EFBIG`. Insufficient FAT space or transaction capacity gives `ENOSPC` and leaves the previous size intact. If a conflicting kernel copy still pins an affected page, retry after `EBUSY`.
 
 A successful resize leaves the virtual range in place. Bytes after EOF in the last partial page read as zero initially. Stores there do not extend the file or survive growth. A user instruction touching a page wholly beyond EOF terminates the process with `SIGBUS`. A kernel user copy to or from that page reports `EFAULT`. Growth can make that same address usable again. It exposes zero-filled bytes even after a prior shrink. `O_TRUNC` applies the same rules.
 

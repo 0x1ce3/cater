@@ -100,4 +100,4 @@ wait
 
 [`tail`](../../user/apps/tail.zig) prints the last ten lines by default. Counts beginning with `+` start at a one-based line or byte. Use `-q` or `-v` to suppress or force headers on multiple inputs. For a single regular file, `-f` follows the original open description through a rename. `-F` follows the name and retries missing files. It reads a replacement from the beginning. After detecting a smaller file it resumes at zero. A truncate followed by a fast rewrite past the old offset can escape size checks.
 
-[File watches](../userspace/files.md#file-notifications) cover direct children and individual inodes on RAM, FAT32 and the boot archive. Try `musl-test --notify-moves` and `dynamic-test --notify-race`. The queues live for one boot.
+[File watches](../userspace/files.md#file-notifications) cover direct children and individual inodes on RAM, FAT volumes and the boot archive. Try `musl-test --notify-moves` and `dynamic-test --notify-race`. The queues live for one boot.
