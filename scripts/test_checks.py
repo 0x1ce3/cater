@@ -1,15 +1,56 @@
 """Regression cases for the hooks and workflow selection."""
 
 import re
+import tempfile
 import unittest
 from pathlib import Path
 
 from check_commits import validate
 from ci_scope import scope
 from check_docs import scan
+from platform_matrix import boot_records, firmware
 
 
 class Checks(unittest.TestCase):
+    def test_platform_firmware(self):
+        with tempfile.TemporaryDirectory(prefix="Cater pair ") as root:
+            folder = Path(root).resolve()
+            code = folder / "code.fd"
+            code.write_bytes(b"code")
+            line = f"[firmware] code={code} vars=generated bank=540672\n"
+            record = firmware(line, folder)
+            self.assertEqual(record["code"]["file"], code.name)
+            self.assertEqual(record["vars"], "generated")
+            code.write_bytes(b"revision")
+            self.assertNotEqual(record, firmware(line, folder))
+            with self.assertRaises(ValueError):
+                firmware(line, folder.parent)
+            with self.assertRaises(ValueError):
+                firmware(line + line, folder)
+
+    def test_complete_boot_transcripts(self):
+        def boot(phase):
+            return ("posix-linux-abi (aarch64)\n4/4 CPUs online\nIRQ controller GICv3\n"
+                    "PCIe ECAM at 0x4000\nPCI memory assigned=0\n"
+                    "VirtIO block device (MMIO)\nVirtIO Ethernet (MMIO)\n"
+                    "[ktest] [PASS 1/1]\n[UTEST] [PASS 1/2]\n[UTEST] [PASS 2/2]\n"
+                    "[UTEST] PCI interrupts msix=0\n[KTEST] ALL TESTS PASSED\n"
+                    f"[qemu_runner] {phase} boot completed in 15 ms\n")
+
+        between = "[fatcheck] clean files=3\n[fatcheck] replay files=3\n"
+        end = "Recovered FAT mirror and directory, journal clean\n[fatcheck] clean files=1\n"
+        log = boot("first") + between + boot("second") + end
+        records = boot_records(log, "aarch64", "qemu")
+        self.assertEqual([r["user"] for r in records], [2, 2])
+        for invalid in (log.replace("first", "second"), log.replace("4/4", "3/4"),
+                        log.replace("1/2", "2/2", 1), log.replace("replay", "clean"),
+                        log.replace("GICv3", "PLIC"), log.replace("IRQ controller ", ""),
+                        boot("second") + end, log.replace(end, "")):
+            with self.assertRaises(ValueError):
+                boot_records(invalid, "aarch64", "qemu")
+        with self.assertRaises(ValueError):
+            boot_records(log, "x86_64", "qemu")
+
     def test_messages(self):
         self.assertIsNone(validate("fix(ke): protect the run queue", False))
         self.assertIsNone(validate("feat(net): add address queries (M12)\n\nCI: full", True))

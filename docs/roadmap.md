@@ -24,6 +24,7 @@ for reproducible examples.
 | M65–M68 | File transfers, locks, watches and system logging |
 | M69 | AArch64 on QEMU `virt` with both user interfaces and device suites |
 | M70 | x86-64 on QEMU `q35`, ACPI discovery and three-target acceptance |
+| M71 | Multiple QEMU and firmware versions, interrupt and exchange tests |
 
 ## Repository maintenance
 
@@ -43,7 +44,7 @@ Each HAL owns its descriptors, exception frames and context switches.
 **Verification and limits.** Both targets passed the local matrix.
 [M69 verification](history/verification/m69.md) records the device tests,
 one scheduling failure that passed on repetition and the remaining
-hardware limits. Hosted CI is pending.
+hardware limits. The integrated [hosted run](https://github.com/0x1ce3/cater/actions/runs/51225994279) passed after M70.
 
 ## M70 completed locally
 
@@ -56,29 +57,49 @@ The Linux personality accepts x86-64 calls and the native ABI is shared.
 covers the three-target matrix, file exchange and rejection of foreign
 executables in all six directions. Each installed image contained 61 ELF
 files for its target. Q35 requires PCI VirtIO and the supported static
-DSDT layout. Hosted acceptance is pending publication.
+DSDT layout. Hosted acceptance passed on the published merge.
+
+## M71 completed locally
+
+**Platform compatibility.** The [profile runner](development/testing.md#comparing-installations)
+records the selected QEMU executable and firmware files, hardware reports
+and both boot transcripts. A six-boot exchange checks all three executable
+formats on a private disk. The launcher recognizes different EDK2 file
+names and pairs templates within one installation.
+
+**Checks and limits.** Three guests passed exchange, interrupt delivery
+and recovery on QEMU 10.2.0 and 11.2.0. The [M71 report](history/verification/m71.md)
+includes separate OVMF bank sizes, firmware identifiers and host gates.
+Hosted acceptance is requested on merge. The machines still need coherent
+DMA and the supported PCI and interrupt layouts.
 
 ## Open work
 
-The following items remain outside M70.
+The next functional areas are planned in this order.
+
+- **Service management.** Add PID 1 supervision, a control command and a persistent configuration.
+- **Linux programs.** Exercise the pinned glibc runtime and tools, extend process creation and test thread synchronization.
+- **Filesystems.** Add writable ext2, file modes, hard links, symbolic links and directory operations. Retain FAT32 data.
+
+Longer-term work includes the following items.
 
 - **Userspace compatibility.** Track [Linux ABI gaps](userspace/overview.md#system-calls-used-by-the-fixtures), including priority-inheritance futexes and additional C runtimes.
 - **PCIe.** Add conventional MSI and hotplug while preserving INTx fallback.
-- **Platforms.** Exercise more firmware and QEMU versions. LoongArch64 remains a longer-term HAL target.
+- **Platforms.** LoongArch64 remains a longer-term HAL target.
 
 ### Proposed next milestone
 
-M71 could compare the supported machines across QEMU and firmware
-versions. Capture the discovered resources and both serial reports.
-Check ordered suite results, storage recovery, interrupt routing and
-file exchange on each target.
+M72 should start configured services from PID 1, isolate their terminal
+state, control them from the shell and limit repeated restarts. Verify
+manual stops, bad configuration, shell recovery and a second boot with
+the same private data disk on each architecture.
 
 ## Verification
 
 The [test guide](development/testing.md) describes local gates.
 [CI](development/ci.md) describes change selection and full acceptance.
 
-- Formatting, 389 host tests per target and image builds passed on Windows
+- At M70, formatting, 389 host tests per target and image builds passed on Windows
   with Zig 0.17.1 and `-j1`. The full matrix covered 12 RISC-V, 10 AArch64
   and 9 x86-64 configurations. The 14 dual-boot cases each required eight
   kernel and 272 user suites per boot, recovery and offline disk checks.
@@ -87,8 +108,7 @@ The [test guide](development/testing.md) describes local gates.
   Five separate interactive boots verified cross-architecture file exchange.
 - Documentation links, workflow selection tests and local commit checks passed.
 - The isolated M1–M68 migration preserved all 436 trees and parent order.
-- Both architecture merges request full [hosted acceptance](https://github.com/0x1ce3/cater/actions/workflows/ci.yml)
-  after publication by the maintainer.
+- The published three-architecture tree passed full hosted acceptance.
 
 ## History
 
@@ -103,3 +123,4 @@ Historical test totals describe the version that was tested.
 | [M55–M68](history/verification/m55-m68.md) | Networking, hardware, file operations and logging |
 | [M69](history/verification/m69.md) | AArch64 and RISC-V regression testing |
 | [M70](history/verification/m70.md) | Q35 and three-architecture regression testing |
+| [M71](history/verification/m71.md) | Cross-version boot, interrupts, firmware and disk exchange |

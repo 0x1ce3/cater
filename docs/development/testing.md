@@ -57,3 +57,33 @@ Pass `-j1` to each build and test on memory-constrained hosts. Select the same `
 | `zig build run` | Boot PID 1 `/bin/init` and `/bin/sh` on four CPUs, with `bochs-display` Flanterm output and interrupt-driven serial I/O. The runner uses `virt,acpi=off` on RISC-V, adds `gic-version=3` on Arm and uses `q35` on x86-64. |
 | `zig build prune` | After builds stop, retain at least two local copies per image, initrd, kernel, app and host tool. Include Zig's local configuration program and the cache cleaner. Reserve as many test binaries as test roots for both naming conventions. Preserve the running cleaner and compiler outputs with live manifests. Retire matching objects and debug files with each removed binary and invalidate retired archive steps. Use `zig build prune -- --dry-run` for a preview. |
 | `zig build setup-hooks` | Enable the formatting and commit message hooks. The latter uses Python 3. |
+
+## Comparing installations
+
+Use [platform_matrix.py](../../scripts/platform_matrix.py) with one or
+more named profiles. Each takes the directory containing the three QEMU
+executables and the directory containing the matching EDK2 images. The
+two directories can come from different packages to isolate an emulator
+or firmware change. Run from the checkout with no other local builds
+or guests active.
+
+```sh
+python -B scripts/platform_matrix.py --profile older /opt/old/bin /opt/old/share/qemu --profile newer /opt/new/bin /opt/new/share/qemu
+```
+
+The script prints a fresh directory under `zig-out/platforms/`. Keep
+`report.json` with the logs. It identifies each executable, QEMU version,
+code and template digest, flash bank size, CPU and device records,
+interrupt bindings, suite counts and boot times. A generated bank has
+no source digest. If a step fails, inspect its log and the last completed
+step in the partial report.
+
+Each profile runs serially with `-j1` and its own disposable FAT32 disk for
+file exchange. RISC-V, Arm and x86 each save a text record and a local
+executable. Each guest then reads all three records, runs its own copy
+and must get the wrong-format diagnostic for the two foreign images.
+All six boots include offline integrity checks. Each architecture also
+runs `test-msix` and `test-qemu`. The latter retains **both** boots in one
+log, including the interrupted transaction, replay and final disk check.
+The script verifies the order and completeness of the archived reports
+in addition to the runner's checks on live guest output.

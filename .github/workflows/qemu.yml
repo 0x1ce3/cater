@@ -52,7 +52,23 @@ jobs:
       - name: Build kernel image and run four-CPU QEMU self-test
         if: matrix.group == 'base'
         shell: bash
-        run: zig build -j1 -Darch="$GUEST" test-qemu 2>&1 | tee qemu.log
+        run: |
+          zig build -j1 -Darch="$GUEST" test-qemu 2>&1 | tee qemu.log
+          python3 -B scripts/platform_matrix.py --inspect "$GUEST" qemu.log > boots.json
+          if [[ "$GUEST" == x86_64 ]]; then firmware=ovmf; else firmware="qemu-efi-$GUEST"; fi
+          "qemu-system-$GUEST" --version > versions.txt
+          dpkg-query -W "$firmware" >> versions.txt
+      - name: Keep both boot reports for each platform
+        if: inputs.full && matrix.group == 'base'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: platform-${{ matrix.arch }}
+          path: |
+            qemu.log
+            boots.json
+            versions.txt
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Check optimized syscall stack usage under QEMU
         if: inputs.full && matrix.group == 'base'

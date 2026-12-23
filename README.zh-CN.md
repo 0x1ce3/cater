@@ -67,7 +67,7 @@ zig build test-qemu -j1
 
 宿主测试无须启动 QEMU。集成测试会使用临时数据盘启动两次，验证内核、用户态程序和写入中断后的恢复行为。同一宿主机上的 QEMU 测试请依次运行。
 
-[全部测试命令](docs/development/testing.md) · [持续集成](docs/development/ci.md)
+[全部测试命令](docs/development/testing.md) · [对比 QEMU 和固件版本](docs/development/testing.md#comparing-installations) · [持续集成](docs/development/ci.md)
 
 ## 目录结构
 

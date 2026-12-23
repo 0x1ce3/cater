@@ -34,6 +34,11 @@ build outputs and run sequentially to avoid device and port conflicts.
 The ordinary integration path runs only the normal step in the base group.
 Each group has a 35-minute timeout. The guest watchdog still applies to
 each boot. Failed guest commands retain their serial log for seven days.
+The base job also [checks the captured output](../../scripts/platform_matrix.py)
+for both ordered suite sequences, resource records and the offline recovery
+reports. Full runs keep a separate `platform-<arch>` artifact for each guest for
+seven days, with the normal boot log, `boots.json` and the QEMU and firmware
+package versions. This uses the existing boots.
 To review a local run, redirect both streams to one file. For example,
 `zig build test-qemu -Darch=x86_64 -j1 > qemu.log 2>&1` captures both boots
 and the offline FAT checks. Look for the first and second boot completion

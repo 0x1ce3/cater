@@ -191,6 +191,47 @@ const group_steps = [_]Step{
     .{ .expect = prompt, .send = "poweroff\n" },
 };
 
+fn exchangeRead(comptime target: []const u8, comptime source: []const u8) [4]Step {
+    const path = "/data/" ++ source;
+    return .{
+        .{ .expect = prompt, .send = "cat " ++ path ++ ".txt\n" },
+        .{ .expect = "\r\nfrom-" ++ source ++ "\r\n" },
+        .{ .expect = prompt, .send = path ++ ".elf ran-" ++ source ++ "\n" },
+        .{ .expect = if (std.mem.eql(u8, source, target))
+            "\r\nran-" ++ source ++ "\r\n"
+        else
+            "sh: cannot execute " ++ path ++ ".elf (invalid format or wrong architecture)" },
+    };
+}
+
+/// Only an opaque run ID can select the shared scratch disk.
+pub const Exchange = struct {
+    phase: enum { save, check },
+    id: []const u8,
+
+    /// Avoid absolute paths, drive option separators and directory traversal.
+    pub fn parse(phase: []const u8, id: []const u8) !Exchange {
+        if (id.len != 32) return error.InvalidExchange;
+        for (id) |byte| if (!std.ascii.isHex(byte)) return error.InvalidExchange;
+        return .{
+            .phase = std.meta.stringToEnum(@FieldType(Exchange, "phase"), phase) orelse return error.InvalidExchange,
+            .id = id,
+        };
+    }
+
+    /// Writers also execute their on-disk copy before releasing the image.
+    pub fn script(self: Exchange, comptime target: []const u8) Script {
+        const path = "/data/" ++ target;
+        const end = [_]Step{ .{ .expect = prompt, .send = "poweroff\n" }, .{ .expect = "Powering off Cater..." } };
+        const save = comptime [_]Step{
+            .{ .expect = prompt, .send = "echo from-" ++ target ++ " > " ++ path ++ ".txt\n" },
+            .{ .expect = prompt, .send = "cp /bin/echo " ++ path ++ ".elf\n" },
+        } ++ exchangeRead(target, target) ++ end;
+        const check = comptime exchangeRead(target, "riscv64") ++ exchangeRead(target, "aarch64") ++ exchangeRead(target, "x86_64") ++ end;
+        return .{ .plan = if (self.phase == .save) &save else &check };
+    }
+};
+
 /// Each run owns one cursor into its accumulated boot transcript.
 pub const Script = struct {
     plan: []const Step = &steps,
@@ -312,4 +353,16 @@ test "a stale, missing or wrong echo cannot release a pending command byte" {
     try std.testing.expectEqualStrings("e", script.missing().?);
     try std.testing.expect(script.next(transcript ++ "x") == null);
     try std.testing.expect(script.next(transcript ++ "xe") == null);
+}
+
+test "exchange commands distinguish foreign programs from missing files" {
+    const t = std.testing;
+    const id = "0123456789abcdef0123456789abcdef";
+    try t.expectError(error.InvalidExchange, Exchange.parse("save", "cater-data.img"));
+    try t.expectError(error.InvalidExchange, Exchange.parse("save", "../" ++ id[3..]));
+    try t.expectError(error.InvalidExchange, Exchange.parse("erase", id));
+    const plan = (try Exchange.parse("check", id)).script("aarch64").plan;
+    try t.expectEqualStrings("\r\nran-aarch64\r\n", plan[7].expect);
+    for ([_]usize{ 3, 11 }) |i| try t.expect(std.mem.endsWith(u8, plan[i].expect, "wrong architecture)"));
+    try t.expectEqualStrings("poweroff\n", plan[12].send);
 }

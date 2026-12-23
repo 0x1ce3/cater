@@ -17,50 +17,6 @@ const IrqMode = @import("irq_mode.zig").Mode;
 
 const arch = @import("guest").arch;
 const machine = @tagName(arch);
-// OVMF splits the 4 MiB flash into 3653632 bytes of code and a variable store.
-const pflash_size: usize = switch (arch) {
-    .aarch64 => 64 * 1024 * 1024,
-    .riscv64 => 32 * 1024 * 1024,
-    .x86_64 => @import("ovmf.zig").size,
-};
-
-const default_code_candidates = if (arch == .x86_64) [_][]const u8{
-    "C:\\Program Files\\qemu\\share\\edk2-x86_64-code.fd",
-    "/usr/share/OVMF/OVMF_CODE_4M.fd",
-    "/usr/share/qemu/edk2-x86_64-code.fd",
-    "/opt/homebrew/share/qemu/edk2-x86_64-code.fd",
-} else if (arch == .aarch64) [_][]const u8{
-    "C:\\Program Files\\qemu\\share\\edk2-aarch64-code.fd",
-    "/usr/share/AAVMF/AAVMF_CODE.fd",
-    "/usr/share/qemu/edk2-aarch64-code.fd",
-    "/usr/share/edk2/aarch64/QEMU_EFI-pflash.fd",
-    "/opt/homebrew/share/qemu/edk2-aarch64-code.fd",
-} else [_][]const u8{
-    "C:\\Program Files\\qemu\\share\\edk2-riscv64-code.fd",
-    "/usr/share/qemu-efi-riscv64/RISCV_VIRT_CODE.fd",
-    "/usr/share/qemu/edk2-riscv64-code.fd",
-    "/usr/share/edk2/riscv/RISCV_VIRT_CODE.fd",
-    "/opt/homebrew/share/qemu/edk2-riscv64-code.fd",
-};
-
-const default_vars_candidates = if (arch == .x86_64) [_][]const u8{
-    "C:\\Program Files\\qemu\\share\\edk2-i386-vars.fd",
-    "/usr/share/OVMF/OVMF_VARS_4M.fd",
-    "/usr/share/qemu/edk2-i386-vars.fd",
-    "/opt/homebrew/share/qemu/edk2-i386-vars.fd",
-} else if (arch == .aarch64) [_][]const u8{
-    "C:\\Program Files\\qemu\\share\\edk2-aarch64-vars.fd",
-    "/usr/share/AAVMF/AAVMF_VARS.fd",
-    "/usr/share/qemu/edk2-aarch64-vars.fd",
-    "/usr/share/edk2/aarch64/QEMU_EFI-vars.fd",
-    "/opt/homebrew/share/qemu/edk2-aarch64-vars.fd",
-} else [_][]const u8{
-    "C:\\Program Files\\qemu\\share\\edk2-riscv64-vars.fd",
-    "/usr/share/qemu-efi-riscv64/RISCV_VIRT_VARS.fd",
-    "/usr/share/qemu/edk2-riscv64-vars.fd",
-    "/usr/share/edk2/riscv/RISCV_VIRT_VARS.fd",
-    "/opt/homebrew/share/qemu/edk2-riscv64-vars.fd",
-};
 
 /// Host CLI entry point.
 pub fn main(init: std.process.Init) !void {
@@ -80,11 +36,13 @@ pub fn main(init: std.process.Init) !void {
     var image_path: ?[]const u8 = null;
     var vars_out_path: []const u8 = "zig-out/firmware/edk2-" ++ machine ++ "-vars.fd";
     var fw_code_override: ?[]const u8 = null;
+    var fw_dir: ?[]const u8 = null;
     var fw_vars_override: ?[]const u8 = null;
     var irq: IrqOptions = .{};
     var smp_str: []const u8 = "4";
     var memory_str: []const u8 = "256M";
     var test_mode: bool = false;
+    var exchange: ?@import("terminal_script.zig").Exchange = null;
     var private: ?Link = null;
     var links_test = false;
     var mixed = false;
@@ -123,6 +81,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (mem.eql(u8, arg, "--vars-out") and idx + 1 < args.len) {
             idx += 1;
             vars_out_path = args[idx];
+        } else if (mem.eql(u8, arg, "--fw-dir") and idx + 1 < args.len) {
+            idx += 1;
+            fw_dir = args[idx];
         } else if (mem.eql(u8, arg, "--fw-code") and idx + 1 < args.len) {
             idx += 1;
             fw_code_override = args[idx];
@@ -176,6 +137,11 @@ pub fn main(init: std.process.Init) !void {
             if (private != null) return error.InvalidArguments;
             private = std.meta.stringToEnum(Link, arg[2..]) orelse return error.InvalidArguments;
             headless = true;
+        } else if (mem.eql(u8, arg, "--exchange")) {
+            if (exchange != null or idx + 3 != args.len) return error.InvalidExchange;
+            exchange = try @import("terminal_script.zig").Exchange.parse(args[idx + 1], args[idx + 2]);
+            idx += 2;
+            headless = true;
         } else if (mem.eql(u8, arg, "--test")) {
             test_mode = true;
             headless = true;
@@ -187,6 +153,7 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
+    if (exchange != null and (test_mode or mixed or private != null or links_test)) return error.InvalidArguments;
     if (pci_assignment and (!pci or !test_mode)) return error.InvalidArguments;
     if (mixed and (links_test or !pci or !irq.directMessages() or net_links != 1)) return error.InvalidArguments;
     if ((mixed or links_test) and (private != null or test_mode or !ethernet or udp_port != null or echo_port != null)) return error.InvalidArguments;
@@ -198,17 +165,20 @@ pub fn main(init: std.process.Init) !void {
         return error.MissingImage;
     };
 
-    const fw_code = findFirmware(io, fw_code_override, &default_code_candidates) orelse {
-        std.debug.print("qemu_runner: could not locate edk2-" ++ machine ++ "-code.fd; pass -Dfw-code=<path>\n", .{});
-        return error.FirmwareNotFound;
+    const fw_code = @import("firmware.zig").prepare(io, arena, fw_dir, fw_code_override, fw_vars_override, vars_out_path) catch |err| {
+        std.debug.print("qemu_runner: check the " ++ machine ++ " firmware pair (-Dfw-code and -Dfw-vars)\n", .{});
+        return err;
     };
-    const fw_vars_src = findFirmware(io, fw_vars_override, &default_vars_candidates);
-
-    try prepareWritableVars(io, arena, fw_vars_src, vars_out_path);
 
     // Test boots share only their own scratch disk. Interactive data lives
     // outside the build cache so installing a new kernel preserves user files.
-    const data_path = if (test_mode or private != null or links_test or mixed) blk: {
+    const data_path = if (exchange) |run| blk: {
+        const path = try std.fmt.allocPrint(arena, "zig-out/img/exchange-{s}.img", .{run.id});
+        if (arch == .riscv64 and run.phase == .save) {
+            try mkimage.createDataDisk(io, arena, path);
+        } else if (!fileExists(io, path)) return error.MissingExchange;
+        break :blk path;
+    } else if (test_mode or private != null or links_test or mixed) blk: {
         var nonce: u64 = undefined;
         io.random(mem.asBytes(&nonce));
         const path = try std.fmt.allocPrint(arena, "zig-out/img/ktest-{x}.img", .{nonce});
@@ -320,6 +290,22 @@ pub fn main(init: std.process.Init) !void {
     if (ethernet) try argv.appendSlice(arena, &.{ "-device", if (links_test and pci) pci_net ++ ",addr=5" else if (pci) pci_net else mmio_net });
     if (links_test or net_links > 1) try extraLinks(arena, &argv, pci, if (links_test) 2 else net_links, if (links_test) .bridged else .normal);
     if (links_test) return runLinks(io, arena, argv.items, timeout_sec, pci, irq);
+    if (exchange) |run| {
+        var script = run.script(machine);
+        const result = try captureBoot(io, arena, argv.items, timeout_sec, @tagName(run.phase), &script);
+        if (!result.term.success() or script.missing() != null or
+            mem.indexOf(u8, result.captured.items, "KERNEL PANIC:") != null or
+            mem.indexOf(u8, result.captured.items, irq.controller.marker()) == null) return error.ExchangeFailed;
+        const report = try inspect_disk.expect(io, data_path, .clean);
+        const expected: u32 = if (run.phase == .check) 6 else switch (arch) {
+            .riscv64 => 2,
+            .aarch64 => 4,
+            .x86_64 => 6,
+        };
+        if (report.files != expected) return error.ExchangeFailed;
+        std.debug.print("[exchange] " ++ machine ++ " {s} passed\n", .{@tagName(run.phase)});
+        return;
+    }
     if (!test_mode) {
         var child = try std.process.spawn(io, .{
             .argv = argv.items,
@@ -822,45 +808,8 @@ fn runTestBoot(
     }
 }
 
-fn findFirmware(io: Io, override: ?[]const u8, candidates: []const []const u8) ?[]const u8 {
-    if (override) |p| {
-        if (fileExists(io, p)) return p;
-        return null;
-    }
-    for (candidates) |cand| {
-        if (fileExists(io, cand)) return cand;
-    }
-    return null;
-}
-
 fn fileExists(io: Io, path: []const u8) bool {
     const f = Io.Dir.cwd().openFile(io, path, .{}) catch return false;
     f.close(io);
     return true;
-}
-
-fn prepareWritableVars(io: Io, allocator: mem.Allocator, src: ?[]const u8, dst_path: []const u8) !void {
-    const cwd = Io.Dir.cwd();
-    if (std.fs.path.dirname(dst_path)) |parent| {
-        try cwd.createDirPath(io, parent);
-    }
-
-    const vars_buf = try allocator.alloc(u8, pflash_size);
-    @memset(vars_buf, 0);
-
-    if (src) |src_path| {
-        const src_bytes = try cwd.readFileAlloc(io, src_path, allocator, .limited(pflash_size + 4096));
-        if (arch == .x86_64 and src_bytes.len != pflash_size) return error.MismatchedFirmware;
-        const copy_len = @min(src_bytes.len, pflash_size);
-        @memcpy(vars_buf[0..copy_len], src_bytes[0..copy_len]);
-    } else if (arch == .x86_64) {
-        @import("ovmf.zig").initialize(vars_buf[0..pflash_size]);
-    }
-
-    const out_file = try cwd.createFile(io, dst_path, .{});
-    defer out_file.close(io);
-    var write_buf: [16 * 1024]u8 = undefined;
-    var fw = out_file.writer(io, &write_buf);
-    try fw.interface.writeAll(vars_buf);
-    try fw.flush();
 }

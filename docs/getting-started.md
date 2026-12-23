@@ -14,11 +14,12 @@
 
 Select one row and install those packages. The AArch64 launcher uses
 `virt`, Cortex-A76, GICv3 and a device tree. It needs a 64 MiB pflash
-image. The x86-64 launcher uses `q35`, `-cpu max`, ACPI and PCI VirtIO.
-It expects a split 4 MiB OVMF image with a 528 KiB variable store.
+image. RISC-V uses 32 MiB banks. The x86-64 launcher uses `q35`, `-cpu max`,
+ACPI and PCI VirtIO. Prefer a split 4 MiB OVMF image with a 528 KiB variable store.
 Use `OVMF_VARS_4M.fd` or `edk2-i386-vars.fd` if supplied. When a package
 ships only the code image, the [runner](../tools/ovmf.zig) constructs an
-empty store in its own scratch file. Each guest has separate EFI variables.
+empty store in its own scratch file. A 2 MiB split OVMF image requires its
+own 128 KiB template. Each guest has separate EFI variables.
 All interactive runs share `cater-data.img` in the working directory.
 
 ## Quick start
@@ -56,6 +57,13 @@ Do not start another build while a guest is running.
 
 To use another QEMU executable without changing your system installation,
 run `zig build test-qemu -j1 -Dqemu=/path/to/qemu-system-riscv64`.
+Add `-Dfw-dir=/path/to/share` to search only that directory for the code
+and its template. Older QEMU bundles can use `edk2-riscv-code.fd` with
+`edk2-riscv-vars.fd` or pair AArch64 code with `edk2-arm-vars.fd`.
+With explicit paths, a missing file is an error. The launcher prints the
+selected pair and never searches another installation for a template.
+See [comparing installations](development/testing.md#comparing-installations)
+for a repeatable three-guest check.
 If a boot produces no serial output, first check the selected executable
 with `--version`, then check firmware discovery.
 
