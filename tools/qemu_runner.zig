@@ -58,7 +58,7 @@ pub fn main(init: std.process.Init) !void {
     var expect_marker: []const u8 = "[KTEST] ALL TESTS PASSED";
     // The complete debug guest can spend over a minute booting firmware
     // and exercising the serial, storage and four-core workload suites.
-    var timeout_sec: u64 = 120;
+    var timeout_override: ?u64 = null;
     var echo_port: ?u16 = null;
     var udp_port: ?u16 = null;
 
@@ -102,7 +102,7 @@ pub fn main(init: std.process.Init) !void {
             expect_marker = args[idx];
         } else if (mem.eql(u8, arg, "--timeout") and idx + 1 < args.len) {
             idx += 1;
-            timeout_sec = try std.fmt.parseInt(u64, args[idx], 10);
+            timeout_override = try std.fmt.parseInt(u64, args[idx], 10);
         } else if (mem.eql(u8, arg, "--qemu") and idx + 1 < args.len) {
             idx += 1;
             executable = args[idx];
@@ -157,6 +157,9 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
+    // The full self-test image can take over two minutes per boot under
+    // shared AArch64 emulation. Short interactive fixtures keep their bound.
+    const timeout_sec = timeout_override orelse @as(u64, if (test_mode) 240 else 120);
     if (services and exchange != null) return error.InvalidArguments;
     if ((exchange != null or services) and (test_mode or mixed or private != null or links_test)) return error.InvalidArguments;
     if (pci_assignment and (!pci or !test_mode)) return error.InvalidArguments;
