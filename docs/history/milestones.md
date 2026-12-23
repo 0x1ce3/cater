@@ -1,4 +1,4 @@
-# Milestones M1–M71
+# Milestones M1–M72
 
 ## Milestone map
 
@@ -23,7 +23,8 @@ flowchart TB
         local["✓ M36–M42<br/>Sockets, events and job control"]
         cpu["✓ M43–M48<br/>Timers, limits and scheduling"]
         monitor["✓ M49–M54<br/>Terminals, monitoring and clocks"]
-        linux --> local --> cpu --> monitor
+        services["✓ M72<br/>Service supervision"]
+        linux --> local --> cpu --> monitor --> services
     end
     subgraph io["Storage and networking"]
         direction TB
@@ -35,7 +36,7 @@ flowchart TB
         net --> fs --> ipv6 --> files --> logs
     end
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
-    class core,user,disk,pci,arm,pc,linux,local,cpu,monitor,net,fs,ipv6,files,logs complete
+    class core,user,disk,pci,arm,pc,matrix,linux,local,cpu,monitor,services,net,fs,ipv6,files,logs complete
 ```
 
 ## Completed milestones
@@ -162,3 +163,7 @@ flowchart TB
 - [x] **M69 — AArch64.** [Boot and exception handling](../architecture/boot-and-hal.md) support four CPUs, user isolation and both ABIs. [Verification](verification/m69.md) covers MMIO, PCI, GICv3 with ITS and the RISC-V baseline.
 - [x] **M70 — x86-64.** [Q35 discovery](../subsystems/drivers.md#interrupt-routing) provides PCI, serial and interrupt routing. [Verification](verification/m70.md) covers both ABIs, three-target boot and device tests, shared data and foreign ELF rejection.
 - [x] **M71 — Platform compatibility.** [Profile tests](../development/testing.md#comparing-installations) select a QEMU and EDK2 installation together. [Verification](verification/m71.md) covers two versions, file exchange, interrupts and split OVMF banks.
+
+### Service management and Linux programs
+
+- [x] **M72 — Service supervision.** [PID 1 and svc](../guides/services.md) start, stop and restart foreground groups from a persistent configuration. [Verification](verification/m72.md) covers normal boots, invalid updates and failure recovery.

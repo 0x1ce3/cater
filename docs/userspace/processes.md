@@ -204,3 +204,37 @@ Each process has a [signal state](../../src/subsystems/proc/signals.zig) protect
 See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.html) and [RISC-V context definition](https://github.com/torvalds/linux/blob/master/arch/riscv/include/uapi/asm/ucontext.h) for the upstream interfaces.
 
 ---
+
+## Service supervision
+
+On a normal boot [init](../../user/apps/init.zig) binds the abstract local
+sequenced-packet socket `cater.init` before it forks any children. The
+[client](../../user/apps/svc.zig) checks the peer PID. This is a single-user
+system. Every local process can request changes. The socket carries one
+request and one reply per connection. PID 1 rejects truncated messages
+and ancillary file descriptors. Four nonblocking client slots expire
+after two seconds. The client waits up to five seconds for the reply.
+
+PID 1 blocks SIGCHLD and polls its signal descriptor alongside the
+listener, live clients and the nearest restart or stop deadline. It
+drains waitable children after coalesced notifications and also reaps
+orphans. The shell has a separate restart path that reclaims the console.
+The console shell exits with status 100 for `poweroff`. PID 1 then
+closes the controller, cancels restarts, stops supervised groups and
+reaps their leaders before platform shutdown.
+
+The [manager](../../user/apps/service_manager.zig) parses a complete
+[configuration](../guides/services.md) into owned records and checks
+space for retiring children. Applying a file stages it on the data
+volume, syncs the file and renames it before changing the live table.
+Reloading reads the persistent file directly. A failed parse leaves
+the live table unchanged. An invalid boot file leaves the shell available.
+
+Matching names with unchanged commands retain their process and restart
+history. Changing the command retires its old process before starting
+the replacement according to its startup mode. Changing to manual
+stops the running group. Removing an entry cancels all pending starts.
+A stop sends SIGTERM to the group and escalates to SIGKILL after one
+second. After reaping a leader, PID 1 also removes surviving members
+of that group. Processes that create their own sessions can escape
+group cleanup. Run foreground programs and avoid daemon mode.

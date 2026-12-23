@@ -25,6 +25,7 @@ for reproducible examples.
 | M69 | AArch64 on QEMU `virt` with both user interfaces and device suites |
 | M70 | x86-64 on QEMU `q35`, ACPI discovery and three-target acceptance |
 | M71 | Multiple QEMU and firmware versions, interrupt and exchange tests |
+| M72 | PID 1 supervision, persistent services and shell control |
 
 ## Repository maintenance
 
@@ -70,14 +71,26 @@ names and pairs templates within one installation.
 **Checks and limits.** Three guests passed exchange, interrupt delivery
 and recovery on QEMU 10.2.0 and 11.2.0. The [M71 report](history/verification/m71.md)
 includes separate OVMF bank sizes, firmware identifiers and host gates.
-Hosted acceptance is requested on merge. The machines still need coherent
-DMA and the supported PCI and interrupt layouts.
+[Hosted QEMU](https://github.com/0x1ce3/cater/actions/runs/51300867917)
+stopped at Linux flash bank replacement. M72 includes the fix and a
+regression test. The guests require coherent DMA and supported PCI layouts.
+
+## M72 completed locally
+
+**Service management.** [PID 1](userspace/processes.md#service-supervision)
+reaps children, keeps the console available and supervises up to eight
+foreground programs. [svc](guides/services.md) manages running services
+and installs a validated startup file on the data disk.
+
+**Checks and limits.** The [M72 report](history/verification/m72.md)
+records two normal boots and two self-test boots on each target. Full
+hosted acceptance is requested on merge. Service control is single-user.
+Dependency ordering and tracking detached daemons remain open.
 
 ## Open work
 
 The next functional areas are planned in this order.
 
-- **Service management.** Add PID 1 supervision, a control command and a persistent configuration.
 - **Linux programs.** Exercise the pinned glibc runtime and tools, extend process creation and test thread synchronization.
 - **Filesystems.** Add writable ext2, file modes, hard links, symbolic links and directory operations. Retain FAT32 data.
 
@@ -89,10 +102,9 @@ Longer-term work includes the following items.
 
 ### Proposed next milestone
 
-M72 should start configured services from PID 1, isolate their terminal
-state, control them from the shell and limit repeated restarts. Verify
-manual stops, bad configuration, shell recovery and a second boot with
-the same private data disk on each architecture.
+M73 should boot dynamically linked glibc applications and exercise
+process and thread creation, TLS, synchronization and error handling.
+Verify the Linux probes alongside both musl variants on each guest.
 
 ## Verification
 
@@ -124,3 +136,4 @@ Historical test totals describe the version that was tested.
 | [M69](history/verification/m69.md) | AArch64 and RISC-V regression testing |
 | [M70](history/verification/m70.md) | Q35 and three-architecture regression testing |
 | [M71](history/verification/m71.md) | Cross-version boot, interrupts, firmware and disk exchange |
+| [M72](history/verification/m72.md) | PID 1 and persistent service control |
