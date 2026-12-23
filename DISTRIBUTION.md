@@ -7,7 +7,7 @@ builds should use separate, fresh installation prefixes.
 
 ## Default build
 
-The kernel, `ext2check` and the QEMU launcher link the pinned
+The kernel, `extcheck` and the QEMU launcher link the pinned
 [lwext4](https://github.com/gkostka/lwext4/tree/b2d8fe025940cf4091fc40334aedd64d56034cdc)
 implementation directly. Its [license notes](https://github.com/gkostka/lwext4/blob/b2d8fe025940cf4091fc40334aedd64d56034cdc/README.md#license)
 identify `ext4_extent.c` and `ext4_xattr.c` as GPL components. Both files

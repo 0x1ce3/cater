@@ -90,7 +90,7 @@ pub fn check(io: Io, allocator: std.mem.Allocator, path: []const u8) !ext.Report
     var host: Host = .{ .file = file, .io = io, .readonly = true };
     const report = try ext.Volume.inspect(allocator, host.device(len));
     const state: []const u8 = if (report.pending != 0) "replay required" else "clean";
-    std.debug.print("[ext2check] {s} {s} blocks={d} inodes={d} block_size={d} recovery={s} pending={d}\n", .{
+    std.debug.print("[extcheck] {s} {s} blocks={d} inodes={d} block_size={d} recovery={s} pending={d}\n", .{
         state, @tagName(report.family), report.blocks * (ext.block_size / report.unit), report.inodes, report.unit, if (report.protected) @as([]const u8, "redo") else "offline", report.pending,
     });
     return report;
@@ -117,7 +117,7 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     if (args.len != 2) {
-        std.debug.print("usage: ext2check IMAGE | --create [ext2|ext3|ext4] NEW | --protect SOURCE NEW | --export SOURCE NEW\n", .{});
+        std.debug.print("usage: extcheck IMAGE | --create [ext2|ext3|ext4] NEW | --protect SOURCE NEW | --export SOURCE NEW\n", .{});
         return error.InvalidArguments;
     }
     try inspect(init.io, init.gpa, args[1]);

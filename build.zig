@@ -97,12 +97,12 @@ pub fn build(b: *std.Build) void {
         .optimize = .safe,
     });
     addStorage(b, ext_image, &.{}, ext4);
-    const ext_check = b.addExecutable(.{ .name = "ext2check", .root_module = ext_image });
+    const ext_check = b.addExecutable(.{ .name = "extcheck", .root_module = ext_image });
     b.installArtifact(ext_check);
     const ext_run = b.addRunArtifact(ext_check);
     ext_run.addPassthruArgs();
     ext_run.has_side_effects = true;
-    b.step("ext2check", "Inspect an ext volume or use --create [ext2|ext3|ext4] NEW, --protect SOURCE NEW or --export SOURCE NEW").dependOn(&ext_run.step);
+    b.step("extcheck", "Inspect an ext volume or use --create [ext2|ext3|ext4] NEW, --protect SOURCE NEW or --export SOURCE NEW").dependOn(&ext_run.step);
 
     const disk_tools = b.createModule(.{
         .root_source_file = b.path("src/disk_tools.zig"),
