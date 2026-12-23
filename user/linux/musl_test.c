@@ -125,7 +125,7 @@ static int rejected_images(void) {
         },
     };
     char *args[] = {"bad", NULL};
-    for (int variant = 0; variant < 5; variant++) {
+    for (int variant = 0; variant < 6; variant++) {
         if (variant == 1) {
             test.ph[1].p_type = PT_NULL;
             test.ph[0].p_flags |= PF_W;
@@ -137,12 +137,17 @@ static int rejected_images(void) {
         } else if (variant == 4) {
             test.ph[0].p_filesz++;
             test.ph[0].p_memsz = UINT64_MAX - 0x10000;
+        } else if (variant == 5) {
+            /* Restore a valid load segment so only the machine differs. */
+            test.ph[0].p_memsz = sizeof test;
+            test.eh.e_machine = GUEST_MACHINE == EM_X86_64 ? EM_AARCH64 : EM_X86_64;
         }
         CHECK(lseek(fd, 0, SEEK_SET) == 0);
         CHECK(write(fd, &test, sizeof test) == sizeof test);
         CHECK(execve(path, args, args + 1) == -1 && errno == ENOEXEC);
         CHECK(fcntl(fd, F_GETFD) == FD_CLOEXEC);
     }
+    test.eh.e_machine = GUEST_MACHINE;
     struct with_interp {
         Elf64_Ehdr eh;
         Elf64_Phdr ph[3];

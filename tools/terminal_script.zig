@@ -1,4 +1,4 @@
-//! Host-side serial dialogue for the four-hart guest. Match each marker
+//! Host-side serial dialogue for the four-CPU guest. Match each marker
 //! once across arbitrary read boundaries and send no unsolicited input.
 
 const std = @import("std");
@@ -84,6 +84,10 @@ const steps = [_]Step{
     .{ .expect = prompt, .send = "rm /tmp/tee-out\n" },
     .{ .expect = prompt, .send = "a|b|c|d|e|f|g|h|i\n" },
     .{ .expect = "at most 8 commands per pipeline" },
+    .{ .expect = prompt, .send = "/etc/motd\n" },
+    .{ .expect = "sh: cannot execute /etc/motd (invalid format or wrong architecture)" },
+    .{ .expect = prompt, .send = "/no-such-command\n" },
+    .{ .expect = "sh: command not found: /no-such-command" },
     .{ .expect = prompt, .send = "\x04" },
 };
 
