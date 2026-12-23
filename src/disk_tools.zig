@@ -5,3 +5,61 @@
 pub const fat = @import("fat_check.zig");
 /// ext2 formatting and allocation checks.
 pub const ext = @import("ext2_image.zig");
+
+const std = @import("std");
+const block = @import("drivers/block/device.zig");
+const codec = @import("subsystems/vfs/ext2.zig");
+
+// Only the private two-boot fixture can select this adapter. A real
+// commit publishes its redo header, writes part of the first home block,
+// then loses the device. The next boot must perform the replay itself.
+const Interrupted = struct {
+    disk: block.Device,
+    first_log_sector: u64,
+    home_writes: usize = 0,
+
+    fn read(ctx: *anyopaque, lba: u64, bytes: *block.Sector) block.Error!void {
+        const self: *Interrupted = @ptrCast(@alignCast(ctx));
+        try self.disk.read(lba, bytes);
+    }
+
+    fn write(ctx: *anyopaque, lba: u64, bytes: *const block.Sector) block.Error!void {
+        const self: *Interrupted = @ptrCast(@alignCast(ctx));
+        if (lba < self.first_log_sector) {
+            if (self.home_writes == 3) return error.IoError;
+            self.home_writes += 1;
+        }
+        try self.disk.write(lba, bytes);
+    }
+
+    fn flush(ctx: *anyopaque) block.Error!void {
+        const self: *Interrupted = @ptrCast(@alignCast(ctx));
+        try self.disk.flush();
+    }
+};
+
+/// Interrupt a real transaction on a stopped test disk between normal boots.
+pub fn interruptExt2(io: std.Io, allocator: std.mem.Allocator, path: []const u8) !void {
+    const file = try std.Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write });
+    defer file.close(io);
+    var host: ext.Host = .{ .file = file, .io = io, .readonly = false };
+    const disk = host.device(try file.length(io));
+    const before = try codec.Volume.inspect(allocator, disk);
+    if (!before.protected or before.pending != 0) return error.WrongDisk;
+    var state: Interrupted = .{ .disk = disk, .first_log_sector = @as(u64, before.blocks) * 8 };
+    const v = try codec.Volume.mount(allocator, .{
+        .context = &state,
+        .sectors = disk.sectors,
+        .ops = &.{ .read = Interrupted.read, .write = Interrupted.write, .flush = Interrupted.flush },
+    });
+    defer v.deinit();
+    const now = (try v.stat(codec.root)).modify;
+    const id = try v.create(codec.root, "recovered", .file, 0o600, "", now);
+    try v.write(id, 0, "durable after replay\n", now);
+    if (v.commit()) |_| return error.MissedInterruption else |err| {
+        if (err != error.IoError or state.home_writes != 3) return err;
+    }
+    try disk.flush();
+    if ((try codec.Volume.inspect(allocator, disk)).pending == 0) return error.MissingCommit;
+    std.debug.print("[qemu_runner] interrupted ext2 after three home sectors\n", .{});
+}

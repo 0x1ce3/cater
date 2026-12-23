@@ -46,9 +46,10 @@ pub fn main(init: std.process.Init) !void {
     var services = false;
     var ext_test = false;
     var use_ext = false;
+    const ext = @import("disk_tools").ext;
+    var family: ext.Family = .ext2;
     var seed: ?[]const u8 = null;
     var save: ?[]const u8 = null;
-    const ext = @import("disk_tools").ext;
     var private: ?Link = null;
     var links_test = false;
     var mixed = false;
@@ -143,10 +144,12 @@ pub fn main(init: std.process.Init) !void {
             if (private != null) return error.InvalidArguments;
             private = std.meta.stringToEnum(Link, arg[2..]) orelse return error.InvalidArguments;
             headless = true;
-        } else if (mem.eql(u8, arg, "--ext2")) {
+        } else if (mem.startsWith(u8, arg, "--ext")) {
+            family = std.meta.stringToEnum(ext.Family, arg[2..]) orelse return error.InvalidArguments;
             ext_test = true;
             headless = true;
-        } else if (mem.eql(u8, arg, "--data-ext2")) {
+        } else if (mem.startsWith(u8, arg, "--data-ext")) {
+            family = std.meta.stringToEnum(ext.Family, arg[7..]) orelse return error.InvalidArguments;
             use_ext = true;
         } else if (mem.eql(u8, arg, "--seed") or mem.eql(u8, arg, "--save")) {
             idx += 1;
@@ -198,7 +201,7 @@ pub fn main(init: std.process.Init) !void {
     // outside the build cache so installing a new kernel preserves user files.
     const temporary = test_mode or private != null or links_test or mixed or services or (ext_test and save == null);
     const data_path = if (save) |path| blk: {
-        try ext.create(io, arena, path, seed);
+        try ext.create(io, arena, path, seed, family);
         break :blk path;
     } else if (exchange) |run| blk: {
         const path = try std.fmt.allocPrint(arena, "zig-out/img/exchange-{s}.img", .{run.id});
@@ -210,12 +213,12 @@ pub fn main(init: std.process.Init) !void {
         var nonce: u64 = undefined;
         io.random(mem.asBytes(&nonce));
         const path = try std.fmt.allocPrint(arena, "zig-out/img/ktest-{x}.img", .{nonce});
-        if (ext_test) try ext.create(io, arena, path, seed) else try mkimage.createDataDisk(io, arena, path);
+        if (ext_test) try ext.create(io, arena, path, seed, family) else try mkimage.createDataDisk(io, arena, path);
         break :blk path;
     } else if (use_ext) blk: {
-        const path = "cater-ext2.img";
-        if (!fileExists(io, path)) try ext.create(io, arena, path, null);
-        try ext.inspect(io, arena, path);
+        const path = try std.fmt.allocPrint(arena, "cater-{s}.img", .{@tagName(family)});
+        if (!fileExists(io, path)) try ext.create(io, arena, path, null, family);
+        if ((try ext.check(io, arena, path)).family != family) return error.WrongFilesystem;
         break :blk path;
     } else blk: {
         const path = "cater-data.img";
@@ -335,16 +338,20 @@ pub fn main(init: std.process.Init) !void {
                 mem.indexOf(u8, result.captured.items, "spawned PID 1 (/bin/init)") == null)
                 return error.InteractiveTestFailed;
             if (ext_test) {
-                if (mem.indexOf(u8, result.captured.items, "Mounted /data (ext2)") == null) return error.Ext2MountFailed;
+                const mount = try std.fmt.allocPrint(arena, "Mounted /data ({s})", .{@tagName(family)});
+                if (mem.indexOf(u8, result.captured.items, mount) == null) return error.Ext2MountFailed;
                 const pass = if (restored) @as([]const u8, "ext2 restore passed") else "ext2 setup passed";
                 if (mem.indexOf(u8, result.captured.items, pass) == null) return error.Ext2ProbeFailed;
+                if ((mem.indexOf(u8, result.captured.items, "ext recovery completed") != null) != restored)
+                    return error.Ext2RecoveryFailed;
                 try ext.inspect(io, arena, data_path);
+                if (!restored) try @import("disk_tools").interruptExt2(io, arena, data_path);
                 continue;
             }
             const report = try inspect_disk.expect(io, data_path, .clean);
             if (report.files != 2) return error.ServiceTestFailed;
         }
-        if (ext_test) std.debug.print("[qemu_runner] PASS: ext2 operations and remount\n", .{}) else std.debug.print("[qemu_runner] PASS: service supervision and persistent configuration\n", .{});
+        if (ext_test) std.debug.print("[qemu_runner] PASS: {s} operations and remount\n", .{@tagName(family)}) else std.debug.print("[qemu_runner] PASS: service supervision and persistent configuration\n", .{});
         return;
     }
     if (exchange) |run| {

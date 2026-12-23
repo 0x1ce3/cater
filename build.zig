@@ -89,17 +89,20 @@ pub fn build(b: *std.Build) void {
 
     mktar_exe.root_module.addImport("guest", guest_mod);
 
+    const ext4 = b.option(bool, "ext4", "Include the GPL lwext4 extent and xattr modules") orelse true;
+    installDistribution(b, arch, optimize, ext4);
     const ext_image = b.createModule(.{
         .root_source_file = b.path("src/ext2_image.zig"),
         .target = host_target,
         .optimize = .safe,
     });
+    addStorage(b, ext_image, &.{}, ext4);
     const ext_check = b.addExecutable(.{ .name = "ext2check", .root_module = ext_image });
     b.installArtifact(ext_check);
     const ext_run = b.addRunArtifact(ext_check);
     ext_run.addPassthruArgs();
     ext_run.has_side_effects = true;
-    b.step("ext2check", "Check an offline ext2 disk or create one with --create IMAGE").dependOn(&ext_run.step);
+    b.step("ext2check", "Inspect an ext volume or use --create [ext2|ext3|ext4] NEW, --protect SOURCE NEW or --export SOURCE NEW").dependOn(&ext_run.step);
 
     const disk_tools = b.createModule(.{
         .root_source_file = b.path("src/disk_tools.zig"),
@@ -142,6 +145,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
+    addStorage(b, qemu_runner_exe.root_module, &.{}, ext4);
     qemu_runner_exe.root_module.addImport("guest", guest_mod);
     qemu_runner_exe.root_module.addImport("disk_tools", disk_tools);
 
@@ -163,16 +167,16 @@ pub fn build(b: *std.Build) void {
     b.step("initrd", "Install only the selected guest userland").dependOn(&install_initrd.step);
 
     // Build normal kernel image (`zig build` / `zig build run`) and ktest image (`zig build test-qemu`).
-    const normal_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, guest_mod, arch, optimize, if (ktest) .selftest else .normal, clock);
+    const normal_img = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, guest_mod, arch, optimize, if (ktest) .selftest else .normal, clock, ext4);
     const install_img = b.addInstallFile(normal_img.disk_img, b.fmt("img/{s}", .{arch.image(b, false)}));
     b.getInstallStep().dependOn(&install_img.step);
     b.installArtifact(normal_img.kernel_exe);
 
     // Interactive QEMU run step.
     const run_step = b.step("run", "Boot Cater in interactive QEMU (Flanterm + serial)");
-    const data_fs = b.option(enum { fat32, ext2 }, "data-fs", "Interactive data filesystem (fat32 or ext2)") orelse .fat32;
+    const data_fs = b.option(enum { fat32, ext2, ext3, ext4 }, "data-fs", "Interactive data filesystem (fat32, ext2, ext3 or ext4)") orelse .fat32;
     const run_qemu = b.addRunArtifact(qemu_runner_exe);
-    if (!ktest and data_fs == .ext2) run_qemu.addArg("--data-ext2");
+    if (!ktest and data_fs != .fat32) run_qemu.addArg(b.fmt("--data-{s}", .{@tagName(data_fs)}));
     run_qemu.addArgs(irq_args);
     run_qemu.addArg("--image");
     run_qemu.addFileArg(normal_img.disk_img);
@@ -193,7 +197,7 @@ pub fn build(b: *std.Build) void {
     // Only the dedicated PCI fixture image can reset firmware assignments.
     inline for (.{ BootMode.selftest, BootMode.pci_assignment }) |mode| {
         const assignment = mode == .pci_assignment;
-        const image = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, guest_mod, arch, optimize, mode, clock);
+        const image = buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, guest_mod, arch, optimize, mode, clock, ext4);
         const step = if (assignment)
             b.step("test-pci", "Restore PCI bus numbers, memory BARs and bridge windows across two test boots")
         else
@@ -213,7 +217,7 @@ pub fn build(b: *std.Build) void {
         step.dependOn(&runner.step);
     }
 
-    const interactive = if (ktest) buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, guest_mod, arch, optimize, .normal, clock).disk_img else normal_img.disk_img;
+    const interactive = if (ktest) buildKernelAndImage(b, mkimage_exe, initrd_tar, abi_mod, guest_mod, arch, optimize, .normal, clock, ext4).disk_img else normal_img.disk_img;
     inline for (.{
         .{ "msix", "Check dedicated messages and shared PCI pins on four Ethernet links" },
         .{ "links", "Verify offline routing, two Ethernet adapters, Linux queries and concurrent traffic" },
@@ -221,6 +225,8 @@ pub fn build(b: *std.Build) void {
         .{ "ipv6", "Verify IPv6 discovery, routing, UDP and MLD on an isolated Ethernet link" },
         .{ "exchange", "Exchange files on a private disk (-- save|check ID)" },
         .{ "ext2", "Check a private ext2 disk over two boots (-- [--seed IMAGE] [--save NEW])" },
+        .{ "ext3", "Check a private ext3 disk over two boots (-- [--seed IMAGE] [--save NEW])" },
+        .{ "ext4", "Check a private ext4 disk over two boots (-- [--seed IMAGE] [--save NEW])" },
         .{ "services", "Check PID 1 service control and persistent startup across two normal boots" },
     }) |fixture| {
         const step = b.step("test-" ++ fixture[0], fixture[1]);
@@ -243,7 +249,7 @@ pub fn build(b: *std.Build) void {
         if (fw_dir) |p| runner.addArgs(&.{ "--fw-dir", p });
         if (fw_vars) |p| runner.addArgs(&.{ "--fw-vars", p });
         runner.addArg("--" ++ fixture[0]);
-        if (comptime std.mem.eql(u8, fixture[0], "exchange") or std.mem.eql(u8, fixture[0], "ext2")) runner.addPassthruArgs();
+        if (comptime std.mem.eql(u8, fixture[0], "exchange") or std.mem.startsWith(u8, fixture[0], "ext")) runner.addPassthruArgs();
         step.dependOn(&runner.step);
     }
 
@@ -265,6 +271,7 @@ pub fn build(b: *std.Build) void {
                 .optimize = .debug,
             }),
         });
+        if (std.mem.eql(u8, path, "src/host_tests.zig")) addStorage(b, t.root_module, &.{}, ext4);
         t.root_module.addImport("guest", guest_mod);
         if (std.mem.startsWith(u8, path, "user/")) t.root_module.addImport("cater_abi", abi_mod);
         const tests = b.addRunArtifact(t);
@@ -513,6 +520,83 @@ fn buildInitrd(
     return run_mktar.addOutputFileArg("initrd.tar");
 }
 
+fn installDistribution(b: *std.Build, arch: Arch, optimize: std.lang.Optimize, ext4: bool) void {
+    const profile = if (ext4) "ext4" else "lean";
+    const sources = b.step("sources", "Collect the kernel and host tool sources, licenses and pinned C dependencies");
+    const notes = b.step("licenses", "Install notices for the selected kernel and host tools");
+    b.getInstallStep().dependOn(notes);
+    sources.dependOn(notes);
+    const pins = b.dependency("lwext4", .{});
+    const label = b.fmt("share/cater/{s}", .{profile});
+    const recipe = b.addWriteFiles().add("BUILD.txt", b.fmt("Zig 0.17.1\nzig build -j1 -Darch={s} -Doptimize={s} -Dext4={}\nSee DISTRIBUTION.md and the pinned versions in build.zig.zon.\n", .{ @tagName(arch), @tagName(optimize), ext4 }));
+    notes.dependOn(&b.addInstallFile(recipe, b.pathJoin(&.{ label, "BUILD.txt" })).step);
+    inline for (.{ "LICENSE", "DISTRIBUTION.md" }) |name| {
+        notes.dependOn(&b.addInstallFile(b.path(name), b.pathJoin(&.{ label, name })).step);
+    }
+    // Preserve every third-party header and file-specific notice, including
+    // the additional attribution in ext4_hash.c. Never strip upstream headers.
+    inline for (.{ "src", "include" }) |dir| {
+        notes.dependOn(&b.addInstallDirectory(.{
+            .source_dir = pins.path(dir),
+            .install_dir = .prefix,
+            .install_subdir = b.pathJoin(&.{ label, "lwext4", dir }),
+            .include_extensions = &.{ ".c", ".h" },
+            .exclude_extensions = if (ext4) &.{} else &.{ "ext4_extent.c", "ext4_xattr.c" },
+        }).step);
+    }
+    inline for (.{ .{ "lwext4", "LICENSE" }, .{ "lwext4", "README.md" }, .{ "flanterm", "LICENSE" }, .{ "dtc", "BSD-2-Clause" }, .{ "dtc", "README.license" } }) |pair| {
+        notes.dependOn(&b.addInstallFile(b.dependency(pair[0], .{}).path(pair[1]), b.pathJoin(&.{ label, pair[0], pair[1] })).step);
+    }
+    inline for (.{ .{ "flanterm", "src" }, .{ "dtc", "libfdt" } }) |pair| {
+        notes.dependOn(&b.addInstallDirectory(.{
+            .source_dir = b.dependency(pair[0], .{}).path(pair[1]),
+            .install_dir = .prefix,
+            .install_subdir = b.pathJoin(&.{ label, pair[0], pair[1] }),
+            .include_extensions = &.{ ".c", ".h" },
+        }).step);
+    }
+    inline for (.{ "build.zig", "build.zig.zon", "LICENSE", "DISTRIBUTION.md", "README.md" }) |path| {
+        sources.dependOn(&b.addInstallFile(b.path(path), b.pathJoin(&.{ "source", path })).step);
+    }
+    inline for (.{ "src", "tools", "user", "config", "linker" }) |dir| {
+        sources.dependOn(&b.addInstallDirectory(.{
+            .source_dir = b.path(dir),
+            .install_dir = .prefix,
+            .install_subdir = b.pathJoin(&.{ "source", dir }),
+        }).step);
+    }
+}
+
+fn addStorage(b: *std.Build, mod: *std.Build.Module, target_flags: []const []const u8, ext4: bool) void {
+    const dep = b.dependency("lwext4", .{});
+    mod.addIncludePath(b.path("src/lib/fs_env"));
+    mod.addIncludePath(dep.path("include"));
+    mod.addIncludePath(dep.path("src"));
+    const flags = std.mem.concat(b.allocator, []const u8, &.{
+        if (target_flags.len != 0) target_flags else &.{ "-std=c99", "-O2", "-ffreestanding", "-fno-stack-protector" },
+        &.{
+            "-DCONFIG_USE_DEFAULT_CFG=1", "-DCONFIG_HAVE_OWN_ERRNO=1",
+            "-DCONFIG_DEBUG_PRINTF=0",    "-DCONFIG_DEBUG_ASSERT=0",
+            "-DCONFIG_USE_USER_MALLOC=1", "-include",
+            "src/lib/fs_env/stdlib.h",
+        },
+        if (ext4) &.{} else &.{ "-DCONFIG_EXT_FEATURE_SET_LVL=3", "-DCONFIG_EXTENTS_ENABLE=0", "-DCONFIG_XATTR_ENABLE=0" },
+    }) catch @panic("out of memory");
+    // ext_backend.c includes ext4.c and ext4_fs.c for the inode-level API.
+    mod.addCSourceFile(.{ .file = b.path("src/subsystems/vfs/ext_backend.c"), .flags = flags });
+    mod.addCSourceFiles(.{ .root = dep.path("src"), .files = &.{
+        "ext4_balloc.c",   "ext4_bcache.c", "ext4_bitmap.c", "ext4_block_group.c",
+        "ext4_blockdev.c", "ext4_crc32.c",  "ext4_dir.c",    "ext4_dir_idx.c",
+        "ext4_hash.c",     "ext4_ialloc.c", "ext4_inode.c",  "ext4_journal.c",
+        "ext4_mkfs.c",     "ext4_super.c",  "ext4_trans.c",
+    }, .flags = flags });
+    if (ext4) mod.addCSourceFiles(.{
+        .root = dep.path("src"),
+        .files = &.{ "ext4_extent.c", "ext4_xattr.c" },
+        .flags = flags,
+    });
+}
+
 fn buildKernelAndImage(
     b: *std.Build,
     mkimage_exe: *std.Build.Step.Compile,
@@ -523,6 +607,7 @@ fn buildKernelAndImage(
     optimize: std.lang.Optimize,
     mode: BootMode,
     clock: Clock,
+    ext4: bool,
 ) BuiltKernel {
     const kernel_target = resolveKernelTarget(b, arch);
     const limine_dep = b.dependency("limine", .{});
@@ -567,6 +652,8 @@ fn buildKernelAndImage(
         .aarch64 => &(common_flags ++ .{"-mgeneral-regs-only"}),
         .x86_64 => &(common_flags ++ .{ "-mcmodel=kernel", "-mno-red-zone", "-mgeneral-regs-only" }),
     };
+
+    addStorage(b, kernel_mod, freestanding_c_flags, ext4);
 
     // Compile freestanding Flanterm ANSI framebuffer terminal library.
     kernel_mod.addIncludePath(flanterm_dep.path("src"));

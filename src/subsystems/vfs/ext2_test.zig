@@ -6,17 +6,41 @@ const t = std.testing;
 const block = @import("../../drivers/block/device.zig");
 const ext = @import("ext2.zig");
 const root = ext.root;
+const journal = @import("ext2_journal.zig");
+const home_sectors = 256 * 8;
 
 const Disk = struct {
     bytes: []block.Sector,
     fail: bool = false,
+    operations: usize = 0,
+    stop: ?usize = null,
+
+    fn step(self: *Disk) block.Error!void {
+        if (self.fail or self.stop == self.operations) return error.IoError;
+        self.operations += 1;
+    }
+
+    fn arm(self: *Disk, stop: ?usize) void {
+        self.operations = 0;
+        self.stop = stop;
+    }
+
+    fn protected() !Disk {
+        var raw = try init();
+        defer raw.deinit();
+        var result: Disk = .{ .bytes = try t.allocator.alloc(block.Sector, home_sectors + journal.tail_sectors) };
+        errdefer result.deinit();
+        @memset(result.bytes, @splat(0));
+        @memcpy(result.bytes[0..home_sectors], raw.bytes);
+        try journal.Log.initialize(result.device(), 256, @splat(1));
+        return result;
+    }
 
     fn init() !Disk {
         var self: Disk = .{ .bytes = try t.allocator.alloc(block.Sector, 256 * 8) };
         errdefer self.deinit();
         @memset(self.bytes, @splat(0));
-        var scratch: [4096]u8 = undefined;
-        try ext.format(self.device(), &scratch, @splat(1));
+        try ext.format(self.device(), .ext2, @splat(1));
         return self;
     }
 
@@ -35,11 +59,14 @@ const Disk = struct {
 
     fn write(ptr: *anyopaque, n: u64, data: *const block.Sector) block.Error!void {
         const self: *Disk = @ptrCast(@alignCast(ptr));
-        if (self.fail) return error.IoError;
+        try self.step();
         self.bytes[n] = data.*;
     }
 
-    fn flush(_: *anyopaque) block.Error!void {}
+    fn flush(ptr: *anyopaque) block.Error!void {
+        const self: *Disk = @ptrCast(@alignCast(ptr));
+        try self.step();
+    }
 };
 
 test "ext2 persists sparse indirect writes, hard links, modes, times and both symlink layouts" {
@@ -125,13 +152,20 @@ test "ext2 repairs dot-dot, prevents cycles, and rolls back failed replacement" 
 test "ext2 refuses unsupported features and inconsistent allocation before writing" {
     var disk = try Disk.init();
     defer disk.deinit();
-    disk.bytes[2][96] |= 0x40;
+    // Compression is incompatible even in the full ext4 build.
+    disk.bytes[2][96] |= 1;
     try t.expectError(error.UnsupportedFormat, ext.Volume.mount(t.allocator, disk.device()));
-    disk.bytes[2][96] = 2;
+    disk.bytes[2][96] &= ~@as(u8, 1);
     disk.bytes[16][4] ^= 16;
     try t.expectError(error.InvalidVolume, ext.Volume.mount(t.allocator, disk.device()));
     disk.bytes[16][4] ^= 16;
-    disk.bytes[36 * 8][4] = 0;
+    // Locate the root by its dot entries, independently of mkfs layout.
+    for (disk.bytes) |*sector| {
+        if (sector[0] == 2 and sector[8] == '.' and sector[20] == '.' and sector[21] == '.') {
+            sector[4] = 0;
+            break;
+        }
+    } else return error.MissingRoot;
     try t.expectError(error.InvalidVolume, ext.Volume.mount(t.allocator, disk.device()));
 }
 
@@ -165,8 +199,9 @@ test "ext2 grows a directory, reuses holes and preserves aliases across a remoun
     const fresh = try ext.Volume.mount(t.allocator, disk.device());
     defer fresh.deinit();
     try t.expectEqual(37, (try fresh.stat(ino)).links);
-    try t.expectEqual(ino, (try fresh.entryAt(root, 36)).?.ino);
-    try t.expect(try fresh.entryAt(root, 37) == null);
+    try t.expectEqual(ino, (try fresh.entryAt(root, 37)).?.ino);
+    try t.expect(try fresh.entryAt(root, 38) == null);
+    try t.expectEqual(ext.Kind.directory, (try fresh.lookup(root, "lost+found")).kind);
 }
 
 test "ext2 bounds sparse files and releases the last indirect allocation" {
@@ -176,10 +211,246 @@ test "ext2 bounds sparse files and releases the last indirect allocation" {
     defer v.deinit();
     const ino = try v.create(root, "last", .file, 0o600, "", 1);
     try v.write(ino, ext.max_size - 1, "x", 2);
-    try t.expectEqual(16, (try v.stat(ino)).sectors_used);
+    try t.expectEqual(24, (try v.stat(ino)).sectors_used);
     try t.expectError(error.FileTooLarge, v.write(ino, ext.max_size, "y", 3));
     try t.expectError(error.FileTooLarge, v.truncate(ino, ext.max_size + 1, 3));
     try v.truncate(ino, 1, 4);
     try t.expectEqual(0, (try v.stat(ino)).sectors_used);
     try v.audit();
+}
+
+const Edit = enum {
+    allocate,
+    sparse,
+    truncate,
+    replace,
+    move_directory,
+    unlink,
+    alias,
+
+    fn stage(edit: Edit, v: *ext.Volume) !void {
+        const left = (try v.lookup(root, "left")).ino;
+        const right = (try v.lookup(root, "right")).ino;
+        const src = (try v.lookup(left, "file")).ino;
+        switch (edit) {
+            .allocate => {
+                const ino = try v.create(left, "created", .file, 0o600, "", 7);
+                try v.write(ino, 4094, "across two blocks", 8);
+            },
+            .sparse => try v.write(src, 2048 * ext.block_size, "new extent", 8),
+            .truncate => try v.truncate(src, 3, 8),
+            .replace => try v.rename(left, "file", right, "old", false, 8),
+            .move_directory => try v.rename(left, "child", right, "moved", false, 8),
+            .unlink => try v.unlink(left, "file", false, 8),
+            .alias => {
+                try v.link(right, "alias", src, 8);
+                try v.chmod(src, 0o400, 9);
+            },
+        }
+    }
+};
+
+fn prepare(disk: *Disk) !void {
+    const v = try ext.Volume.mount(t.allocator, disk.device());
+    defer v.deinit();
+    const left = try v.create(root, "left", .directory, 0o755, "", 1);
+    const right = try v.create(root, "right", .directory, 0o700, "", 2);
+    _ = try v.create(left, "child", .directory, 0o755, "", 3);
+    const src = try v.create(left, "file", .file, 0o644, "", 4);
+    const dst = try v.create(right, "old", .file, 0o600, "", 4);
+    try v.write(src, 0, "original contents", 5);
+    try v.write(src, 12 * ext.block_size, "indirect", 5);
+    try v.write(dst, 0, "obsolete", 6);
+    try v.commit();
+}
+
+fn runEdit(disk: *Disk, edit: Edit, cut: ?usize) !void {
+    disk.arm(null);
+    const v = try ext.Volume.mount(t.allocator, disk.device());
+    defer v.deinit();
+    try edit.stage(v);
+    disk.arm(cut);
+    try v.commit();
+}
+
+fn remount(disk: *Disk, cut: ?usize) !void {
+    disk.arm(cut);
+    const v = try ext.Volume.mount(t.allocator, disk.device());
+    defer v.deinit();
+    try v.audit();
+}
+
+fn sameHome(disk: *Disk, home: []const block.Sector) bool {
+    return std.mem.eql(u8, std.mem.sliceAsBytes(home), std.mem.sliceAsBytes(disk.bytes[0..home_sectors]));
+}
+
+test "ext2 redo yields exactly the old or new image at every write and flush, including replay" {
+    var disk = try Disk.protected();
+    defer disk.deinit();
+    try prepare(&disk);
+    // An empty commit record invalidates all older payloads. Restoring
+    // the home region and record is sufficient between independent cuts.
+    const initial = try t.allocator.dupe(block.Sector, disk.bytes[0 .. home_sectors + 1]);
+    defer t.allocator.free(initial);
+    for (std.enums.values(Edit)) |edit| {
+        @memcpy(disk.bytes[0..initial.len], initial);
+        try runEdit(&disk, edit, null);
+        const steps = disk.operations;
+        const expected = try t.allocator.dupe(block.Sector, disk.bytes[0..home_sectors]);
+        defer t.allocator.free(expected);
+        try t.expect(!sameHome(&disk, initial[0..home_sectors]));
+        var replayed = false;
+        for (0..steps) |cut| {
+            @memcpy(disk.bytes[0..initial.len], initial);
+            try t.expectError(error.IoError, runEdit(&disk, edit, cut));
+            disk.arm(0);
+            const report = try ext.Volume.inspect(t.allocator, disk.device());
+            try t.expectEqual(0, disk.operations);
+            if (report.pending != 0 and !replayed) {
+                const pending = try t.allocator.dupe(block.Sector, disk.bytes[0..initial.len]);
+                defer t.allocator.free(pending);
+                try remount(&disk, null);
+                const replay_steps = disk.operations;
+                try t.expect(replay_steps > 8);
+                for (0..replay_steps) |second| {
+                    @memcpy(disk.bytes[0..initial.len], pending);
+                    try t.expectError(error.IoError, remount(&disk, second));
+                    try remount(&disk, null);
+                    try t.expect(sameHome(&disk, expected));
+                }
+                replayed = true;
+            }
+            try remount(&disk, null);
+            if (report.pending != 0) {
+                try t.expect(sameHome(&disk, expected));
+            } else {
+                try t.expect(sameHome(&disk, initial[0..home_sectors]) or sameHome(&disk, expected));
+            }
+            try remount(&disk, 0);
+            try t.expectEqual(0, disk.operations);
+        }
+        try t.expect(replayed);
+    }
+}
+
+test "ext2 checks redo payloads, addresses, header and identity before modifying home sectors" {
+    var disk = try Disk.protected();
+    defer disk.deinit();
+    try prepare(&disk);
+    const before = try t.allocator.dupe(block.Sector, disk.bytes[0..home_sectors]);
+    defer t.allocator.free(before);
+    var n: usize = 0;
+    while (n < 512) : (n += 1) {
+        try t.expectError(error.IoError, runEdit(&disk, .allocate, n));
+        if (disk.bytes[home_sectors][28] != 0) break;
+    }
+    try t.expect(n < 512);
+    for ([_]usize{ home_sectors, home_sectors + 1, home_sectors + 16, 2 }, [_]usize{ 32, 0, 43, 104 }) |sector, byte| {
+        disk.bytes[sector][byte] ^= 1;
+        try t.expectError(error.InvalidVolume, remount(&disk, 0));
+        try t.expectEqual(0, disk.operations);
+        disk.bytes[sector][byte] ^= 1;
+        try t.expect(sameHome(&disk, before));
+    }
+    var output = try Disk.init();
+    defer output.deinit();
+    var buf: journal.Block = undefined;
+    try ext.Volume.copyTo(t.allocator, disk.device(), output.device(), &buf);
+    try t.expect(sameHome(&disk, before));
+    try remount(&output, 0);
+    try remount(&disk, null);
+    try t.expect(sameHome(&disk, output.bytes));
+}
+
+test "legacy ext2 dirty state prevents mounting partial home writes" {
+    var disk = try Disk.init();
+    defer disk.deinit();
+    try prepare(&disk);
+    const old = try t.allocator.dupe(block.Sector, disk.bytes);
+    defer t.allocator.free(old);
+    try runEdit(&disk, .replace, null);
+    const steps = disk.operations;
+    const expected = try t.allocator.dupe(block.Sector, disk.bytes);
+    defer t.allocator.free(expected);
+    for (0..steps) |cut| {
+        @memcpy(disk.bytes, old);
+        try t.expectError(error.IoError, runEdit(&disk, .replace, cut));
+        if (disk.bytes[2][58] == 0) {
+            try t.expectError(error.InvalidVolume, remount(&disk, 0));
+        } else {
+            try remount(&disk, 0);
+            try t.expect(sameHome(&disk, old) or sameHome(&disk, expected));
+        }
+    }
+}
+
+test "ext2 preserves boundary data while shrinking across double indirect tables" {
+    var disk = try Disk.protected();
+    defer disk.deinit();
+    const boundary = (12 + 1024) * ext.block_size;
+    const next = boundary + 1024 * ext.block_size;
+    const id = blk: {
+        const v = try ext.Volume.mount(t.allocator, disk.device());
+        defer v.deinit();
+        const id = try v.create(root, "large", .file, 0o600, "", 1);
+        try v.write(id, boundary - 2, "abcd", 2);
+        try v.write(id, next - 2, "efgh", 3);
+        try t.expectEqual(8 * 8, (try v.stat(id)).sectors_used);
+        try v.commit();
+        break :blk id;
+    };
+    const v = try ext.Volume.mount(t.allocator, disk.device());
+    defer v.deinit();
+    var buf: [4]u8 = undefined;
+    try t.expectEqual(4, try v.read(id, next - 2, &buf));
+    try t.expectEqualStrings("efgh", &buf);
+    try v.truncate(id, next, 4);
+    try t.expectEqual(6 * 8, (try v.stat(id)).sectors_used);
+    try v.truncate(id, boundary + 1, 5);
+    try t.expectEqual(5 * 8, (try v.stat(id)).sectors_used);
+    try v.truncate(id, boundary + 5, 6);
+    try t.expectEqual(4, try v.read(id, boundary - 2, &buf));
+    try t.expectEqualStrings("abc\x00", &buf);
+    try v.truncate(id, boundary, 7);
+    try t.expectEqual(2 * 8, (try v.stat(id)).sectors_used);
+    try v.truncate(id, 0, 8);
+    try t.expectEqual(0, (try v.stat(id)).sectors_used);
+    try v.audit();
+}
+
+test "lwext4 selects ext3 and ext4 explicitly and the lean build rejects extents" {
+    for ([_]ext.Family{ .ext3, .ext4 }) |family| {
+        var disk = try @import("../../drivers/block/memory.zig").init(t.allocator, 12 * 1024 * 1024);
+        defer disk.deinit();
+        if (family == .ext4 and !ext.hasExt4()) {
+            try t.expectError(error.UnsupportedFormat, ext.format(disk.device(), family, @splat(2)));
+            try t.expect(!try ext.present(disk.device()));
+            try ext.format(disk.device(), .ext3, @splat(2));
+            disk.data[2][96] |= 0x40;
+            try t.expectError(error.UnsupportedFormat, ext.Volume.inspect(t.allocator, disk.device()));
+            continue;
+        }
+        try ext.format(disk.device(), family, @splat(2));
+        const report = try ext.Volume.inspect(t.allocator, disk.device());
+        try t.expectEqual(family, report.family);
+        {
+            const v = try ext.Volume.mount(t.allocator, disk.device());
+            defer v.deinit();
+            const id = try v.create(root, "data", .file, 0o640, "", 1);
+            try v.write(id, 0, "test", 2);
+            try v.write(id, 1025 * ext.block_size, "tail", 3);
+            try v.link(root, "another", id, 4);
+            try v.unlink(root, "data", false, 5);
+            try v.commit();
+        }
+        const v = try ext.Volume.mount(t.allocator, disk.device());
+        defer v.deinit();
+        const id = (try v.lookup(root, "another")).ino;
+        var buf: [8]u8 = undefined;
+        try t.expectEqual(8, try v.read(id, 1025 * ext.block_size - 4, &buf));
+        try t.expectEqualStrings("\x00\x00\x00\x00tail", &buf);
+        try v.truncate(id, 2, 6);
+        try v.commit();
+        try v.audit();
+    }
 }

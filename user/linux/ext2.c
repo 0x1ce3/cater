@@ -51,7 +51,8 @@ static int create_tree(int root) {
     CHECK(fd >= 0);
     CHECK(pwrite(fd, "before", 6, offset) == 6);
     CHECK(ftruncate(fd, 32) == 0 && pwrite(fd, "after", 5, offset) == 5);
-    CHECK(ftruncate(fd, 5 * 1024 * 1024) == -1 && errno == EFBIG);
+    CHECK(pwrite(fd, "double", 6, 9 * 1024 * 1024) == 6);
+    CHECK(ftruncate(fd, 129 * 1024 * 1024) == -1 && errno == EFBIG);
     CHECK(fsync(fd) == 0 && close(fd) == 0);
 
     CHECK(mkdirat(root, "sub", 0700) == 0 && mkdirat(root, "sub/kid", 0700) == 0);
@@ -75,7 +76,36 @@ static int create_tree(int root) {
     return 0;
 }
 
+static int check_tmp(void) {
+    int tmp = open("/tmp", O_RDONLY | O_DIRECTORY);
+    CHECK(tmp >= 0);
+    int file = openat(tmp, "live", O_CREAT | O_EXCL | O_RDWR, 0600);
+    CHECK(file >= 0 && write(file, "ram", 3) == 3);
+    CHECK(mkdirat(tmp, "names", 0700) == 0);
+    CHECK(linkat(tmp, "live", tmp, "names/alias", 0) == 0);
+    CHECK(linkat(tmp, "live", tmp, "third", 0) == 0);
+    CHECK(renameat(tmp, "third", tmp, "names/new") == 0);
+    CHECK(renameat(tmp, "names/new", tmp, "live") == 0);
+    CHECK(symlinkat("../live", tmp, "names/soft") == 0);
+    CHECK(fchmodat(tmp, "names/soft", 0400, 0) == 0);
+    CHECK(openat(tmp, "names/new", O_WRONLY) == -1 && errno == EACCES);
+    struct stat st, soft;
+    CHECK(fstat(file, &st) == 0 && st.st_nlink == 3);
+    CHECK(fstatat(tmp, "names/soft", &soft, 0) == 0 && st.st_ino == soft.st_ino);
+    CHECK(unlinkat(tmp, "live", 0) == 0);
+    CHECK(fstatat(tmp, "names/soft", &soft, 0) == -1 && errno == ENOENT);
+    CHECK(renameat(tmp, "names/soft", tmp, "names/new") == 0);
+    CHECK(fstat(file, &st) == 0 && st.st_nlink == 1);
+    CHECK(unlinkat(tmp, "names/alias", 0) == 0 && fstat(file, &st) == 0 && !st.st_nlink);
+    char data[3];
+    CHECK(pread(file, data, 3, 0) == 3 && !memcmp(data, "ram", 3));
+    CHECK(unlinkat(tmp, "names/new", 0) == 0 && unlinkat(tmp, "names", AT_REMOVEDIR) == 0);
+    CHECK(close(file) == 0 && close(tmp) == 0);
+    return 0;
+}
+
 int test_ext2(int restore) {
+    if (check_tmp()) return 1;
     struct stat text, st;
     char buf[sizeof(target)];
     int root = open("/data", O_RDONLY | O_DIRECTORY);
@@ -94,7 +124,8 @@ int test_ext2(int restore) {
     CHECK(readlinkat(root, "moved/long", buf, sizeof(buf)) == sizeof(target) - 1);
     CHECK(!memcmp(buf, target, sizeof(target) - 1));
     int fd = openat(root, "tree/sparse", O_RDONLY);
-    CHECK(fd >= 0 && fstat(fd, &st) == 0 && st.st_blocks == 16);
+    CHECK(fd >= 0 && fstat(fd, &st) == 0 && st.st_blocks > 0 && st.st_blocks <= 64);
+    CHECK(pread(fd, buf, 6, 9 * 1024 * 1024) == 6 && !memcmp(buf, "double", 6));
     CHECK(pread(fd, buf, 12, offset - 7) == 12);
     CHECK(!memcmp(buf, "\0\0\0\0\0\0\0after", 12) && close(fd) == 0);
     CHECK(openat(root, "run", O_RDONLY) == -1 && errno == EACCES);

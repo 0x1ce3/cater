@@ -1,17 +1,18 @@
-//! Layer 3 ext2 disk format for one block group with 4 KiB blocks.
-//! The caller serializes a volume until finish. Each change
-//! stages whole blocks, so an allocation or validation error can discard
-//! the entire operation before issuing writes. There is no on-disk journal.
+//! Layer 3 lwext4 adapter for ext2, ext3 and ext4. A volume is borrowed by
+//! one thread under the VFS mount mutex. Library buffers and all writes are
+//! private to that operation until commit. No C objects cross this module.
 
 const std = @import("std");
 const block = @import("../../drivers/block/device.zig");
 const mem = std.mem;
+const journal = @import("ext2_journal.zig");
+const Page = journal.Page;
 const Allocator = mem.Allocator;
 
-/// Block size supported by the direct and single-indirect mapper.
+/// Transaction and formatter granularity, independent of imported block size.
 pub const block_size: u32 = 4096;
-/// Size limit for the supported mapping depth.
-pub const max_size: u64 = (12 + block_size / 4) * block_size;
+/// Sparse logical lengths can span a full 4 KiB block group.
+pub const max_size: u64 = 128 * 1024 * 1024;
 /// Inode reserved by ext2 for the filesystem root.
 pub const root: u32 = 2;
 /// Supported on-disk directory types. Values follow ext2 file_type.
@@ -33,142 +34,146 @@ pub const Error = error{
     NameTooLong,
     PermissionDenied,
 };
-const Block = [block_size]u8;
+const Block = journal.Block;
 const sectors = block_size / @sizeOf(block.Sector);
 const first_inode = 11;
-const max_blocks = block_size * 8;
-const max_inodes = 8192;
+const max_blocks = 262144;
+const max_inodes = 65536;
 
-fn get(comptime T: type, b: []const u8, at: usize) T {
-    return mem.readInt(T, b[at..][0..@sizeOf(T)], .little);
+comptime {
+    _ = @import("fs_runtime.zig");
 }
 
-fn put(comptime T: type, b: []u8, at: usize, value: T) void {
-    mem.writeInt(T, b[at..][0..@sizeOf(T)], value, .little);
-}
+const Session = opaque {};
+const Geometry = extern struct {
+    bytes: u64,
+    inodes: u32,
+    unit: u32,
+    family: u32,
+    uuid: [16]u8,
+};
+const Info = extern struct {
+    mode: u16,
+    links: u16,
+    size: u32,
+    sectors_used: u32,
+    access: u32,
+    modify: u32,
+    change: u32,
+};
+const Record = extern struct {
+    offset: u64 = 0,
+    ino: u32 = 0,
+    len: u16 = 0,
+    kind: u8 = 0,
+    name: [255]u8 = undefined,
+};
 
-fn bit(map: []const u8, index: u32) bool {
-    return map[index / 8] & (@as(u8, 1) << @intCast(index % 8)) != 0;
-}
+extern fn cater_ext_level() c_int;
+extern fn cater_ext_probe(*const [1024]u8, *Geometry) c_int;
+extern fn cater_ext_format(*Port, u64, *const [16]u8, c_int) c_int;
+extern fn cater_ext_open(*Port, u64, **Session) c_int;
+extern fn cater_ext_close(*Session) void;
+extern fn cater_ext_flush(*Session) c_int;
+extern fn cater_ext_stat(*Session, u32, *Info) c_int;
+extern fn cater_ext_metadata(*Session, u32, c_int, u32, u32, u32) c_int;
+extern fn cater_ext_lookup(*Session, u32, [*]const u8, u32, *u32) c_int;
+extern fn cater_ext_next(*Session, u32, *Record) c_int;
+extern fn cater_ext_link(*Session, u32, [*:0]const u8, u32, *u32, u8, u32, u32, bool) c_int;
+extern fn cater_ext_symlink(*Session, u32, [*]const u8, u32) c_int;
+extern fn cater_ext_drop(*Session, u32, [*]const u8, u32, u32, u32, bool) c_int;
+extern fn cater_ext_read(*Session, u32, u64, [*]u8, usize, *usize) c_int;
+extern fn cater_ext_write(*Session, u32, u64, ?[*]const u8, usize, u32) c_int;
+extern fn cater_ext_maps(*Session, [*]u8, u32) c_int;
 
-fn mark(map: []u8, index: u32, value: bool) void {
-    const mask = @as(u8, 1) << @intCast(index % 8);
-    if (value) map[index / 8] |= mask else map[index / 8] &= ~mask;
-}
-
-fn transfer(disk: block.Device, index: u32, buf: *Block, writable: bool) Error!void {
-    for (0..sectors) |n| {
-        const lba = @as(u64, index) * sectors + n;
-        const sector = buf[n * 512 ..][0..512];
-        if (writable) try disk.write(lba, sector) else try disk.read(lba, sector);
-    }
-}
-
-/// Probe only the superblock signature. Malformed ext2 cannot fall back
-/// to another writable filesystem after its signature is recognized.
-pub fn present(disk: block.Device) Error!bool {
-    var sb: block.Sector = undefined;
-    try disk.read(2, &sb);
-    return get(u16, &sb, 56) == 0xef53;
-}
-
-fn typeBits(kind: Kind) u16 {
-    return switch (kind) {
-        .file => 0x8000,
-        .directory => 0x4000,
-        .symlink => 0xa000,
+fn check(rc: c_int) Error!void {
+    return switch (rc) {
+        0 => {},
+        1, 13 => error.PermissionDenied,
+        2 => error.NotFound,
+        5 => error.IoError,
+        12 => error.OutOfMemory,
+        17 => error.AlreadyExists,
+        20 => error.NotADirectory,
+        21 => error.IsADirectory,
+        27 => error.FileTooLarge,
+        28, 31 => error.NoSpace,
+        39 => error.NotEmpty,
+        30, 95 => error.UnsupportedFormat,
+        else => error.InvalidVolume,
     };
 }
 
-fn newInode(raw: []u8, kind: Kind, mode: u32, now: u32) void {
-    @memset(raw, 0);
-    put(u16, raw, 0, typeBits(kind) | @as(u16, @truncate(mode & 0o7777)));
-    for ([_]usize{ 8, 12, 16 }) |at| put(u32, raw, at, now);
-    put(u16, raw, 26, if (kind == .directory) 2 else 1);
+const Port = struct {
+    disk: block.Device,
+    owner: ?*Volume = null,
+    failure: ?Error = null,
+
+    fn io(self: *Port, first: u64, data: []block.Sector, write: bool) Error!void {
+        if (self.failure) |e| return e;
+        if (first > self.disk.sectors or data.len > self.disk.sectors - first) return error.IoError;
+        for (data, 0..) |*part, i| {
+            const n = first + i;
+            if (self.owner) |volume| {
+                const page = try volume.page(@intCast(n / sectors), write);
+                const piece = page[n % sectors * 512 ..][0..512];
+                if (write) piece.* = part.* else part.* = piece.*;
+            } else if (write) try self.disk.write(n, part) else try self.disk.read(n, part);
+        }
+    }
+
+    fn result(self: *Port, rc: c_int) Error!void {
+        if (self.failure) |e| return e;
+        return check(rc);
+    }
+};
+
+export fn cater_ext_io(port: *Port, first: u64, count: u32, data: [*]block.Sector, write: bool) c_int {
+    port.io(first, data[0..count], write) catch |e| {
+        port.failure = e;
+        return 5;
+    };
+    return 0;
 }
 
-fn encodeEntry(raw: []u8, ino: u32, kind: Kind, name: []const u8) void {
-    put(u32, raw, 0, ino);
-    put(u16, raw, 4, @intCast(raw.len));
-    raw[6] = @intCast(name.len);
-    raw[7] = @backingInt(kind);
-    @memcpy(raw[8..][0..name.len], name);
+/// On-disk family selected by the formatter or detected during mount.
+pub const Family = enum(u32) { ext2 = 2, ext3 = 3, ext4 = 4 };
+
+/// Whether the linked library contains both GPL filesystem modules.
+pub fn hasExt4() bool {
+    return cater_ext_level() == 4;
 }
 
-fn dots(raw: *Block, ino: u32, parent: u32) void {
-    @memset(raw, 0);
-    encodeEntry(raw[0..12], ino, .directory, ".");
-    encodeEntry(raw[12..], parent, .directory, "..");
+/// Recognize the shared magic before choosing a writable driver.
+pub fn present(disk: block.Device) Error!bool {
+    var sb: block.Sector = undefined;
+    try disk.read(2, &sb);
+    return mem.readInt(u16, sb[56..58], .little) == 0xef53;
 }
 
-/// Initialize a new blank device. The guest mount path never formats a disk.
-pub fn format(disk: block.Device, buf: *[block_size]u8, uuid: [16]u8) Error!void {
+/// Format only a fresh, caller-owned device. Never invoked on mount.
+pub fn format(disk: block.Device, family: Family, uuid: [16]u8) Error!void {
     const total = disk.sectors / sectors;
-    if (total < 256 or total > max_blocks or disk.sectors % sectors != 0) return error.UnsupportedFormat;
-    const blocks: u32 = @intCast(total);
-    const count: u32 = 1024;
-    const inode_size: u32 = 128;
-    const data = 4 + count * inode_size / block_size;
-    const free = blocks - data - 1;
-
-    @memset(buf, 0);
-    const super = buf[1024..2048];
-    put(u32, super, 0, count);
-    put(u32, super, 4, blocks);
-    put(u32, super, 12, free);
-    put(u32, super, 16, count - first_inode + 1);
-    put(u32, super, 24, 2);
-    put(u32, super, 28, 2);
-    put(u32, super, 32, max_blocks);
-    put(u32, super, 36, max_blocks);
-    put(u32, super, 40, count);
-    put(u16, super, 54, 0xffff);
-    put(u16, super, 56, 0xef53);
-    put(u16, super, 58, 1);
-    put(u16, super, 60, 2);
-    put(u32, super, 76, 1);
-    put(u32, super, 84, first_inode);
-    put(u16, super, 88, inode_size);
-    put(u32, super, 96, 2);
-    put(u32, super, 100, 3);
-    @memcpy(super[104..120], &uuid);
-    @memcpy(super[120..125], "Cater");
-    try transfer(disk, 0, buf, true);
-
-    @memset(buf, 0);
-    put(u32, buf, 0, 2);
-    put(u32, buf, 4, 3);
-    put(u32, buf, 8, 4);
-    put(u16, buf, 12, @intCast(free));
-    put(u16, buf, 14, count - first_inode + 1);
-    put(u16, buf, 16, 1);
-    try transfer(disk, 1, buf, true);
-    @memset(buf, 0xff);
-    for (data + 1..blocks) |n| mark(buf, @intCast(n), false);
-    try transfer(disk, 2, buf, true);
-    @memset(buf, 0xff);
-    for (first_inode - 1..count) |n| mark(buf, @intCast(n), false);
-    try transfer(disk, 3, buf, true);
-
-    @memset(buf, 0);
-    const inode = buf[inode_size .. 2 * inode_size];
-    newInode(inode, .directory, 0o755, 0);
-    put(u32, inode, 4, block_size);
-    put(u32, inode, 28, sectors);
-    put(u32, inode, 40, data);
-    try transfer(disk, 4, buf, true);
-    @memset(buf, 0);
-    for (5..data) |n| try transfer(disk, @intCast(n), buf, true);
-    dots(buf, root, root);
-    try transfer(disk, data, buf, true);
+    const minimum: u32 = if (family == .ext2) 256 else 2048;
+    if (total < minimum or total > max_blocks or disk.sectors % sectors != 0) return error.UnsupportedFormat;
+    var port: Port = .{ .disk = disk };
+    try port.result(cater_ext_format(&port, disk.sectors, &uuid, @intCast(@backingInt(family))));
     try disk.flush();
 }
 
-const Page = struct {
-    next: ?*Page,
-    index: u32,
-    dirty: bool = false,
-    data: Block = undefined,
+fn transfer(disk: block.Device, index: u32, buf: *Block, write: bool) Error!void {
+    try journal.transfer(disk, @as(u64, index) * sectors, buf, write);
+}
+
+/// Geometry and recovery state of an audited disk.
+pub const Report = struct {
+    family: Family,
+    unit: u32,
+    blocks: u32,
+    inodes: u32,
+    uuid: [16]u8,
+    protected: bool,
+    pending: u32,
 };
 
 /// Fields shared by the namespace adapter and consistency checker.
@@ -183,16 +188,7 @@ pub const Stat = struct {
     change: u32,
 };
 
-fn inodeKind(raw: []const u8) Error!Kind {
-    return switch (get(u16, raw, 0) & 0xf000) {
-        0x8000 => .file,
-        0x4000 => .directory,
-        0xa000 => .symlink,
-        else => error.UnsupportedFormat,
-    };
-}
-
-/// A directory record borrows the transaction's block until finish.
+/// Directory names are borrowed until the next directory operation.
 pub const Entry = struct {
     ino: u32,
     kind: Kind,
@@ -205,41 +201,57 @@ pub const Volume = struct {
     disk: block.Device,
     blocks: u32,
     count: u32,
-    inode_size: u32,
-    map: u32,
-    imap: u32,
-    table: u32,
-    start: u32,
+    family: Family,
+    unit: u32,
+    port: Port,
+    session: ?*Session = null,
+    record: Record = .{},
+    log: journal.Log,
     cache: []?*Page,
     head: ?*Page = null,
     failed: bool = false,
 
     /// Load and validate the volume geometry before any modification.
     pub fn mount(allocator: Allocator, disk: block.Device) Error!*Volume {
-        var sector: block.Sector = undefined;
-        try disk.read(2, &sector);
-        if (get(u16, &sector, 56) != 0xef53 or get(u16, &sector, 58) != 1) return error.InvalidVolume;
-        if (get(u32, &sector, 24) != 2 or get(u32, &sector, 28) != 2 or
-            get(u32, &sector, 20) != 0 or get(u32, &sector, 76) != 1 or
-            get(u32, &sector, 84) != first_inode or get(u32, &sector, 92) != 0 or
-            get(u32, &sector, 96) != 2 or get(u32, &sector, 100) & ~@as(u32, 3) != 0)
+        return load(allocator, disk, true);
+    }
+
+    /// Verify a pending transaction without clearing it or writing the device.
+    pub fn inspect(allocator: Allocator, disk: block.Device) Error!Report {
+        const v = try load(allocator, disk, false);
+        defer v.deinit();
+        return .{ .family = v.family, .unit = v.unit, .blocks = v.blocks, .inodes = v.count, .uuid = v.log.uuid, .protected = v.log.protected, .pending = v.log.pending };
+    }
+
+    /// Export the audited projection, including pending redo blocks. The
+    /// caller supplies a fresh output device. The source remains read-only.
+    pub fn copyTo(allocator: Allocator, disk: block.Device, dest: block.Device, scratch: *Block) Error!void {
+        const v = try load(allocator, disk, false);
+        defer v.deinit();
+        if (dest.sectors != v.log.base and dest.sectors != v.log.base + journal.tail_sectors) return error.InvalidVolume;
+        for (0..v.blocks) |i| {
+            const id: u32 = @intCast(i);
+            const data = if (v.cache[i]) |p| &p.data else blk: {
+                try transfer(disk, id, scratch, false);
+                break :blk scratch;
+            };
+            try transfer(dest, id, data, true);
+        }
+        try dest.flush();
+        if (dest.sectors != v.log.base) try journal.Log.initialize(dest, v.blocks, v.log.uuid);
+    }
+
+    fn load(allocator: Allocator, disk: block.Device, replay: bool) Error!*Volume {
+        var sb: [1024]u8 = undefined;
+        try disk.read(2, sb[0..512]);
+        try disk.read(3, sb[512..1024]);
+        var geometry: Geometry = undefined;
+        try check(cater_ext_probe(&sb, &geometry));
+        if (geometry.bytes % block_size != 0 or geometry.bytes / block_size > max_blocks or
+            geometry.bytes < 64 * block_size or geometry.inodes < first_inode or geometry.inodes > max_inodes)
             return error.UnsupportedFormat;
-        const count = get(u32, &sector, 0);
-        const blocks = get(u32, &sector, 4);
-        const size = get(u16, &sector, 88);
-        const group_blocks = get(u32, &sector, 32);
-        if ((size != 128 and size != 256) or count < first_inode or count > max_inodes or
-            get(u32, &sector, 40) != count or blocks < 64 or blocks > group_blocks or
-            get(u32, &sector, 36) != group_blocks or group_blocks > max_blocks or disk.sectors < blocks * sectors) return error.UnsupportedFormat;
-
-        try disk.read(sectors, &sector);
-        const map = get(u32, &sector, 0);
-        const imap = get(u32, &sector, 4);
-        const table = get(u32, &sector, 8);
-        if (map < 2 or imap <= map or table <= imap or table >= blocks) return error.InvalidVolume;
-        const start = table + (count * size + block_size - 1) / block_size;
-        if (start >= blocks) return error.InvalidVolume;
-
+        const blocks: u32 = @intCast(geometry.bytes / block_size);
+        const log = try journal.Log.open(disk, blocks, geometry.uuid);
         const volume = try allocator.create(Volume);
         errdefer allocator.destroy(volume);
         const cache = try allocator.alloc(?*Page, blocks);
@@ -249,17 +261,48 @@ pub const Volume = struct {
             .allocator = allocator,
             .disk = disk,
             .blocks = blocks,
-            .count = count,
-            .inode_size = size,
-            .map = map,
-            .imap = imap,
-            .table = table,
-            .start = start,
+            .count = geometry.inodes,
+            .family = @fromBackingInt(@intCast(geometry.family)),
+            .unit = geometry.unit,
             .cache = cache,
+            .log = log,
+            .port = .{ .disk = disk, .owner = volume },
         };
-        defer volume.finish();
-        try volume.audit();
+        errdefer volume.finish();
+        try log.project(disk, allocator, cache, &volume.head);
+        if (cache[0]) |p| {
+            var projected: Geometry = undefined;
+            try check(cater_ext_probe(p.data[1024..2048], &projected));
+            if (!mem.eql(u8, &projected.uuid, &geometry.uuid) or projected.bytes != geometry.bytes or
+                projected.inodes != geometry.inodes or projected.family != geometry.family or
+                projected.unit != geometry.unit) return error.InvalidVolume;
+        }
+        volume.audit() catch |err| {
+            // lwext4 reports a malformed directory record as EIO too.
+            // Device errors always leave the originating port fault.
+            if (err == error.IoError and volume.port.failure == null) return error.InvalidVolume;
+            return err;
+        };
+        // Looking up a lazy block group can make lwext4 initialize it.
+        // Only CRC-covered images may be copied or replayed. Discard any
+        // cache side effects and revalidate the published payload first.
+        volume.finish();
+        if (log.pending != 0) try log.project(disk, allocator, cache, &volume.head);
+        if (replay) {
+            if (log.pending != 0) try log.apply(disk, volume.head);
+            volume.finish();
+        }
         return volume;
+    }
+
+    fn backend(self: *Volume) Error!*Session {
+        if (self.failed) return error.IoError;
+        if (self.session) |s| return s;
+        var s: *Session = undefined;
+        const rc = cater_ext_open(&self.port, self.log.base, &s);
+        if (rc == 0) self.session = s;
+        try self.port.result(rc);
+        return s;
     }
 
     /// Release temporary blocks and the block index after the last use.
@@ -287,6 +330,9 @@ pub const Volume = struct {
 
     /// Release transaction buffers after a read, a commit or an aborted edit.
     pub fn finish(self: *Volume) void {
+        if (self.session) |s| cater_ext_close(s);
+        self.session = null;
+        self.port.failure = null;
         while (self.head) |p| {
             self.head = p.next;
             self.cache[p.index] = null;
@@ -299,274 +345,97 @@ pub const Volume = struct {
     /// an uncertain allocation map again in this mount.
     pub fn commit(self: *Volume) Error!void {
         if (self.failed) return error.IoError;
-        errdefer self.failed = true;
-        var p = self.head;
-        while (p) |entry| : (p = entry.next) {
-            if (entry.dirty) try transfer(self.disk, entry.index, &entry.data, true);
-        }
-        try self.disk.flush();
-    }
-
-    fn inode(self: *Volume, ino: u32, writable: bool) Error![]u8 {
-        if (ino == 0 or ino > self.count or !bit(try self.page(self.imap, false), ino - 1))
-            return error.InvalidVolume;
-        const off = (ino - 1) * self.inode_size;
-        const data = try self.page(self.table + off / block_size, writable);
-        return data[off % block_size ..][0..self.inode_size];
-    }
-
-    /// Read one allocated file's attributes.
-    pub fn stat(self: *Volume, ino: u32) Error!Stat {
-        const raw = try self.inode(ino, false);
-        return .{
-            .kind = try inodeKind(raw),
-            .mode = get(u16, raw, 0) & 0o7777,
-            .links = get(u16, raw, 26),
-            .size = get(u32, raw, 4),
-            .sectors_used = get(u32, raw, 28),
-            .access = get(u32, raw, 8),
-            .modify = get(u32, raw, 16),
-            .change = get(u32, raw, 12),
+        if (self.session) |s| try self.port.result(cater_ext_flush(s));
+        self.log.commit(self.disk, self.head) catch |err| {
+            if (err == error.IoError) self.failed = true;
+            return err;
         };
     }
 
-    fn account(self: *Volume, is_inode: bool, allocated: bool) Error!void {
-        const sb = (try self.page(0, true))[1024..];
-        const gd = try self.page(1, true);
-        const off: usize = if (is_inode) 16 else 12;
-        const old = get(u32, sb, off);
-        const n = if (allocated) old - 1 else old + 1;
-        put(u32, sb, off, n);
-        put(u16, gd, if (is_inode) 14 else 12, @intCast(n));
+    /// Fetch a snapshot without exposing library inode buffers.
+    pub fn stat(self: *Volume, ino: u32) Error!Stat {
+        if (ino == 0 or ino > self.count) return error.InvalidVolume;
+        var info: Info = undefined;
+        try self.port.result(cater_ext_stat(try self.backend(), ino, &info));
+        return .{
+            .kind = switch (info.mode & 0o170000) {
+                0o100000 => .file,
+                0o040000 => .directory,
+                0o120000 => .symlink,
+                else => return error.UnsupportedFormat,
+            },
+            .mode = info.mode & 0o7777,
+            .links = info.links,
+            .size = info.size,
+            .sectors_used = info.sectors_used,
+            .access = info.access,
+            .modify = info.modify,
+            .change = info.change,
+        };
     }
 
-    fn reserve(self: *Volume, is_inode: bool) Error!u32 {
-        const map = try self.page(if (is_inode) self.imap else self.map, true);
-        var i = if (is_inode) @as(u32, first_inode - 1) else self.start;
-        const end = if (is_inode) self.count else self.blocks;
-        while (i < end) : (i += 1) {
-            if (bit(map, i)) continue;
-            mark(map, i, true);
-            try self.account(is_inode, true);
-            if (is_inode) return i + 1;
-            @memset(try self.page(i, true), 0);
-            return i;
-        }
-        return error.NoSpace;
-    }
-
-    fn discard(self: *Volume, is_inode: bool, id: u32) Error!void {
-        const map = try self.page(if (is_inode) self.imap else self.map, true);
-        const i = if (is_inode) id - 1 else id;
-        if (!bit(map, i)) return error.InvalidVolume;
-        mark(map, i, false);
-        try self.account(is_inode, false);
-    }
-
-    fn updateDirectories(self: *Volume, add: bool) Error!void {
-        const gd = try self.page(1, true);
-        const old = get(u16, gd, 16);
-        put(u16, gd, 16, if (add) old + 1 else old - 1);
-    }
-
-    fn pointer(self: *Volume, raw: []u8, slot: []u8, at: usize, allocate: bool) Error!u32 {
-        const id = get(u32, slot, at);
-        if (id != 0) {
-            if (id < self.start or id >= self.blocks) return error.InvalidVolume;
-            return id;
-        }
-        if (!allocate) return 0;
-        const fresh = try self.reserve(false);
-        put(u32, slot, at, fresh);
-        put(u32, raw, 28, get(u32, raw, 28) + sectors);
-        return fresh;
-    }
-
-    fn dataBlock(self: *Volume, raw: []u8, number: u32, allocate: bool) Error!u32 {
-        if (number < 12) return self.pointer(raw, raw, 40 + 4 * number, allocate);
-        if (number >= max_size / block_size) return error.FileTooLarge;
-        const index = try self.pointer(raw, raw, 88, allocate);
-        if (index == 0) return 0;
-        return self.pointer(raw, try self.page(index, allocate), (number - 12) * 4, allocate);
-    }
-
-    fn clear(self: *Volume, raw: []u8, slots: []u8, at: usize) Error!void {
-        const id = get(u32, slots, at);
-        if (id == 0) return;
-        if (id < self.start or id >= self.blocks) return error.InvalidVolume;
-        try self.discard(false, id);
-        put(u32, slots, at, 0);
-        put(u32, raw, 28, get(u32, raw, 28) - sectors);
-    }
-
-    /// Read regular bytes or the stored target of either kind of symlink.
+    /// Return only the visible prefix. Holes are zero-filled by lwext4.
     pub fn read(self: *Volume, ino: u32, offset: u64, dst: []u8) Error!usize {
-        const raw = try self.inode(ino, false);
-        const kind = try inodeKind(raw);
-        if (kind == .directory) return error.IsADirectory;
-        const size = get(u32, raw, 4);
-        if (offset >= size) return 0;
-        const len = @min(dst.len, size - offset);
-        if (kind == .symlink and size < 60) {
-            @memcpy(dst[0..len], raw[40 + offset ..][0..len]);
-            return len;
-        }
-        var pos: usize = 0;
-        while (pos < len) {
-            const start: u32 = @intCast(offset + pos);
-            const inner = start % block_size;
-            const n = @min(block_size - inner, len - pos);
-            const id = try self.dataBlock(raw, start / block_size, false);
-            const out = dst[pos..][0..n];
-            if (id == 0) @memset(out, 0) else @memcpy(out, (try self.page(id, false))[inner..][0..n]);
-            pos += n;
-        }
-        return len;
+        const info = try self.stat(ino);
+        if (info.kind == .directory) return error.IsADirectory;
+        if (offset >= info.size or dst.len == 0) return 0;
+        var n: usize = 0;
+        try self.port.result(cater_ext_read(try self.backend(), ino, offset, dst.ptr, dst.len, &n));
+        return n;
     }
 
-    fn changed(raw: []u8, now: u32) void {
-        put(u32, raw, 12, now);
-        put(u32, raw, 16, now);
-    }
-
-    fn writeBytes(self: *Volume, raw: []u8, offset: u64, bytes: []const u8, now: u32) Error!void {
-        if (bytes.len == 0) return;
-        if (offset >= max_size or bytes.len > max_size - offset) return error.FileTooLarge;
-        const old = get(u32, raw, 4);
-        if (offset > old) try self.zeroTail(raw, old);
-        var pos: usize = 0;
-        while (pos < bytes.len) {
-            const start: u32 = @intCast(offset + pos);
-            const inner = start % block_size;
-            const n = @min(block_size - inner, bytes.len - pos);
-            const id = try self.dataBlock(raw, start / block_size, true);
-            @memcpy((try self.page(id, true))[inner..][0..n], bytes[pos..][0..n]);
-            pos += n;
-        }
-        put(u32, raw, 4, @intCast(@max(old, offset + bytes.len)));
-        changed(raw, now);
-    }
-
-    /// Stage all bytes of a regular write. Holes do not consume blocks.
+    /// Stage a regular file write, allowing holes up to the VFS limit.
     pub fn write(self: *Volume, ino: u32, offset: u64, bytes: []const u8, now: u32) Error!void {
-        const raw = try self.inode(ino, true);
-        if (try inodeKind(raw) != .file) return error.IsADirectory;
-        try self.writeBytes(raw, offset, bytes, now);
+        if (offset > max_size or bytes.len > max_size - offset) return error.FileTooLarge;
+        if ((try self.stat(ino)).kind != .file) return error.InvalidPath;
+        if (bytes.len != 0) try self.port.result(cater_ext_write(try self.backend(), ino, offset, bytes.ptr, bytes.len, now));
     }
 
-    fn zeroTail(self: *Volume, raw: []u8, end: u32) Error!void {
-        if (end % block_size == 0) return;
-        const last = try self.dataBlock(raw, end / block_size, false);
-        if (last != 0) @memset((try self.page(last, true))[end % block_size ..], 0);
-    }
-
-    fn resize(self: *Volume, raw: []u8, size: u32) Error!void {
-        const old = get(u32, raw, 4);
-        if (size < old) {
-            const keep = (size + block_size - 1) / block_size;
-            for (@min(keep, 12)..12) |i| try self.clear(raw, raw, 40 + 4 * i);
-            const indirect = get(u32, raw, 88);
-            if (indirect != 0) {
-                const pointers = try self.page(indirect, true);
-                for (keep -| 12..block_size / 4) |i| try self.clear(raw, pointers, 4 * i);
-                if (mem.allEqual(u8, pointers, 0)) try self.clear(raw, raw, 88);
-            }
-        }
-        try self.zeroTail(raw, @min(old, size));
-        put(u32, raw, 4, size);
-    }
-
-    /// Truncate a file or extend it using sparse blocks.
+    /// Truncate or extend a file without allocating data for holes.
     pub fn truncate(self: *Volume, ino: u32, size: u64, now: u32) Error!void {
         if (size > max_size) return error.FileTooLarge;
-        const raw = try self.inode(ino, true);
-        if (try inodeKind(raw) != .file) return error.IsADirectory;
-        try self.resize(raw, @intCast(size));
-        changed(raw, now);
+        if ((try self.stat(ino)).kind != .file) return error.InvalidPath;
+        try self.port.result(cater_ext_write(try self.backend(), ino, size, null, 0, now));
     }
 
-    /// Replace mode bits without changing the file type.
+    /// Preserve inode type and change mode bits.
     pub fn chmod(self: *Volume, ino: u32, mode: u32, now: u32) Error!void {
-        const raw = try self.inode(ino, true);
-        put(u16, raw, 0, typeBits(try inodeKind(raw)) | @as(u16, @truncate(mode & 0o7777)));
-        put(u32, raw, 12, now);
+        try self.port.result(cater_ext_metadata(try self.backend(), ino, @intCast(mode & 0o7777), 0, 0, now));
     }
 
-    /// Persist second-resolution Unix times.
+    /// Write explicit file timestamps and record metadata change time.
     pub fn setTimes(self: *Volume, ino: u32, access: u32, modify: u32, now: u32) Error!void {
-        const raw = try self.inode(ino, true);
-        put(u32, raw, 8, access);
-        put(u32, raw, 12, now);
-        put(u32, raw, 16, modify);
+        try self.port.result(cater_ext_metadata(try self.backend(), ino, -1, access, modify, now));
     }
 
-    const Slot = struct {
-        record: []u8,
-        previous: ?[]u8,
-
-        fn decode(self: Slot) Error!?Entry {
-            const ino = get(u32, self.record, 0);
-            if (ino == 0) return null;
-            const len = self.record[6];
-            if (len == 0 or len > 128 or @as(usize, len) + 8 > self.record.len) return error.InvalidVolume;
-            const name = self.record[8..][0..len];
-            if (mem.indexOfAny(u8, name, "/\x00") != null) return error.InvalidVolume;
-            const kind: Kind = switch (self.record[7]) {
-                1 => .file,
-                2 => .directory,
-                7 => .symlink,
-                else => return error.UnsupportedFormat,
-            };
-            return .{ .ino = ino, .kind = kind, .name = name };
-        }
-    };
-
-    const Cursor = struct {
-        volume: *Volume,
-        raw: []u8,
-        writable: bool,
-        offset: u32 = 0,
-        previous: ?[]u8 = null,
-
-        fn next(self: *Cursor) Error!?Slot {
-            if (self.offset >= get(u32, self.raw, 4)) return null;
-            const id = try self.volume.dataBlock(self.raw, self.offset / block_size, false);
-            if (id == 0) return error.InvalidVolume;
-            const start = self.offset % block_size;
-            if (start == 0) self.previous = null;
-            const bytes = (try self.volume.page(id, self.writable))[start..];
-            if (bytes.len < 8) return error.InvalidVolume;
-            const len = get(u16, bytes, 4);
-            if (len < 8 or len > bytes.len or len % 4 != 0) return error.InvalidVolume;
-            const slot: Slot = .{ .record = bytes[0..len], .previous = self.previous };
-            self.previous = slot.record;
-            self.offset += len;
-            return slot;
-        }
-    };
-
-    fn cursor(self: *Volume, dir: u32, write_mode: bool) Error!Cursor {
-        const raw = try self.inode(dir, write_mode);
-        if (try inodeKind(raw) != .directory) return error.NotADirectory;
-        return .{ .volume = self, .raw = raw, .writable = write_mode };
-    }
-
-    /// Return a named directory record, including dot entries.
+    /// Find one component under a parent, including dot entries.
     pub fn lookup(self: *Volume, dir: u32, name: []const u8) Error!Entry {
-        var it = try self.cursor(dir, false);
-        while (try it.next()) |slot| {
-            const entry = try slot.decode() orelse continue;
-            if (mem.eql(u8, entry.name, name)) return entry;
-        }
-        return error.NotFound;
+        if (!dot(name)) try valid(name);
+        if ((try self.stat(dir)).kind != .directory) return error.NotADirectory;
+        var id: u32 = 0;
+        try self.port.result(cater_ext_lookup(try self.backend(), dir, name.ptr, @intCast(name.len), &id));
+        return .{ .ino = id, .kind = (try self.stat(id)).kind, .name = name };
+    }
+
+    fn next(self: *Volume, dir: u32, offset: *u64) Error!?Entry {
+        self.record.offset = offset.*;
+        try self.port.result(cater_ext_next(try self.backend(), dir, &self.record));
+        const rec = &self.record;
+        if (rec.ino == 0) return null;
+        if (rec.offset <= offset.* or rec.ino > self.count or rec.len > 128) return error.InvalidVolume;
+        offset.* = rec.offset;
+        const name = rec.name[0..rec.len];
+        if (mem.indexOfAny(u8, name, "/\x00") != null) return error.InvalidVolume;
+        const kind = (try self.stat(rec.ino)).kind;
+        if (rec.kind != 0 and rec.kind != @backingInt(kind)) return error.InvalidVolume;
+        return .{ .ino = rec.ino, .kind = kind, .name = name };
     }
 
     /// Return the nth live user name. VFS enumeration handles dot entries.
     pub fn entryAt(self: *Volume, dir: u32, index: usize) Error!?Entry {
-        var it = try self.cursor(dir, false);
+        var offset: u64 = 0;
         var n: usize = 0;
-        while (try it.next()) |slot| {
-            const entry = try slot.decode() orelse continue;
+        while (try self.next(dir, &offset)) |entry| {
             if (dot(entry.name)) continue;
             if (index == n) return entry;
             n += 1;
@@ -576,14 +445,14 @@ pub const Volume = struct {
 
     /// Locate a surviving directory name after removing a hard link.
     pub fn nameOf(self: *Volume, ino: u32) Error!struct { dir: u32, name: []const u8 } {
-        const imap = try self.page(self.imap, false);
+        const imap = try self.allocationMap();
+        defer self.allocator.free(imap);
         for (root..self.count + 1) |i| {
             const id: u32 = @intCast(i);
-            if ((id < first_inode and id != root) or !bit(imap, id - 1)) continue;
-            if (try inodeKind(try self.inode(id, false)) != .directory) continue;
-            var it = try self.cursor(id, false);
-            while (try it.next()) |slot| {
-                const entry = try slot.decode() orelse continue;
+            if ((id < first_inode and id != root) or imap[id] == 0) continue;
+            if ((try self.stat(id)).kind != .directory) continue;
+            var offset: u64 = 0;
+            while (try self.next(id, &offset)) |entry| {
                 if (entry.ino == ino and !dot(entry.name)) return .{ .dir = id, .name = entry.name };
             }
         }
@@ -599,95 +468,35 @@ pub const Volume = struct {
         if (name.len == 0 or dot(name) or mem.indexOfAny(u8, name, "/\x00") != null) return error.InvalidPath;
     }
 
-    fn adjustLinks(raw: []u8, add: bool, now: u32) Error!void {
-        const links = get(u16, raw, 26);
-        if (add and links >= 32000) return error.NoSpace;
-        if (!add and links == 0) return error.InvalidVolume;
-        put(u16, raw, 26, if (add) links + 1 else links - 1);
-        put(u32, raw, 12, now);
-    }
-
-    fn insert(self: *Volume, dir: u32, entry: Entry, now: u32) Error!void {
-        try valid(entry.name);
-        var it = try self.cursor(dir, true);
-        const need = mem.alignForward(usize, 8 + entry.name.len, 4);
-        var space: ?[]u8 = null;
-        var used_prefix: usize = 0;
-        while (try it.next()) |slot| {
-            const found = try slot.decode();
-            if (found) |other| {
-                if (mem.eql(u8, other.name, entry.name)) return error.AlreadyExists;
-                if (space != null) continue;
-                const used = mem.alignForward(usize, 8 + other.name.len, 4);
-                if (slot.record.len - used >= need) {
-                    space = slot.record;
-                    used_prefix = used;
-                }
-            } else if (space == null and slot.record.len >= need) space = slot.record;
-        }
-        const dst = space orelse blk: {
-            const size = get(u32, it.raw, 4);
-            const id = try self.dataBlock(it.raw, size / block_size, true);
-            put(u32, it.raw, 4, size + block_size);
-            break :blk (try self.page(id, true))[0..];
-        };
-        // Never shorten an existing record until duplicate detection is complete.
-        if (used_prefix != 0) put(u16, dst, 4, @intCast(used_prefix));
-        encodeEntry(dst[used_prefix..], entry.ino, entry.kind, entry.name);
-        changed(it.raw, now);
-        if (entry.kind == .directory) try adjustLinks(it.raw, true, now);
-    }
-
-    fn remove(self: *Volume, dir: u32, name: []const u8, now: u32) Error!void {
+    fn insert(self: *Volume, dir: u32, name: []const u8, id: u32, kind: Kind, mode: u32, now: u32, moving: bool) Error!u32 {
         try valid(name);
-        var it = try self.cursor(dir, true);
-        while (try it.next()) |slot| {
-            const entry = try slot.decode() orelse continue;
-            if (!mem.eql(u8, name, entry.name)) continue;
-            if (slot.previous) |prev| put(u16, prev, 4, @intCast(prev.len + slot.record.len));
-            put(u32, slot.record, 0, 0);
-            changed(it.raw, now);
-            if (entry.kind == .directory) try adjustLinks(it.raw, false, now);
-            return;
-        }
-        return error.NotFound;
+        if (self.lookup(dir, name)) |_| return error.AlreadyExists else |e| if (e != error.NotFound) return e;
+        var ino = id;
+        var buf: [129]u8 = undefined;
+        @memcpy(buf[0..name.len], name);
+        buf[name.len] = 0;
+        try self.port.result(cater_ext_link(try self.backend(), dir, buf[0..name.len :0].ptr, @intCast(name.len), &ino, @backingInt(kind), mode, now, moving));
+        return ino;
     }
 
-    /// Allocate a named regular file, directory or link with an owned target.
+    /// Create a new inode and link it in the same transaction.
     pub fn create(self: *Volume, dir: u32, name: []const u8, kind: Kind, mode: u32, target: []const u8, now: u32) Error!u32 {
         try valid(name);
         if (kind == .symlink) {
             if (target.len == 0) return error.NotFound;
-            if (target.len >= block_size) return error.NameTooLong;
+            if (target.len >= self.unit) return error.NameTooLong;
             if (mem.indexOfScalar(u8, target, 0) != null) return error.InvalidPath;
         }
-        const ino = try self.reserve(true);
-        const raw = try self.inode(ino, true);
-        newInode(raw, kind, mode, now);
-        switch (kind) {
-            .directory => {
-                const first = try self.dataBlock(raw, 0, true);
-                dots(try self.page(first, true), ino, dir);
-                put(u32, raw, 4, block_size);
-                try self.updateDirectories(true);
-            },
-            .symlink => if (target.len < 60) {
-                @memcpy(raw[40..][0..target.len], target);
-                put(u32, raw, 4, @intCast(target.len));
-            } else try self.writeBytes(raw, 0, target, now),
-            .file => {},
-        }
-        try self.insert(dir, .{ .ino = ino, .kind = kind, .name = name }, now);
+        const ino = try self.insert(dir, name, 0, kind, mode, now, false);
+        if (kind == .symlink) try self.port.result(cater_ext_symlink(try self.backend(), ino, target.ptr, @intCast(target.len)));
         return ino;
     }
 
     /// A hard link shares the source inode, permissions and data.
     pub fn link(self: *Volume, dir: u32, name: []const u8, ino: u32, now: u32) Error!void {
-        const raw = try self.inode(ino, true);
-        const kind = try inodeKind(raw);
+        const kind = (try self.stat(ino)).kind;
         if (kind == .directory) return error.PermissionDenied;
-        try self.insert(dir, .{ .ino = ino, .kind = kind, .name = name }, now);
-        try adjustLinks(raw, true, now);
+        _ = try self.insert(dir, name, ino, kind, 0, now, false);
     }
 
     /// Remove one name. Callers preserve any open unlinked file in memory.
@@ -698,18 +507,7 @@ pub const Volume = struct {
             if (!directory) return error.IsADirectory;
             if (try self.entryAt(entry.ino, 0) != null) return error.NotEmpty;
         } else if (directory) return error.NotADirectory;
-        try self.remove(dir, name, now);
-        const raw = try self.inode(entry.ino, true);
-        if (directory) {
-            try self.updateDirectories(false);
-            try adjustLinks(raw, false, now);
-        }
-        try adjustLinks(raw, false, now);
-        if (get(u16, raw, 26) != 0) return;
-        if (entry.kind != .symlink or get(u32, raw, 4) >= 60) try self.resize(raw, 0);
-        @memset(raw, 0);
-        put(u32, raw, 20, now);
-        try self.discard(true, entry.ino);
+        try self.port.result(cater_ext_drop(try self.backend(), dir, name.ptr, @intCast(name.len), entry.ino, now, false));
     }
 
     /// Move a name without copying file data, repairing dot-dot and both
@@ -731,108 +529,52 @@ pub const Volume = struct {
             if (dst.ino == src.ino) return;
             try self.unlink(to, name, src.kind == .directory, now);
         } else |err| if (err != error.NotFound) return err;
-        try self.remove(from, old, now);
-        try self.insert(to, .{ .ino = src.ino, .kind = src.kind, .name = name }, now);
-        put(u32, try self.inode(src.ino, true), 12, now);
-        if (src.kind == .directory and from != to) {
-            var it = try self.cursor(src.ino, true);
-            while (try it.next()) |slot| {
-                const entry = try slot.decode() orelse continue;
-                if (mem.eql(u8, entry.name, "..")) {
-                    put(u32, slot.record, 0, to);
-                    return;
-                }
-            }
-            return error.InvalidVolume;
-        }
+        _ = try self.insert(to, name, src.ino, src.kind, 0, now, true);
+        try self.port.result(cater_ext_drop(try self.backend(), from, old.ptr, @intCast(old.len), src.ino, now, true));
     }
 
-    fn claim(self: *Volume, used: *Block, id: u32) Error!void {
-        if (id < self.start or id >= self.blocks or bit(used, id)) return error.InvalidVolume;
-        mark(used, id, true);
+    fn allocationMap(self: *Volume) Error![]u8 {
+        const map = try self.allocator.alloc(u8, self.count + 1);
+        errdefer self.allocator.free(map);
+        try self.port.result(cater_ext_maps(try self.backend(), map.ptr, self.count));
+        return map;
     }
 
-    fn auditInode(self: *Volume, used: *Block, raw: []u8, kind: Kind) Error!void {
-        const size = get(u32, raw, 4);
-        if (get(u32, raw, 32) != 0 or get(u32, raw, 104) != 0 or get(u32, raw, 108) != 0 or
-            get(u16, raw, 2) != 0 or get(u16, raw, 24) != 0 or get(u32, raw, 120) != 0)
-            return error.UnsupportedFormat;
-        if (size > max_size or get(u16, raw, 26) == 0) return error.InvalidVolume;
-        if (kind == .directory and (size == 0 or size % block_size != 0)) return error.InvalidVolume;
-        if (kind == .symlink) {
-            if (size == 0 or size >= block_size) return error.InvalidVolume;
-            if (size < 60) {
-                if (get(u32, raw, 28) != 0 or mem.indexOfScalar(u8, raw[40..][0..size], 0) != null)
-                    return error.InvalidVolume;
-                return;
-            }
-        }
-        if (get(u32, raw, 92) != 0 or get(u32, raw, 96) != 0) return error.UnsupportedFormat;
-        const indirect = get(u32, raw, 88);
-        var allocated: u32 = 0;
-        if (indirect != 0) {
-            try self.claim(used, indirect);
-            allocated += sectors;
-        }
-        const end = (size + block_size - 1) / block_size;
-        for (0..if (indirect == 0) @as(usize, 12) else max_size / block_size) |n| {
-            const id = try self.dataBlock(raw, @intCast(n), false);
-            if (id == 0) {
-                if (n < end and kind != .file) return error.InvalidVolume;
-                continue;
-            }
-            if (n >= end) return error.InvalidVolume;
-            try self.claim(used, id);
-            allocated += sectors;
-            if (kind == .symlink and mem.indexOfScalar(u8, (try self.page(id, false))[0..size], 0) != null)
-                return error.InvalidVolume;
-        }
-        if (allocated != get(u32, raw, 28)) return error.InvalidVolume;
-    }
-
-    /// Reject malformed references, cycles, unreachable inodes, bitmap
-    /// disagreement and unsupported features before accepting any writer.
+    /// Validate allocation counts and directory topology using library
+    /// iterators. This also checks the post-recovery view before replay.
     pub fn audit(self: *Volume) Error!void {
-        const sb = (try self.page(0, false))[1024..];
-        const gd = try self.page(1, false);
-        const bitmap = try self.page(self.map, false);
-        const imap = try self.page(self.imap, false);
-        const used = try self.allocator.create(Block);
-        defer self.allocator.destroy(used);
-        @memset(used, 0);
-        for (0..self.start) |n| mark(used, @intCast(n), true);
+        const imap = try self.allocationMap();
+        defer self.allocator.free(imap);
         const Ref = struct { links: u32 = 0, parent: u32 = 0, up: u32 = 0 };
         const refs = try self.allocator.alloc(Ref, self.count + 1);
         defer self.allocator.free(refs);
         @memset(refs, .{});
         refs[root].parent = root;
-        var free_inodes: u32 = 0;
         var dirs: u32 = 0;
-        var names: std.StringHashMapUnmanaged(void) = .empty;
-        defer names.deinit(self.allocator);
+
         for (1..self.count + 1) |i| {
             const ino: u32 = @intCast(i);
-            if (!bit(imap, ino - 1)) {
+            if (imap[ino] == 0) {
                 if (ino < first_inode) return error.InvalidVolume;
-                free_inodes += 1;
                 continue;
             }
             if (ino < first_inode and ino != root) continue;
-            const raw = try self.inode(ino, false);
-            const kind = try inodeKind(raw);
-            try self.auditInode(used, raw, kind);
-            if (kind != .directory) {
+            const info = try self.stat(ino);
+            if (info.size > max_size) return error.FileTooLarge;
+            if (info.kind != .directory) {
                 if (ino == root) return error.InvalidVolume;
                 continue;
             }
             dirs += 1;
-            names.clearRetainingCapacity();
-            var it = try self.cursor(ino, false);
-            while (try it.next()) |slot| {
-                const entry = try slot.decode() orelse continue;
-                if (entry.ino < first_inode and entry.ino != root) return error.InvalidVolume;
-                if (try inodeKind(try self.inode(entry.ino, false)) != entry.kind) return error.InvalidVolume;
-                if ((try names.getOrPut(self.allocator, entry.name)).found_existing) return error.InvalidVolume;
+            var names: std.StringHashMapUnmanaged(void) = .empty;
+            defer names.deinit(self.allocator);
+            var arena = std.heap.ArenaAllocator.init(self.allocator);
+            defer arena.deinit();
+            var offset: u64 = 0;
+            while (try self.next(ino, &offset)) |entry| {
+                if ((entry.ino < first_inode and entry.ino != root) or imap[entry.ino] == 0) return error.InvalidVolume;
+                const owned = try arena.allocator().dupe(u8, entry.name);
+                if ((try names.getOrPut(self.allocator, owned)).found_existing) return error.InvalidVolume;
                 refs[entry.ino].links += 1;
                 if (mem.eql(u8, entry.name, ".")) {
                     if (entry.ino != ino) return error.InvalidVolume;
@@ -848,7 +590,7 @@ pub const Volume = struct {
 
         for (root..self.count + 1) |i| {
             const id: u32 = @intCast(i);
-            if ((id < first_inode and id != root) or !bit(imap, id - 1)) continue;
+            if ((id < first_inode and id != root) or imap[id] == 0) continue;
             const st = try self.stat(id);
             if (refs[id].links != st.links) return error.InvalidVolume;
             if (st.kind != .directory) continue;
@@ -860,14 +602,5 @@ pub const Volume = struct {
                 up = refs[up].parent;
             }
         }
-        var free_blocks: u32 = 0;
-        for (0..self.blocks) |n| {
-            const id: u32 = @intCast(n);
-            if (bit(used, id) != bit(bitmap, id)) return error.InvalidVolume;
-            if (!bit(used, id)) free_blocks += 1;
-        }
-        if (free_blocks != get(u32, sb, 12) or free_blocks != get(u16, gd, 12) or
-            free_inodes != get(u32, sb, 16) or free_inodes != get(u16, gd, 14) or
-            dirs != get(u16, gd, 16)) return error.InvalidVolume;
     }
 };

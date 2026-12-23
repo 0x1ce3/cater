@@ -1,0 +1,75 @@
+# Distributing Cater builds
+
+Cater's own source files remain under the [MIT license](LICENSE).
+Copyright and license notices in dependencies remain in force. Choose
+the kernel profile before publishing a release. The default and lean
+builds should use separate, fresh installation prefixes.
+
+## Default build
+
+The kernel, `ext2check` and the QEMU launcher link the pinned
+[lwext4](https://github.com/gkostka/lwext4/tree/b2d8fe025940cf4091fc40334aedd64d56034cdc)
+implementation directly. Its [license notes](https://github.com/gkostka/lwext4/blob/b2d8fe025940cf4091fc40334aedd64d56034cdc/README.md#license)
+identify `ext4_extent.c` and `ext4_xattr.c` as GPL components. Both files
+allow GPL version 2 or later. Cater selects [GPL version 2](https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html)
+for distribution of each combined executable containing those modules.
+This includes a kernel built for a FAT data disk. The full license text
+is installed as `share/cater/ext4/lwext4/LICENSE`.
+
+For each default release, distribute the corresponding complete source
+alongside the binaries. For downloads, put both archives on the same
+release page with equivalent access. The GPL covers the combined kernel,
+including the Zig glue, interface definitions, linked code and scripts
+controlling compilation and installation. Preserve the license texts,
+attributions, disclaimers and recipients' rights to modify and redistribute.
+Mark any changes to upstream files and their dates. Do not apply additional
+restrictions to the covered executable.
+
+From a clean checkout of the exact release revision, use Zig 0.17.1
+and repeat the same architecture, optimization and other build options
+for both commands. For example, on a RISC-V release run
+
+```sh
+zig build -j1 -Darch=riscv64 -Doptimize=safe -p release/full
+zig build sources -j1 -Darch=riscv64 -Doptimize=safe -p release/full
+```
+
+Archive both `source/` and `share/cater/ext4/` from that prefix. Include
+the release commit ID, all configuration overrides and any additional
+patches or scripts you used. The latter directory holds the build example,
+the unmodified C sources and their original per-file notices. The source
+tree includes the kernel, user programs, tools, linker script and exact
+package revisions in `build.zig.zon`. Build from `source/` with the listed
+command. Zig fetches the pinned packages. Verify a fresh build and check
+that the release contains sources for every linked module before uploading.
+A branch URL can change and cannot identify a release on its own.
+
+## Lean build
+
+```sh
+zig build -j1 -Dext4=false -p release/lean
+zig build sources -j1 -Dext4=false -p release/lean
+```
+
+This profile excludes both GPL implementation files from the compiler
+input and the installed lwext4 sources. It supports compatible ext2 and
+ext3 volumes. It rejects extents and cannot format ext4. Distribute its
+notices in `share/cater/lean/` with the binaries. lwext4's top-level GPL
+text remains there for reference. Individual permissive notices govern
+the compiled subset. Keep the original copyright, license and disclaimer
+for every file, including the special attribution for the derivative of
+the RSA Data Security, Inc. MD4 Message-Digest Algorithm in `ext4_hash.c`.
+Both builds use libfdt under BSD-2-Clause and retain Flanterm's license.
+
+## Boot images and separate programs
+
+The source step covers the kernel and Cater host programs. A boot disk,
+initrd or entire installation prefix also contains independently supplied
+software. The repository pins **binary** fixtures for Limine, BusyBox,
+musl, glibc and other runtime files. Before shipping such an image,
+inventory those exact files, collect their applicable notices, preferred
+sources, configuration and build scripts, and satisfy each component's
+redistribution terms separately. In particular, provide matching BusyBox
+source and honor the LGPL terms of the supplied GNU libraries. The fixture
+archives alone do not provide this material. The kernel's combined-work
+terms do not automatically apply to separate applications using system calls.
