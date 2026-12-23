@@ -46,7 +46,7 @@ jobs:
             x86_64) packages=(qemu-system-x86 ovmf) ;;
             *) exit 1 ;;
           esac
-          sudo apt-get "${apt_options[@]}" install -y "${packages[@]}" seabios
+          sudo apt-get "${apt_options[@]}" install -y "${packages[@]}" seabios e2fsprogs
           "qemu-system-$GUEST" --version
 
       - name: Build kernel image and run four-CPU QEMU self-test
@@ -74,6 +74,18 @@ jobs:
         if: inputs.full && matrix.group == 'base'
         shell: bash
         run: zig build -j1 -Darch="$GUEST" test-services 2>&1 | tee qemu.log
+
+      - name: Verify writable ext2 across boots and check the image offline
+        if: inputs.full && matrix.group == 'base'
+        shell: bash
+        run: |
+          options=(--save ext2.img)
+          if [[ "$GUEST" == riscv64 ]]; then
+            mke2fs -q -F -t ext2 -b 4096 -I 128 -N 1024 -m 0 -O none,filetype,sparse_super,large_file seed.img 8192
+            options+=(--seed seed.img)
+          fi
+          zig build -j1 -Darch="$GUEST" test-ext2 -- "${options[@]}" 2>&1 | tee qemu.log
+          e2fsck -fn ext2.img 2>&1 | tee -a qemu.log
 
       - name: Check optimized syscall stack usage under QEMU
         if: inputs.full && matrix.group == 'base'
