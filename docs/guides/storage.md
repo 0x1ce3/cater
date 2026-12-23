@@ -2,7 +2,7 @@
 
 ## Saving files
 
-On the first `zig build run`, the launcher creates `cater-data.img` in the project root. Try these commands in the shell.
+On the first `zig build run`, the launcher creates `cater-fat32.img` in the project root. Try these commands in the shell.
 
 ```sh
 mkdir "/data/Project Notes"
@@ -25,17 +25,36 @@ cd /data
 rmdir "Project Notes"
 ```
 
-Use single or double quotes around paths containing spaces. Each file or directory name can contain up to 128 UTF-8 bytes. ASCII letters match regardless of case. Directories grow as entries are added.
+Use single or double quotes around paths containing spaces. Each component
+can contain up to 128 UTF-8 bytes. Close a file before removing it or
+replacing it with another one.
 
-M13 data images work without reformatting. Back up `cater-data.img` with QEMU shut down before using new features. M13 kernels cannot mount images containing subdirectories or long names. Automated tests use a temporary disk and keep the boot image read-only.
+### Choosing a FAT disk
+
+Select a format on the host. For example, `zig build run -j1 -Ddata-fs=exfat`
+boots with `cater-exfat.img`. Each format keeps its own files and service
+configuration. Shut down QEMU before changing the image or booting another
+guest that uses it. The launcher leaves any earlier `cater-data.img` alone.
+There is no automatic conversion of the old recovery format.
+
+| Option | Data file | Formatted capacity | Directory names |
+| --- | --- | ---: | --- |
+| `fat12` | `cater-fat12.img` | 1.40625 MiB | Long names and short aliases, fixed root |
+| `fat16` | `cater-fat16.img` | 16 MiB | Long names and short aliases, fixed root |
+| `fat32` | `cater-fat32.img` | 62.5 MiB | Long names and short aliases, growing root |
+| `exfat` | `cater-exfat.img` | 64 MiB | Unicode names, growing root |
+
+New images include 9232 additional sectors for recovery. For Unix permission
+bits and links, [choose an ext disk](#using-ext2). Automated tests use private
+disks and keep the boot image read-only.
 
 ### Checking a data disk
 
-Shut down the guest and stop other writers first. Run on the host from the project root. The default input is `cater-data.img`. The checker accepts unpartitioned Cater data disks. The GPT/UEFI boot image has a different layout.
+Shut down the guest and stop other writers first. Run on the host from the project root. The default input is `cater-fat32.img`. The checker accepts unpartitioned FAT data disks. The GPT/UEFI boot image has a different layout.
 
 ```sh
 zig build fatcheck
-zig build fatcheck -- --json cater-data.img
+zig build fatcheck -- --json cater-fat32.img
 ```
 
 `zig build` also installs `zig-out/bin/fatcheck` (`fatcheck.exe` on Windows). Run the executable directly to preserve its exit code in scripts. The Zig build runner treats any nonzero exit as a failed step.
@@ -43,11 +62,33 @@ zig build fatcheck -- --json cater-data.img
 | Exit | Result | Next action |
 | --- | --- | --- |
 | 0 | `clean` | The supported metadata checks passed. |
-| 1 | `rollback` or `replay` | Save a backup. Let a journal-aware Cater kernel mount a copy, shut down and check that copy again. |
+| 1 | `replay` | Save a backup. Let a journal-aware Cater kernel mount a copy, shut down and check that copy again. |
 | 2 | `corrupt` | Preserve the original. Inspect the reported sector, directory slot or cluster on a copy. |
 | 3 | Usage or host error | Check the path, file size, permissions and whether a writer is active. |
 
 The [offline checker](../subsystems/filesystem.md#offline-integrity-checks) never repairs the image. It checks the file's SHA-256 before and after inspection. This confirms that the two reads agree. It cannot tell whether arbitrary file contents match their intended values.
+
+### Importing and exporting FAT images
+
+Use fresh destination names and keep the original. `--create` formats a
+blank image. `--protect` copies a clean external image into a new one with
+recovery space. `--export` produces an ordinary raw volume, including
+any verified pending writes. For example, on the host run
+
+```sh
+zig build fatcheck -j1 -- --create fat16 blank.img
+zig build fatcheck -j1 -- --protect existing-exfat.img cater-exfat.img
+zig build run -j1 -Ddata-fs=exfat
+# After poweroff
+zig build fatcheck -j1 -- --json cater-exfat.img
+zig build fatcheck -j1 -- --export cater-exfat.img exchange.img
+fsck.exfat -n exchange.img
+```
+
+For FAT12, FAT16 and FAT32, use `fsck.fat -n` on the export. Input volumes
+must use 512-byte sectors. The protected area starts on a 4 KiB boundary.
+See [supported layouts](../subsystems/filesystem.md#supported-volume)
+before importing an image.
 
 ### Moving and editing files
 
@@ -79,7 +120,7 @@ ls -l /data
 
 [`touch`](../../user/apps/touch.zig) sets the access and modification times. Use `-a` or `-m` to change only one field, `-r FILE` to copy a reference pair and `-c` to skip missing targets. [`stat`](../../user/apps/stat.zig) shows UTC times. `%X`, `%Y`, `%Z` and `%W` print Unix seconds for access, modification, metadata change and birth. A missing birth time appears as `-` or zero seconds. `stat -L` follows the final link. `ls -lu` and `ls -lc` select access and change times. `date -r FILE` formats the last modification.
 
-`/tmp` keeps nanosecond fields. [FAT32](../subsystems/filesystem.md#file-times) stores access dates, two-second modification times and hundredths for creation, all in UTC. The example's modification time becomes `00:00:00` on `/data`. Change time is separate while mounted and uses the last modification time on remount.
+`/tmp` keeps nanosecond fields. [FatFs](../subsystems/filesystem.md#file-times) stores access dates, two-second modification times and hundredths for creation, all in UTC. The example's modification time becomes `00:00:00` on `/data`. Change time is separate while mounted and uses the last modification time on remount.
 
 ### Resizing and probing files
 
@@ -128,7 +169,7 @@ Choose `ext3` or `ext4` the same way. The launcher creates the matching
 verifies the family and volume on subsequent starts. The default build
 supports all three. The [lean build](../../DISTRIBUTION.md#lean-build)
 accepts compatible ext2 and ext3 disks. The default `zig build run -j1` continues to use
-`cater-data.img`. Each disk has its own files and service configuration.
+`cater-fat32.img`. Each disk has its own files and service configuration.
 
 Try these commands in Cater with an unused directory name.
 

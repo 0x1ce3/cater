@@ -73,7 +73,7 @@ A zero lease duration means DHCP is still negotiating. A zero DNS address means 
 
 `udp_exchange` takes a remote IPv4 address in `args[0]`, a nonzero port in `args[1]`, the request pointer and length in `args[2]` and `args[3]`, and the response pointer and capacity in `args[4]` and `args[5]`. Address and port are numeric values in host byte order. The kernel copies the request before transmission and copies the reply after releasing the network mutex. Invalid user memory returns `-EFAULT`. Requests above 1472 bytes and insufficient reply capacity return `-EINVAL` without partial delivery. A closed local destination returns `-ECONNREFUSED`. The one-second timeout includes ARP. The SDK retains `udpExchange` for native callers. `lookup` and `resolve` use [datagram sockets](sockets.md#ipv4-datagram-sockets).
 
-Each thread lazily allocates its own 4 KiB scratch page for synchronous POSIX I/O. A blocked syscall retains exclusive access until it returns. Keeping this page off the 32 KiB guarded kernel stack leaves space for FAT32 journal writes and nested timer traps. CI runs the QEMU suites in debug and safe builds to exercise both code layouts.
+Each thread lazily allocates its own 4 KiB scratch page for synchronous POSIX I/O. A blocked syscall retains exclusive access until it returns. Keeping this page off the 32 KiB guarded kernel stack leaves space for filesystem journal writes and nested timer traps. CI runs the QEMU suites in debug and safe builds to exercise both code layouts.
 
 ## Network diagnostics
 

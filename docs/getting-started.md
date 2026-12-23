@@ -20,7 +20,7 @@ Use `OVMF_VARS_4M.fd` or `edk2-i386-vars.fd` if supplied. When a package
 ships only the code image, the [runner](../tools/ovmf.zig) constructs an
 empty store in its own scratch file. A 2 MiB split OVMF image requires its
 own 128 KiB template. Each guest has separate EFI variables.
-All interactive runs share `cater-data.img` in the working directory.
+Interactive runs share `cater-fat32.img` by default. Each [filesystem choice](guides/storage.md#choosing-a-fat-disk) uses its own image.
 
 ## Quick start
 

@@ -29,6 +29,7 @@ for reproducible examples.
 | M73 | GNU loader, glibc tools, NPTL, clone3 and atomic futex wake operations |
 | M74 | Separate writable ext2 volumes, owner permissions, hard links and symbolic links |
 | M75 | lwext4, interrupted write recovery, temporary Unix links and two build profiles |
+| M76 | FatFs for the EFI partition and four writable data formats, shared disk recovery and raw exports |
 
 ## Repository maintenance
 
@@ -134,20 +135,34 @@ Temporary files support symbolic and hard links and owner permissions.
 covers the three guest architectures, Linux-formatted disks, host fault
 injection and independent filesystem checks. Raw imported images can
 need offline repair after interruption. Shared writable mappings remain
-specific to FAT32. Full hosted acceptance is pending.
+specific to FAT32. [Full hosted acceptance](https://github.com/0x1ce3/cater/actions/runs/51369058648) passed.
+
+## M76 completed locally
+
+**FAT filesystems.** [FatFs](guides/storage.md#choosing-a-fat-disk) formats
+the boot partition and provides FAT12, FAT16, FAT32 and exFAT data volumes.
+The FAT and ext adapters share a sector log. The host tools inspect disks
+and copy between raw and protected formats without overwriting the input.
+The default data file is now `cater-fat32.img`.
+
+**Checks and limits.** The [M76 report](history/verification/m76.md)
+covers interrupted writes, Linux interoperability and the two build
+profiles. Writable FAT data disks require the recovery area. Unix links
+and mode bits require ext or temporary storage. Full hosted acceptance is pending.
 
 ## Open work
 
-- **Storage.** Replace the FAT32 driver and both host formatters with FatFs. Share the block recovery protocol across disk families.
+- **Services.** Validate dependencies before applying a configuration and report blocked starts.
+- **Storage.** Evaluate additional upstream libraries for read-only optical media and NTFS.
 - **Userspace compatibility.** Track [Linux ABI gaps](userspace/overview.md#system-calls-used-by-the-fixtures), including priority-inheritance futexes and additional C runtimes.
 - **PCIe.** Add conventional MSI and hotplug while preserving INTx fallback.
 - **Platforms.** LoongArch64 remains a longer-term HAL target.
 
 ### Proposed next milestone
 
-M76 should use FatFs for the boot partition and FAT12, FAT16, FAT32
-and exFAT data disks. Exercise interrupted updates, long names, mappings,
-fresh boots and independent filesystem checks on all three targets.
+M77 should improve PID 1 supervision and persistent startup controls.
+Test dependency failures, replacement, restart and shutdown on all
+three targets with the interactive shell and offline disk checks.
 
 ## Verification
 
@@ -183,3 +198,4 @@ Historical test totals describe the version that was tested.
 | [M73](history/verification/m73.md) | GNU program startup, clone3 and futex operations |
 | [M74](history/verification/m74.md) | ext2 disk images, Unix permissions, links and directory moves |
 | [M75](history/verification/m75.md) | Library-backed ext volumes, log replay and build profiles |
+| [M76](history/verification/m76.md) | FatFs boot and data volumes, recovery and Linux checks |
