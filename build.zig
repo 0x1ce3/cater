@@ -201,6 +201,7 @@ pub fn build(b: *std.Build) void {
         .{ "links", "Verify offline routing, two Ethernet adapters, Linux queries and concurrent traffic" },
         .{ "groups", "Verify IPv4 broadcast, multicast and IGMP on an isolated Ethernet link" },
         .{ "ipv6", "Verify IPv6 discovery, routing, UDP and MLD on an isolated Ethernet link" },
+        .{ "exchange", "Exchange files on a private disk (-- save|check ID)" },
     }) |fixture| {
         const step = b.step("test-" ++ fixture[0], fixture[1]);
         const runner = b.addRunArtifact(qemu_runner_exe);
@@ -214,12 +215,14 @@ pub fn build(b: *std.Build) void {
         } else runner.addArgs(irq_args);
         runner.addArg("--image");
         runner.addFileArg(interactive);
-        runner.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}), "--" ++ fixture[0] });
+        runner.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}) });
         if (qemu) |path| runner.addArgs(&.{ "--qemu", path });
         if (mixed or virtio_pci) runner.addArg("--virtio-pci");
         if (!virtio_rng) runner.addArg("--no-rng");
         if (fw_code) |p| runner.addArgs(&.{ "--fw-code", p });
         if (fw_vars) |p| runner.addArgs(&.{ "--fw-vars", p });
+        runner.addArg("--" ++ fixture[0]);
+        if (comptime std.mem.eql(u8, fixture[0], "exchange")) runner.addPassthruArgs();
         step.dependOn(&runner.step);
     }
 
