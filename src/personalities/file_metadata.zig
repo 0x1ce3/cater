@@ -34,8 +34,53 @@ pub fn access(proc: *Process, path: u64, mode: u64) !i64 {
     if (mode > 7) return error.InvalidArgument;
     const node = try resolve(proc, @bitCast(@as(i64, p.AT_FDCWD)), path, 0);
     defer node.release();
+    return checkAccess(node, mode);
+}
+
+fn checkAccess(node: *vfs.Vnode, mode: u64) !i64 {
+    if (mode > 7) return error.InvalidArgument;
+    try node.require(@intCast(mode));
     const metadata = node.ops.stat(node);
     if (mode & 1 != 0 and metadata.kind == .file and metadata.mode & 0o111 == 0) return p.negErrno(.EACCES);
+    return 0;
+}
+
+/// Decode flag-bearing calls separately from their older Linux variants.
+/// Copy the complete symbolic target before resolving the destination.
+pub noinline fn operations(proc: *Process, nr: u64, a: [6]u64) !i64 {
+    if (nr == p.Sys.linkat or nr == p.Sys.symlinkat) {
+        const symbolic = nr == p.Sys.symlinkat;
+        var buf: [256]u8 = undefined;
+        const path = try copy.copyStringFromUser(proc.image.space, if (symbolic) a[2] else a[3], &buf);
+        if (path.len == 0) return error.NotFound;
+        const base = try common.pathBase(proc, if (symbolic) a[1] else a[2], path);
+        defer if (base) |dir| dir.release();
+        if (symbolic) {
+            const text = try proc.ioBuffer();
+            const target = try copy.copyStringFromUser(proc.image.space, a[0], text[0..4096]);
+            try vfs.symlink(base, path, target);
+        } else {
+            const flags: u32 = @truncate(a[4]);
+            if (flags & ~(p.AT_SYMLINK_FOLLOW | p.AT_EMPTY_PATH) != 0) return error.InvalidArgument;
+            var opts = flags & p.AT_EMPTY_PATH;
+            if (flags & p.AT_SYMLINK_FOLLOW == 0) opts |= p.AT_SYMLINK_NOFOLLOW;
+            const source = try resolve(proc, a[0], a[1], opts);
+            defer source.release();
+            if (source.kind == .directory) return p.negErrno(.EPERM);
+            try vfs.link(source, base, path);
+        }
+        return 0;
+    }
+    const checking = nr == p.Sys.faccessat or nr == p.Sys.faccessat2;
+    const flags: u32 = if (nr == p.Sys.faccessat2 or nr == p.Sys.fchmodat2) @truncate(a[3]) else 0;
+    const supported = p.AT_EMPTY_PATH | p.AT_SYMLINK_NOFOLLOW | @as(u32, if (checking) p.AT_EACCESS else 0);
+    if (flags & ~supported != 0) return error.InvalidArgument;
+    const node = if (nr == p.Sys.fchmod) try fileNode(proc, a[0]) else try resolve(proc, a[0], a[1], flags);
+    defer node.release();
+    if (checking) return checkAccess(node, a[2]);
+    if (node.kind == .symlink) return error.NotSupported;
+    const change = node.ops.chmod orelse return if (node.ops.write == null) error.ReadOnlyFs else error.NotSupported;
+    try change(node, @as(u32, @truncate(if (nr == p.Sys.fchmod) a[1] else a[2])) & 0o7777);
     return 0;
 }
 
@@ -136,6 +181,6 @@ fn buildPosixStat(st: vfs.NodeStat) p.Stat {
         .st_ctime_nsec = st.times.change.nsec,
         .st_mode = type_bits | (st.mode & 0o7777),
         .st_size = @intCast(st.size),
-        .st_blocks = @intCast((st.size + 511) / 512),
+        .st_blocks = @intCast(st.sectors_used orelse (st.size + 511) / 512),
     };
 }

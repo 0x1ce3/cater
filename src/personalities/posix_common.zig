@@ -77,6 +77,7 @@ pub fn mapError(err: anyerror) i64 {
         error.LinkLoop => negErrno(.ELOOP),
         error.NotTerminal => negErrno(.ENOTTY),
         error.CrossDevice => negErrno(.EXDEV),
+        error.FileTooLarge => negErrno(.EFBIG),
         error.AlreadyExists => negErrno(.EEXIST),
         error.NotADirectory => negErrno(.ENOTDIR),
         error.IsADirectory => negErrno(.EISDIR),

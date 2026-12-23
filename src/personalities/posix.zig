@@ -114,6 +114,7 @@ pub noinline fn dispatch(proc: *Process, frame: *hal.Trap.TrapFrame, call: @impo
         posix.Sys.renameat2 => sysRenameat2(proc, args),
         posix.Sys.truncate, posix.Sys.ftruncate => sysResize(proc, nr, args[0], args[1]),
         posix.Sys.fsync, posix.Sys.fdatasync => sysFsync(proc, args[0]),
+        posix.Sys.fchmod, posix.Sys.fchmodat, posix.Sys.fchmodat2, posix.Sys.faccessat, posix.Sys.faccessat2, posix.Sys.linkat, posix.Sys.symlinkat => @import("file_metadata.zig").operations(proc, nr, args) catch |e| return if (e == error.NotSupported) negErrno(.EOPNOTSUPP) else mapError(e),
         posix.Sys.unlinkat => sysUnlinkat(proc, args[0], args[1], args[2]),
         posix.Sys.fchdir => sysFchdir(proc, args[0]),
         posix.Sys.chdir => sysChdir(proc, args[0]),
@@ -372,6 +373,7 @@ fn sysResize(proc: *Process, nr: u64, target: u64, size: u64) i64 {
     defer if (cwd) |dir| dir.release();
     const node = vfs.mount_mod.resolve(cwd, path) catch |e| return mapError(e);
     defer node.release();
+    node.require(2) catch |e| return mapError(e);
     return resizeFile(proc, node, size);
 }
 
@@ -404,6 +406,7 @@ fn sysChdir(proc: *Process, path_va: u64) i64 {
     const dir = vfs.mount_mod.resolve(base, path) catch |e| return mapError(e);
     defer dir.release();
     if (dir.kind != .directory) return negErrno(.ENOTDIR);
+    dir.require(1) catch |e| return mapError(e);
     proc.setCwd(dir);
     return 0;
 }
@@ -413,6 +416,7 @@ fn sysFchdir(proc: *Process, raw: u64) i64 {
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
     defer file.release();
     if (file.vnode.kind != .directory) return negErrno(.ENOTDIR);
+    file.vnode.require(1) catch |e| return mapError(e);
     proc.setCwd(file.vnode);
     return 0;
 }
