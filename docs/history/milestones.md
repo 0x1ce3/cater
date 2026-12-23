@@ -1,4 +1,4 @@
-# Milestones M1–M73
+# Milestones M1–M74
 
 ## Milestone map
 
@@ -34,10 +34,11 @@ flowchart TB
         ipv6["✓ M55–M60<br/>IPv4, IPv6 and routing"]
         files["✓ M65–M67<br/>Transfers, locks and file watches"]
         logs["✓ M68<br/>System logs"]
-        net --> fs --> ipv6 --> files --> logs
+        ext["✓ M74<br/>Writable ext2 and Unix links"]
+        net --> fs --> ipv6 --> files --> logs --> ext
     end
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
-    class core,user,disk,pci,arm,pc,matrix,linux,local,cpu,monitor,services,gnu,net,fs,ipv6,files,logs complete
+    class core,user,disk,pci,arm,pc,matrix,linux,local,cpu,monitor,services,gnu,net,fs,ipv6,files,logs,ext complete
 ```
 
 ## Completed milestones
@@ -165,7 +166,8 @@ flowchart TB
 - [x] **M70 — x86-64.** [Q35 discovery](../subsystems/drivers.md#interrupt-routing) provides PCI, serial and interrupt routing. [Verification](verification/m70.md) covers both ABIs, three-target boot and device tests, shared data and foreign ELF rejection.
 - [x] **M71 — Platform compatibility.** [Profile tests](../development/testing.md#comparing-installations) select a QEMU and EDK2 installation together. [Verification](verification/m71.md) covers two versions, file exchange, interrupts and split OVMF banks.
 
-### Service management and Linux programs
+### Service management, Linux programs and storage
 
 - [x] **M72 — Service supervision.** [PID 1 and svc](../guides/services.md) start, stop and restart foreground groups from a persistent configuration. [Verification](verification/m72.md) covers normal boots, invalid updates and failure recovery.
 - [x] **M73 — GNU runtime.** [GNU programs](../guides/linux.md#gnu-programs) run with a pinned glibc loader, NPTL, `clone3` and atomic futex wake operations. [Verification](verification/m73.md) covers all three target ABIs and Linux error handling.
+- [x] **M74 — Writable ext2.** [Storage](../guides/storage.md#using-ext2) supports Unix mode checks, persistent links and directory moves. [Verification](verification/m74.md) covers cross-boot access and independent volume checks.

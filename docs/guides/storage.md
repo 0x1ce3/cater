@@ -119,3 +119,61 @@ find /data/backup -name note.txt
 - `find [path] [-name basename]` defaults to `.` and uses an exact, case-sensitive name. The [walker](../../user/lib/directory.zig) handles up to 24 directory levels including the starting directory, subject to available descriptors.
 
 `cp` writes each regular file to a temporary name in the destination directory, synchronizes it, closes it and renames it into place. A failed copy can leave earlier files and directories in the tree. An interrupted process or power loss can also leave a temporary file. The tool copies contents and directory structure only.
+
+## Using ext2
+
+Use `zig build run -j1 -Ddata-fs=ext2` for a separate persistent disk.
+The launcher creates `cater-ext2.img` on first use and verifies it on
+subsequent starts. The default `zig build run -j1` continues to use
+`cater-data.img`. Each disk has its own files and service configuration.
+
+Try these commands in Cater with an unused directory name.
+
+```sh
+mkdir /data/notes
+cd /data/notes
+echo first > draft
+ln draft saved
+ln -s draft latest
+readlink latest
+chmod 400 latest
+ls -ld saved
+cat saved
+chmod 600 saved
+echo second >> draft
+rm draft
+cat saved
+readlink latest
+poweroff
+```
+
+The hard link `saved` retains the file and its permissions. The symbolic
+link `latest` keeps the literal text `draft`, so it now dangles. Reboot
+with the same option and run `cat /data/notes/saved` to see both lines.
+Use `ln -L` to follow a symbolic source before adding a hard link.
+
+### Offline ext2 checks
+
+Stop QEMU before examining a persistent disk. The built-in checker
+opens existing images read-only. Creation and test exports require
+a new destination name.
+
+```sh
+zig build ext2check -j1 -- cater-ext2.img
+zig build ext2check -j1 -- --create blank.img
+zig build test-ext2 -j1 -- --seed blank.img --save result.img
+e2fsck -fn result.img
+```
+
+The guest test copies its seed. Omit both arguments for an automatically
+removed test disk. The following host command creates a compatible
+blank seed with e2fsprogs. Use a new filename and a directory where the
+current user owns the seed. The test expects no other guest files.
+
+```sh
+mke2fs -t ext2 -b 4096 -I 128 -N 1024 -m 0 -O none,filetype,sparse_super,large_file new-seed.img 8192
+```
+
+Review the [supported layout and failure model](../subsystems/filesystem.md#ext2)
+before importing data. Keep an offline backup. The ext2 driver has no
+journal or automatic repair.

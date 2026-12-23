@@ -4,7 +4,7 @@ Pass `-j1` to each build and test on memory-constrained hosts. Select the same `
 
 | Command | Purpose |
 | :--- | :--- |
-| `zig build` | Compile the host `fatcheck` tool, `cater.elf`, 62 U-mode programs (55 Cater apps, three Linux probes, getconf and three BusyBox builds), musl and GNU interpreters and six shared libraries, `initrd.tar`, and GPT+FAT32 UEFI disk image (`zig-out/img/cater-<arch>.img`). |
+| `zig build` | Compile the host `fatcheck` and `ext2check` tools, `cater.elf`, 65 U-mode programs (58 Cater apps, three Linux probes, getconf and three BusyBox builds), musl and GNU interpreters and six shared libraries, `initrd.tar`, and GPT+FAT32 UEFI disk image (`zig-out/img/cater-<arch>.img`). |
 | `zig build -Duser-symbols=timeout` | Retain debug information for a named Cater user program in the boot archive. |
 | `zig build fmt` | Format all Zig files in place (`build.zig`, `src/`, `tools/`, `user/`). |
 | `zig build fmt-check` | Verify zero formatting diffs (CI & pre-commit gate). |
@@ -54,6 +54,7 @@ Pass `-j1` to each build and test on memory-constrained hosts. Select the same `
 | `zig build run -Decho-port=53536 -Dudp-port=53537` | Forward both loopback ports for `muxd`. Press `q` in the guest to stop accepting and drain active clients. |
 | `zig build run -Decho-port=53536` | Forward host loopback port 53536 to guest TCP port 2222 for `echod`. |
 | `zig build run -Dudp-port=53537` | Forward host loopback port 53537 to guest UDP port 2223 for `udpechod`. |
+| `zig build test-ext2 -j1` | Boot the normal image twice on a separate [ext2 volume](../guides/storage.md#using-ext2). Verify links, permissions, directory moves, orphaned files, program execution, service startup and a clean offline audit after each boot. Repeat on each target. |
 | `zig build test-services -j1` | Boot the normal `/bin/init` image twice on a private disk. Check service control, automatic startup, replacement, restart limits and log persistence. Repeat with each `-Darch`. |
 | `zig build run` | Boot PID 1 `/bin/init` and `/bin/sh` on four CPUs, with `bochs-display` Flanterm output and interrupt-driven serial I/O. The runner uses `virt,acpi=off` on RISC-V, adds `gic-version=3` on Arm and uses `q35` on x86-64. |
 | `zig build prune` | After builds stop, retain at least two local copies per image, initrd, kernel, app and host tool. Include Zig's local configuration program and the cache cleaner. Reserve as many test binaries as test roots for both naming conventions. Preserve the running cleaner and compiler outputs with live manifests. Retire matching objects and debug files with each removed binary and invalidate retired archive steps. Use `zig build prune -- --dry-run` for a preview. |
