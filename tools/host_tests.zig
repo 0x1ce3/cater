@@ -2,6 +2,7 @@
 //! Tests own their fixtures and never start the guest.
 
 comptime {
+    _ = @import("firmware.zig");
     _ = @import("group_link.zig");
     _ = @import("ipv6_link.zig");
     _ = @import("irq_mode.zig");

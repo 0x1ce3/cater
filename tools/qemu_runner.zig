@@ -17,50 +17,6 @@ const IrqMode = @import("irq_mode.zig").Mode;
 
 const arch = @import("guest").arch;
 const machine = @tagName(arch);
-// OVMF splits the 4 MiB flash into 3653632 bytes of code and a variable store.
-const pflash_size: usize = switch (arch) {
-    .aarch64 => 64 * 1024 * 1024,
-    .riscv64 => 32 * 1024 * 1024,
-    .x86_64 => @import("ovmf.zig").size,
-};
-
-const default_code_candidates = if (arch == .x86_64) [_][]const u8{
-    "C:\\Program Files\\qemu\\share\\edk2-x86_64-code.fd",
-    "/usr/share/OVMF/OVMF_CODE_4M.fd",
-    "/usr/share/qemu/edk2-x86_64-code.fd",
-    "/opt/homebrew/share/qemu/edk2-x86_64-code.fd",
-} else if (arch == .aarch64) [_][]const u8{
-    "C:\\Program Files\\qemu\\share\\edk2-aarch64-code.fd",
-    "/usr/share/AAVMF/AAVMF_CODE.fd",
-    "/usr/share/qemu/edk2-aarch64-code.fd",
-    "/usr/share/edk2/aarch64/QEMU_EFI-pflash.fd",
-    "/opt/homebrew/share/qemu/edk2-aarch64-code.fd",
-} else [_][]const u8{
-    "C:\\Program Files\\qemu\\share\\edk2-riscv64-code.fd",
-    "/usr/share/qemu-efi-riscv64/RISCV_VIRT_CODE.fd",
-    "/usr/share/qemu/edk2-riscv64-code.fd",
-    "/usr/share/edk2/riscv/RISCV_VIRT_CODE.fd",
-    "/opt/homebrew/share/qemu/edk2-riscv64-code.fd",
-};
-
-const default_vars_candidates = if (arch == .x86_64) [_][]const u8{
-    "C:\\Program Files\\qemu\\share\\edk2-i386-vars.fd",
-    "/usr/share/OVMF/OVMF_VARS_4M.fd",
-    "/usr/share/qemu/edk2-i386-vars.fd",
-    "/opt/homebrew/share/qemu/edk2-i386-vars.fd",
-} else if (arch == .aarch64) [_][]const u8{
-    "C:\\Program Files\\qemu\\share\\edk2-aarch64-vars.fd",
-    "/usr/share/AAVMF/AAVMF_VARS.fd",
-    "/usr/share/qemu/edk2-aarch64-vars.fd",
-    "/usr/share/edk2/aarch64/QEMU_EFI-vars.fd",
-    "/opt/homebrew/share/qemu/edk2-aarch64-vars.fd",
-} else [_][]const u8{
-    "C:\\Program Files\\qemu\\share\\edk2-riscv64-vars.fd",
-    "/usr/share/qemu-efi-riscv64/RISCV_VIRT_VARS.fd",
-    "/usr/share/qemu/edk2-riscv64-vars.fd",
-    "/usr/share/edk2/riscv/RISCV_VIRT_VARS.fd",
-    "/opt/homebrew/share/qemu/edk2-riscv64-vars.fd",
-};
 
 /// Host CLI entry point.
 pub fn main(init: std.process.Init) !void {
@@ -198,13 +154,10 @@ pub fn main(init: std.process.Init) !void {
         return error.MissingImage;
     };
 
-    const fw_code = findFirmware(io, fw_code_override, &default_code_candidates) orelse {
-        std.debug.print("qemu_runner: could not locate edk2-" ++ machine ++ "-code.fd; pass -Dfw-code=<path>\n", .{});
-        return error.FirmwareNotFound;
+    const fw_code = @import("firmware.zig").prepare(io, arena, fw_code_override, fw_vars_override, vars_out_path) catch |err| {
+        std.debug.print("qemu_runner: check the " ++ machine ++ " firmware pair (-Dfw-code and -Dfw-vars)\n", .{});
+        return err;
     };
-    const fw_vars_src = findFirmware(io, fw_vars_override, &default_vars_candidates);
-
-    try prepareWritableVars(io, arena, fw_vars_src, vars_out_path);
 
     // Test boots share only their own scratch disk. Interactive data lives
     // outside the build cache so installing a new kernel preserves user files.
@@ -822,45 +775,8 @@ fn runTestBoot(
     }
 }
 
-fn findFirmware(io: Io, override: ?[]const u8, candidates: []const []const u8) ?[]const u8 {
-    if (override) |p| {
-        if (fileExists(io, p)) return p;
-        return null;
-    }
-    for (candidates) |cand| {
-        if (fileExists(io, cand)) return cand;
-    }
-    return null;
-}
-
 fn fileExists(io: Io, path: []const u8) bool {
     const f = Io.Dir.cwd().openFile(io, path, .{}) catch return false;
     f.close(io);
     return true;
-}
-
-fn prepareWritableVars(io: Io, allocator: mem.Allocator, src: ?[]const u8, dst_path: []const u8) !void {
-    const cwd = Io.Dir.cwd();
-    if (std.fs.path.dirname(dst_path)) |parent| {
-        try cwd.createDirPath(io, parent);
-    }
-
-    const vars_buf = try allocator.alloc(u8, pflash_size);
-    @memset(vars_buf, 0);
-
-    if (src) |src_path| {
-        const src_bytes = try cwd.readFileAlloc(io, src_path, allocator, .limited(pflash_size + 4096));
-        if (arch == .x86_64 and src_bytes.len != pflash_size) return error.MismatchedFirmware;
-        const copy_len = @min(src_bytes.len, pflash_size);
-        @memcpy(vars_buf[0..copy_len], src_bytes[0..copy_len]);
-    } else if (arch == .x86_64) {
-        @import("ovmf.zig").initialize(vars_buf[0..pflash_size]);
-    }
-
-    const out_file = try cwd.createFile(io, dst_path, .{});
-    defer out_file.close(io);
-    var write_buf: [16 * 1024]u8 = undefined;
-    var fw = out_file.writer(io, &write_buf);
-    try fw.interface.writeAll(vars_buf);
-    try fw.flush();
 }
