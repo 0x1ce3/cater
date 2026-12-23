@@ -17,7 +17,7 @@ fn nowMs() u64 {
 }
 
 fn listen() !i32 {
-    const address = try local.Address.abstract(policy.endpoint);
+    const address = try local.Address.abstract(cater.service.endpoint);
     const opened = local.socket(p.SOCK_SEQPACKET | p.SOCK_NONBLOCK | p.SOCK_CLOEXEC);
     if (opened < 0) return error.Socket;
     const fd: i32 = @intCast(opened);

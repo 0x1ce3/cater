@@ -118,7 +118,8 @@ pub fn main(args: []const [:0]const u8, env: cater.command.Environment) u8 {
                     "UDP:       udp [-6] [--info] [--ttl hops] [--tos class] host port message [timeout-ms]\n" ++
                     "IPv6:      netinfo -6, netstat -6t, ping -6 ::1, nslookup -6 host, udp -6 --listen --info ff02::123%lo 4000\n" ++
                     "Streams:   tcp [-6] [--bench] host port ..., httpget http://[::1]:8080/, echod [-6] [--fork], udpechod [-6], muxd [-6|--dual]\n" ++
-                    "Services:  svc status [name], svc start|stop|restart name, svc check|apply file, svc reload\n" ++
+                    "Services:  svc status [name], svc start|stop|restart|wait name\n" ++
+                    "           svc enable|disable|ready name, svc check|apply file, svc reload\n" ++
                     "Logs:      dmesg [-w|-W] [-l levels], logger [-k] [-p priority] text, syslogd [-O file] [-s KiB] [-b copies]\n" ++
                     "Watches:   inotify [-v] [-e events] [-n count] [-t idle] path, tail [-n lines|-c bytes] [-f|-F] [file]\n" ++
                     "Locks:     flock [-s|-x] [-n|-w duration] [--fcntl] path command, lslocks [-b] [-p pid] [-i inode]\n" ++

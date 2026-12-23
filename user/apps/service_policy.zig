@@ -12,14 +12,12 @@ pub const capacity = 8;
 pub const max_file = 3072;
 /// Persisted source consumed at boot.
 pub const config_path = "/data/services.conf";
-/// Abstract socket reserved before any service or shell is started.
-pub const endpoint = "cater.init";
 /// A control packet starts with the verb and a newline, then its argument.
 pub const max_packet = max_file + 32;
 /// Reserved normal exit of the console shell started with --init.
 pub const poweroff_status = 100;
 /// Supported operations on PID 1's control socket.
-pub const Action = enum { status, start, stop, restart, reload, apply };
+pub const Action = enum { status, start, stop, restart, reload, apply, enable, disable, ready, wait };
 
 /// Names also identify private log files in /tmp.
 pub fn validName(name: []const u8) bool {
@@ -43,7 +41,7 @@ pub const Request = struct {
             .reload => arg.len == 0,
             .apply => arg.len <= max_file,
             .status => arg.len == 0 or validName(arg),
-            .start, .stop, .restart => validName(arg),
+            .start, .stop, .restart, .enable, .disable, .ready, .wait => validName(arg),
         };
         if (!ok) return error.BadRequest;
         return .{ .action = action, .arg = arg };
@@ -61,7 +59,14 @@ pub const Spec = struct {
     auto: bool,
     restart: Restart,
 
-    fn parse(line: []const u8) !Spec {
+    notify: bool,
+    requires_offset: u16,
+    requires_len: u8,
+    mode_offset: u16,
+    mode_len: u16,
+    line_number: u16,
+
+    fn parse(line: []const u8, offset: usize, number: usize) !Spec {
         var spec: Spec = undefined;
         const parsed = try parser.parse(line, &spec.bytes);
         if (parsed.count != 1 or parsed.output != null or parsed.background) return error.InvalidCommand;
@@ -69,12 +74,38 @@ pub const Spec = struct {
         if (args.len < 4 or !validName(args[0])) return error.InvalidService;
         spec.auto = if (eql(u8, args[1], "auto")) true else if (eql(u8, args[1], "manual")) false else return error.InvalidStartup;
         spec.restart = std.meta.stringToEnum(Restart, args[2]) orelse return error.InvalidPolicy;
-        if (args[3].len < 2 or args[3][0] != '/') return error.AbsolutePathRequired;
-        for (args[3..]) |arg| if (arg.len > 255) return error.ArgumentTooLong;
+        // Neither a valid name nor a mode can contain quoted whitespace.
+        // Preserve the exact source span so enable and disable can edit one word.
+        var words = std.mem.tokenizeAny(u8, line, " \t");
+        _ = words.next().?;
+        const mode = words.next().?;
+        spec.mode_offset = @intCast(offset + (@intFromPtr(mode.ptr) - @intFromPtr(line.ptr)));
+        spec.mode_len = @intCast(mode.len);
+        spec.line_number = @intCast(number);
         const base = @intFromPtr(&spec.bytes);
+        spec.notify = false;
+        spec.requires_offset = 0;
+        spec.requires_len = 0;
+        var first: usize = 3;
+        const prefix = "requires=";
+        while (first < args.len) : (first += 1) {
+            const word = args[first];
+            if (eql(u8, word, "notify")) {
+                if (spec.notify) return error.DuplicateOption;
+                spec.notify = true;
+            } else if (std.mem.startsWith(u8, word, prefix)) {
+                if (spec.requires_len != 0) return error.DuplicateOption;
+                const deps = word[prefix.len..];
+                if (deps.len == 0) return error.InvalidDependency;
+                spec.requires_offset = @intCast(@intFromPtr(deps.ptr) - base);
+                spec.requires_len = @intCast(deps.len);
+            } else break;
+        }
+        if (first == args.len or args[first].len < 2 or args[first][0] != '/') return error.AbsolutePathRequired;
+        for (args[first..]) |arg| if (arg.len > 255) return error.ArgumentTooLong;
         const last = args[args.len - 1];
         spec.name_len = @intCast(args[0].len);
-        spec.first = @intCast(@intFromPtr(args[3].ptr) - base);
+        spec.first = @intCast(@intFromPtr(args[first].ptr) - base);
         spec.end = @intCast(@intFromPtr(last.ptr) - base + last.len + 1);
         return spec;
     }
@@ -84,9 +115,14 @@ pub const Spec = struct {
         return self.bytes[0..self.name_len];
     }
 
+    /// Names are stored in the same owned record as the command.
+    pub fn requires(self: *const Spec) []const u8 {
+        return self.bytes[self.requires_offset..][0..self.requires_len];
+    }
+
     /// Compare executable and arguments independently of supervision policy.
     pub fn sameCommand(self: *const Spec, other: *const Spec) bool {
-        return eql(u8, self.bytes[self.first..self.end], other.bytes[other.first..other.end]);
+        return self.notify == other.notify and eql(u8, self.bytes[self.first..self.end], other.bytes[other.first..other.end]);
     }
 
     /// Fill a null-terminated exec vector borrowing this record through execve.
@@ -106,6 +142,68 @@ pub const Spec = struct {
 pub const Plan = struct {
     records: [capacity]Spec = undefined,
     count: usize = 0,
+    order: [capacity]usize = undefined,
+
+    fn index(self: *const Plan, name: []const u8) ?usize {
+        for (self.records[0..self.count], 0..) |*spec, i| {
+            if (eql(u8, name, spec.name())) return i;
+        }
+        return null;
+    }
+
+    fn validate(self: *Plan, number: *usize) !void {
+        const Set = std.bit_set.Static(capacity);
+        var edges: [capacity]Set = @splat(.empty);
+        for (self.records[0..self.count], 0..) |*spec, i| {
+            number.* = spec.line_number;
+            if (spec.requires_len == 0) continue;
+            var names = std.mem.splitScalar(u8, spec.requires(), ',');
+            while (names.next()) |name| {
+                if (!validName(name)) return error.InvalidDependency;
+                const j = self.index(name) orelse return error.UnknownDependency;
+                if (edges[i].isSet(j)) return error.DuplicateDependency;
+                edges[i].set(j);
+            }
+        }
+        // Follow unresolved edges from each entry. The first back edge
+        // identifies an actual cycle even if another service depends on it.
+        var complete = Set.empty;
+        for (0..self.count) |root| {
+            if (complete.isSet(root)) continue;
+            var stack: [capacity]usize = undefined;
+            var pending = Set.empty;
+            var depth: usize = 1;
+            stack[0] = root;
+            while (depth != 0) {
+                const i = stack[depth - 1];
+                pending.set(i);
+                const unmet = edges[i].differenceWith(complete);
+                if (unmet.findFirstSet()) |j| {
+                    if (pending.isSet(j)) {
+                        number.* = self.records[i].line_number;
+                        return error.DependencyCycle;
+                    }
+                    stack[depth] = j;
+                    depth += 1;
+                } else {
+                    self.order[complete.count()] = i;
+                    complete.set(i);
+                    pending.unset(i);
+                    depth -= 1;
+                }
+            }
+        }
+    }
+
+    /// Replace exactly one startup mode in the original validated file.
+    pub fn setStartup(self: *const Plan, input: []const u8, name: []const u8, auto: bool, out: *[max_file]u8) ![]const u8 {
+        const spec = &self.records[self.index(name) orelse return error.UnknownService];
+        if (spec.auto == auto) return input;
+        const from = spec.mode_offset;
+        const to = from + spec.mode_len;
+        const mode: []const u8 = if (auto) "auto" else "manual";
+        return std.fmt.bufPrint(out, "{s}{s}{s}", .{ input[0..from], mode, input[to..] }) catch error.ConfigurationTooLarge;
+    }
 
     /// Report a one-based failing line. Zero denotes a file-wide error.
     pub fn parse(self: *Plan, input: []const u8, number: *usize) !void {
@@ -119,13 +217,14 @@ pub const Plan = struct {
             const line = std.mem.trim(u8, raw, " \t\r");
             if (line.len == 0 or line[0] == '#') continue;
             if (self.count == capacity) return error.TooManyServices;
-            const spec = try Spec.parse(line);
+            const spec = try Spec.parse(line, @intFromPtr(line.ptr) - @intFromPtr(input.ptr), number.*);
             for (self.records[0..self.count]) |*record| {
                 if (eql(u8, record.name(), spec.name())) return error.DuplicateName;
             }
             self.records[self.count] = spec;
             self.count += 1;
         }
+        try self.validate(number);
         number.* = 0;
     }
 };
@@ -134,7 +233,7 @@ pub const Plan = struct {
 /// separate so a deliberate stop cannot trigger an automatic restart.
 pub const State = struct {
     pid: u32 = 0,
-    phase: enum { stopped, waiting, running, stopping, failed } = .stopped,
+    phase: enum { stopped, waiting, starting, running, timeout, stopping, failed } = .stopped,
     due: u64 = 0,
     started: u64 = 0,
     starts: u32 = 0,
@@ -176,9 +275,36 @@ pub const State = struct {
         self.starts +|= 1;
     }
 
+    /// A notifying service cannot release its dependents before it is ready.
+    pub fn awaitReady(self: *State, now: u64) void {
+        self.phase = .starting;
+        self.due = now +| 3000;
+    }
+
+    /// Only the live session can acknowledge the current generation.
+    pub fn ready(self: *State, session: i64, now: u64) !void {
+        if (self.phase != .starting or self.due <= now) return error.NotStarting;
+        if (session != self.pid) return error.WrongSession;
+        self.phase = .running;
+        self.due = 0;
+    }
+
+    /// Kill an unresponsive process once, then let wait4 own its exit.
+    pub fn expired(self: *State, now: u64) bool {
+        if (self.due > now or (self.phase != .starting and self.phase != .stopping)) return false;
+        if (self.phase == .starting) self.phase = .timeout;
+        self.due = std.math.maxInt(u64);
+        return true;
+    }
+
     /// Schedule at most four retries after a short run. A service which
     /// survives ten seconds earns a fresh retry budget.
-    pub fn exited(self: *State, policy: Restart, code: u8, now: u64) void {
+    pub fn exited(self: *State, policy: Restart, status: u8, now: u64) void {
+        const code: u8 = switch (self.phase) {
+            .timeout => 124,
+            .starting => if (status == 0) 125 else status,
+            else => status,
+        };
         self.pid = 0;
         self.last = code;
         if (self.phase == .stopping) {
@@ -279,4 +405,67 @@ test "service configuration limits and command changes" {
     try std.testing.expectError(error.InvalidText, plan.parse("#\xff", &line));
     try std.testing.expectError(error.UnclosedQuote, plan.parse("bad auto always /bin/a 'x", &line));
     try std.testing.expectEqualStrings("job", (try Request.parse("restart\njob")).arg);
+}
+
+test "service plans resolve forward references and reject broken chains with a source line" {
+    var plan: Plan = .{};
+    var line: usize = 0;
+    try plan.parse("web auto always requires=db,logs /web\n" ++
+        "logs auto never notify /bin/syslogd\n" ++
+        "db manual never notify requires=logs /bin/db\n", &line);
+    try std.testing.expectEqualSlices(usize, &.{ 1, 2, 0 }, plan.order[0..3]);
+    try std.testing.expectEqualStrings("db,logs", plan.records[0].requires());
+    try std.testing.expect(plan.records[1].notify);
+    try std.testing.expectError(error.UnknownDependency, plan.parse("\nweb auto never requires=missing /w", &line));
+    try std.testing.expectEqual(2, line);
+    try std.testing.expectError(error.DependencyCycle, plan.parse("# loop\nweb auto never requires=db /w\ndb manual never requires=web /d", &line));
+    try std.testing.expectEqual(3, line);
+    try std.testing.expectError(error.DependencyCycle, plan.parse("w auto never requires=w /w", &line));
+    try std.testing.expectError(error.DuplicateDependency, plan.parse("w auto never requires=x,x /w\nx manual never /x", &line));
+    try std.testing.expectError(error.InvalidDependency, plan.parse("w auto never requires=,w /w", &line));
+    try std.testing.expectError(error.DuplicateOption, plan.parse("w auto never notify notify /w", &line));
+    try std.testing.expectError(error.AbsolutePathRequired, plan.parse("w auto never notify", &line));
+}
+
+test "an isolated startup edit preserves comments, quoting, arguments and newlines" {
+    const first = "# auto is a comment\r\n\t'web'\t";
+    const last = " never /bin/echo 'auto manual'\r\nother manual never /bin/sh";
+    const input = first ++ "'man'ual" ++ last;
+    var plan: Plan = .{};
+    var line: usize = 0;
+    try plan.parse(input, &line);
+    var out: [max_file]u8 = undefined;
+    try std.testing.expectEqualStrings(first ++ "auto" ++ last, try plan.setStartup(input, "web", true, &out));
+    try std.testing.expectEqualStrings(input, try plan.setStartup(input, "web", false, &out));
+    try std.testing.expectError(error.UnknownService, plan.setStartup(input, "gone", true, &out));
+    const run = "w auto never /w\n#";
+    var full: [max_file]u8 = @splat('x');
+    @memcpy(full[0..run.len], run);
+    try plan.parse(&full, &line);
+    try std.testing.expectError(error.ConfigurationTooLarge, plan.setStartup(&full, "w", false, &out));
+    try std.testing.expectError(error.BadRequest, Request.parse("disable\n"));
+    try std.testing.expectError(error.BadRequest, Request.parse("ready\nbad/service"));
+}
+
+test "readiness belongs to one session and a missed deadline uses the retry budget" {
+    var s: State = .{};
+    s.launched(42, 40);
+    s.awaitReady(40);
+    try std.testing.expectError(error.WrongSession, s.ready(43, 41));
+    try s.ready(42, 42);
+    try std.testing.expect(!s.expired(8000));
+    try std.testing.expectError(error.NotStarting, s.ready(42, 42));
+    s.exited(.always, 0, 100);
+    s.launched(43, 400);
+    s.awaitReady(400);
+    try std.testing.expect(!s.expired(3399));
+    try std.testing.expectError(error.NotStarting, s.ready(43, 3400));
+    try std.testing.expect(s.expired(3400));
+    try std.testing.expect(!s.expired(3401));
+    s.exited(.@"on-failure", 137, 3410);
+    try std.testing.expect(s.phase == .waiting and s.last == 124 and s.due == 3910);
+    s.launched(44, 4000);
+    s.awaitReady(4000);
+    s.exited(.never, 0, 4100);
+    try std.testing.expect(s.phase == .failed and s.last == 125);
 }

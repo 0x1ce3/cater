@@ -5,37 +5,31 @@ const std = @import("std");
 const cater = @import("cater");
 const api = cater.posix;
 const io = cater.io;
-const p = cater.abi.posix;
-const local = cater.local;
 const policy = @import("service_policy.zig");
 
 const usage =
     \\usage: svc status [NAME] | start NAME | stop NAME | restart NAME
+    \\       svc enable NAME | disable NAME | wait NAME | ready NAME
     \\       svc check FILE | apply FILE | reload
     \\  apply validates and replaces /data/services.conf. reload reads it.
-    \\  Format: NAME auto|manual never|on-failure|always /path [args...]
+    \\  Format: NAME auto|manual never|on-failure|always [notify] [requires=a,b] /path [args...]
     \\
 ;
 
 fn request(packet: []const u8) !void {
-    const address = try local.Address.abstract(policy.endpoint);
-    const opened = local.socket(p.SOCK_SEQPACKET | p.SOCK_CLOEXEC | p.SOCK_NONBLOCK);
-    if (opened < 0) return error.Socket;
-    const fd: i32 = @intCast(opened);
-    defer _ = api.close(fd);
-    if (local.connect(fd, &address) != 0) return error.Unavailable;
-    var peer: p.Ucred = undefined;
-    if (local.peerCredentials(fd, &peer) != 0 or peer.pid != 1) return error.InvalidController;
-    if (local.send(fd, packet, &.{}, p.MSG_NOSIGNAL) != packet.len) return error.Send;
-    var poll = [_]p.PollFd{.{ .fd = fd, .events = p.POLLIN }};
     const deadline = try cater.events.Deadline.init(5 * std.time.ns_per_s);
-    if (!try deadline.wait(&poll)) return error.Timeout;
     var reply: [policy.max_packet]u8 = undefined;
-    const n = api.recv(fd, &reply, 0);
-    if (n <= 1) return error.NoReply;
-    const success = reply[0] == 0;
-    try io.writeFully(if (success) 1 else 2, reply[1..@intCast(n)]);
-    if (!success) return error.Rejected;
+    while (true) {
+        const result = try cater.service.exchange(packet, &reply, deadline);
+        switch (result.status) {
+            .ok => return io.writeFully(1, result.text),
+            .rejected => {
+                try io.writeFully(2, result.text);
+                return error.Rejected;
+            },
+            .pending => _ = api.nanosleep(&.{ .tv_nsec = 50 * std.time.ns_per_ms }),
+        }
+    }
 }
 
 fn run(args: []const [:0]const u8) !void {

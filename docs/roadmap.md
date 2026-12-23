@@ -30,6 +30,7 @@ for reproducible examples.
 | M74 | Separate writable ext2 volumes, owner permissions, hard links and symbolic links |
 | M75 | lwext4, interrupted write recovery, temporary Unix links and two build profiles |
 | M76 | FatFs for the EFI partition and four writable data formats, shared disk recovery and raw exports |
+| M77 | Persistent service controls, dependency ordering, readiness notifications and bounded waits |
 
 ## Repository maintenance
 
@@ -148,11 +149,24 @@ The default data file is now `cater-fat32.img`.
 **Checks and limits.** The [M76 report](history/verification/m76.md)
 covers interrupted writes, Linux interoperability and the two build
 profiles. Writable FAT data disks require the recovery area. Unix links
-and mode bits require ext or temporary storage. Full hosted acceptance is pending.
+and mode bits require ext or temporary storage.
+[Full hosted acceptance](https://github.com/0x1ce3/cater/actions/runs/51381438569) is pending.
+
+## M77 completed locally
+
+**Service reliability.** [PID 1](userspace/processes.md#service-supervision)
+validates prerequisites before publishing a plan and stops dependents
+when a required service exits. [The client](guides/services.md) can
+enable or disable an entry, acknowledge startup and wait for readiness.
+
+**Checks and limits.** The [M77 report](history/verification/m77.md)
+covers two ordinary boots and two self-test boots per target. Services
+must stay in the foreground. A readiness acknowledgement covers startup
+only. Full hosted acceptance is pending.
 
 ## Open work
 
-- **Services.** Validate dependencies before applying a configuration and report blocked starts.
+- **Services.** Consider configurable startup deadlines and ongoing health checks.
 - **Storage.** Evaluate additional upstream libraries for read-only optical media and NTFS.
 - **Userspace compatibility.** Track [Linux ABI gaps](userspace/overview.md#system-calls-used-by-the-fixtures), including priority-inheritance futexes and additional C runtimes.
 - **PCIe.** Add conventional MSI and hotplug while preserving INTx fallback.
@@ -160,9 +174,9 @@ and mode bits require ext or temporary storage. Full hosted acceptance is pendin
 
 ### Proposed next milestone
 
-M77 should improve PID 1 supervision and persistent startup controls.
-Test dependency failures, replacement, restart and shutdown on all
-three targets with the interactive shell and offline disk checks.
+M78 should add Linux vector waits and process TLS setup. Check NPTL,
+shared and private futex queues, interruption, cleanup and error codes
+with GNU and musl programs on all three architectures.
 
 ## Verification
 
@@ -199,3 +213,4 @@ Historical test totals describe the version that was tested.
 | [M74](history/verification/m74.md) | ext2 disk images, Unix permissions, links and directory moves |
 | [M75](history/verification/m75.md) | Library-backed ext volumes, log replay and build profiles |
 | [M76](history/verification/m76.md) | FatFs boot and data volumes, recovery and Linux checks |
+| [M77](history/verification/m77.md) | Persistent service settings, startup ordering and readiness |

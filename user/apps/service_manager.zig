@@ -32,15 +32,22 @@ const Entry = struct {
             };
         }
         self.state.launched(if (child > 0) @intCast(child) else 0, now);
-        if (child < 0) self.state.exited(self.spec.restart, 125, now);
+        if (child < 0) {
+            self.state.exited(self.spec.restart, 125, now);
+        } else if (self.spec.notify) self.state.awaitReady(now);
     }
 
-    fn status(self: *const Entry, writer: *Writer) !void {
+    fn status(self: *const Entry, missing: ?[]const u8, writer: *Writer) !void {
         const s = &self.state;
-        try writer.print("{s} {s} pid={d} starts={d} last={?d} {s} {s}\n", .{
-            self.spec.name(),                                          @tagName(s.phase),           s.pid, s.starts, s.last,
+        const blocked = s.phase == .waiting and missing != null;
+        try writer.print("{s} {s} pid={d} starts={d} last={?d} {s} {s}", .{
+            self.spec.name(),                                          if (blocked) "blocked" else @tagName(s.phase), s.pid, s.starts, s.last,
             if (self.spec.auto) @as([]const u8, "auto") else "manual", @tagName(self.spec.restart),
         });
+        if (self.spec.notify) try writer.writeAll(" notify");
+        if (self.spec.requires_len != 0) try writer.print(" requires={s}", .{self.spec.requires()});
+        if (blocked) try writer.print(" waiting-for={s}", .{missing.?});
+        try writer.writeByte('\n');
     }
 };
 
@@ -65,7 +72,9 @@ fn execService(spec: *const Spec) !noreturn {
     if (api.sigprocmask(p.SIG_SETMASK, &@as(u64, 0), null) < 0) return error.SignalMask;
     var args: [@import("shell_parser.zig").max_args:null]?[*:0]const u8 = undefined;
     spec.argv(&args);
-    const env = [_:null]?[*:0]const u8{"PATH=/bin:/usr/bin"};
+    var setting: [48]u8 = undefined;
+    const notify = try std.fmt.bufPrintSentinel(&setting, "CATER_NOTIFY={s}", .{spec.name()}, 0);
+    const env = [_:null]?[*:0]const u8{ "PATH=/bin:/usr/bin", if (spec.notify) notify.ptr else null };
     const rc = api.execve(args[0].?, &args, &env);
     io.eprint("init: exec failed ({d})\n", .{rc});
     api.exitGroup(if (rc == p.negErrno(.ENOENT)) 127 else 126);
@@ -75,10 +84,24 @@ fn execService(spec: *const Spec) !noreturn {
 pub const Manager = struct {
     entries: [policy.capacity * 2]?Entry = @splat(null),
 
-    fn find(self: *Manager, name: []const u8) ?*Entry {
-        for (&self.entries) |*slot| if (slot.*) |*entry| {
-            if (std.mem.eql(u8, entry.spec.name(), name)) return entry;
+    order: [policy.capacity]usize = undefined,
+    count: usize = 0,
+    source: [policy.max_file]u8 = undefined,
+    length: usize = 0,
+
+    fn index(self: *Manager, name: []const u8) ?usize {
+        for (&self.entries, 0..) |*slot, i| if (slot.*) |*entry| {
+            if (std.mem.eql(u8, entry.spec.name(), name)) return i;
         };
+        return null;
+    }
+
+    fn missing(self: *Manager, spec: *const Spec) ?[]const u8 {
+        var names = std.mem.tokenizeScalar(u8, spec.requires(), ',');
+        while (names.next()) |name| {
+            const required = &self.entries[self.index(name) orelse return name].?;
+            if (required.removed or required.state.phase != .running) return name;
+        }
         return null;
     }
 
@@ -103,8 +126,12 @@ pub const Manager = struct {
                 if (entry.state.pid == 0) slot.* = null;
             }
         };
-        for (plan.records[0..plan.count]) |*spec| {
-            if (self.find(spec.name())) |entry| {
+        self.count = plan.count;
+        for (plan.order[0..plan.count], 0..) |record, position| {
+            const spec = &plan.records[record];
+            if (self.index(spec.name())) |i| {
+                self.order[position] = i;
+                const entry = &self.entries[i].?;
                 if (entry.removed or !entry.spec.sameCommand(spec)) {
                     entry.stop(spec.auto, now);
                 } else if (entry.spec.auto != spec.auto) {
@@ -113,8 +140,9 @@ pub const Manager = struct {
                 entry.spec = spec.*;
                 entry.removed = false;
             } else {
-                for (&self.entries) |*slot| {
+                for (&self.entries, 0..) |*slot, i| {
                     if (slot.* != null) continue;
+                    self.order[position] = i;
                     slot.* = .{ .spec = spec.* };
                     if (spec.auto) slot.*.?.state.start();
                     break;
@@ -130,8 +158,22 @@ pub const Manager = struct {
         try plan.parse(bytes, line);
         try self.checkSpace(&plan);
         if (source != null) try config.publish(bytes, now);
+        @memcpy(self.source[0..bytes.len], bytes);
+        self.length = bytes.len;
         self.reconcile(&plan, now);
         return plan.count;
+    }
+
+    fn setStartup(self: *Manager, name: []const u8, auto: bool, now: u64, line: *usize) !void {
+        var data: [policy.max_file + 1]u8 = undefined;
+        const bytes = try config.read(policy.config_path, &data);
+        // A mode change must never silently publish unrelated external edits.
+        if (!std.mem.eql(u8, self.source[0..self.length], bytes)) return error.ConfigurationChanged;
+        var plan: Plan = .{};
+        try plan.parse(bytes, line);
+        var out: [policy.max_file]u8 = undefined;
+        const edited = try plan.setStartup(bytes, name, auto, &out);
+        if (edited.ptr != bytes.ptr) _ = try self.load(edited, now, line);
     }
 
     /// Invalid or absent boot configuration must leave a usable shell.
@@ -170,45 +212,69 @@ pub const Manager = struct {
     /// Run due transitions and return the earliest remaining deadline.
     pub fn advance(self: *Manager, now: u64) u64 {
         var next: u64 = std.math.maxInt(u64);
+        // Every prerequisite is visited first. A loss therefore propagates
+        // through a whole chain in one pass without polling blocked entries.
+        for (self.order[0..self.count]) |index_in_table| {
+            const entry = &self.entries[index_in_table].?;
+            const s = &entry.state;
+            if (self.missing(&entry.spec) != null) {
+                if (s.phase == .running or s.phase == .starting) entry.stop(true, now);
+            } else if (s.phase == .waiting) {
+                if (s.due <= now) entry.launch(now);
+                if (s.phase == .waiting) next = @min(next, s.due);
+            }
+            if (s.phase == .starting) {
+                if (s.expired(now)) signal(s.pid, p.SIGKILL) else next = @min(next, s.due);
+            }
+        }
+        // Retiring groups are deliberately absent from the new plan.
         for (&self.entries) |*slot| if (slot.*) |*entry| {
             const s = &entry.state;
-            if (s.phase == .waiting and s.due <= now) entry.launch(now);
-            if (s.phase == .stopping and s.due <= now) {
-                signal(s.pid, p.SIGKILL);
-                s.due = std.math.maxInt(u64);
-            }
-            if (s.phase == .waiting or s.phase == .stopping) next = @min(next, s.due);
+            if (s.phase != .stopping) continue;
+            if (s.expired(now)) signal(s.pid, p.SIGKILL) else next = @min(next, s.due);
         };
         return next;
     }
 
-    fn command(self: *Manager, request: policy.Request, now: u64, line: *usize, output: *Writer) !void {
+    fn command(self: *Manager, request: policy.Request, fd: i32, now: u64, line: *usize, output: *Writer) !void {
         if (request.action == .apply or request.action == .reload) {
             const count = try self.load(if (request.action == .apply) request.arg else null, now, line);
+            _ = self.advance(now);
             try output.print("loaded {d} services\n", .{count});
             return;
         }
         if (request.action == .status and request.arg.len == 0) {
-            var found = false;
-            for (&self.entries) |*slot| if (slot.*) |*entry| {
-                if (entry.removed) continue;
-                try entry.status(output);
-                found = true;
-            };
-            if (!found) try output.writeAll("no services configured\n");
+            for (self.order[0..self.count]) |i| {
+                const entry = &self.entries[i].?;
+                try entry.status(self.missing(&entry.spec), output);
+            }
+            if (self.count == 0) try output.writeAll("no services configured\n");
             return;
         }
-        const entry = self.find(request.arg) orelse return error.UnknownService;
+        const entry = &self.entries[self.index(request.arg) orelse return error.UnknownService].?;
         if (entry.removed) return error.UnknownService;
         switch (request.action) {
-            .status => {},
+            .status, .wait => {},
+            .enable, .disable => try self.setStartup(request.arg, request.action == .enable, now, line),
+            .ready => {
+                var peer: p.Ucred = undefined;
+                if (local.peerCredentials(fd, &peer) != 0 or peer.pid <= 0) return error.WrongSession;
+                try entry.state.ready(api.getsid(@intCast(peer.pid)), now);
+            },
             .start => entry.state.start(),
             .restart => entry.stop(true, now),
             .stop => entry.stop(false, now),
             else => unreachable,
         }
         _ = self.advance(now);
-        try entry.status(output);
+        if (request.action == .wait) switch (entry.state.phase) {
+            .running => {},
+            .failed => return error.ServiceFailed,
+            .stopped => return error.ServiceStopped,
+            .stopping => if (!entry.state.restart_after_stop) return error.ServiceStopped else return error.Pending,
+            else => return error.Pending,
+        };
+        try entry.status(self.missing(&entry.spec), output);
     }
 
     /// Consume at most one complete request. Never let a stalled client
@@ -227,9 +293,9 @@ pub const Manager = struct {
             error.BadRequest
         else
             policy.Request.parse(data[0..@intCast(n)]);
-        const result = if (request) |r| self.command(r, now, &line, &out) else |err| err;
+        const result = if (request) |r| self.command(r, fd, now, &line, &out) else |err| err;
         result catch |err| {
-            reply[0] = 1;
+            reply[0] = if (err == error.Pending) 2 else 1;
             out = Writer.fixed(reply[1..]);
             if (line != 0) {
                 out.print("svc: line {d}: {s}\n", .{ line, @errorName(err) }) catch return;
