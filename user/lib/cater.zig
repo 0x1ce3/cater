@@ -52,6 +52,8 @@ pub const procfs = @import("procfs.zig");
 pub const locks = @import("locks.zig");
 /// Checked directory iteration and depth-first traversal.
 pub const directory = @import("directory.zig");
+/// Create or replace directory entries with symbolic or hard links.
+pub const links = @import("links.zig");
 /// Parent and child synchronization for process group launch.
 pub const JobGate = @import("job_gate.zig");
 /// Command lookup and execution with the calling process environment.

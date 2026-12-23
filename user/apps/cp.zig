@@ -16,7 +16,7 @@ fn metadata(fd: i32) !abi.Stat {
 
 fn lookup(parent: i32, name: [:0]const u8) !?abi.Stat {
     var st: abi.Stat = undefined;
-    const rc = api.fstatat(parent, name.ptr, &st, 0);
+    const rc = api.fstatat(parent, name.ptr, &st, abi.AT_SYMLINK_NOFOLLOW);
     if (rc == abi.negErrno(.ENOENT)) return null;
     if (rc < 0) return error.StatFailed;
     return st;
@@ -50,7 +50,9 @@ fn ensureDirectory(parent: i32, name: [:0]const u8, forbidden: u64) !i32 {
         if (st.st_ino == forbidden) return error.CopyIntoSelf;
         if (st.st_mode & abi.S_IFMT != abi.S_IFDIR) return error.NotDirectory;
     } else if (api.mkdirat(parent, name.ptr, 0o755) < 0) return error.MkdirFailed;
-    return dir.open(parent, name.ptr);
+    const fd = api.openat(parent, name.ptr, abi.O_RDONLY | abi.O_DIRECTORY | abi.O_NOFOLLOW, 0);
+    if (fd < 0) return error.DirectoryOpenFailed;
+    return @intCast(fd);
 }
 
 fn transfer(input: i32, output: i32, stamps: Copy.DirectoryState) !void {
@@ -79,6 +81,7 @@ const Copy = struct {
     exclusive: bool = false,
     recursive: bool = false,
     preserve: bool = false,
+    physical: bool = false,
     output_ino: u64 = 0,
 
     /// A pre-read snapshot keeps directory access times stable across traversal.
@@ -129,9 +132,27 @@ const Copy = struct {
         return error.TemporaryNamesBusy;
     }
 
-    /// Copy a regular child using its two parent handles.
+    fn symbolic(self: Copy, parent: i32, old: [:0]const u8, out: i32, name: [:0]const u8) !void {
+        var text: [4096]u8 = undefined;
+        const n = api.readlinkat(parent, old.ptr, text[0 .. text.len - 1]);
+        if (n < 0) return error.ReadlinkFailed;
+        const len: usize = @intCast(n);
+        text[len] = 0;
+        var src: abi.Stat = undefined;
+        var dst: abi.Stat = undefined;
+        if (api.fstatat(parent, old.ptr, &src, abi.AT_SYMLINK_NOFOLLOW) < 0) return error.StatFailed;
+        if (api.fstatat(out, name.ptr, &dst, abi.AT_SYMLINK_NOFOLLOW) == 0 and dst.st_ino == src.st_ino)
+            return error.SameFile;
+        const rc = cater.links.install(.{ .symbolic = text[0..len :0] }, out, name, !self.exclusive);
+        if (rc == abi.negErrno(.EEXIST)) return error.AlreadyExists;
+        if (rc < 0) return error.SymlinkFailed;
+    }
+
+    /// Copy a child using its two parent handles. Never descend through
+    /// a symbolic link encountered inside a directory tree.
     pub fn file(self: Copy, parent: i32, output: ?i32, entry: abi.Dirent, path: []const u8) !void {
         errdefer cater.io.eprint("cp: failed at {s}\n", .{path});
+        if (entry.kind == abi.DT_LNK) return self.symbolic(parent, entry.name, output.?, entry.name);
         if (entry.kind != abi.DT_REG) return error.NotRegular;
         const input = try source(parent, entry.name);
         defer _ = api.close(input);
@@ -148,9 +169,14 @@ const Copy = struct {
 
     fn run(self: *Copy, src: [:0]const u8, dst: [:0]const u8) !void {
         if (src.len == 0 or dst.len == 0) return error.EmptyPath;
-        const input = try source(abi.AT_FDCWD, src);
-        defer _ = api.close(input);
-        const st = try metadata(input);
+        var st: abi.Stat = undefined;
+        const link = (self.physical or self.recursive) and
+            api.fstatat(abi.AT_FDCWD, src.ptr, &st, abi.AT_SYMLINK_NOFOLLOW) == 0 and st.st_mode & abi.S_IFMT == abi.S_IFLNK;
+        const input = if (link) -1 else try source(abi.AT_FDCWD, src);
+        defer if (!link) {
+            _ = api.close(input);
+        };
+        if (!link) st = try metadata(input);
         const tree = st.st_mode & abi.S_IFMT == abi.S_IFDIR;
         if (tree and !self.recursive) return error.RecursiveFlagRequired;
         const info = try lookup(abi.AT_FDCWD, dst);
@@ -165,6 +191,7 @@ const Copy = struct {
         const parent = try dir.open(abi.AT_FDCWD, try terminated(&parent_buf, if (into) dst else prefix));
         defer _ = api.close(parent);
         const name = (try terminated(&name_buf, leaf))[0..leaf.len :0];
+        if (link) return self.symbolic(abi.AT_FDCWD, src, parent, name);
         if (!tree) return self.regular(input, parent, name);
         try checkParent(parent, st.st_ino);
         const output = try ensureDirectory(parent, name, st.st_ino);
@@ -197,6 +224,7 @@ pub fn main(args: []const [:0]const u8) u8 {
         for (flag[1..]) |c| switch (c) {
             'r', 'R' => copy.recursive = true,
             'n' => copy.exclusive = true,
+            'P' => copy.physical = true,
             'p' => copy.preserve = true,
             else => return usage(),
         };
@@ -210,6 +238,6 @@ pub fn main(args: []const [:0]const u8) u8 {
 }
 
 fn usage() u8 {
-    cater.io.eprint("usage: cp [-rnp] [--preserve=timestamps] source destination\n", .{});
+    cater.io.eprint("usage: cp [-rnpP] [--preserve=timestamps] source destination\n", .{});
     return 2;
 }

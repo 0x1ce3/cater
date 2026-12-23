@@ -3,6 +3,7 @@
 
 comptime {
     _ = @import("apps/cpu_args.zig");
+    _ = @import("apps/file_mode.zig");
     _ = @import("apps/limit_args.zig");
     _ = @import("apps/lock_args.zig");
     _ = @import("apps/monitor_args.zig");
