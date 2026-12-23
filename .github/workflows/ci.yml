@@ -67,6 +67,20 @@ jobs:
         run: zig build fmt-check -j1
       - name: Run host unit tests
         run: zig build test -j1 --summary all
+      - name: Check the lean profile and source distribution
+        if: needs.plan.outputs.scope == 'full'
+        shell: bash
+        run: |
+          zig build test -Dext4=false -j1 --summary all
+          zig build sources -j1 -p full
+          zig build sources -j1 -p lean -Dext4=false
+          test -f full/source/build.zig.zon
+          test -f full/share/cater/ext4/lwext4/LICENSE
+          test -f lean/share/cater/lean/lwext4/src/ext4.c
+          for file in ext4_extent.c ext4_xattr.c; do
+            test -f "full/share/cater/ext4/lwext4/src/$file"
+            test ! -e "lean/share/cater/lean/lwext4/src/$file"
+          done
       - name: Check the AArch64 guest ABI on the host
         if: needs.plan.outputs.scope == 'full'
         run: zig build test -Darch=aarch64 -j1 --summary all

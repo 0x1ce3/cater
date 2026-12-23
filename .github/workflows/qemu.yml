@@ -87,6 +87,23 @@ jobs:
           zig build -j1 -Darch="$GUEST" test-ext2 -- "${options[@]}" 2>&1 | tee qemu.log
           e2fsck -fn ext2.img 2>&1 | tee -a qemu.log
 
+      - name: Verify ext3 and ext4 transactions and Linux interoperability
+        if: inputs.full && matrix.group == 'base'
+        shell: bash
+        run: |
+          for family in ext3 ext4; do
+            options=(--save "$family.img")
+            if [[ "$GUEST" != aarch64 ]]; then
+              size=4096
+              if [[ "$GUEST" == x86_64 ]]; then size=1024; fi
+              mke2fs -q -F -t "$family" -b "$size" -m 0 "$family-seed.img" "$((33554432 / size))"
+              options+=(--seed "$family-seed.img")
+            fi
+            zig build -j1 -Darch="$GUEST" "test-$family" -- "${options[@]}" 2>&1 | tee qemu.log
+            e2fsck -fn "$family.img" 2>&1 | tee -a qemu.log
+          done
+          zig build -j1 -Darch="$GUEST" -Dext4=false test-ext2 2>&1 | tee qemu.log
+
       - name: Check optimized syscall stack usage under QEMU
         if: inputs.full && matrix.group == 'base'
         shell: bash
