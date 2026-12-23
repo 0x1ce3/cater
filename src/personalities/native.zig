@@ -21,7 +21,7 @@ const pci = @import("../drivers/bus/pci.zig");
 const net = @import("../subsystems/net/mod.zig");
 const proc_mod = @import("../subsystems/proc/process.zig");
 const fd_table_mod = @import("../subsystems/proc/fd_table.zig");
-const sifive_test = @import("../drivers/system/sifive_test.zig");
+const power = @import("../drivers/system/power.zig");
 const posix = @import("../abi/posix.zig");
 const native = @import("../abi/native.zig");
 const posix_personality = @import("posix.zig");
@@ -612,8 +612,8 @@ fn sysDebugPoweroff(proc: *Process, exit_code: u64) i64 {
         if (proc_mod.parentId(proc) != 1) return negErrno(.EPERM);
     }
     if (exit_code == 0) {
-        sifive_test.primary.passExit();
+        power.passExit();
     } else {
-        sifive_test.primary.failExit(@truncate(exit_code));
+        power.failExit(@truncate(exit_code));
     }
 }

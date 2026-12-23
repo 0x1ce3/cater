@@ -4,7 +4,7 @@
 const log = @import("../ke/log.zig");
 const vfs = @import("../subsystems/vfs/mod.zig");
 const proc_mod = @import("../subsystems/proc/process.zig");
-const sifive_test = @import("../drivers/system/sifive_test.zig");
+const power = @import("../drivers/system/power.zig");
 
 /// Entry point spawned on CPU 0 as a schedulable kernel thread when `-Dktest=true`.
 pub fn runAll(_: usize) void {
@@ -30,5 +30,5 @@ pub fn runAll(_: usize) void {
     }
 
     log.writeRaw("[KTEST] ALL TESTS PASSED\r\n");
-    sifive_test.primary.passExit();
+    power.passExit();
 }

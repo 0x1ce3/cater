@@ -14,7 +14,7 @@ busybox grep btime /proc/stat
 
 [`date`](../../user/apps/date.zig) reads UTC. Use `-d` to convert Unix seconds with an optional fraction or a calendar date such as `2024-02-29T12:00:00Z`. `-I` prints the date only. `date --help` lists supported formats. `--rtc` samples hardware directly.
 
-The [system clock](../userspace/processes.md#wall-clock-and-deadlines) starts from a live RTC discovered through the device tree or the Arm EFI runtime clock. If neither is usable, Cater uses the firmware boot timestamp when available. Firmware can supply a stale date. With neither source the Unix clock starts at zero. The clock is read-only. Elapsed time, timeouts and CPU counters are independent of the date.
+The [system clock](../userspace/processes.md#wall-clock-and-deadlines) starts from a live device-tree RTC, the Arm EFI runtime clock or Q35 CMOS. If the live clock is unavailable, Cater uses the firmware boot timestamp when available. Firmware can supply a stale date. With neither source the Unix clock starts at zero. The clock is read-only. Elapsed time, timeouts and CPU counters are independent of the date.
 
 Use `zig build run -Dclock=firmware` to omit hardware or `-Dclock=uptime` to omit both sources. Hardware clock nodes are absent in those modes. `test-qemu` sets the virtual RTC to a leap day on both boots. Interactive runs use the host's current date by default.
 

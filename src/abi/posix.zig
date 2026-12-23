@@ -506,6 +506,10 @@ pub const RobustListHead = extern struct {
 
 /// Linux clone flags for a single thread group with shared resources.
 pub const Clone = struct {
+    /// The System V clone stub pushes one argument before the syscall and
+    /// pops it before calling the entry point. Other targets require 16 bytes.
+    pub const stack_alignment: u64 = if (arch == .x86_64) 8 else 16;
+
     /// Linux vfork and posix_spawn request CLONE_VM | CLONE_VFORK | SIGCHLD.
     pub const vfork: u64 = 0x100 | 0x4000 | SIGCHLD;
     /// Address space, filesystem view, descriptors, dispositions and thread group.
@@ -736,8 +740,8 @@ pub const SignalFdInfo = extern struct {
 
 test "signal descriptors preserve Linux 64-bit record alignment" {
     const t = std.testing;
-    try t.expectEqual(74, Sys.signalfd4);
-    try t.expectEqual(240, Sys.rt_tgsigqueueinfo);
+    try t.expectEqual(if (arch == .x86_64) 289 else 74, Sys.signalfd4);
+    try t.expectEqual(if (arch == .x86_64) 297 else 240, Sys.rt_tgsigqueueinfo);
     try t.expectEqual(128, @sizeOf(SigInfo));
     try t.expectEqual(32, @offsetOf(SigInfo, "utime"));
     try t.expectEqual(40, @offsetOf(SigInfo, "stime"));
@@ -997,9 +1001,11 @@ pub const EPOLLONESHOT: u32 = 1 << 30;
 /// Request edge-triggered delivery.
 pub const EPOLLET: u32 = 1 << 31;
 
-/// Linux asm-generic epoll_event uses a naturally aligned data union.
-/// The padding is always initialized before copying an event to userspace.
-pub const EpollEvent = extern struct {
+/// Linux packs the data union on x86-64. Other targets zero its padding.
+pub const EpollEvent = if (arch == .x86_64) extern struct {
+    events: u32,
+    data: u64 align(4) = 0,
+} else extern struct {
     events: u32,
     padding: u32 = 0,
     data: u64 = 0,
@@ -1051,25 +1057,25 @@ test "Linux signal and interval timer syscall layouts" {
     try t.expectEqual(16, @offsetOf(SigEvent, "tid"));
     try t.expectEqual(32, @sizeOf(ItimerVal));
     try t.expectEqual(16, @offsetOf(ItimerVal, "value"));
-    try t.expectEqual(102, Sys.getitimer);
-    try t.expectEqual(103, Sys.setitimer);
-    try t.expectEqual(107, Sys.timer_create);
-    try t.expectEqual(111, Sys.timer_delete);
+    try t.expectEqual(if (arch == .x86_64) 36 else 102, Sys.getitimer);
+    try t.expectEqual(if (arch == .x86_64) 38 else 103, Sys.setitimer);
+    try t.expectEqual(if (arch == .x86_64) 222 else 107, Sys.timer_create);
+    try t.expectEqual(if (arch == .x86_64) 226 else 111, Sys.timer_delete);
 }
 
 test "Linux event descriptors use the target record and syscall layout" {
     const t = std.testing;
-    try t.expectEqual(16, @sizeOf(EpollEvent));
-    try t.expectEqual(8, @offsetOf(EpollEvent, "data"));
+    try t.expectEqual(if (arch == .x86_64) 12 else 16, @sizeOf(EpollEvent));
+    try t.expectEqual(if (arch == .x86_64) 4 else 8, @offsetOf(EpollEvent, "data"));
     try t.expectEqual(32, @sizeOf(ItimerSpec));
     try t.expectEqual(16, @offsetOf(ItimerSpec, "value"));
-    try t.expectEqual(19, Sys.eventfd2);
-    try t.expectEqual(20, Sys.epoll_create1);
-    try t.expectEqual(21, Sys.epoll_ctl);
-    try t.expectEqual(22, Sys.epoll_pwait);
-    try t.expectEqual(85, Sys.timerfd_create);
-    try t.expectEqual(86, Sys.timerfd_settime);
-    try t.expectEqual(87, Sys.timerfd_gettime);
+    try t.expectEqual(if (arch == .x86_64) 290 else 19, Sys.eventfd2);
+    try t.expectEqual(if (arch == .x86_64) 291 else 20, Sys.epoll_create1);
+    try t.expectEqual(if (arch == .x86_64) 233 else 21, Sys.epoll_ctl);
+    try t.expectEqual(if (arch == .x86_64) 281 else 22, Sys.epoll_pwait);
+    try t.expectEqual(if (arch == .x86_64) 283 else 85, Sys.timerfd_create);
+    try t.expectEqual(if (arch == .x86_64) 286 else 86, Sys.timerfd_settime);
+    try t.expectEqual(if (arch == .x86_64) 287 else 87, Sys.timerfd_gettime);
     try t.expectEqual(441, Sys.epoll_pwait2);
 }
 
@@ -1123,7 +1129,7 @@ pub const Flock = extern struct {
 
 test "Linux file lock commands and record layout" {
     const t = std.testing;
-    try t.expectEqual(32, Sys.flock);
+    try t.expectEqual(if (arch == .x86_64) 73 else 32, Sys.flock);
     try t.expectEqual(32, @sizeOf(Flock));
     try t.expectEqual(8, @alignOf(Flock));
     try t.expectEqual(8, @offsetOf(Flock, "l_start"));
@@ -1199,7 +1205,7 @@ pub const PselectMask = extern struct {
 
 test "pselect6 sets use native words including the top bit" {
     const t = std.testing;
-    try t.expectEqual(72, Sys.pselect6);
+    try t.expectEqual(if (arch == .x86_64) 270 else 72, Sys.pselect6);
     try t.expectEqual(16, @sizeOf(PselectMask));
     try t.expectEqual(128, @sizeOf(FdSet));
     var set = FdSet{};
@@ -1316,8 +1322,27 @@ pub const UtsName = extern struct {
     domainname: [65]u8 = @splat(0),
 };
 
-/// Linux generic 64-bit `stat` wire structure (`fstat`, `fstatat`, 128 bytes).
-pub const Stat = extern struct {
+/// Per-target Linux fstat and newfstatat records. All reserved bytes are zero.
+pub const Stat = if (arch == .x86_64) extern struct {
+    st_dev: u64 = 0,
+    st_ino: u64 = 0,
+    st_nlink: u64 = 1,
+    st_mode: u32 = 0,
+    st_uid: u32 = 0,
+    st_gid: u32 = 0,
+    __pad0: u32 = 0,
+    st_rdev: u64 = 0,
+    st_size: i64 = 0,
+    st_blksize: i64 = 4096,
+    st_blocks: i64 = 0,
+    st_atime: i64 = 0,
+    st_atime_nsec: i64 = 0,
+    st_mtime: i64 = 0,
+    st_mtime_nsec: i64 = 0,
+    st_ctime: i64 = 0,
+    st_ctime_nsec: i64 = 0,
+    __unused: [3]i64 = @splat(0),
+} else extern struct {
     st_dev: u64 = 0,
     st_ino: u64 = 0,
     st_mode: u32 = 0,
@@ -1462,7 +1487,7 @@ comptime {
     std.debug.assert(@sizeOf(Timespec) == 16);
     std.debug.assert(@sizeOf(IoVec) == 16);
     std.debug.assert(@sizeOf(UtsName) == 390);
-    std.debug.assert(@sizeOf(Stat) == 128);
+    std.debug.assert(@sizeOf(Stat) == (if (arch == .x86_64) 144 else 128));
     std.debug.assert(@sizeOf(Dirent64Header) == 19);
 }
 
@@ -1473,19 +1498,19 @@ test "Linux IPv4 sockaddr layout and Linux socket numbers" {
     try t.expectEqualSlices(u8, "\x12\x34\x0a\x2a\x01\x2a" ++ "\x00\x00\x00\x00\x00\x00\x00\x00", std.mem.asBytes(&endpoint)[2..]);
     try t.expectEqual(0x0a2a012a, endpoint.addressValue());
     try t.expectEqual(0x1234, endpoint.portValue());
-    try t.expectEqual(198, Sys.socket);
-    try t.expectEqual(200, Sys.bind);
-    try t.expectEqual(201, Sys.listen);
-    try t.expectEqual(202, Sys.accept);
-    try t.expectEqual(242, Sys.accept4);
-    try t.expectEqual(203, Sys.connect);
-    try t.expectEqual(204, Sys.getsockname);
-    try t.expectEqual(205, Sys.getpeername);
-    try t.expectEqual(206, Sys.sendto);
-    try t.expectEqual(207, Sys.recvfrom);
-    try t.expectEqual(208, Sys.setsockopt);
-    try t.expectEqual(209, Sys.getsockopt);
-    try t.expectEqual(210, Sys.shutdown);
+    try t.expectEqual(if (arch == .x86_64) 41 else 198, Sys.socket);
+    try t.expectEqual(if (arch == .x86_64) 49 else 200, Sys.bind);
+    try t.expectEqual(if (arch == .x86_64) 50 else 201, Sys.listen);
+    try t.expectEqual(if (arch == .x86_64) 43 else 202, Sys.accept);
+    try t.expectEqual(if (arch == .x86_64) 288 else 242, Sys.accept4);
+    try t.expectEqual(if (arch == .x86_64) 42 else 203, Sys.connect);
+    try t.expectEqual(if (arch == .x86_64) 51 else 204, Sys.getsockname);
+    try t.expectEqual(if (arch == .x86_64) 52 else 205, Sys.getpeername);
+    try t.expectEqual(if (arch == .x86_64) 44 else 206, Sys.sendto);
+    try t.expectEqual(if (arch == .x86_64) 45 else 207, Sys.recvfrom);
+    try t.expectEqual(if (arch == .x86_64) 54 else 208, Sys.setsockopt);
+    try t.expectEqual(if (arch == .x86_64) 55 else 209, Sys.getsockopt);
+    try t.expectEqual(if (arch == .x86_64) 48 else 210, Sys.shutdown);
 }
 
 test "socket timeouts reject invalid and overflowing timeval inputs" {
@@ -1500,8 +1525,8 @@ test "socket timeouts reject invalid and overflowing timeval inputs" {
 
 test "Linux ppoll layout and event selection" {
     const t = std.testing;
-    try t.expectEqual(25, Sys.fcntl);
-    try t.expectEqual(73, Sys.ppoll);
+    try t.expectEqual(if (arch == .x86_64) 72 else 25, Sys.fcntl);
+    try t.expectEqual(if (arch == .x86_64) 271 else 73, Sys.ppoll);
     try t.expectEqual(8, @sizeOf(PollFd));
     try t.expectEqual(6, @offsetOf(PollFd, "revents"));
     const item = PollFd{ .fd = 0, .events = POLLIN };
@@ -1521,12 +1546,12 @@ test "ppoll deadlines round up, saturate and reject invalid timespecs" {
 
 test "Linux 64-bit datagram vectors and message layout" {
     const t = std.testing;
-    try t.expectEqual(65, Sys.readv);
+    try t.expectEqual(if (arch == .x86_64) 19 else 65, Sys.readv);
     try t.expectEqual(0x4000, MSG_NOSIGNAL);
-    try t.expectEqual(211, Sys.sendmsg);
-    try t.expectEqual(212, Sys.recvmsg);
-    try t.expectEqual(243, Sys.recvmmsg);
-    try t.expectEqual(269, Sys.sendmmsg);
+    try t.expectEqual(if (arch == .x86_64) 46 else 211, Sys.sendmsg);
+    try t.expectEqual(if (arch == .x86_64) 47 else 212, Sys.recvmsg);
+    try t.expectEqual(if (arch == .x86_64) 299 else 243, Sys.recvmmsg);
+    try t.expectEqual(if (arch == .x86_64) 307 else 269, Sys.sendmmsg);
     try t.expectEqual(64, @sizeOf(MMsgHdr));
     try t.expectEqual(56, @offsetOf(MMsgHdr, "msg_len"));
     try t.expectEqual(56, @sizeOf(MsgHdr));
@@ -1541,17 +1566,17 @@ test "Linux 64-bit datagram vectors and message layout" {
 
 test "Linux file mapping, durability and rename wire values" {
     const t = std.testing;
-    try t.expectEqual(67, Sys.pread64);
-    try t.expectEqual(68, Sys.pwrite64);
-    try t.expectEqual(226, Sys.mprotect);
-    try t.expectEqual(278, Sys.getrandom);
-    try t.expectEqual(82, Sys.fsync);
-    try t.expectEqual(83, Sys.fdatasync);
-    try t.expectEqual(45, Sys.truncate);
-    try t.expectEqual(46, Sys.ftruncate);
-    try t.expectEqual(227, Sys.msync);
-    try t.expectEqual(232, Sys.mincore);
-    try t.expectEqual(276, Sys.renameat2);
+    try t.expectEqual(if (arch == .x86_64) 17 else 67, Sys.pread64);
+    try t.expectEqual(if (arch == .x86_64) 18 else 68, Sys.pwrite64);
+    try t.expectEqual(if (arch == .x86_64) 10 else 226, Sys.mprotect);
+    try t.expectEqual(if (arch == .x86_64) 318 else 278, Sys.getrandom);
+    try t.expectEqual(if (arch == .x86_64) 74 else 82, Sys.fsync);
+    try t.expectEqual(if (arch == .x86_64) 75 else 83, Sys.fdatasync);
+    try t.expectEqual(if (arch == .x86_64) 76 else 45, Sys.truncate);
+    try t.expectEqual(if (arch == .x86_64) 77 else 46, Sys.ftruncate);
+    try t.expectEqual(if (arch == .x86_64) 26 else 227, Sys.msync);
+    try t.expectEqual(if (arch == .x86_64) 27 else 232, Sys.mincore);
+    try t.expectEqual(if (arch == .x86_64) 316 else 276, Sys.renameat2);
     try t.expectEqual(4, MS_SYNC);
     try t.expectEqual(1, RENAME_NOREPLACE);
     try t.expectEqual(-18, negErrno(.EXDEV));
@@ -1641,10 +1666,10 @@ test "Linux IPv6 names and per-message packet information" {
 
 test "Linux splice family and range copy use the generic syscall table" {
     const t = std.testing;
-    try t.expectEqual(75, Sys.vmsplice);
-    try t.expectEqual(76, Sys.splice);
-    try t.expectEqual(77, Sys.tee);
-    try t.expectEqual(285, Sys.copy_file_range);
+    try t.expectEqual(if (arch == .x86_64) 278 else 75, Sys.vmsplice);
+    try t.expectEqual(if (arch == .x86_64) 275 else 76, Sys.splice);
+    try t.expectEqual(if (arch == .x86_64) 276 else 77, Sys.tee);
+    try t.expectEqual(if (arch == .x86_64) 326 else 285, Sys.copy_file_range);
     try t.expectEqual(1031, F_SETPIPE_SZ);
     try t.expectEqual(1032, F_GETPIPE_SZ);
     try t.expectEqual(15, SPLICE_F_MOVE | SPLICE_F_NONBLOCK | SPLICE_F_MORE | SPLICE_F_GIFT);

@@ -12,11 +12,13 @@ const artifacts = @import("tools/artifacts.zig");
 pub const Arch = enum {
     riscv64,
     aarch64,
+    x86_64,
 
     fn efi(self: Arch) []const u8 {
         return switch (self) {
             .riscv64 => "BOOTRISCV64.EFI",
             .aarch64 => "BOOTAA64.EFI",
+            .x86_64 => "BOOTX64.EFI",
         };
     }
 
@@ -36,15 +38,20 @@ pub fn build(b: *std.Build) void {
     const qemu = b.option([]const u8, "qemu", "Override the QEMU executable used for run and test-qemu");
     const udp_port = b.option(u16, "udp-port", "Forward a host loopback UDP port to guest port 2223");
     const echo_port = b.option(u16, "echo-port", "Forward a host loopback TCP port to guest port 2222");
-    const irq = b.option(@import("tools/irq_mode.zig").Mode, "irq", "External interrupt controller (plic, aplic, imsic or gicv3)") orelse
-        (if (arch == .aarch64) @as(@import("tools/irq_mode.zig").Mode, .gicv3) else .plic);
-    if ((irq == .gicv3) != (arch == .aarch64)) @panic("invalid interrupt controller for the selected CPU");
+    const Mode = @import("tools/irq_mode.zig").Mode;
+    const irq = b.option(Mode, "irq", "Interrupt controller (plic, aplic, imsic, gicv3 or ioapic)") orelse switch (arch) {
+        .riscv64 => Mode.plic,
+        .aarch64 => Mode.gicv3,
+        .x86_64 => Mode.ioapic,
+    };
+    if ((irq == .gicv3) != (arch == .aarch64) or (irq == .ioapic) != (arch == .x86_64)) @panic("invalid interrupt controller for the selected CPU");
     const guests = b.option(u8, "imsic-guests", "Guest interrupt files per hart for -Dirq=imsic (0 to 7)") orelse 0;
     if (guests > 7 or (irq != .imsic and guests != 0)) @panic("invalid IMSIC guest file count");
     const msix = b.option(bool, "msix", "Expose MSI-X on PCI network and entropy devices") orelse true;
     const irq_options = [_][]const u8{ "--irq", @tagName(irq), "--imsic-guests", b.fmt("{d}", .{guests}), "--no-msix" };
     const irq_args = irq_options[0..if (msix) 4 else 5];
-    const virtio_pci = b.option(bool, "virtio-pci", "Use modern PCI VirtIO devices instead of MMIO in QEMU") orelse false;
+    const virtio_pci = b.option(bool, "virtio-pci", "Use modern PCI VirtIO devices instead of MMIO in QEMU") orelse (arch == .x86_64);
+    if (arch == .x86_64 and !virtio_pci) @panic("Q35 requires PCI VirtIO");
     const net_links = b.option(u8, "net-links", "Ethernet adapters in the interactive guest (1 to 4)") orelse 1;
     if (net_links < 1 or net_links > 4) @panic("-Dnet-links must be in 1..4");
     const virtio_net = b.option(bool, "virtio-net", "Attach Ethernet for interactive runs") orelse true;
@@ -202,6 +209,7 @@ pub fn build(b: *std.Build) void {
             switch (arch) {
                 .riscv64 => runner.addArgs(&.{ "--irq", "imsic", "--imsic-guests", "7" }),
                 .aarch64 => runner.addArgs(&.{ "--irq", "gicv3" }),
+                .x86_64 => runner.addArgs(&.{ "--irq", "ioapic" }),
             }
         } else runner.addArgs(irq_args);
         runner.addArg("--image");
@@ -347,6 +355,7 @@ fn buildInitrd(
         const app_exe = b.addExecutable(.{
             .name = app_name,
             .root_module = entry_mod,
+            .use_llvm = if (arch == .x86_64) true else null,
         });
         app_exe.setLinkerScript(b.path("user/linker.ld"));
         app_exe.bundle_compiler_rt = true;
@@ -422,6 +431,7 @@ fn buildInitrd(
 
     run_mktar.addArg("--busybox");
     run_mktar.addFileArg(switch (arch) {
+        .x86_64 => (b.lazyDependency("busybox_x86_64", .{}) orelse return null).path("latest-1/musl/amd64/rootfs.tar.gz"),
         .riscv64 => b.dependency("busybox", .{}).path("latest-1/musl/riscv64/rootfs.tar.gz"),
         .aarch64 => (b.lazyDependency("busybox_aarch64", .{}) orelse return null).path("latest-1/musl/arm64v8/rootfs.tar.gz"),
     });
@@ -457,7 +467,11 @@ fn buildKernelAndImage(
         .root_source_file = b.path("src/main.zig"),
         .target = kernel_target,
         .optimize = optimize,
-        .code_model = if (arch == .riscv64) .medany else .small,
+        .code_model = switch (arch) {
+            .riscv64 => .medany,
+            .aarch64 => .small,
+            .x86_64 => .kernel,
+        },
         .omit_frame_pointer = false,
         .red_zone = false,
         .pic = false,
@@ -478,6 +492,7 @@ fn buildKernelAndImage(
     const freestanding_c_flags: []const []const u8 = switch (arch) {
         .riscv64 => &(common_flags ++ .{ "-mcmodel=medany", "-mno-relax" }),
         .aarch64 => &(common_flags ++ .{"-mgeneral-regs-only"}),
+        .x86_64 => &(common_flags ++ .{ "-mcmodel=kernel", "-mno-red-zone", "-mgeneral-regs-only" }),
     };
 
     // Compile freestanding Flanterm ANSI framebuffer terminal library.
@@ -515,6 +530,7 @@ fn buildKernelAndImage(
     const kernel_exe = b.addExecutable(.{
         .name = if (ktest) "cater-ktest.elf" else "cater.elf",
         .root_module = kernel_mod,
+        .use_llvm = if (arch == .x86_64) true else null,
     });
     kernel_exe.setLinkerScript(b.path("linker/kernel.ld"));
     kernel_exe.bundle_compiler_rt = true;
@@ -542,6 +558,7 @@ fn buildKernelAndImage(
 
 fn resolveUserTarget(b: *std.Build, arch: Arch) std.Build.ResolvedTarget {
     return switch (arch) {
+        .x86_64 => b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .freestanding, .abi = .none }),
         .aarch64 => b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .freestanding, .abi = .none }),
         .riscv64 => blk: {
             var disabled = std.Target.Cpu.Feature.Set.empty;
@@ -569,6 +586,13 @@ fn resolveUserTarget(b: *std.Build, arch: Arch) std.Build.ResolvedTarget {
 
 fn resolveKernelTarget(b: *std.Build, arch: Arch) std.Build.ResolvedTarget {
     return switch (arch) {
+        .x86_64 => b.resolveTargetQuery(.{
+            .cpu_arch = .x86_64,
+            .os_tag = .freestanding,
+            .abi = .none,
+            .cpu_features_add = std.Target.x86.featureSet(&.{.soft_float}),
+            .cpu_features_sub = std.Target.x86.featureSet(&.{ .x87, .mmx, .sse, .sse2, .avx }),
+        }),
         .aarch64 => b.resolveTargetQuery(.{
             .cpu_arch = .aarch64,
             .os_tag = .freestanding,

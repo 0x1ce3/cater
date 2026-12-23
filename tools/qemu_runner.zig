@@ -17,9 +17,19 @@ const IrqMode = @import("irq_mode.zig").Mode;
 
 const arch = @import("guest").arch;
 const machine = @tagName(arch);
-const pflash_size: usize = (if (arch == .aarch64) 64 else 32) * 1024 * 1024;
+// OVMF splits the 4 MiB flash into 3653632 bytes of code and a variable store.
+const pflash_size: usize = switch (arch) {
+    .aarch64 => 64 * 1024 * 1024,
+    .riscv64 => 32 * 1024 * 1024,
+    .x86_64 => @import("ovmf.zig").size,
+};
 
-const default_code_candidates = if (arch == .aarch64) [_][]const u8{
+const default_code_candidates = if (arch == .x86_64) [_][]const u8{
+    "C:\\Program Files\\qemu\\share\\edk2-x86_64-code.fd",
+    "/usr/share/OVMF/OVMF_CODE_4M.fd",
+    "/usr/share/qemu/edk2-x86_64-code.fd",
+    "/opt/homebrew/share/qemu/edk2-x86_64-code.fd",
+} else if (arch == .aarch64) [_][]const u8{
     "C:\\Program Files\\qemu\\share\\edk2-aarch64-code.fd",
     "/usr/share/AAVMF/AAVMF_CODE.fd",
     "/usr/share/qemu/edk2-aarch64-code.fd",
@@ -33,7 +43,12 @@ const default_code_candidates = if (arch == .aarch64) [_][]const u8{
     "/opt/homebrew/share/qemu/edk2-riscv64-code.fd",
 };
 
-const default_vars_candidates = if (arch == .aarch64) [_][]const u8{
+const default_vars_candidates = if (arch == .x86_64) [_][]const u8{
+    "C:\\Program Files\\qemu\\share\\edk2-i386-vars.fd",
+    "/usr/share/OVMF/OVMF_VARS_4M.fd",
+    "/usr/share/qemu/edk2-i386-vars.fd",
+    "/opt/homebrew/share/qemu/edk2-i386-vars.fd",
+} else if (arch == .aarch64) [_][]const u8{
     "C:\\Program Files\\qemu\\share\\edk2-aarch64-vars.fd",
     "/usr/share/AAVMF/AAVMF_VARS.fd",
     "/usr/share/qemu/edk2-aarch64-vars.fd",
@@ -217,7 +232,11 @@ pub fn main(init: std.process.Init) !void {
         "-machine",
         try irq.controller.machine(arena, irq.guests),
         "-cpu",
-        if (arch == .aarch64) "cortex-a76" else "rv64",
+        switch (arch) {
+            .aarch64 => "cortex-a76",
+            .riscv64 => "rv64",
+            .x86_64 => "max",
+        },
         "-smp",
         smp_str,
         "-m",
@@ -239,6 +258,7 @@ pub fn main(init: std.process.Init) !void {
         "bochs-display",
     });
 
+    if (arch == .x86_64) try argv.append(arena, "-nodefaults");
     if (headless) {
         try argv.appendSlice(arena, &.{ "-display", "none", "-serial", "stdio" });
     } else {
@@ -675,7 +695,9 @@ fn captureBoot(
             wd_thread.join();
         }
         var stdout_file_buf: [1024]u8 = undefined;
-        var stdout_writer: Io.File.Writer = .init(.stdout(), io, &stdout_file_buf);
+        // A new positional writer starts at offset zero on every boot and
+        // overwrites the preceding transcript when stdout is a regular file.
+        var stdout_writer: Io.File.Writer = .initStreaming(.stdout(), io, &stdout_file_buf);
         var chunk: [4096]u8 = undefined;
         while (true) {
             // A fill-to-capacity reader would deadlock on a short prompt.
@@ -767,6 +789,7 @@ fn runTestBoot(
         const bus_state = if (boot == .second) "PCI buses assigned=3 retained=1" else "PCI buses assigned=0 retained=0";
         const pin: u8 = switch (irq.controller) {
             .gicv3 => 38,
+            .ioapic => 23,
             .plic, .aplic, .imsic => 35,
         };
         const binding = if (messages)
@@ -827,8 +850,11 @@ fn prepareWritableVars(io: Io, allocator: mem.Allocator, src: ?[]const u8, dst_p
 
     if (src) |src_path| {
         const src_bytes = try cwd.readFileAlloc(io, src_path, allocator, .limited(pflash_size + 4096));
+        if (arch == .x86_64 and src_bytes.len != pflash_size) return error.MismatchedFirmware;
         const copy_len = @min(src_bytes.len, pflash_size);
         @memcpy(vars_buf[0..copy_len], src_bytes[0..copy_len]);
+    } else if (arch == .x86_64) {
+        @import("ovmf.zig").initialize(vars_buf[0..pflash_size]);
     }
 
     const out_file = try cwd.createFile(io, dst_path, .{});

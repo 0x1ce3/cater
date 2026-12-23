@@ -42,8 +42,9 @@ pub fn handleUserSyscall(frame_opaque: *anyopaque) void {
         const res = native.dispatch(proc, nr, args);
         hal.Trap.setSyscallResult(frame, res);
     } else {
-        if (posix.dispatch(proc, frame, nr, args)) |res| {
-            @import("signals.zig").finish(proc, nr, args, res);
+        const call = @import("../abi/linux_call.zig").decode(nr, args);
+        if (posix.dispatch(proc, frame, call)) |res| {
+            @import("signals.zig").finish(proc, call.nr, call.args, res);
             hal.Trap.setSyscallResult(frame, res);
         }
     }

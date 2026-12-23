@@ -1,7 +1,8 @@
 # Cater roadmap
 
-Cater boots RISC-V 64 and AArch64 on QEMU `virt`. The latest locally
-verified feature milestone is **M69**.
+Cater boots RISC-V 64 and AArch64 on QEMU `virt` and x86-64 on QEMU
+`q35`. RISC-V 64 is the default. The local three-architecture matrix
+covers both syscall interfaces and the same kernel and userspace suites.
 
 [Current capabilities](#current-capabilities) · [Open work](#open-work) · [Verification](#verification) · [History](#history)
 
@@ -22,6 +23,7 @@ for reproducible examples.
 | M61–M64 | PCI resource assignment and external interrupt delivery |
 | M65–M68 | File transfers, locks, watches and system logging |
 | M69 | AArch64 on QEMU `virt` with both user interfaces and device suites |
+| M70 | x86-64 on QEMU `q35`, ACPI discovery and three-target acceptance |
 
 ## Repository maintenance
 
@@ -43,33 +45,49 @@ Each HAL owns its descriptors, exception frames and context switches.
 one scheduling failure that passed on repetition and the remaining
 hardware limits. Hosted CI is pending.
 
+## M70 completed locally
+
+**x86-64 on QEMU Q35.** Four CPUs start through OVMF and Limine. The HAL
+provides local APIC timers, isolated user state, CR3 switching and TLB
+invalidation. ACPI discovery supplies PCI windows and interrupt routes.
+The Linux personality accepts x86-64 calls and the native ABI is shared.
+
+**Verification and limits.** The [M70 report](history/verification/m70.md)
+covers the three-target matrix, file exchange and rejection of foreign
+executables in all six directions. Each installed image contained 61 ELF
+files for its target. Q35 requires PCI VirtIO and the supported static
+DSDT layout. Hosted acceptance is pending publication.
+
 ## Open work
 
-The following items remain outside M69.
+The following items remain outside M70.
 
 - **Userspace compatibility.** Track [Linux ABI gaps](userspace/overview.md#system-calls-used-by-the-fixtures), including priority-inheritance futexes and additional C runtimes.
 - **PCIe.** Add conventional MSI and hotplug while preserving INTx fallback.
-- **Architecture ports.** Bring up x86_64 after AArch64 acceptance with the shared `BootInfo` contract. LoongArch64 remains a longer-term HAL target.
+- **Platforms.** Exercise more firmware and QEMU versions. LoongArch64 remains a longer-term HAL target.
 
 ### Proposed next milestone
 
-M70 would extend the same functionality to x86_64. Add CPU initialization,
-platform discovery, user and kernel ABIs, pinned Linux fixtures and image
-support. Verify host tests, both boots, recovery and device fixtures across
-all three architectures.
+M71 could compare the supported machines across QEMU and firmware
+versions. Capture the discovered resources and both serial reports.
+Check ordered suite results, storage recovery, interrupt routing and
+file exchange on each target.
 
 ## Verification
 
 The [test guide](development/testing.md) describes local gates.
 [CI](development/ci.md) describes change selection and full acceptance.
 
-- Formatting, 377 host tests per target, image builds and the 12 RISC-V and
-  10 AArch64 QEMU configurations passed on Windows with Zig 0.17.1 and `-j1`.
-  Each complete guest run required eight kernel and 272 user suites on both
-  boots, recovery and an unchanged filesystem digest.
+- Formatting, 389 host tests per target and image builds passed on Windows
+  with Zig 0.17.1 and `-j1`. The full matrix covered 12 RISC-V, 10 AArch64
+  and 9 x86-64 configurations. The 14 dual-boot cases each required eight
+  kernel and 272 user suites per boot, recovery and offline disk checks.
+- Twelve additional device and clock combinations passed. The 43 configurations
+  produced 44 complete suite runs and 31 boots for focused network tests.
+  Five separate interactive boots verified cross-architecture file exchange.
 - Documentation links, workflow selection tests and local commit checks passed.
 - The isolated M1–M68 migration preserved all 436 trees and parent order.
-- The M69 merge requests full [hosted acceptance](https://github.com/0x1ce3/cater/actions/workflows/ci.yml)
+- Both architecture merges request full [hosted acceptance](https://github.com/0x1ce3/cater/actions/workflows/ci.yml)
   after publication by the maintainer.
 
 ## History
@@ -84,3 +102,4 @@ Historical test totals describe the version that was tested.
 | [M45–M54](history/verification/m45-m54.md) | Limits, scheduling, terminals and clocks |
 | [M55–M68](history/verification/m55-m68.md) | Networking, hardware, file operations and logging |
 | [M69](history/verification/m69.md) | AArch64 and RISC-V regression testing |
+| [M70](history/verification/m70.md) | Q35 and three-architecture regression testing |

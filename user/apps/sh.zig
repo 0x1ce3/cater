@@ -265,6 +265,10 @@ fn execCommandOrDie(args: []const [:0]const u8, output: ?Output) noreturn {
     }
     const envp = [_:null]?[*:0]const u8{ "PATH=/bin", "TERM=ansi" };
     const result = cater.command.exec(args, &envp);
+    if (result == posix.negErrno(.ENOEXEC)) {
+        cater.io.eprint("sh: cannot execute {s} (invalid format or wrong architecture)\n", .{args[0]});
+        cater.posix.exitGroup(126);
+    }
     if (result == posix.negErrno(.ENAMETOOLONG)) {
         cater.io.eprint("sh: command name too long\n", .{});
         cater.posix.exitGroup(127);

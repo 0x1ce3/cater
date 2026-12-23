@@ -1,6 +1,6 @@
 # Build and test commands
 
-Use `-j1` on memory-constrained hosts. Keep QEMU tests sequential because they share firmware state and loopback ports. See the [coverage map](coverage.md) for expected results.
+Pass `-j1` to each build and test on memory-constrained hosts. Select the same `-Darch` for host tests, images and each device fixture. Keep QEMU tests sequential because they share firmware state and loopback ports. See the [coverage map](coverage.md) for expected results.
 
 | Command | Purpose |
 | :--- | :--- |
@@ -13,7 +13,9 @@ Use `-j1` on memory-constrained hosts. Keep QEMU tests sequential because they s
 | `zig build initrd -Darch=aarch64 -j1` | Install the standalone guest archive for the selected target. |
 | `zig build test-qemu -Darch=aarch64 -j1` | Use the same suites, order and recovery checks with GICv3, PL011 and the Arm timer. Repeat with `-Doptimize=safe` and with `-Dvirtio-pci=true`. |
 | `zig build test-msix -Darch=aarch64 -j1` | Check two devices sharing one SPI and two independently delivered LPIs. Also run `test-pci`, `test-groups`, `test-ipv6` and `test-links` for this target. Repeat `test-links` over PCI with MSI-X enabled and disabled. |
-| `zig build test-qemu` | Boot four CPUs twice on a temporary disk. Check eight kernel suites and 272 guest suites on each boot, ordered serial reports, offline disk recovery and a clean shutdown. The watchdog allows 120 seconds per boot. See the [coverage map](coverage.md). |
+| `zig build test-qemu -Darch=x86_64 -j1` | Check four Q35 CPUs, ACPI, CMOS, the APIC timer, serial I/O and PCI devices. Repeat with `-Doptimize=safe` and with `-Dmsix=false`. |
+| `zig build test-msix -Darch=x86_64 -j1` | Check shared IRQ 21 and separate APIC messages. Run `test-pci`, `test-groups`, `test-ipv6` and `test-links` on the same guest. Repeat `test-links` with `-Dmsix=false`. Q35 always uses PCI. |
+| `zig build test-qemu -j1` | Boot four CPUs twice on a temporary disk. Check eight kernel suites and 272 guest suites on each boot, ordered serial reports, offline disk recovery and a clean shutdown. The watchdog allows 120 seconds per boot. See the [coverage map](coverage.md). |
 | `zig build test-links` and `zig build test-links -Dvirtio-pci=true` | Check [route queries](../guides/networking.md#route-queries) without Ethernet and on [two independent networks](../guides/networking.md#multiple-network-interfaces) under both musl runtimes. Verify DHCP, SLAAC, scope and source selection, overlapping ports, multicast isolation, packet information, concurrent traffic, BusyBox reports and shared PCI interrupts. |
 | `zig build run -Dnet-links=4` with `netinfo -a`, `netinfo -r -a`, `ping -I eth3`, `busybox ip addr`, `dynamic-test --links-records` and `musl-test --netlink-routes` | Check all four [Ethernet links](../subsystems/networking.md#multiple-ethernet-links), routing tables and retained counters. |
 | `zig build test-ipv6` and `zig build test-ipv6 -Dvirtio-pci=true` | Verify [IPv6 addressing and datagrams](../guides/networking.md#ipv6-addresses-and-datagrams) using an independent Ethernet peer. Check DAD, SLAAC, router and neighbor discovery, MTU, UDP checksums, direct and routed traffic, cold sends, failed resolution, ICMPv6 echo, MLDv1, incoming and outgoing streams, MSS, retransmission, DNS over both transports and HTTP with both forms of the Host field. Run both musl clients and check `netstat -6t`. |
@@ -52,6 +54,6 @@ Use `-j1` on memory-constrained hosts. Keep QEMU tests sequential because they s
 | `zig build run -Decho-port=53536 -Dudp-port=53537` | Forward both loopback ports for `muxd`. Press `q` in the guest to stop accepting and drain active clients. |
 | `zig build run -Decho-port=53536` | Forward host loopback port 53536 to guest TCP port 2222 for `echod`. |
 | `zig build run -Dudp-port=53537` | Forward host loopback port 53537 to guest UDP port 2223 for `udpechod`. |
-| `zig build run` | Launch interactive QEMU (`-machine virt,acpi=off -smp 4`) booting PID 1 `/bin/init` -> `/bin/sh` with `bochs-display` Flanterm output and interrupt-driven stdio serial. |
+| `zig build run` | Boot PID 1 `/bin/init` and `/bin/sh` on four CPUs, with `bochs-display` Flanterm output and interrupt-driven serial I/O. The runner uses `virt,acpi=off` on RISC-V, adds `gic-version=3` on Arm and uses `q35` on x86-64. |
 | `zig build prune` | After builds stop, retain at least two local copies per image, initrd, kernel, app and host tool. Include Zig's local configuration program and the cache cleaner. Reserve as many test binaries as test roots for both naming conventions. Preserve the running cleaner and compiler outputs with live manifests. Retire matching objects and debug files with each removed binary and invalidate retired archive steps. Use `zig build prune -- --dry-run` for a preview. |
 | `zig build setup-hooks` | Enable the formatting and commit message hooks. The latter uses Python 3. |

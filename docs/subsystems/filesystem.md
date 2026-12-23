@@ -84,7 +84,7 @@ The kernel probes enabled `virtio,mmio` nodes first, then PCI endpoints. It sele
 
 `src/drivers/block/device.zig` checks sector numbers against capacity and exposes read, write and flush operations. The [VirtIO specification](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html) describes the split ring, MMIO transport and block requests in sections 2.7, 4.2 and 5.2.
 
-`virtio_blk.zig` supports legacy MMIO, modern MMIO and modern PCI on the coherent QEMU platform. Two pinned physical pages hold an eight-entry queue, a request header, a 512-byte bounce buffer and status. Only one request can be outstanding. A rank-1 mutex serializes volume operations and queue access in thread context with interrupts enabled. The HAL orders DMA memory and MMIO writes. The driver polls for completion for up to two seconds. A timeout or invalid completion stops further submissions and keeps the DMA pages pinned to isolate late writes.
+`virtio_blk.zig` supports legacy MMIO, modern MMIO and modern PCI on both QEMU `virt` machines. The Q35 guest uses the same modern PCI disk path. Two pinned physical pages hold an eight-entry queue, a request header, a 512-byte bounce buffer and status. Only one request can be outstanding. A rank-1 mutex serializes volume operations and queue access in thread context with interrupts enabled. The HAL orders DMA memory and MMIO writes. The driver polls for completion for up to two seconds. A timeout or invalid completion stops further submissions and keeps the DMA pages pinned to isolate late writes.
 
 ## Supported volume
 

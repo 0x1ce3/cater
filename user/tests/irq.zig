@@ -38,6 +38,7 @@ fn routes() void {
         assert(row.source != 0 and (row.source <= row.wired_limit or row.isMessage()), "irq: malformed source");
         assert(switch (row.kind) {
             .imsic => row.message_limit >= row.wired_limit,
+            .ioapic => row.wired_limit == 23 and row.message_limit == 37,
             .gicv3 => row.message_limit == 0 or row.message_limit >= 8192,
             .plic, .aplic => row.message_limit == 0,
         }, "irq: message identity span");
@@ -70,7 +71,7 @@ fn commands() void {
     tool(&.{ "/bin/irqstat", "-i", text.ptr, "-d", "2ms", "-n", "2" }, 0, "uart");
     tool(&.{"/bin/irqstat"}, 0, "eth0");
     tool(&.{ "/bin/irqstat", "-n", "0" }, 2, "usage:");
-    tool(&.{ "/bin/irqstat", "-i", "2047" }, 1, "IRQ not found");
+    tool(&.{ "/bin/irqstat", "-i", if (serial.kind == .ioapic) "37" else "2047" }, 1, "IRQ not found");
     tool(&.{ "/bin/cat", "/proc/interrupts" }, 0, serial.kind.name());
     tool(&.{ "/bin/busybox", "cat", "/proc/interrupts" }, 0, "eth0");
 }

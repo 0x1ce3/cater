@@ -1,10 +1,11 @@
-//! MMIO NS16550A UART driver discovered dynamically via Flattened Device Tree.
+//! Layer 3 NS16550A UART for firmware MMIO and detected PC serial ports.
 //!
 //! Implements `serial.SerialDevice` and supports runtime virtual base remapping
 //! when Cater switches from Limine's boot page tables to its own kernel MMIO
 //! mapping. The interrupt controller routes RX to a single hart. The interrupt caller owns
 //! the input consumer and the driver never calls it with a lock held.
 
+const Port = @import("../../hal/hal.zig").Port;
 const addr = @import("../../mm/addr.zig");
 const serial = @import("serial.zig");
 
@@ -22,6 +23,7 @@ const lsr_tx_empty: u8 = 1 << 5;
 pub const Ns16550a = struct {
     phys_base: addr.PhysAddr = addr.PhysAddr.fromInt(0),
     virt_base: usize = 0,
+    io_port: ?u16 = null,
     mmio_size: u64 = 0,
     irq_num: ?u32 = null,
     discovered: bool = false,
@@ -37,6 +39,27 @@ pub const Ns16550a = struct {
             .discovered = true,
             .initialized = false,
         };
+    }
+
+    /// Probe the scratch register before changing any line settings.
+    pub fn probePort(base: u16, irq: u32) ?Ns16550a {
+        const scratch = base + 7;
+        const saved = Port.read(u8, scratch);
+        defer Port.write(u8, scratch, saved);
+        for ([_]u8{ 0x55, 0xaa }) |value| {
+            Port.write(u8, scratch, value);
+            if (Port.read(u8, scratch) != value) return null;
+        }
+        var self = Ns16550a{ .io_port = base, .irq_num = irq, .discovered = true, .initialized = true };
+        self.writeReg(reg_lcr, 3);
+        self.writeReg(reg_ier, 0);
+        self.writeReg(reg_lcr, 0x83);
+        self.writeReg(0, 1);
+        self.writeReg(1, 0);
+        self.writeReg(reg_lcr, 3);
+        self.writeReg(reg_fcr, 7);
+        self.writeReg(4, 0x0b); // OUT2 connects the UART to the ISA interrupt line.
+        return self;
     }
 
     /// Activates hardware UART registers at mapped kernel virtual base `virt`.
@@ -80,11 +103,17 @@ pub const Ns16550a = struct {
     }
 
     inline fn readReg(self: *const Ns16550a, offset: usize) u8 {
+        if (Port != void) {
+            if (self.io_port) |base| return Port.read(u8, base + @as(u16, @intCast(offset)));
+        }
         const ptr: *const volatile u8 = @ptrFromInt(self.virt_base + offset);
         return ptr.*;
     }
 
     inline fn writeReg(self: *const Ns16550a, offset: usize, val: u8) void {
+        if (Port != void) {
+            if (self.io_port) |base| return Port.write(u8, base + @as(u16, @intCast(offset)), val);
+        }
         const ptr: *volatile u8 = @ptrFromInt(self.virt_base + offset);
         ptr.* = val;
     }

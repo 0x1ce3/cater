@@ -12,6 +12,7 @@ const native = @import("../../abi/native.zig");
 const contract = @import("controller.zig");
 const layout = @import("layout.zig");
 const IrqController = contract.IrqController;
+const ioapic = @import("ioapic.zig");
 const Plic = @import("plic.zig").Plic(Registers);
 const Aplic = @import("aplic.zig").Aplic(Registers, hal.InterruptFile);
 
@@ -63,6 +64,8 @@ const Line = struct {
 
 const Hardware = if (hal.Gic != void) union(enum) {
     gic: @import("gicv3.zig").Gic(Registers, hal.Gic),
+} else if (hal.LocalApic != void) union(enum) {
+    ioapic: ioapic.IoApic(Registers, hal.LocalApic),
 } else union(enum) {
     plic: Plic,
     aplic: Aplic,
@@ -101,7 +104,7 @@ const Fabric = struct {
         defer hal.Cpu.restoreIrq(saved);
         const index = self.localIndex(hart);
         std.debug.assert(self.target == percpu.currentCpuId());
-        const first_message: u32 = if (hal.Gic != void) @import("its.zig").first else self.probe.domain.sources + 1;
+        const first_message: u32 = if (hal.Gic != void) @import("its.zig").first else if (hal.LocalApic != void) ioapic.first_message else self.probe.domain.sources + 1;
         const route_valid = id <= self.probe.domain.sources or (id >= first_message and id <= self.probe.messageLimit());
         std.debug.assert(id != 0 and route_valid and priority > 0 and priority < 8);
         const owner: u8 = switch (client) {
@@ -176,8 +179,13 @@ pub fn activate(probe: Probe, allocator: std.mem.Allocator) !*const Probe {
     const hardware: Hardware = if (hal.Gic != void) blk: {
         if (probe.kind != .gicv3) return error.UnsupportedController;
         break :blk .{ .gic = try @import("gicv3.zig").Gic(Registers, hal.Gic).init(registers, &resolved) };
+    } else if (hal.LocalApic != void) blk: {
+        if (probe.kind != .ioapic or probe.lapic == null) return error.UnsupportedController;
+        const chip = try ioapic.IoApic(Registers, hal.LocalApic).init(registers);
+        resolved.domain.sources = @intCast(chip.last);
+        break :blk .{ .ioapic = chip };
     } else switch (probe.kind) {
-        .gicv3 => return error.UnsupportedController,
+        .gicv3, .ioapic => return error.UnsupportedController,
         .plic => .{ .plic = .{ .regs = registers, .sources = sources } },
         .aplic, .imsic => .{ .aplic = .{
             .regs = registers,
@@ -235,6 +243,7 @@ pub fn messages(parent: ?u32) layout.Messages {
         if (state.hardware.gic.service) |*service| return service.messages(parent orelse return .{});
         return .{};
     }
+    if (hal.LocalApic != void) return ioapic.messages(state.probe.lapic.?, hal.LocalApic.id(), hal.LocalApic.external_base);
     return .init(state.probe.files orelse return .{}, parent orelse return .{}, state.probe.contexts[state.target], state.probe.domain.sources);
 }
 

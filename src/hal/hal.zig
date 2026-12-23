@@ -10,6 +10,7 @@ const build_options = @import("build_options");
 const arch_impl = switch (build_options.arch) {
     .riscv64 => @import("arch/riscv64/mod.zig"),
     .aarch64 => @import("arch/aarch64/mod.zig"),
+    .x86_64 => @import("arch/x86_64/mod.zig"),
 };
 
 /// Neutral CPU descriptors and boot contexts.
@@ -33,6 +34,21 @@ pub const Cpu = arch_impl.Cpu;
 pub const InterruptFile = if (@hasDecl(arch_impl, "InterruptFile")) arch_impl.InterruptFile else void;
 /// GIC system registers are present only on CPUs providing this interface.
 pub const Gic = if (@hasDecl(arch_impl, "Gic")) arch_impl.Gic else void;
+
+/// Optional port space for firmware-discovered platform peripherals.
+pub const Port = if (@hasDecl(arch_impl, "Port")) arch_impl.Port else void;
+/// Optional per-CPU interrupt controller paired with platform IOAPICs.
+pub const LocalApic = if (@hasDecl(arch_impl, "LocalApic")) arch_impl.LocalApic else void;
+
+/// Stack extent a signal handler must preserve below the interrupted SP.
+pub const signal_red_zone = if (@hasDecl(Trap.Signal, "red_zone")) Trap.Signal.red_zone else 0;
+/// User address of the frame when the signal restorer enters the kernel.
+pub const signalFrameAddress = if (@hasDecl(Trap.Signal, "framePointer")) Trap.Signal.framePointer else Trap.Signal.stackPointer;
+
+/// Finalize self-relative ABI fields once the frame has a known user address.
+pub fn prepareSignalFrame(frame: *Trap.Signal.Frame, address: u64, restorer: u64) void {
+    if (@hasDecl(Trap.Signal, "prepare")) Trap.Signal.prepare(frame, address, restorer);
+}
 
 /// Target name exported by uname and the processor inventory.
 pub const machine_name = @tagName(build_options.arch);
@@ -131,9 +147,15 @@ fn verifyArchContract(comptime Impl: type) void {
         expectFn(Impl.Trap.setSyscallResult, &.{ *TF, i64 }, void);
         expectFn(Impl.Trap.advanceSyscallPc, &.{*TF}, void);
         expectFn(Impl.Trap.returnToUser, &.{ *TF, usize }, noreturn);
+        if (@hasDecl(Impl.Trap, "setThreadPointer")) {
+            expectFn(Impl.Trap.setThreadPointer, &.{ *TF, u64 }, void);
+            expectFn(Impl.Trap.threadPointer, &.{*const TF}, u64);
+        }
         const Signal = Impl.Trap.Signal;
         const abi = @import("../abi/posix.zig");
         expectFn(Signal.stackPointer, &.{*const TF}, u64);
+        if (@hasDecl(Signal, "framePointer")) expectFn(Signal.framePointer, &.{*const TF}, u64);
+        if (@hasDecl(Signal, "prepare")) expectFn(Signal.prepare, &.{ *Signal.Frame, u64, u64 }, void);
         expectFn(Signal.restart, &.{ *TF, u64 }, void);
         expectFn(Signal.save, &.{ *const TF, *Signal.Frame, abi.SigInfo, u64, abi.SigStack }, void);
         expectFn(Signal.enter, &.{ *TF, u64, u64, u64, u32 }, void);
@@ -150,6 +172,7 @@ fn verifyArchContract(comptime Impl: type) void {
         expectFn(Impl.Context.initKernelStack, &.{ usize, *const fn (usize) void, usize }, usize);
         expectFn(Impl.Context.switchContext, &.{ *usize, usize }, void);
         expectFn(Root.prepare4k, &.{ Root, Impl.Mmu.VirtAddr, mmu_types.FrameAllocFn }, mmu_types.MapError!void);
+        expectFn(Impl.Mmu.flushLocalAll, &.{}, void);
         expectFn(Impl.Mmu.flushLocal, &.{Impl.Mmu.VirtAddr}, void);
         expectFn(Impl.Mmu.flushShared, &.{ Impl.Mmu.VirtAddr, usize }, void);
     }

@@ -13,14 +13,18 @@ Use `zig build test-qemu -Dvirtio-rng=false` to check boot without the device. I
 
 ## Interrupts
 
-RISC-V defaults to the PLIC. On AArch64 run `zig build run -Darch=aarch64 -Dvirtio-pci=true -j1` to use GICv3 and ITS. On [QEMU virt](https://www.qemu.org/docs/master/system/riscv/virt.html) with AIA support, try direct APLIC delivery or route wired interrupts through per-hart IMSIC files. The host options select hardware. The same kernel discovers the controller and its supervisor contexts from the device tree.
+On x86-64, run `zig build run -Darch=x86_64 -j1`. Q35 uses PCI,
+the local APIC and an I/O APIC. Compare `lspci -v` and `irqstat` in this
+guest with a second run using `-Dmsix=false` to see wired routing.
+
+RISC-V defaults to the PLIC. On AArch64 run `zig build run -Darch=aarch64 -Dvirtio-pci=true -j1` to use GICv3 and ITS. On [QEMU virt](https://www.qemu.org/docs/master/system/riscv/virt.html) with AIA support, try direct APLIC delivery or route wired interrupts through per-hart IMSIC files. The host options select hardware. The RISC-V kernel discovers the controller and its supervisor contexts from the device tree.
 
 ```sh
 zig build run -Dirq=aplic
 zig build run -Dirq=imsic -Dimsic-guests=3 -Dvirtio-pci=true
 ```
 
-Inside Cater, compare the NIC's claim count before and after a gateway ping. Use IRQ 10 for the RISC-V serial port or IRQ 33 for the Arm PL011.
+Inside Cater, compare the NIC's claim count before and after a gateway ping. Use IRQ 10 for the RISC-V serial port, IRQ 33 for the Arm PL011 or IRQ 4 for Q35 COM1.
 
 ```sh
 irqstat
@@ -33,7 +37,7 @@ cat /proc/interrupts
 
 ### PCI interrupt modes
 
-With `-Dvirtio-pci=true` and either `-Dirq=imsic` on RISC-V or the default GICv3 on Arm, the Ethernet receive queue and the entropy queue can each send an MSI-X message directly to the destination hart. Use `lspci -v` to see the active IRQ, queue, vector, table size and disabled INTx pin. A device that uses INTx reports the reason for fallback. `irqstat` distinguishes `MSI-X` from `wired`. The writable disk and network transmit queue use polling.
+With PCI, the Ethernet receive queue and the entropy queue can each send an MSI-X message directly to the boot CPU. Use `-Dirq=imsic` on RISC-V, the default GICv3 on Arm or the default APIC on Q35. Use `lspci -v` to see the active IRQ, queue, vector, table size and disabled INTx pin. A device that uses INTx reports the reason for fallback. `irqstat` distinguishes `MSI-X` from `wired`. The writable disk and network transmit queue use polling.
 
 ```sh
 zig build test-msix
@@ -41,7 +45,7 @@ zig build test-pci -Dirq=imsic -Dimsic-guests=3
 zig build test-links -Dirq=imsic -Dvirtio-pci=true -Dmsix=false
 ```
 
-Run `zig build test-msix -Darch=aarch64 -j1` to check ITS delivery. `test-msix` selects its own [mixed configuration](../subsystems/drivers.md#pci-message-interrupts). Two NICs share a pin, one exposes a single MSI-X vector and one offers several. All four must receive gateway replies and increase their claim counts. For other tests and interactive boots, `-Dmsix=false` removes the capability on PCI network and entropy devices.
+Run `zig build test-msix -Darch=aarch64 -j1` to check ITS delivery or `zig build test-msix -Darch=x86_64 -j1` to check local APIC delivery. `test-msix` selects its own [mixed configuration](../subsystems/drivers.md#pci-message-interrupts). Two NICs share a pin, one exposes a single MSI-X vector and one offers several. All four must receive gateway replies and increase their claim counts. For other tests and interactive boots, `-Dmsix=false` removes the capability on PCI network and entropy devices.
 
 ## PCIe devices
 

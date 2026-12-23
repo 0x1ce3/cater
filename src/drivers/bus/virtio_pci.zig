@@ -30,7 +30,7 @@ pub fn deviceId(endpoint: pci.Endpoint) ?u32 {
 fn regionBase(ep: pci.Endpoint, bars: *const [6]?layout.Bar, reg: layout.Region) !addr.PhysAddr {
     const bar = bars[reg.bar] orelse return error.UnassignedBar;
     if (!reg.fits(bar)) return error.InvalidRegion;
-    const base = layout.translate(ep.ranges, bar.base, bar.size) orelse return error.OutsideWindow;
+    const base = layout.translate(ep.windows, bar.base, bar.size) orelse return error.OutsideWindow;
     return base.add(reg.offset);
 }
 

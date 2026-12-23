@@ -12,6 +12,18 @@ var uart: union(enum) { ns: Ns16550a, pl: Pl011 } = undefined;
 var device: ?SerialDevice = null;
 var source: ?u32 = null;
 
+/// Probe the standard ISA serial resources before MMIO is available.
+pub fn probeIsa() bool {
+    if (@import("../../hal/hal.zig").Port == void) return false;
+    for ([_]u16{ 0x3f8, 0x2f8 }, [_]u32{ 4, 3 }) |base, irq| {
+        uart = .{ .ns = Ns16550a.probePort(base, irq) orelse continue };
+        source = irq;
+        device = uart.ns.asSerialDevice();
+        return true;
+    }
+    return false;
+}
+
 /// Map the first supported UART. Polling output works without an IRQ route.
 pub fn activate(tree: fdt.DeviceTree, routing: domain.Routing) !?[]const u8 {
     const legacy = tree.findFirstCompatible(&.{ "ns16550a", "ns16550" });

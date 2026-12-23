@@ -33,6 +33,11 @@
             .url = "git+https://github.com/docker-library/busybox.git#fe3cdfb17e118bd901c26be42e44f4d59762dcef",
             .hash = "N-V-__8AAIH0cQBUe4FFecKodUUabA0jLTtslmHaYkQlDqp2",
         },
+        .busybox_x86_64 = .{
+            .lazy = true,
+            .url = "git+https://github.com/docker-library/busybox.git#8767d2837db77ae4e6a3444c3e4bf5c7f240b753",
+            .hash = "N-V-__8AAN_XeAD_OimhSyKPEmkDKThlUUT-HnFC_umx8D-l",
+        },
     },
     .paths = .{
         "build.zig",

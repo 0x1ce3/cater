@@ -493,7 +493,7 @@ fn start(proc: *Process, frame: hal.Trap.TrapFrame, kind: enum { fresh, initial,
 }
 
 fn validateStack(proc: *Process, stack: u64) !void {
-    if (stack <= mm_as.user_va_min or stack > mm_as.user_va_max or stack & 15 != 0)
+    if (stack <= mm_as.user_va_min or stack > mm_as.user_va_max or stack & (posix_abi.Clone.stack_alignment - 1) != 0)
         return error.InvalidArgument;
     const page = proc.image.space.lockUserPage(stack - 1, true) orelse return error.BadUserPointer;
     page.unlock();

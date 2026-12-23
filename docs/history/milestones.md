@@ -1,4 +1,4 @@
-# Milestones M1–M69
+# Milestones M1–M70
 
 ## Milestone map
 
@@ -13,7 +13,8 @@ flowchart TB
         disk["✓ M13–M14<br/>Persistent storage"]
         pci["✓ M61–M64<br/>PCI resources and interrupts"]
         arm["✓ M69<br/>AArch64 on QEMU virt"]
-        core --> user --> disk --> pci --> arm
+        pc["✓ M70<br/>x86-64 on QEMU Q35"]
+        core --> user --> disk --> pci --> arm --> pc
     end
     subgraph runtime["Linux and process services"]
         direction TB
@@ -33,7 +34,7 @@ flowchart TB
         net --> fs --> ipv6 --> files --> logs
     end
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
-    class core,user,disk,pci,arm,linux,local,cpu,monitor,net,fs,ipv6,files,logs complete
+    class core,user,disk,pci,arm,pc,linux,local,cpu,monitor,net,fs,ipv6,files,logs complete
 ```
 
 ## Completed milestones
@@ -158,3 +159,4 @@ flowchart TB
 ### Architecture ports
 
 - [x] **M69 — AArch64.** [Boot and exception handling](../architecture/boot-and-hal.md) support four CPUs, user isolation and both ABIs. [Verification](verification/m69.md) covers MMIO, PCI, GICv3 with ITS and the RISC-V baseline.
+- [x] **M70 — x86-64.** [Q35 discovery](../subsystems/drivers.md#interrupt-routing) provides PCI, serial and interrupt routing. [Verification](verification/m70.md) covers both ABIs, three-target boot and device tests, shared data and foreign ELF rejection.

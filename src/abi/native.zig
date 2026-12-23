@@ -233,6 +233,7 @@ pub const IrqKind = enum(u8) {
     aplic,
     imsic,
     gicv3,
+    ioapic,
 
     /// Controller name shared by procfs and diagnostics.
     pub fn name(self: IrqKind) []const u8 {
@@ -241,6 +242,7 @@ pub const IrqKind = enum(u8) {
             .aplic => "APLIC",
             .imsic => "APLIC-IMSIC",
             .gicv3 => "GICv3",
+            .ioapic => "IOAPIC",
         };
     }
 };
@@ -254,6 +256,7 @@ pub fn validIrqSelector(id: u32) bool {
     if (id == 0) return false;
     return switch (@import("guest").arch) {
         .riscv64 => id <= 2047,
+        .x86_64 => id < 24 or (id >= 32 and id < 38),
         .aarch64 => id <= 2047 or (id >= 8192 and id <= std.math.maxInt(u16)),
     };
 }
@@ -283,6 +286,7 @@ pub const IrqInfo = extern struct {
         if (self.source > self.message_limit) return false;
         return switch (self.kind) {
             .imsic => self.source > self.wired_limit,
+            .ioapic => self.source >= 32,
             .gicv3 => self.source >= 8192,
             .plic, .aplic => false,
         };

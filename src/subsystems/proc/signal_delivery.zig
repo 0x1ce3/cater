@@ -363,18 +363,20 @@ noinline fn installFrame(p: *Process, tf: *hal.Trap.TrapFrame, event: signals.Ev
     try p.image.space.fault(action.handler, false, true);
     const stack = stackAt(p, tf);
     const use_alt = action.flags & abi.SA_ONSTACK != 0 and stack.flags == 0;
-    const top = if (use_alt) stack.sp + stack.size else Signal.stackPointer(tf);
+    const top = if (use_alt) stack.sp + stack.size else Signal.stackPointer(tf) -| hal.signal_red_zone;
     const sp = std.mem.alignBackward(u64, top -| @sizeOf(Signal.Frame), 16);
     if ((use_alt or stack.flags == abi.SS_ONSTACK) and sp < stack.sp) return error.InvalidStack;
     var frame: Signal.Frame = undefined;
     Signal.save(tf, &frame, event.info(), mask, stack);
+    const restorer = action.trampoline(@import("elf_loader.zig").signal_trampoline);
+    hal.prepareSignalFrame(&frame, sp, restorer);
     try usercopy.writeUserValue(Signal.Frame, p.image.space, sp, &frame);
-    Signal.enter(tf, sp, action.handler, action.trampoline(@import("elf_loader.zig").signal_trampoline), event.sig);
+    Signal.enter(tf, sp, action.handler, restorer, event.sig);
 }
 
 /// A malformed or inaccessible frame kills only the returning user process.
 pub noinline fn restore(p: *Process, tf: *hal.Trap.TrapFrame) void {
-    const sp = Signal.stackPointer(tf);
+    const sp = hal.signalFrameAddress(tf);
     if (sp & 15 != 0) proc.exitCurrentSignal(abi.SIGSEGV);
     var frame: Signal.Frame = undefined;
     usercopy.copyFromUser(p.image.space, std.mem.asBytes(&frame), sp) catch proc.exitCurrentSignal(abi.SIGSEGV);

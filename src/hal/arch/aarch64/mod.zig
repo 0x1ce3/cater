@@ -188,26 +188,8 @@ export fn armSecondaryMain(ctx: *const cpu.SecondaryBootContext) callconv(.c) no
     ctx.entry_fn(ctx.cpu_id);
 }
 
-/// EL1 has no firmware console service. Retain boot diagnostics until the
-/// BSP installs the discovered UART, before enabling interrupts or APs.
-pub const Console = struct {
-    var bytes: [8192]u8 = undefined;
-    var used: usize = 0;
-
-    /// Capture bounded output while the BSP is the sole writer.
-    pub fn writeByte(byte: u8) void {
-        if (used < bytes.len) {
-            bytes[used] = byte;
-            used += 1;
-        }
-    }
-
-    /// Hand the early boot stream to the permanent console once.
-    pub fn drain(put: *const fn (u8) void) void {
-        for (bytes[0..used]) |byte| put(byte);
-        used = 0;
-    }
-};
+/// Preserve initial diagnostic bytes until the UART becomes accessible.
+pub const Console = @import("../../early_console.zig");
 
 /// PSCI power management on the QEMU virt hypervisor conduit.
 pub const Power = struct {

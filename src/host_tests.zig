@@ -5,10 +5,14 @@
 
 comptime {
     _ = @import("abi/mod.zig");
+    _ = @import("abi/linux_call.zig");
     _ = @import("boot/efi.zig");
     _ = @import("hal/arch/aarch64/mmu.zig");
     _ = @import("hal/arch/aarch64/trap.zig");
     _ = @import("hal/arch/aarch64/signal.zig");
+    _ = @import("hal/arch/x86_64/mmu.zig");
+    _ = @import("hal/arch/x86_64/trap.zig");
+    _ = @import("hal/arch/x86_64/signal.zig");
     _ = @import("abi/cmsg.zig");
     _ = @import("abi/usage.zig");
     _ = @import("personalities/local_controls.zig");
@@ -21,12 +25,16 @@ comptime {
     _ = @import("subsystems/vfs/notify_state.zig");
     _ = @import("subsystems/procfs/locks.zig");
     _ = @import("subsystems/timer.zig");
+    _ = @import("drivers/system/cmos.zig");
+    _ = @import("drivers/bus/acpi.zig");
+    _ = @import("drivers/bus/q35.zig");
     _ = @import("drivers/bus/pci_layout.zig");
     _ = @import("drivers/bus/msix.zig");
     _ = @import("drivers/bus/pci_resources.zig");
     _ = @import("drivers/bus/pci_config.zig");
     _ = @import("drivers/bus/pci_buses.zig");
     _ = @import("drivers/irq/layout.zig");
+    _ = @import("drivers/irq/ioapic.zig");
     _ = @import("drivers/irq/its.zig");
     _ = @import("drivers/irq/irq_test.zig");
     _ = @import("drivers/entropy/virtio_rng.zig");

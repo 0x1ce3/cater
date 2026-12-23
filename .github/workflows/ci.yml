@@ -64,12 +64,15 @@ jobs:
           version: 0.17.1
       - name: Check formatting
         if: runner.os == 'Linux'
-        run: zig build fmt-check
+        run: zig build fmt-check -j1
       - name: Run host unit tests
         run: zig build test -j1 --summary all
       - name: Check the AArch64 guest ABI on the host
         if: needs.plan.outputs.scope == 'full'
         run: zig build test -Darch=aarch64 -j1 --summary all
+      - name: Check the x86-64 guest ABI on the host
+        if: needs.plan.outputs.scope == 'full'
+        run: zig build test -Darch=x86_64 -j1 --summary all
 
   guest:
     needs: plan

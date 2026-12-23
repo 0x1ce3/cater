@@ -33,7 +33,7 @@ fn restoreCommand(cfg: anytype, command: u16) !void {
 /// Measure a type-0 or type-1 function with decoding and DMA stopped.
 /// Unassigned memory BARs take part in planning. I/O ports remain untouched.
 /// A caller passes the validated secondary bus for a bridge, zero otherwise.
-pub fn measure(cfg: anytype, owner: usize, bus: u8, bridge: bool, secondary: u8, ranges: []const u8, buf: *[7]Resource) ![]Resource {
+pub fn measure(cfg: anytype, owner: usize, bus: u8, bridge: bool, secondary: u8, ranges: []const layout.Window, buf: *[7]Resource) ![]Resource {
     const command = cfg.read(u16, 4);
     cfg.write(u16, 4, command & ~decode_and_dma);
     const rows = measureStopped(cfg, owner, bus, bridge, secondary, ranges, buf) catch |err| {
@@ -45,7 +45,7 @@ pub fn measure(cfg: anytype, owner: usize, bus: u8, bridge: bool, secondary: u8,
     return rows;
 }
 
-fn measureStopped(cfg: anytype, owner: usize, bus: u8, bridge: bool, secondary: u8, ranges: []const u8, buf: *[7]Resource) ![]Resource {
+fn measureStopped(cfg: anytype, owner: usize, bus: u8, bridge: bool, secondary: u8, ranges: []const layout.Window, buf: *[7]Resource) ![]Resource {
     if (cfg.read(u16, 4) & decode_and_dma != 0) return error.DecodeActive;
     var count: usize = 0;
     const limit: u8 = if (bridge) 2 else 6;
@@ -404,7 +404,9 @@ test "PCI ignores only a disabled ROM probe mask outside the host windows" {
         0, 1, 0, 0,
     };
     try t.expectEqual(0, (try measure(&config, 0, 0, false, 0, &.{}, &buf)).len);
-    try t.expectEqual(1, (try measure(&config, 0, 0, false, 0, &high, &buf)).len);
+    const windows = try layout.parseWindows(t.allocator, &high);
+    defer t.allocator.free(windows);
+    try t.expectEqual(1, (try measure(&config, 0, 0, false, 0, windows, &buf)).len);
     try t.expectEqual(0xffff8000, config.words[12]);
     config.words[12] |= 1;
     try t.expectEqual(1, (try measure(&config, 0, 0, false, 0, &.{}, &buf)).len);

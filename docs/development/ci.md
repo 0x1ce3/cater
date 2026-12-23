@@ -11,7 +11,7 @@ message selects the same checks.
 | Documentation, Markdown and license only | Links, fragments, commit messages and script tests |
 | Maintenance scripts, layer scanner or cache cleaner only | Repository checks and Ubuntu and Windows host tests |
 | Other changes, including unknown paths | Host checks, formatting on Ubuntu and the normal two-boot test |
-| Full acceptance | Both host platforms, both target ABIs and all 22 guest configurations |
+| Full acceptance | Both host platforms, all three target ABIs and all 31 guest configurations |
 
 The selector compares the previous push tip with the new tip, or the PR base
 with GitHub's test merge. It treats a move as a deletion and an addition.
@@ -22,18 +22,22 @@ Use it for branch protection.
 ## Guest regression
 
 The [QEMU workflow](../../.github/workflows/qemu.yml) runs at most two
-groups concurrently on separate machines. Full runs cover both guest
-architectures. Within a group the steps reuse
+groups concurrently on separate machines. Full runs cover 12 RISC-V, 10 AArch64 and
+9 x86-64 configurations. Within a group the steps reuse
 build outputs and run sequentially to avoid device and port conflicts.
 
 | Group | Configurations |
 | --- | --- |
-| Base | Normal, safe, PCI, multicast and IPv6 |
-| Hardware | PCI assignment, mixed MSI-X, INTx fallback and MMIO and PCI multi-link fixtures on both targets. RISC-V also exercises direct APLIC and IMSIC assignment. |
+| Base | Normal, safe, multicast and IPv6 on each target. The fifth run switches `virt` to PCI and Q35 to PCI without MSI-X. |
+| Hardware | PCI assignment, mixed MSI-X and multi-link PCI with and without MSI-X on all targets. Both `virt` guests also exercise multi-link MMIO. RISC-V adds direct APLIC and IMSIC assignment. |
 
 The ordinary integration path runs only the normal step in the base group.
 Each group has a 35-minute timeout. The guest watchdog still applies to
 each boot. Failed guest commands retain their serial log for seven days.
+To review a local run, redirect both streams to one file. For example,
+`zig build test-qemu -Darch=x86_64 -j1 > qemu.log 2>&1` captures both boots
+and the offline FAT checks. Look for the first and second boot completion
+markers and the clean journal report.
 A newer PR run cancels its predecessor. Pushes to `main` stay independent.
 Actions use read-only repository access and pinned revisions. The Zig setup
 action supplies the compiler and cache.

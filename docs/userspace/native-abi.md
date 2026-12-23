@@ -1,52 +1,56 @@
 # Native capability and network calls
 
-## Cater Native Capability Personality (`a7 >= 0xCA7E_0000`, `src/personalities/native.zig`)
+## Cater native capability personality
 
-| Syscall | ID (`a7`) | Description |
+The [native dispatcher](../../src/personalities/native.zig) owns numbers
+starting at `0xCA7E_0000`. Native calls use the [same register assignments](linux-abi.md)
+as Linux on the selected guest. The table uses `args[0]` through `args[5]` in register order.
+
+| Syscall | ID | Description |
 | :--- | :---: | :--- |
 | `sys_info` | `0xCA7E_0000` | Copy `SysInfo` telemetry (version, CPUs, RAM frames, uptime, processes) |
 | `vmo_create` / `vmo_map` | `0xCA7E_0001` / `0xCA7E_0002` | Allocate anonymous `VmObject` handle / map into user space with rights check |
 | `vmo_read` / `vmo_write` | `0xCA7E_0003` / `0xCA7E_0004` | Read/write VMO contents via `usercopy` respecting capability rights |
-| `io_stats` | `0xCA7E_0005` | Copy the calling thread’s [I/O wait counters](files.md#descriptor-flags-and-readiness) to `a0` |
-| `system_stats` | `0xCA7E_0006` | Copy [system totals](processes.md#system-monitoring) to `a0` and up to `a2` CPU rows to `a1`. Return the number of rows written. |
+| `io_stats` | `0xCA7E_0005` | Copy the calling thread’s [I/O wait counters](files.md#descriptor-flags-and-readiness) to `args[0]` |
+| `system_stats` | `0xCA7E_0006` | Copy [system totals](processes.md#system-monitoring) to `args[0]` and up to `args[2]` CPU rows to `args[1]`. Return the number of rows written. |
 | `channel_create` | `0xCA7E_0010` | Create paired bidirectional `Channel` capability handles |
 | `channel_send` / `channel_recv` | `0xCA7E_0011` / `0xCA7E_0012` | Send/receive inline bytes + transferred capability handles across processes |
 | `handle_close` / `handle_dup` | `0xCA7E_0020` / `0xCA7E_0021` | Close handle or duplicate with monotonically attenuated `Rights` |
 | `file_as_vmo` | `0xCA7E_0030` | Export open POSIX fd (`FileObject`) as a read-only mappable `VmObject` handle |
 | `process_spawn` | `0xCA7E_0040` | Zero-copy native process spawn from VFS without intermediate `fork` |
-| `processes` | `0xCA7E_0041` | Copy up to 64 process records to the buffer in `a0` (record capacity in `a1`) |
-| `process_memory` | `0xCA7E_0042` | Read the [memory usage](processes.md#memory-limits) of PID `a0` into a 40-byte record at `a1` |
-| `threads` | `0xCA7E_0043` | Copy [thread records](processes.md#cpu-affinity) for PID `a0` to `a1` up to capacity `a2` and return the count |
-| `terminals` | `0xCA7E_0044` | Copy up to `a1` [terminal records](terminal.md#pseudoterminals) to `a0` and return the count. Each record uses 36 bytes. Index -1 denotes the serial console. |
-| `net_info` | `0xCA7E_0050` | Copy a 40-byte `NetInfo` snapshot to the user address in `a0` |
-| `net_ping` | `0xCA7E_0051` | Send one ICMP echo to the IPv4 address in `a0` and return the round-trip time in microseconds |
-| `net_config` | `0xCA7E_0052` | Copy a 48-byte `NetConfig` containing the original `NetInfo`, DNS server and remaining lease seconds to `a0` |
+| `processes` | `0xCA7E_0041` | Copy up to 64 process records to the buffer in `args[0]` (record capacity in `args[1]`) |
+| `process_memory` | `0xCA7E_0042` | Read the [memory usage](processes.md#memory-limits) of PID `args[0]` into a 40-byte record at `args[1]` |
+| `threads` | `0xCA7E_0043` | Copy [thread records](processes.md#cpu-affinity) for PID `args[0]` to `args[1]` up to capacity `args[2]` and return the count |
+| `terminals` | `0xCA7E_0044` | Copy up to `args[1]` [terminal records](terminal.md#pseudoterminals) to `args[0]` and return the count. Each record uses 36 bytes. Index -1 denotes the serial console. |
+| `net_info` | `0xCA7E_0050` | Copy a 40-byte `NetInfo` snapshot to the user address in `args[0]` |
+| `net_ping` | `0xCA7E_0051` | Send one ICMP echo to the IPv4 address in `args[0]` and return the round-trip time in microseconds |
+| `net_config` | `0xCA7E_0052` | Copy a 48-byte `NetConfig` containing the original `NetInfo`, DNS server and remaining lease seconds to `args[0]` |
 | `udp_exchange` | `0xCA7E_0053` | Send one UDP datagram and return the number of bytes copied from the first matching response |
-| `tcp_connect` | `0xCA7E_0054` | Open a stream to IPv4 address `a0` and TCP port `a1`. Return a native handle. |
-| `tcp_write` | `0xCA7E_0055` | Write a prefix from `a1` of up to `a2` bytes to handle `a0` and return the acknowledged count. |
-| `tcp_read` | `0xCA7E_0056` | Read from handle `a0` into `a1` with capacity `a2`. A nonempty read returns zero on orderly EOF. |
-| `tcp_shutdown` | `0xCA7E_0057` | Finish writes on handle `a0` and wait for acknowledgment. Reads remain available. |
-| `net_endpoints` | `0xCA7E_0058` | Copy up to `a1` interface endpoints to the array at `a0` and return the number of records copied. |
-| `tcp_stats` | `0xCA7E_0059` | Copy up to `a1` TCP flow records to the array at `a0` and return the count. |
-| `local_sockets` | `0xCA7E_005A` | Read up to eight local endpoints at `a0`, bounded by the capacity in `a1`, with IDs strictly greater than `a2`. |
-| `local_unlink` | `0xCA7E_005B` | Atomically remove the original pathname binding of local socket fd `a0` if its inode still matches. |
-| `loopback_info` | `0xCA7E_005C` | Copy 48 bytes of [loopback counters](sockets.md#local-ipv4-addresses) to the address in `a0` |
-| `udp_groups` | `0xCA7E_005D` | Copy up to `a1` [UDP group records](sockets.md#broadcast-and-multicast) of 84 bytes to `a0` and return the count, at most 16 |
-| `group_stats` | `0xCA7E_005E` | Copy 80 bytes of broadcast, multicast, local delivery and IGMP counters to `a0` |
-| `pci_info` | `0xCA7E_0060` | Copy one 16-byte `PciInfo` entry at index `a0` to user address `a1` |
-| `pci_resources` | `0xCA7E_0061` | Copy the 80-byte `PciResources` entry at index `a0` to user address `a1` |
-| `irq_info` | `0xCA7E_0062` | Copy one 32-byte `IrqInfo` record from registration index `a0` to user address `a1` |
-| `pci_interrupt` | `0xCA7E_0063` | Copy one 12-byte `PciInterrupt` record from PCI index `a0` to user address `a1` |
-| `ipv6_info` | `0xCA7E_0068` | Copy the 248-byte address, lifetime and counter snapshot to `a0`. |
-| `neighbors6` | `0xCA7E_0069` | Copy up to `a1` 32-byte neighbor records to `a0` and return the count, at most 16. |
-| `ping6` | `0xCA7E_006A` | Send an echo to the 16 address bytes at `a0` with zone `a1`. Return elapsed microseconds after resolution. |
-| `udp6_info` | `0xCA7E_006B` | Copy up to `a1` 48-byte UDPv6 records to `a0` and return the count, at most 16. |
-| `tcp6_info` | `0xCA7E_006C` | Copy up to `a1` 96-byte IPv6 stream and listener records to `a0` and return the count, at most 24. |
-| `tcp_connect6` | `0xCA7E_006D` | Open a native stream using the 16 address bytes at `a0`, host-order port `a1` and interface zone `a2`. |
-| `link_info` | `0xCA7E_0070` | Copy one 312-byte `LinkInfo` for index `a0` to `a1`. Includes flags, MTU, IRQ, IPv4 lease and IPv6 state. |
-| `link_neighbors` | `0xCA7E_0071` | Copy up to `a2` IPv6 neighbors of Ethernet index `a0` to `a1`. Return the record count. |
-| `link_ping` | `0xCA7E_0072` | Send an IPv4 echo on index `a0` to the host-order address in `a1`. |
-| `link_ping6` | `0xCA7E_0073` | Send an IPv6 echo on index `a0` to 16 address bytes at `a1` with zone `a2`. |
+| `tcp_connect` | `0xCA7E_0054` | Open a stream to IPv4 address `args[0]` and TCP port `args[1]`. Return a native handle. |
+| `tcp_write` | `0xCA7E_0055` | Write a prefix from `args[1]` of up to `args[2]` bytes to handle `args[0]` and return the acknowledged count. |
+| `tcp_read` | `0xCA7E_0056` | Read from handle `args[0]` into `args[1]` with capacity `args[2]`. A nonempty read returns zero on orderly EOF. |
+| `tcp_shutdown` | `0xCA7E_0057` | Finish writes on handle `args[0]` and wait for acknowledgment. Reads remain available. |
+| `net_endpoints` | `0xCA7E_0058` | Copy up to `args[1]` interface endpoints to the array at `args[0]` and return the number of records copied. |
+| `tcp_stats` | `0xCA7E_0059` | Copy up to `args[1]` TCP flow records to the array at `args[0]` and return the count. |
+| `local_sockets` | `0xCA7E_005A` | Read up to eight local endpoints at `args[0]`, bounded by the capacity in `args[1]`, with IDs strictly greater than `args[2]`. |
+| `local_unlink` | `0xCA7E_005B` | Atomically remove the original pathname binding of local socket fd `args[0]` if its inode still matches. |
+| `loopback_info` | `0xCA7E_005C` | Copy 48 bytes of [loopback counters](sockets.md#local-ipv4-addresses) to the address in `args[0]` |
+| `udp_groups` | `0xCA7E_005D` | Copy up to `args[1]` [UDP group records](sockets.md#broadcast-and-multicast) of 84 bytes to `args[0]` and return the count, at most 16 |
+| `group_stats` | `0xCA7E_005E` | Copy 80 bytes of broadcast, multicast, local delivery and IGMP counters to `args[0]` |
+| `pci_info` | `0xCA7E_0060` | Copy one 16-byte `PciInfo` entry at index `args[0]` to user address `args[1]` |
+| `pci_resources` | `0xCA7E_0061` | Copy the 80-byte `PciResources` entry at index `args[0]` to user address `args[1]` |
+| `irq_info` | `0xCA7E_0062` | Copy one 32-byte `IrqInfo` record from registration index `args[0]` to user address `args[1]` |
+| `pci_interrupt` | `0xCA7E_0063` | Copy one 12-byte `PciInterrupt` record from PCI index `args[0]` to user address `args[1]` |
+| `ipv6_info` | `0xCA7E_0068` | Copy the 248-byte address, lifetime and counter snapshot to `args[0]`. |
+| `neighbors6` | `0xCA7E_0069` | Copy up to `args[1]` 32-byte neighbor records to `args[0]` and return the count, at most 16. |
+| `ping6` | `0xCA7E_006A` | Send an echo to the 16 address bytes at `args[0]` with zone `args[1]`. Return elapsed microseconds after resolution. |
+| `udp6_info` | `0xCA7E_006B` | Copy up to `args[1]` 48-byte UDPv6 records to `args[0]` and return the count, at most 16. |
+| `tcp6_info` | `0xCA7E_006C` | Copy up to `args[1]` 96-byte IPv6 stream and listener records to `args[0]` and return the count, at most 24. |
+| `tcp_connect6` | `0xCA7E_006D` | Open a native stream using the 16 address bytes at `args[0]`, host-order port `args[1]` and interface zone `args[2]`. |
+| `link_info` | `0xCA7E_0070` | Copy one 312-byte `LinkInfo` for index `args[0]` to `args[1]`. Includes flags, MTU, IRQ, IPv4 lease and IPv6 state. |
+| `link_neighbors` | `0xCA7E_0071` | Copy up to `args[2]` IPv6 neighbors of Ethernet index `args[0]` to `args[1]`. Return the record count. |
+| `link_ping` | `0xCA7E_0072` | Send an IPv4 echo on index `args[0]` to the host-order address in `args[1]`. |
+| `link_ping6` | `0xCA7E_0073` | Send an IPv6 echo on index `args[0]` to 16 address bytes at `args[1]` with zone `args[2]`. |
 | `debug_poweroff` | `0xCA7E_00FF` | Controlled QEMU/platform shutdown via SiFive Test Finisher |
 
 `pci_info` returns 1 for an entry, 0 at the end of the boot inventory and `-EFAULT` for an invalid output buffer when an entry exists. The read-only record contains the bus, slot, function, vendor and device IDs, class, subclass, programming interface, revision, header type and routed INTx IRQ. A zero IRQ means no route was found. The ABI exposes no configuration writes, BAR addresses or DMA mappings.
@@ -61,13 +65,13 @@
 
 ### External interrupt inventory
 
-`native.irqInfo(index, &info)` returns one for a copied record, zero after the last route and a negative errno on copy failure. The index starts at zero and stays stable after boot. `source` is the controller identity. `kind` identifies PLIC, direct APLIC or APLIC-IMSIC. `cpu` and `hart` name the same target in Cater and firmware numbering. `context` is its position in `interrupts-extended`. `wired_limit` and `message_limit` are inclusive maxima. Zero means there are no message files. `isMessage()` identifies a dedicated device interrupt above the wired range on the supervisor IMSIC. `owners` uses bit 0 for UART, bit 1 for entropy and bits 2 through 5 for Ethernet devices in interface order. `deliveries` counts claims once per source, including on shared lines. [`irqstat`](../guides/hardware.md#interrupts) and `/proc/interrupts` read counters without consuming hardware interrupts. Two independently read records can reflect different instants.
+`native.irqInfo(index, &info)` returns one for a copied record, zero after the last route and a negative errno on copy failure. The index starts at zero and stays stable after boot. `source` is the controller identity. `kind` identifies PLIC, direct APLIC, APLIC-IMSIC, GICv3 or IOAPIC. `cpu` and `hart` identify the same CPU using the kernel index and the firmware hardware ID. `context` is the RISC-V `interrupts-extended` index, Arm redistributor index or x86 APIC ID. `wired_limit` and `message_limit` are inclusive maxima. A zero message limit indicates wired interrupts only. `isMessage()` recognizes a dedicated IMSIC identity, GIC LPI or APIC message source. `owners` uses bit 0 for UART, bit 1 for entropy and bits 2 through 5 for Ethernet devices in interface order. `deliveries` counts claims once per source, including on shared lines. [`irqstat`](../guides/hardware.md#interrupts) and `/proc/interrupts` read counters without consuming hardware interrupts. Two independently read records can reflect different instants.
 
 IPv4 addresses are unsigned 32-bit integers with the first octet in bits 31–24. For example, `10.0.2.2` is `0x0a000202`. The kernel copies the interface snapshot through `usercopy`. The ping call accepts one local or remote unicast address and returns a signed result. A negative result reports `ENODEV` for a missing interface, `EINVAL` for an invalid target, `EBUSY` for a concurrent probe, `ETIMEDOUT` for an unanswered request or `EIO` for a failed device.
 
 A zero lease duration means DHCP is still negotiating. A zero DNS address means the lease supplied no resolver. The original `net_info` ABI remains 40 bytes. Native IPv4 ICMP and UDP requests share one pending exchange on each interface. They return `-EAGAIN` when a required lease is unavailable or the route changes, and `-EBUSY` when the slot is occupied.
 
-`udp_exchange` takes a remote IPv4 address in `a0`, a nonzero port in `a1`, the request pointer and length in `a2` and `a3`, and the response pointer and capacity in `a4` and `a5`. Address and port are numeric values in host byte order. The kernel copies the request before transmission and copies the reply after releasing the network mutex. Invalid user memory returns `-EFAULT`. Requests above 1472 bytes and insufficient reply capacity return `-EINVAL` without partial delivery. A closed local destination returns `-ECONNREFUSED`. The one-second timeout includes ARP. The SDK retains `udpExchange` for native callers. `lookup` and `resolve` use [datagram sockets](sockets.md#ipv4-datagram-sockets).
+`udp_exchange` takes a remote IPv4 address in `args[0]`, a nonzero port in `args[1]`, the request pointer and length in `args[2]` and `args[3]`, and the response pointer and capacity in `args[4]` and `args[5]`. Address and port are numeric values in host byte order. The kernel copies the request before transmission and copies the reply after releasing the network mutex. Invalid user memory returns `-EFAULT`. Requests above 1472 bytes and insufficient reply capacity return `-EINVAL` without partial delivery. A closed local destination returns `-ECONNREFUSED`. The one-second timeout includes ARP. The SDK retains `udpExchange` for native callers. `lookup` and `resolve` use [datagram sockets](sockets.md#ipv4-datagram-sockets).
 
 Each thread lazily allocates its own 4 KiB scratch page for synchronous POSIX I/O. A blocked syscall retains exclusive access until it returns. Keeping this page off the 32 KiB guarded kernel stack leaves space for FAT32 journal writes and nested timer traps. CI runs the QEMU suites in debug and safe builds to exercise both code layouts.
 
