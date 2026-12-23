@@ -80,6 +80,7 @@ pub fn main(args: []const [:0]const u8) u8 {
     @import("locks.zig").run(first_boot);
     @import("notify.zig").run(first_boot);
     @import("logging.zig").run(first_boot);
+    @import("glibc.zig").run();
 
     cater.io.writeAll(1, "[UTEST] === All " ++ std.fmt.comptimePrint("{d}", .{support.count}) ++ " U-Mode Integration Suites Passed ===\n");
     cater.io.writeAll(1, "[KTEST] ALL TESTS PASSED\n");

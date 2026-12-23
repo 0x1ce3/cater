@@ -5,7 +5,7 @@ const std = @import("std");
 const cater = @import("cater");
 
 /// Number of guest suites required before poweroff.
-pub const count = 272;
+pub const count = 278;
 
 /// Generate a consistent progress marker for the host runner.
 pub inline fn passed(comptime n: usize) []const u8 {
