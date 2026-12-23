@@ -16,7 +16,7 @@ Four foundational invariants govern every module in the tree:
 ```text
 +-------------------------------------------------------------------------+
 | Userspace (apps, SDK and guest tests use the shared cater_abi module)   |
-|   - /bin/init, sh, ls, cat, cp, cmp, find, mmap, truncate, echo         |
+|   - /bin/init, sh, svc, ls, cat, cp, cmp, find, mmap, truncate, echo     |
 |   - /bin/lspci, threads, fdcat, events, timeout, time, prlimit, ps      |
 |   - /bin/taskset, nice, renice, chrt, tty, setsid, utest                 |
 |   - /bin/ping, netinfo, netstat, nslookup, httpget                      |

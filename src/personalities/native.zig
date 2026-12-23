@@ -608,8 +608,11 @@ noinline fn sysProcessSpawn(proc: *Process, path_va: u64, argv_va: u64, envp_va:
 
 fn sysDebugPoweroff(proc: *Process, exit_code: u64) i64 {
     if (proc.pid != 1 and !build_options.ktest) {
-        // Allow interactive `/bin/sh` child of PID 1 to power off QEMU cleanly in non-test runs.
-        if (proc_mod.parentId(proc) != 1) return negErrno(.EPERM);
+        // A supervised child leaves the console session before exec.
+        // Keep the existing direct-shell ABI for older interactive images.
+        const guard = proc_mod.lifecycleLock().lock();
+        defer proc_mod.lifecycleLock().unlock(guard);
+        if (proc.ppid != 1 or proc.membership.sid != 1 or proc.controlling_tty == null) return negErrno(.EPERM);
     }
     if (exit_code == 0) {
         power.passExit();

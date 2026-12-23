@@ -51,7 +51,7 @@ as Linux on the selected guest. The table uses `args[0]` through `args[5]` in re
 | `link_neighbors` | `0xCA7E_0071` | Copy up to `args[2]` IPv6 neighbors of Ethernet index `args[0]` to `args[1]`. Return the record count. |
 | `link_ping` | `0xCA7E_0072` | Send an IPv4 echo on index `args[0]` to the host-order address in `args[1]`. |
 | `link_ping6` | `0xCA7E_0073` | Send an IPv6 echo on index `args[0]` to 16 address bytes at `args[1]` with zone `args[2]`. |
-| `debug_poweroff` | `0xCA7E_00FF` | Controlled QEMU/platform shutdown via SiFive Test Finisher |
+| `debug_poweroff` | `0xCA7E_00FF` | Shut down the guest. On normal boots PID 1 or a direct child in its controlling console session may call this. Other callers receive `EPERM`. |
 
 `pci_info` returns 1 for an entry, 0 at the end of the boot inventory and `-EFAULT` for an invalid output buffer when an entry exists. The read-only record contains the bus, slot, function, vendor and device IDs, class, subclass, programming interface, revision, header type and routed INTx IRQ. A zero IRQ means no route was found. The ABI exposes no configuration writes, BAR addresses or DMA mappings.
 

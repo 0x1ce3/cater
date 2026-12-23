@@ -10,6 +10,7 @@ The [capability matrix](capabilities.md) pairs example commands with known limit
 | Launch musl programs or BusyBox | [Linux programs and threads](guides/linux.md) |
 | Pin a task, inspect priorities or cap resources | [Scheduling and process control](guides/processes.md) |
 | Inspect system activity and process records | [Clocks and monitoring](guides/monitoring.md) |
+| Start a service at boot, restart or stop it | [System services](guides/services.md) |
 | Manage shell jobs or replay a session | [Terminal sessions](guides/terminal.md) |
 | Inspect PCI devices and interrupt delivery | [Hardware](guides/hardware.md) |
 | Test a route, start a server or pass an open file | [Networking and sockets](guides/networking.md) |

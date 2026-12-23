@@ -206,6 +206,7 @@ pub fn build(b: *std.Build) void {
         .{ "groups", "Verify IPv4 broadcast, multicast and IGMP on an isolated Ethernet link" },
         .{ "ipv6", "Verify IPv6 discovery, routing, UDP and MLD on an isolated Ethernet link" },
         .{ "exchange", "Exchange files on a private disk (-- save|check ID)" },
+        .{ "services", "Check PID 1 service control and persistent startup across two normal boots" },
     }) |fixture| {
         const step = b.step("test-" ++ fixture[0], fixture[1]);
         const runner = b.addRunArtifact(qemu_runner_exe);

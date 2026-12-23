@@ -135,12 +135,30 @@ pub fn prepare(io: Io, arena: mem.Allocator, dir: ?[]const u8, code_arg: ?[]cons
     // Atomic publication also keeps a stale symlink from redirecting a
     // write into the source template.
     if (mem.eql(u8, code, dst) or (template != null and mem.eql(u8, template.?, dst))) return error.AliasedFirmware;
-    var out = try cwd.createFileAtomic(io, dst, .{ .make_path = true });
-    defer out.deinit(io);
-    try out.file.writePositionalAll(io, buf, 0);
-    try out.replace(io);
+    try publish(io, cwd, dst, buf);
     std.debug.print("[firmware] code={s} vars={s} bank={d}\n", .{ code, if (vars_len != null) template.? else "generated", bank.size });
     return code;
+}
+
+fn publish(io: Io, dir: Io.Dir, dst: []const u8, bytes: []const u8) !void {
+    // Linux can use an unnamed temporary file unless replacement is
+    // requested at creation time. Atomic.replace needs a named file.
+    var out = try dir.createFileAtomic(io, dst, .{ .make_path = true, .replace = true });
+    defer out.deinit(io);
+    try out.file.writePositionalAll(io, bytes, 0);
+    try out.replace(io);
+}
+
+test "publish a private flash bank twice without retaining stale bytes" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = "firmware/vars.fd";
+    try publish(t.io, tmp.dir, path, "original");
+    var buf: [16]u8 = undefined;
+    try t.expectEqualStrings("original", try tmp.dir.readFile(t.io, path, &buf));
+    try publish(t.io, tmp.dir, path, "new");
+    try t.expectEqualStrings("new", try tmp.dir.readFile(t.io, path, &buf));
 }
 
 test "OVMF code and variable banks must agree on their flash layout" {
