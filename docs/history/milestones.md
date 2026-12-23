@@ -173,3 +173,4 @@ flowchart TB
 - [x] **M74 — Writable ext2.** [Storage](../guides/storage.md#using-ext2) supports Unix mode checks, persistent links and directory moves. [Verification](verification/m74.md) covers cross-boot access and independent volume checks.
 - [x] **M75 — Ext volumes.** [lwext4](../subsystems/filesystem.md#ext2) handles three disk formats and protected write recovery. [Verification](verification/m75.md) covers injected faults, foreign images and full and lean builds.
 - [x] **M76 — FAT volumes.** [FatFs](../guides/storage.md#choosing-a-fat-disk) formats the EFI partition and serves FAT12, FAT16, FAT32 and exFAT on data disks. [Verification](verification/m76.md) covers log replay, Linux interoperability and both source packages.
+- [x] **M77 — Service dependencies.** [Startup settings](../guides/services.md) control readiness, dependencies and automatic startup. [Verification](verification/m77.md) covers recovery, timeout, invalid edits and session checks.

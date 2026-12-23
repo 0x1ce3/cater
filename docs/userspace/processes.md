@@ -228,7 +228,9 @@ sequenced-packet socket `cater.init` before it forks any children. The
 system. Every local process can request changes. The socket carries one
 request and one reply per connection. PID 1 rejects truncated messages
 and ancillary file descriptors. Four nonblocking client slots expire
-after two seconds. The client waits up to five seconds for the reply.
+after two seconds. The [SDK](../../user/lib/service.zig) checks the peer and rejects incomplete
+replies. A wait command uses a single five-second monotonic deadline across
+requests. Pending replies release the client slot between polls.
 
 PID 1 blocks SIGCHLD and polls its signal descriptor alongside the
 listener, live clients and the nearest restart or stop deadline. It
@@ -245,7 +247,21 @@ volume, syncs the file and renames it before changing the live table.
 Reloading reads the persistent file directly. A failed parse leaves
 the live table unchanged. An invalid boot file leaves the shell available.
 
-Matching names with unchanged commands retain their process and restart
+The plan resolves names before replacing any group. A bounded traversal
+orders prerequisites before dependents and rejects cycles. PID 1 visits
+that order on each child exit, request or deadline. Blocked services have
+no polling deadline. A lost prerequisite requests an orderly stop with
+a pending restart. An explicit stop cancels that request.
+
+With `notify` the child environment includes `CATER_NOTIFY=NAME`.
+PID 1 compares the sending socket peer's session ID against the current
+service leader PID before accepting readiness. A three-second startup
+deadline bounds failures, including a service that never connects.
+`svc enable` and `svc disable` compare the current file with the loaded
+bytes before publishing a mode change. Avoid concurrent external writers
+during publication.
+
+Matching names with unchanged commands and notification settings retain their process and restart
 history. Changing the command retires its old process before starting
 the replacement according to its startup mode. Changing to manual
 stops the running group. Removing an entry cancels all pending starts.
