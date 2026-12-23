@@ -191,6 +191,42 @@ const group_steps = [_]Step{
     .{ .expect = prompt, .send = "poweroff\n" },
 };
 
+const fat_setup = [_]Step{
+    .{ .expect = prompt, .send = "mkdir /data/mail\n" },
+    .{ .expect = prompt, .send = "mkdir /data/archive\n" },
+    .{ .expect = prompt, .send = "echo kept-first > /data/mail/report-with-long-name.txt\n" },
+    .{ .expect = prompt, .send = "echo kept-second >> /data/mail/report-with-long-name.txt\n" },
+    .{ .expect = prompt, .send = "mv /data/mail /data/archive/saved\n" },
+    .{ .expect = prompt, .send = "cat /data/ARCHIVE/Saved/Report-With-Long-Name.TXT\n" },
+    .{ .expect = "kept-first\r\nkept-second\r\n" },
+    .{ .expect = prompt, .send = "echo old > /data/temp\n" },
+    .{ .expect = prompt, .send = "echo replaced > /data/new\n" },
+    .{ .expect = prompt, .send = "mv /data/new /data/temp\n" },
+    .{ .expect = prompt, .send = "cat /data/temp\n" },
+    .{ .expect = "replaced\r\n" },
+    .{ .expect = prompt, .send = "echo 'job auto never /bin/busybox sleep 90' > /tmp/config\n" },
+    .{ .expect = prompt, .send = "svc apply /tmp/config\n" },
+    .{ .expect = "loaded 1 services" },
+    .{ .expect = prompt, .send = "poweroff\n" },
+    .{ .expect = "Powering off Cater..." },
+};
+
+const fat_restore = [_]Step{
+    .{ .expect = prompt, .send = "/usr/gnu/busybox cat /data/archive/saved/report-with-long-name.txt\n" },
+    .{ .expect = "kept-first\r\nkept-second\r\n" },
+    .{ .expect = prompt, .send = "svc status job\n" },
+    .{ .expect = "starts=1 last=null auto never" },
+    .{ .expect = prompt, .send = "cat /data/temp\n" },
+    .{ .expect = "replaced\r\n" },
+    .{ .expect = prompt, .send = "rm /data/temp\n" },
+    .{ .expect = prompt, .send = "mv /data/archive/saved /data/current\n" },
+    .{ .expect = prompt, .send = "rmdir /data/archive\n" },
+    .{ .expect = prompt, .send = "cat /data/current/report-with-long-name.txt\n" },
+    .{ .expect = "kept-first\r\nkept-second\r\n" },
+    .{ .expect = prompt, .send = "poweroff\n" },
+    .{ .expect = "Powering off Cater..." },
+};
+
 const ext_setup = [_]Step{
     .{ .expect = prompt, .send = "mkdir /data/tree\n" },
     .{ .expect = prompt, .send = "echo ext-first > /data/tree/text\n" },
@@ -389,6 +425,11 @@ pub const Script = struct {
     pending: []const u8 = "",
     echo_at: usize = 0,
 
+    /// Check the FAT family through the normal shell and service manager.
+    pub fn fatTest(restored: bool) Script {
+        return .{ .plan = if (restored) &fat_restore else &fat_setup };
+    }
+
     /// Verify the ext data disk on normal boots, including clean shutdown.
     pub fn extTest(restored: bool) Script {
         return .{ .plan = if (restored) &ext_restore else &ext_setup };
@@ -515,7 +556,7 @@ test "a stale, missing or wrong echo cannot release a pending command byte" {
 test "exchange commands distinguish foreign programs from missing files" {
     const t = std.testing;
     const id = "0123456789abcdef0123456789abcdef";
-    try t.expectError(error.InvalidExchange, Exchange.parse("save", "cater-data.img"));
+    try t.expectError(error.InvalidExchange, Exchange.parse("save", "cater-fat32.img"));
     try t.expectError(error.InvalidExchange, Exchange.parse("save", "../" ++ id[3..]));
     try t.expectError(error.InvalidExchange, Exchange.parse("erase", id));
     const plan = (try Exchange.parse("check", id)).script("aarch64").plan;

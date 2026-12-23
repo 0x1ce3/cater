@@ -60,7 +60,7 @@ fn word(entry: *const Entry, comptime offset: usize) u16 {
     return std.mem.readInt(u16, entry[offset..][0..2], .little);
 }
 
-/// Legacy volumes can have empty date fields. A missing creation date
+/// Imported volumes can have empty date fields. A missing creation date
 /// stays absent, and the last write supplies change time after a remount.
 pub fn load(entry: *const Entry) Times {
     const m = decode(word(entry, 24), word(entry, 22), 0) orelse Stamp{};
@@ -77,6 +77,7 @@ fn put(entry: *Entry, comptime offset: usize, value: u16) void {
 }
 
 fn encode(entry: *Entry, comptime offset: usize, stamp: Stamp) void {
+    if (stamp.sec < first or stamp.sec > last) return;
     const d = Date.fromUnix(stamp.sec).?;
     const date = ((d.year - 1980) << 9) | (@as(u16, d.month) << 5) | d.day;
     put(entry, offset, date);
@@ -87,7 +88,7 @@ fn encode(entry: *Entry, comptime offset: usize, stamp: Stamp) void {
     if (offset == 16) entry[13] = @intCast(@as(u32, d.second % 2) * 100 + stamp.nsec / 10_000_000);
 }
 
-/// Store only selected fields. A legacy, omitted or unknown field keeps
+/// Store only selected fields. An omitted or unknown field keeps
 /// its original bytes, even when another field is updated in the same entry.
 pub fn store(entry: *Entry, value: Times, mask: struct { birth: bool = false, access: bool = false, modify: bool = false }) void {
     if (mask.birth) encode(entry, 16, value.birth.?);

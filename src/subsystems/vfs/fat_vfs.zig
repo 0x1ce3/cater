@@ -1,11 +1,11 @@
-//! Layer 3 VFS adapter for the FAT32 data disk. One sleepable mutex protects
+//! Layer 3 VFS adapter for the FAT data disk. One sleepable mutex protects
 //! the volume and its queue. File vnodes retain the root. Their destructors
 //! only drop references and never issue I/O or acquire a sleepable lock.
 
 const std = @import("std");
 const notify = @import("notify.zig");
 const event = @import("../../abi/inotify.zig");
-const fat = @import("fat32.zig");
+const fat = @import("fat_volume.zig");
 const block = @import("../../drivers/block/device.zig");
 const Mutex = @import("../../ke/sync/mutex.zig").Mutex;
 const vnode = @import("vnode.zig");
@@ -19,7 +19,7 @@ const vm = @import("../../mm/address_space.zig");
 // Final cache destruction can overlap a fault on a different cache.
 var resident_slots: std.atomic.Value(usize) = .init(0);
 
-/// Physical memory currently held by file-backed FAT32 mappings.
+/// Physical memory currently held by file-backed FAT mappings.
 pub fn cachedBytes() usize {
     return resident_slots.load(.monotonic) * mm.page_size;
 }
@@ -233,6 +233,14 @@ const Node = struct {
         .destroy = destroy,
     };
 
+    // A DOS read-only file must also reject writable opens and shared
+    // mappings before a user can dirty a cached page.
+    const readonly_ops = blk: {
+        var ops = file_ops;
+        ops.owner_access = true;
+        break :blk ops;
+    };
+
     fn from(node: *Vnode) *Node {
         return @fieldParentPtr("vnode", node);
     }
@@ -290,7 +298,7 @@ const Node = struct {
             .vnode = if (record.subdir != null)
                 Vnode.init(.directory, 0o755, &dir_ops)
             else
-                Vnode.init(.file, 0o644, &file_ops),
+                Vnode.init(.file, if (record.readonly) 0o444 else 0o644, if (record.readonly) &readonly_ops else &file_ops),
         };
         child.vnode.ino = record.ino;
         child.vnode.notify_target = &record.target;
@@ -543,17 +551,18 @@ const Node = struct {
 };
 
 /// Transfers exclusive use of a validated data disk to a new root vnode.
-pub fn mount(allocator: std.mem.Allocator, disk: block.Device) Error!*Vnode {
+pub fn mount(allocator: std.mem.Allocator, disk: block.Device, family: *[]const u8) Error!*Vnode {
     const fs = try allocator.create(Mount);
     errdefer allocator.destroy(fs);
     fs.* = .{
         .root = .{ .vnode = Vnode.init(.directory, 0o755, &Node.dir_ops), .fs = fs, .record = null },
         .volume = try fat.Volume.mount(allocator, disk),
     };
+    family.* = fs.volume.fs.family.label();
     fs.root.vnode.notify_target = &fs.root_target;
     fs.volume.useClock(vnode.now);
     if (fs.volume.recovery != .clean) {
-        @import("../../ke/log.zig").info(.vfs, "FAT32 recovery completed ({s})", .{@tagName(fs.volume.recovery)});
+        @import("../../ke/log.zig").info(.vfs, "{s} recovery completed ({s})", .{ family.*, @tagName(fs.volume.recovery) });
     }
     return &fs.root.vnode;
 }

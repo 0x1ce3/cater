@@ -1,10 +1,16 @@
 //! Host entry point for layer 3 disk tools. Both codecs use the same
 //! sector interface and each caller owns a separate offline device.
 
+/// FatFs formatting and boot partition support.
+pub const images = @import("fat_image.zig");
 /// FAT32 integrity and replay inspection.
 pub const fat = @import("subsystems/vfs/fat_audit.zig");
 /// ext formatting and allocation checks.
 pub const ext = @import("ext_image.zig");
+
+comptime {
+    _ = @import("subsystems/vfs/fatfs.zig");
+}
 
 const std = @import("std");
 const block = @import("drivers/block/device.zig");
@@ -62,4 +68,40 @@ pub fn interruptExt(io: std.Io, allocator: std.mem.Allocator, path: []const u8) 
     try disk.flush();
     if ((try codec.Volume.inspect(allocator, disk)).pending == 0) return error.MissingCommit;
     std.debug.print("[qemu_runner] interrupted ext after three home sectors\n", .{});
+}
+
+/// Publish two real FatFs home pages to the recovery area before simulating
+/// a power cut. Damage both home sectors only on this private fixture.
+pub fn interruptFat(io: std.Io, allocator: std.mem.Allocator, path: []const u8) !void {
+    const file = try std.Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write });
+    defer file.close(io);
+    var host: @import("drivers/block/file.zig") = .{ .file = file, .io = io, .readonly = false };
+    const disk = host.device(try file.length(io));
+    const Storage = @import("subsystems/vfs/fat_storage.zig");
+    var state: Interrupted = .{ .disk = disk, .first_log_sector = 0 };
+    var stage = try Storage.open(allocator, .{
+        .context = &state,
+        .sectors = disk.sectors,
+        .ops = &.{ .read = Interrupted.read, .write = Interrupted.write, .flush = Interrupted.flush },
+    });
+    defer stage.deinit();
+    if (stage.tail == null or stage.recovery != .clean) return error.WrongDisk;
+    state.first_log_sector = stage.sectors;
+    var driver: @import("subsystems/vfs/fatfs.zig") = undefined;
+    try driver.mount(&stage);
+    defer driver.deinit();
+    const locations = driver.metadata();
+    stage.writing = true;
+    for (locations) |lba| {
+        var sector: [1]block.Sector = undefined;
+        try disk.read(lba, &sector[0]);
+        if (lba == 0 or !stage.io(lba, &sector, true)) return error.BadTestVolume;
+    }
+    if (stage.commit()) |_| return error.MissedInterruption else |err| {
+        if (err != error.IoError or state.home_writes != 3) return err;
+    }
+    const blank: block.Sector = @splat(0);
+    for (locations) |lba| try disk.write(lba, &blank);
+    try disk.flush();
+    std.debug.print("[qemu_runner] interrupted {s} after three home sectors\n", .{driver.family.label()});
 }

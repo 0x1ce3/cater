@@ -11,7 +11,7 @@ fn allocator() std.mem.Allocator {
     return std.heap.smp_allocator;
 }
 
-export fn ext4_user_malloc(size: usize) ?[*]u8 {
+export fn cater_fs_malloc(size: usize) ?[*]u8 {
     const n = std.math.add(usize, header, size) catch return null;
     const raw = allocator().alignedAlloc(u8, .@"16", n) catch return null;
     std.mem.writeInt(usize, raw[0..8], n, .little);
@@ -23,27 +23,27 @@ fn allocation(ptr: [*]u8) []align(header) u8 {
     return raw[0..std.mem.readInt(usize, raw[0..8], .little)];
 }
 
-export fn ext4_user_free(memory: ?[*]u8) void {
+export fn cater_fs_free(memory: ?[*]u8) void {
     if (memory) |ptr| allocator().free(allocation(ptr));
 }
 
-export fn ext4_user_calloc(count: usize, size: usize) ?[*]u8 {
+export fn cater_fs_calloc(count: usize, size: usize) ?[*]u8 {
     const n = std.math.mul(usize, count, size) catch return null;
-    const ptr = ext4_user_malloc(n) orelse return null;
+    const ptr = cater_fs_malloc(n) orelse return null;
     @memset(ptr[0..n], 0);
     return ptr;
 }
 
-export fn ext4_user_realloc(memory: ?[*]u8, size: usize) ?[*]u8 {
+export fn cater_fs_realloc(memory: ?[*]u8, size: usize) ?[*]u8 {
     if (size == 0) {
-        ext4_user_free(memory);
+        cater_fs_free(memory);
         return null;
     }
-    const next = ext4_user_malloc(size) orelse return null;
+    const next = cater_fs_malloc(size) orelse return null;
     if (memory) |ptr| {
         const n = @min(size, allocation(ptr).len - header);
         @memcpy(next[0..n], ptr[0..n]);
-        ext4_user_free(ptr);
+        cater_fs_free(ptr);
     }
     return next;
 }

@@ -38,7 +38,7 @@ class Checks(unittest.TestCase):
                     f"[qemu_runner] {phase} boot completed in 15 ms\n")
 
         between = "[fatcheck] clean files=3\n[fatcheck] replay files=3\n"
-        end = "Recovered FAT mirror and directory, journal clean\n[fatcheck] clean files=1\n"
+        end = "Replayed allocation table and root directory\n[fatcheck] clean files=1\n"
         log = boot("first") + between + boot("second") + end
         records = boot_records(log, "aarch64", "qemu")
         self.assertEqual([r["user"] for r in records], [2, 2])

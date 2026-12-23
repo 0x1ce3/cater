@@ -1,20 +1,60 @@
-//! Host-only FAT32 audit. Shares Layer 3 geometry, journal and VFAT decoders.
+//! Layer 3 independent FAT32 audit for protected volumes.
 //! The caller supplies an offline device. Every access is a bounded read and
 //! all scan state belongs to this invocation, including the recovery overlay.
 
 const std = @import("std");
 const mem = std.mem;
 const block = @import("../../drivers/block/device.zig");
-const fat = @import("fat32.zig");
-const journal = @import("fat_journal.zig");
+const Storage = @import("fat_storage.zig");
+/// Any additional sectors belong to the same out-of-volume log as ext.
+pub const tail_sectors = @import("block_journal.zig").tail_sectors;
 const names = @import("vfat.zig");
 const Sector = block.Sector;
 const end_of_chain = 0x0fff_fff8;
 const root_owner = std.math.maxInt(u32);
 
+const Geometry = struct {
+    reserved: u32,
+    total: u32,
+    fat_size: u32,
+    data_start: u32,
+    unit: u32,
+    fs_info: u16,
+    backup: u16,
+
+    /// Decode a boot record against the actual device size.
+    fn parse(boot: *const Sector, sectors: u64) !Geometry {
+        const reserved = mem.readInt(u16, boot[14..16], .little);
+        const unit: u32 = boot[13];
+        const total = mem.readInt(u32, boot[32..36], .little);
+        const fat_size = mem.readInt(u32, boot[36..40], .little);
+        if (!mem.eql(u8, boot[82..90], "FAT32   ") or
+            !mem.eql(u8, boot[510..], "\x55\xaa") or mem.readInt(u16, boot[11..13], .little) != @sizeOf(Sector) or
+            unit == 0 or unit > 128 or !std.math.isPowerOfTwo(unit) or reserved < 8 or boot[16] != 2 or mem.readInt(u32, boot[17..21], .little) != 0 or
+            mem.readInt(u16, boot[22..24], .little) != 0 or mem.readInt(u32, boot[28..32], .little) != 0 or
+            mem.readInt(u32, boot[40..44], .little) != 0 or mem.readInt(u32, boot[44..48], .little) != 2 or
+            total != sectors or total > 2 * 1024 * 1024 or fat_size == 0 or fat_size > 16384) return error.NotSupported;
+        const data_start = reserved + 2 * fat_size;
+        if (total < data_start + 65_525 * unit or (total - data_start) / unit + 2 > fat_size * 128) return error.IoError;
+
+        const fs_info = mem.readInt(u16, boot[48..50], .little);
+        const backup = mem.readInt(u16, boot[50..52], .little);
+        if ((fs_info != 0 and fs_info != 1) or (backup != 0 and backup != 6)) return error.NotSupported;
+        return .{
+            .reserved = reserved,
+            .total = total,
+            .fat_size = fat_size,
+            .data_start = data_start,
+            .unit = unit,
+            .fs_info = fs_info,
+            .backup = backup,
+        };
+    }
+};
+
 /// A pending result means the projected volume is consistent but the
 /// original image still requires the indicated recovery on mount.
-pub const Status = enum { clean, rollback, replay, corrupt };
+pub const Status = enum { clean, replay, corrupt };
 
 /// Zero-based home-sector and slot coordinates. The previous owner is a
 /// directory entry location or sector zero for the root directory itself.
@@ -29,6 +69,7 @@ pub const Location = struct {
 /// Counts describe the projected namespace. On corruption the first
 /// structural error stops the walk and counts may be partial.
 pub const Report = struct {
+    family: ?@import("fatfs.zig").Family = .fat32,
     status: Status = .clean,
     problem: ?[]const u8 = null,
     location: ?Location = null,
@@ -77,28 +118,23 @@ const Scan = struct {
     alloc: mem.Allocator,
     disk: block.Device,
     report: *Report,
-    geometry: fat.Geometry,
-    plan: journal.Plan,
+    geometry: Geometry,
     links: []u32,
     owners: []u32,
     queue: std.ArrayList(Directory) = .empty,
-
-    fn read(self: *const Scan, lba: u64, dst: *Sector) !void {
-        try self.disk.read(self.plan.source(lba), dst);
-    }
 
     fn headers(self: *Scan) !void {
         var boot: Sector = undefined;
         var backup: Sector = undefined;
         const g = self.geometry;
         if (g.backup != 0) {
-            try self.read(0, &boot);
-            try self.read(g.backup, &backup);
+            try self.disk.read(0, &boot);
+            try self.disk.read(g.backup, &backup);
             if (!mem.eql(u8, &boot, &backup)) return self.report.fail("BackupBootMismatch", .{ .sector = g.backup, .other_sector = 0 });
         }
         if (g.fs_info == 0) return;
         var info: Sector = undefined;
-        try self.read(g.fs_info, &info);
+        try self.disk.read(g.fs_info, &info);
         const free = read32(&info, 488);
         const hint = read32(&info, 492);
         if (read32(&info, 0) != 0x4161_5252 or read32(&info, 484) != 0x6141_7272 or read32(&info, 508) != 0xaa55_0000 or
@@ -107,7 +143,7 @@ const Scan = struct {
             return self.report.fail("InvalidFsInfo", .{ .sector = g.fs_info });
         if (g.backup != 0) {
             const sector = g.backup + g.fs_info;
-            try self.read(sector, &backup);
+            try self.disk.read(sector, &backup);
             if (!mem.eql(u8, &info, &backup)) return self.report.fail("BackupFsInfoMismatch", .{ .sector = sector, .other_sector = g.fs_info });
         }
     }
@@ -118,8 +154,8 @@ const Scan = struct {
             var primary: Sector = undefined;
             var secondary: Sector = undefined;
             const lba = g.reserved + i;
-            try self.read(lba, &primary);
-            try self.read(lba + g.fat_size, &secondary);
+            try self.disk.read(lba, &primary);
+            try self.disk.read(lba + g.fat_size, &secondary);
             for (0..128) |j| {
                 const c: u32 = @intCast(i * 128 + j);
                 const value = read32(&primary, j * 4);
@@ -160,7 +196,8 @@ const Scan = struct {
     }
 
     fn file(self: *Scan, owner: u32, first: u32, size: u32) !void {
-        const expected = (@as(u64, size) + 511) / 512;
+        const unit = self.geometry.unit * 512;
+        const expected = (@as(u64, size) + unit - 1) / unit;
         if (first == 0 and size != 0) return self.report.fail("ShortChain", location(owner));
         var cluster = first;
         var count: usize = 0;
@@ -203,48 +240,52 @@ const Scan = struct {
         var last_long: Location = undefined;
         while (true) {
             const next = try self.claim(cluster, dir.owner);
-            const sector = self.geometry.data_start + cluster - 2;
-            var data: Sector = undefined;
-            try self.read(sector, &data);
-            for (0..16) |slot| {
-                const entry: *const names.Entry = data[slot * 32 ..][0..32];
-                const owner: u32 = sector * 16 + @as(u32, @intCast(slot));
-                const loc = location(owner);
-                if (dir.owner != root_owner and cluster == dir.first and slot < 2) {
-                    const target = if (slot == 0) dir.first else dir.parent;
-                    if (!mem.eql(u8, entry[0..11], if (slot == 0) ".          " else "..         ") or
-                        entry[11] != 0x10 or firstCluster(entry) != target or read32(entry, 28) != 0)
-                        return self.report.fail("InvalidDotEntry", loc);
-                    continue;
+            const base = self.geometry.data_start + (cluster - 2) * self.geometry.unit;
+            for (0..self.geometry.unit) |offset| {
+                const sector = base + @as(u32, @intCast(offset));
+                var data: Sector = undefined;
+                try self.disk.read(sector, &data);
+                for (0..16) |slot| {
+                    const entry: *const names.Entry = data[slot * 32 ..][0..32];
+                    const owner: u32 = sector * 16 + @as(u32, @intCast(slot));
+                    const loc = location(owner);
+                    if (dir.owner != root_owner and cluster == dir.first and offset == 0 and slot < 2) {
+                        const target = if (slot == 0) dir.first else dir.parent;
+                        if (!mem.eql(u8, entry[0..11], if (slot == 0) ".          " else "..         ") or
+                            entry[11] != 0x10 or firstCluster(entry) != target or read32(entry, 28) != 0)
+                            return self.report.fail("InvalidDotEntry", loc);
+                        continue;
+                    }
+                    if (entry[0] == 0 or entry[0] == 0xe5) {
+                        if (decoder.count != 0) return self.report.fail("DanglingLongName", last_long);
+                        if (entry[0] == 0) ended = true;
+                        continue;
+                    }
+                    if (ended) return self.report.fail("EntryAfterEnd", loc);
+                    if (entry[11] == names.attr_long) {
+                        decoder.push(entry) catch return self.report.fail("InvalidLongSlot", loc);
+                        last_long = loc;
+                        continue;
+                    }
+                    if (entry[11] == 0x08 and dir.owner == root_owner and decoder.count == 0 and firstCluster(entry) == 0 and read32(entry, 28) == 0) continue;
+                    if (entry[11] & 0xc8 != 0) return self.report.fail("InvalidAttributes", loc);
+                    const key = entry[0..11].*;
+                    var buf: [names.max_bytes]u8 = undefined;
+                    const name = decoder.finish(key, &buf) catch return self.report.fail(if (decoder.count != 0) "InvalidLongName" else "InvalidShortName", loc);
+                    try self.remember(&index, arena.allocator(), name, owner);
+                    if (decoder.count != 0) {
+                        var alias: [12]u8 = undefined;
+                        try self.remember(&index, arena.allocator(), names.shortDisplay(key, &alias), owner);
+                        self.report.long_names += 1;
+                    }
+                    decoder = .{};
+                    const first = firstCluster(entry);
+                    const size = read32(entry, 28);
+                    if (entry[11] & 0x10 != 0) {
+                        if (size != 0) return self.report.fail("DirectoryHasSize", loc);
+                        try self.queue.append(self.alloc, .{ .first = first, .parent = if (dir.owner == root_owner) 0 else dir.first, .owner = owner });
+                    } else try self.file(owner, first, size);
                 }
-                if (entry[0] == 0 or entry[0] == 0xe5) {
-                    if (decoder.count != 0) return self.report.fail("DanglingLongName", last_long);
-                    if (entry[0] == 0) ended = true;
-                    continue;
-                }
-                if (ended) return self.report.fail("EntryAfterEnd", loc);
-                if (entry[11] == names.attr_long) {
-                    decoder.push(entry) catch return self.report.fail("InvalidLongSlot", loc);
-                    last_long = loc;
-                    continue;
-                }
-                if (entry[11] != 0x10 and entry[11] != 0x20) return self.report.fail("InvalidAttributes", loc);
-                const key = entry[0..11].*;
-                var buf: [names.max_bytes]u8 = undefined;
-                const name = decoder.finish(key, &buf) catch return self.report.fail(if (decoder.count != 0) "InvalidLongName" else "InvalidShortName", loc);
-                try self.remember(&index, arena.allocator(), name, owner);
-                if (decoder.count != 0) {
-                    var alias: [12]u8 = undefined;
-                    try self.remember(&index, arena.allocator(), names.shortDisplay(key, &alias), owner);
-                    self.report.long_names += 1;
-                }
-                decoder = .{};
-                const first = firstCluster(entry);
-                const size = read32(entry, 28);
-                if (entry[11] == 0x10) {
-                    if (size != 0) return self.report.fail("DirectoryHasSize", loc);
-                    try self.queue.append(self.alloc, .{ .first = first, .parent = if (dir.owner == root_owner) 0 else dir.first, .owner = owner });
-                } else try self.file(owner, first, size);
             }
             if (next >= end_of_chain) break;
             cluster = next;
@@ -276,30 +317,41 @@ const Scan = struct {
 /// Audit the logical volume using only Device.read. Report structural
 /// corruption separately from a host read or allocation failure.
 pub fn inspect(alloc: mem.Allocator, disk: block.Device) !Report {
-    var report: Report = .{ .sectors = disk.sectors };
     if (disk.sectors == 0) return Report.invalid(0, "EmptyImage", 0);
     var boot: Sector = undefined;
     try disk.read(0, &boot);
-    const geometry = fat.Geometry.parse(&boot, disk.sectors) catch return Report.invalid(disk.sectors, "InvalidGeometry", 0);
+    const n = read32(&boot, 32);
+    _ = Geometry.parse(&boot, n) catch return Report.invalid(disk.sectors, "InvalidGeometry", 0);
+    var storage = Storage.open(alloc, disk) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.IoError => return Report.invalid(disk.sectors, "InvalidJournal", n),
+        else => return Report.invalid(disk.sectors, "InvalidGeometry", 0),
+    };
+    defer storage.deinit();
+    var report = try inspectProjected(alloc, storage.view());
+    report.sectors = disk.sectors;
+    if (report.status == .clean and storage.recovery == .replay) report.status = .replay;
+    return report;
+}
+
+/// Verify both allocation tables and the complete tree before allowing replay.
+pub fn inspectProjected(alloc: mem.Allocator, disk: block.Device) !Report {
+    var report: Report = .{ .sectors = disk.sectors };
+    var boot: Sector = undefined;
+    try disk.read(0, &boot);
+    const geometry = Geometry.parse(&boot, disk.sectors) catch return Report.invalid(disk.sectors, "InvalidGeometry", 0);
     report.fat_sectors = geometry.fat_size;
-    var at: u64 = 8;
-    const plan = journal.inspect(disk, geometry.fat_size, &at) catch |err| {
-        if (err == error.IoError) return error.IoError;
-        return Report.invalid(disk.sectors, @errorName(err), at);
-    };
-    report.status = switch (plan.state) {
-        .clean => .clean,
-        .rollback => .rollback,
-        .replay => .replay,
-    };
-    const limit = geometry.total - geometry.data_start + 2;
+    const limit = (geometry.total - geometry.data_start) / geometry.unit + 2;
     const links = try alloc.alloc(u32, limit);
     defer alloc.free(links);
     const owners = try alloc.alloc(u32, limit);
     defer alloc.free(owners);
     @memset(owners, 0);
-    var scan = Scan{ .alloc = alloc, .disk = disk, .geometry = geometry, .plan = plan, .report = &report, .links = links, .owners = owners };
-    scan.run() catch |err| if (err != error.Corrupt) return err;
+    var scan = Scan{ .alloc = alloc, .disk = disk, .geometry = geometry, .report = &report, .links = links, .owners = owners };
+    scan.run() catch |err| switch (err) {
+        error.Corrupt => {},
+        else => return err,
+    };
     return report;
 }
 

@@ -1,7 +1,7 @@
 //! Layer 3 Virtual Filesystem (VFS) Executive facade.
 //!
 //! Coordinates mounting of the Limine USTAR Initrd (`tarfs` at `/`), writable
-//! heap filesystem (`ramfs` at `/tmp`), persistent FAT32 data at `/data`, and device tree
+//! heap filesystem (`ramfs` at `/tmp`), persistent disk data at `/data`, and device tree
 //! (`devfs` at `/dev`) and process inspection at `/proc`, exposing unified `FileObject` open/stat/mkdir/unlink
 //! and anonymous `pipe` creation to `subsystems/proc` and `personalities/`.
 
@@ -73,10 +73,11 @@ pub fn initFromBootInfo(info: *const boot_info.BootInfo) VfsError!void {
 pub fn mountData(disk: block.Device) VfsError!void {
     var family: @import("lwext4.zig").Family = undefined;
     const ext = @import("lwext4.zig").present(disk) catch return error.IoError;
-    const root = if (ext) try @import("extfs.zig").mount(mm_slab.allocator(), disk, &family) else try fatfs.mount(mm_slab.allocator(), disk);
+    var fat_label: []const u8 = undefined;
+    const root = if (ext) try @import("extfs.zig").mount(mm_slab.allocator(), disk, &family) else try fatfs.mount(mm_slab.allocator(), disk, &fat_label);
     defer root.release();
     try mount_mod.mount("/data", root);
-    log.info(.vfs, "Mounted /data ({s})", .{if (ext) @tagName(family) else "FAT32"});
+    log.info(.vfs, "Mounted /data ({s})", .{if (ext) @tagName(family) else fat_label});
 }
 
 /// Returns true once the VFS root and core mounts are online.

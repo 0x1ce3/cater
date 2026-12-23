@@ -1,5 +1,5 @@
-//! Layer 3 VFAT directory name codec. Each scan owns its decoder. Validate
-//! ordinal order, checksum and bounded UTF-16 before exposing a UTF-8 name.
+//! Layer 3 FAT name policy and read-only audit. State is private to each
+//! directory scan. FatFs owns name encoding and alias allocation.
 
 const std = @import("std");
 const mem = std.mem;
@@ -30,7 +30,8 @@ pub fn validate(name: []const u8) Error!void {
 }
 
 fn shortChar(ch: u8) bool {
-    return std.ascii.isAlphanumeric(ch) or mem.indexOfScalar(u8, "$%'-_@~\x60!(){}^#&", ch) != null;
+    // Non-ASCII short-name bytes use the FatFs OEM code page.
+    return ch >= 0x80 or std.ascii.isAlphanumeric(ch) or mem.indexOfScalar(u8, "$%'-_@~\x60!(){}^#&", ch) != null;
 }
 
 /// Converts a representable 8.3 component to its case-insensitive lookup key.
@@ -46,7 +47,7 @@ pub fn keyFor(name: []const u8) ?Key {
     return key;
 }
 
-/// Short entries on earlier Cater volumes display in lowercase.
+/// Fold a short entry to ASCII lowercase for the independent audit.
 pub fn shortDisplay(key: Key, buf: *[12]u8) []const u8 {
     const stem = mem.trimEnd(u8, key[0..8], " ");
     const ext = mem.trimEnd(u8, key[8..], " ");
@@ -57,73 +58,11 @@ pub fn shortDisplay(key: Key, buf: *[12]u8) []const u8 {
     return buf[0 .. stem.len + 1 + ext.len];
 }
 
-fn aliasPart(out: []u8, part: []const u8) usize {
-    var n: usize = 0;
-    for (part) |ch| {
-        if (n == out.len) break;
-        if (ch == ' ' or ch == '.') continue;
-        out[n] = if (shortChar(ch)) std.ascii.toUpper(ch) else '_';
-        n += 1;
-    }
-    return n;
-}
-
-/// Generates a candidate alias. The directory must check for collisions.
-pub fn alias(name: []const u8, number: u32) Error!Key {
-    var suffix_buf: [8]u8 = undefined;
-    const suffix = std.fmt.bufPrint(&suffix_buf, "~{d}", .{number}) catch return error.NoSpace;
-    const dot = mem.lastIndexOfScalar(u8, name, '.') orelse name.len;
-    var key: Key = @splat(' ');
-    const stem = if (dot == 0) name[1..] else name[0..dot];
-    var n = aliasPart(key[0 .. 8 - suffix.len], stem);
-    if (n == 0 and suffix.len < 8) {
-        key[0] = '_';
-        n = 1;
-    }
-    @memcpy(key[n..][0..suffix.len], suffix);
-    if (dot != 0 and dot < name.len) _ = aliasPart(key[8..], name[dot + 1 ..]);
-    return key;
-}
-
 fn checksum(key: Key) u8 {
     var sum: u8 = 0;
     for (key) |ch| sum = ((sum >> 1) | (sum << 7)) +% ch;
     return sum;
 }
-
-/// UTF-16 storage for the slots preceding a short entry.
-pub const Encoded = struct {
-    units: Units = @splat(0xffff),
-    count: usize = 0,
-
-    /// Retains mixed case and non-8.3 characters using a long name.
-    pub fn init(name: []const u8) Error!Encoded {
-        try validate(name);
-        var result = Encoded{};
-        var buf: [12]u8 = undefined;
-        if (keyFor(name)) |key| {
-            if (mem.eql(u8, shortDisplay(key, &buf), name)) return result;
-        }
-        const len = std.unicode.utf8ToUtf16Le(&result.units, name) catch return error.InvalidPath;
-        result.count = (len + offsets.len - 1) / offsets.len;
-        // A full final slot has no terminator.
-        if (len % offsets.len != 0) result.units[len] = 0;
-        return result;
-    }
-
-    /// Writes slot ordinal 1 nearest the alias, highest ordinal first on disk.
-    pub fn write(self: *const Encoded, entry: *Entry, ordinal: usize, key: Key) void {
-        @memset(entry, 0);
-        entry[0] = @intCast(ordinal);
-        if (ordinal == self.count) entry[0] |= 0x40;
-        entry[11] = attr_long;
-        entry[13] = checksum(key);
-        const start = (ordinal - 1) * offsets.len;
-        for (offsets, 0..) |offset, i| {
-            @memcpy(entry[offset..][0..2], mem.asBytes(&self.units[start + i]));
-        }
-    }
-};
 
 /// State across adjacent VFAT slots, including sector and cluster boundaries.
 pub const Decoder = struct {

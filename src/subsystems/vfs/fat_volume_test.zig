@@ -5,7 +5,7 @@ const std = @import("std");
 const mem = std.mem;
 const testing = std.testing;
 const block = @import("../../drivers/block/device.zig");
-const fat = @import("fat32.zig");
+const fat = @import("fat_volume.zig");
 const Volume = fat.Volume;
 const audit = @import("fat_audit.zig");
 const Sector = block.Sector;
@@ -13,7 +13,13 @@ const Sector = block.Sector;
 const fat_start = 32;
 const fat_len = 512;
 const root = fat_start + 2 * fat_len;
-const total = root + 65_525;
+const total = root + 65_528;
+// Only the first few clusters and log pages are touched by these tests.
+const tail = root + 168;
+const disk_size = total + audit.tail_sectors;
+fn position(sector: u64) usize {
+    return if (sector >= total) tail + sector - total else sector;
+}
 
 const Disk = struct {
     bytes: []Sector,
@@ -29,9 +35,12 @@ const Disk = struct {
     }
 
     fn init() !Disk {
-        const sectors = try testing.allocator.alloc(Sector, root + 160);
+        const sectors = try testing.allocator.alloc(Sector, tail + 232);
         @memset(sectors, @splat(0));
         const bpb = &sectors[0];
+        bpb[0] = 0xeb;
+        bpb[2] = 0x90;
+        bpb[21] = 0xf8;
         mem.writeInt(u16, bpb[11..13], 512, .little);
         bpb[13] = 1;
         bpb[14] = fat_start;
@@ -46,6 +55,8 @@ const Disk = struct {
         disk.setLink(1, 0x0fff_ffff);
         for (2..9) |c| disk.setLink(c, @intCast(c + 1));
         disk.setLink(9, 0x0fff_ffff);
+        try @import("fat_storage.zig").protect(disk.device());
+        disk.writes = 0;
         return disk;
     }
 
@@ -56,19 +67,19 @@ const Disk = struct {
     }
 
     fn device(self: *Disk) block.Device {
-        return .{ .context = self, .sectors = total, .ops = &.{ .read = read, .write = write, .flush = flush } };
+        return .{ .context = self, .sectors = disk_size, .ops = &.{ .read = read, .write = write, .flush = flush } };
     }
 
     fn read(ctx: *anyopaque, lba: u64, dst: *Sector) block.Error!void {
         const self: *Disk = @ptrCast(@alignCast(ctx));
-        dst.* = self.bytes[lba];
+        dst.* = self.bytes[position(lba)];
     }
 
     fn write(ctx: *anyopaque, lba: u64, src: *const Sector) block.Error!void {
         const self: *Disk = @ptrCast(@alignCast(ctx));
         try self.step();
         self.writes += 1;
-        self.bytes[lba] = src.*;
+        self.bytes[position(lba)] = src.*;
     }
 
     fn flush(ctx: *anyopaque) block.Error!void {
@@ -83,7 +94,7 @@ test "block access checks capacity and FAT32 rejects bad geometry or mismatched 
     defer testing.allocator.free(disk.bytes);
     const device = disk.device();
     var buf: Sector = undefined;
-    try testing.expectError(error.IoError, device.read(total, &buf));
+    try testing.expectError(error.IoError, device.read(disk_size, &buf));
     try testing.expectError(error.IoError, device.write(std.math.maxInt(u64), &buf));
     disk.bytes[0][13] = 0;
     try testing.expectError(error.NotSupported, Volume.mount(testing.allocator, device));
@@ -329,7 +340,7 @@ fn createWithAllocationFailures(allocator: mem.Allocator) !void {
         _ = vol.create(dir, "a new subdirectory across two sectors", true) catch |err| {
             try testing.expectEqual(before, disk.writes);
             try testing.expectEqual(1, dir.records.items.len);
-            try testing.expectEqual(1, dir.pages.items.len);
+            try testing.expectError(error.NotFound, vol.lookup(dir, "a new subdirectory across two sectors"));
             return err;
         };
     }
@@ -378,7 +389,7 @@ test "FAT32 moves live files and subtrees without cycles or stale directory link
     var bytes: [3]u8 = undefined;
     try testing.expectEqual(3, try mounted.read(file, 0, &bytes));
     try testing.expectEqualStrings("new", &bytes);
-    try testing.expect((try mounted.lookup(dir, "empty")).subdir.?.parent == dir);
+    try testing.expect((try mounted.lookup(dir, "empty")).parent == dir);
 }
 
 const Stamp = @import("timestamps.zig").Stamp;
@@ -498,7 +509,7 @@ test "FAT32 recovers every sector and flush cut during ten mutations and repeate
         var cut: usize = 0;
         var rolled_back = false;
         var replayed = false;
-        while (cut < 80) : (cut += 1) {
+        while (cut < 192) : (cut += 1) {
             @memcpy(disk.bytes, initial);
             const vol = try Volume.mount(testing.allocator, disk.device());
             disk.remaining = cut;
@@ -508,7 +519,7 @@ test "FAT32 recovers every sector and flush cut during ten mutations and repeate
                 break :blk false;
             };
             vol.deinit();
-            if (disk.bytes[8][0] != 0) {
+            if (disk.bytes[tail][28] != 0) {
                 // Interrupt recovery itself, then start over from that image.
                 disk.remaining = 1;
                 if (Volume.mount(testing.allocator, disk.device())) |unexpected| {
@@ -535,8 +546,8 @@ test "FAT32 recovers every sector and flush cut during ten mutations and repeate
 test "FAT32 rejects corrupt recovery records before writing to the device" {
     var disk = try Disk.init();
     defer testing.allocator.free(disk.bytes);
-    disk.bytes[8][9] = 1;
-    try expectProblem(&disk, "InvalidHeader", 8);
+    disk.bytes[tail][9] ^= 1;
+    try expectProblem(&disk, "InvalidJournal", total);
     try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
     try testing.expectEqual(0, disk.writes);
 }
@@ -592,7 +603,7 @@ test "FAT32 validates the entire redo set before repairing the first mirror" {
     const initial = try testing.allocator.dupe(Sector, disk.bytes);
     defer testing.allocator.free(initial);
     var cut: usize = 0;
-    while (cut < 50) : (cut += 1) {
+    while (cut < 128) : (cut += 1) {
         @memcpy(disk.bytes, initial);
         const mounted = try Volume.mount(testing.allocator, disk.device());
         defer mounted.deinit();
@@ -600,19 +611,19 @@ test "FAT32 validates the entire redo set before repairing the first mirror" {
         _ = mounted.write(try mounted.lookup(mounted.root, "data"), 1, &@as([700]u8, @splat(1))) catch |e| {
             try testing.expectEqual(error.IoError, e);
             disk.remaining = null;
-            if (disk.bytes[8][8] == 2) break;
+            if (disk.bytes[tail][28] != 0) break;
             continue;
         };
         return error.MissedCommit;
     } else return error.MissedCommit;
     const writes = disk.writes;
-    disk.bytes[10][77] ^= 1;
-    try expectProblem(&disk, "InvalidRedoDigest", 10);
+    disk.bytes[tail + 16][77] ^= 1;
+    try expectProblem(&disk, "InvalidJournal", total);
     try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
     try testing.expectEqual(writes, disk.writes);
-    disk.bytes[10][77] ^= 1;
-    disk.bytes[fat_start + fat_len][16] ^= 1;
-    try expectProblem(&disk, "InvalidFatDigest", 8);
+    disk.bytes[tail + 16][77] ^= 1;
+    disk.bytes[fat_start + fat_len + 8][16] ^= 1;
+    try expectProblem(&disk, "FatMirrorMismatch", fat_start + 8);
     try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
     try testing.expectEqual(writes, disk.writes);
 }
@@ -807,30 +818,196 @@ test "offline scan releases partial state after allocation failure without any d
     try testing.expectEqual(before, disk.writes);
 }
 
-test "offline and mount reject duplicate redo destinations and out-of-range FAT bitmaps before writes" {
+test "offline and mount reject duplicate redo destinations and out-of-range page numbers before writes" {
     var disk = try Disk.init();
     defer testing.allocator.free(disk.bytes);
-    const header = &disk.bytes[8];
-    const crc = std.hash.Crc32.hash;
-    @memcpy(header[0..8], "CATERJ01");
-    header[8] = 2;
-    header[9] = 2;
-    mem.writeInt(u32, header[12..16], fat_len, .little);
-    mem.writeInt(u32, header[16..20], total, .little);
-    mem.writeInt(u32, header[160..164], root, .little);
-    mem.writeInt(u32, header[164..168], root, .little);
-    mem.writeInt(u32, header[252..256], crc(&disk.bytes[9]), .little);
-    mem.writeInt(u32, header[256..260], crc(&disk.bytes[10]), .little);
-    mem.writeInt(u32, header[508..512], crc(header[0..508]), .little);
-    try expectProblem(&disk, "DuplicateDestination", 8);
-    try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
-    mem.writeInt(u32, header[164..168], 8, .little);
-    mem.writeInt(u32, header[508..512], crc(header[0..508]), .little);
-    try expectProblem(&disk, "InvalidDestination", 8);
-    try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
-    header[32 + fat_len / 8] = 1;
-    mem.writeInt(u32, header[508..512], crc(header[0..508]), .little);
-    try expectProblem(&disk, "InvalidBitmap", 8);
-    try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
+    const header = &disk.bytes[tail];
+    const ids = &disk.bytes[tail + 1];
+    const Crc = std.hash.Crc32;
+    mem.writeInt(u32, header[28..32], 2, .little);
+    for ([_]u32{ root / 8, total / 8, 0xffff_ffff }) |dest| {
+        // Recompute the digest so only the destination check can catch this.
+        var crc = Crc.init();
+        for ([_]u32{ root / 8, dest }, 0..) |id, i| {
+            const bytes = ids[4 * i ..][0..4];
+            mem.writeInt(u32, bytes, id, .little);
+            crc.update(bytes);
+            crc.update(mem.sliceAsBytes(disk.bytes[tail + 16 + i * 8 ..][0..8]));
+        }
+        mem.writeInt(u32, header[32..36], crc.final(), .little);
+        mem.writeInt(u32, header[508..512], Crc.hash(header[0..508]), .little);
+        try expectProblem(&disk, "InvalidJournal", total);
+        try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk.device()));
+    }
     try testing.expectEqual(0, disk.writes);
+}
+
+fn sampleDisk(kind: @import("fatfs.zig").Family) !@import("../../drivers/block/memory.zig") {
+    const Buffer = @import("../../drivers/block/memory.zig");
+    const sectors: usize = switch (kind) {
+        .fat12 => 2880,
+        .fat16 => 8192,
+        .fat32 => 70000,
+        .exfat => 32768,
+    };
+    var buffer = try Buffer.init(testing.allocator, (sectors + audit.tail_sectors) * 512);
+    errdefer buffer.deinit();
+    var data = buffer.device();
+    data.sectors = sectors;
+    var fs: @import("fatfs.zig") = undefined;
+    try fs.format(data, kind);
+    defer fs.deinit();
+    try @import("fat_storage.zig").protect(buffer.device());
+    return buffer;
+}
+
+test "all FatFs families share Unicode case folding, long names, gaps and time preservation on remount" {
+    for (std.enums.values(@import("fatfs.zig").Family)) |kind| {
+        var buffer = try sampleDisk(kind);
+        defer buffer.deinit();
+        const disk = buffer.device();
+        {
+            const vol = try Volume.mount(testing.allocator, disk);
+            defer vol.deinit();
+            vol.useClock(leapDay2000);
+            try testing.expectEqual(kind, vol.fs.family);
+            const dir = (try vol.create(vol.root, "Reports", true)).subdir.?;
+            const file = try vol.create(dir, "résumé \u{1f4c4}.txt", false);
+            try testing.expectEqual(file, try vol.lookup(dir, "RÉSUMÉ \u{1f4c4}.txt"));
+            try testing.expectError(error.AlreadyExists, vol.create(dir, "RÉSUMÉ \u{1f4c4}.txt", false));
+            _ = try vol.write(file, 511, "abcdefgh");
+            _ = try vol.write(try vol.create(vol.root, "fragment", false), 0, "block");
+            _ = try vol.write(file, 8193, "tail");
+            try vol.resize(file, 512);
+            try vol.resize(file, 8193);
+            vol.useClock(leapDay2024);
+            try vol.rename(vol.root, "Reports", vol.root, "Archive", false);
+            _ = try vol.write(file, 8193, "tail");
+        }
+        const restored = try Volume.mount(testing.allocator, disk);
+        defer restored.deinit();
+        const saved = (try restored.lookup(restored.root, "archive")).subdir.?;
+        const file = try restored.lookup(saved, "RÉSUMÉ \u{1f4c4}.txt");
+        try testing.expectEqualStrings("résumé \u{1f4c4}.txt", file.name);
+        try testing.expectEqual(dates.create(leapDay2000()).birth, file.times.birth);
+        try testing.expectEqual(dates.modify(leapDay2024()), file.times.modify);
+        var buf: [8197]u8 = undefined;
+        try testing.expectEqual(buf.len, try restored.read(file, 0, &buf));
+        try testing.expect(mem.allEqual(u8, buf[0..511], 0));
+        try testing.expectEqual('a', buf[511]);
+        try testing.expect(mem.allEqual(u8, buf[512..8193], 0));
+        try testing.expectEqualStrings("tail", buf[8193..]);
+        try restored.unlink(saved, file.name, false);
+        try restored.unlink(restored.root, "archive", true);
+    }
+}
+
+test "FatFs checks ownership of shared clusters and allocation tables before publication" {
+    for ([_]@import("fatfs.zig").Family{ .fat12, .fat16, .exfat }) |kind| {
+        var buffer = try sampleDisk(kind);
+        defer buffer.deinit();
+        const disk = buffer.device();
+        var positions: [2]u32 = undefined;
+        {
+            const v = try Volume.mount(testing.allocator, disk);
+            defer v.deinit();
+            _ = try v.write(try v.create(v.root, "one", false), 0, "one");
+            _ = try v.write(try v.create(v.root, "two", false), 0, "two");
+            positions = v.fs.metadata();
+        }
+        if (kind == .exfat) {
+            const bitmap = mem.readInt(u32, buffer.data[0][88..92], .little);
+            buffer.data[bitmap][0] ^= 1;
+        } else {
+            const entries = &buffer.data[positions[1]];
+            @memcpy(entries[32 + 26 .. 32 + 28], entries[26..28]);
+        }
+        const digest = std.hash.Crc32.hash(mem.sliceAsBytes(buffer.data));
+        try testing.expectError(error.IoError, Volume.mount(testing.allocator, disk));
+        try testing.expectEqual(digest, std.hash.Crc32.hash(mem.sliceAsBytes(buffer.data)));
+    }
+}
+
+const Cut = struct {
+    disk: block.Device,
+    cut: bool = false,
+
+    fn device(self: *Cut) block.Device {
+        return .{ .sectors = self.disk.sectors, .context = self, .ops = &.{ .read = read, .write = write, .flush = flush } };
+    }
+    fn read(ctx: *anyopaque, lba: u64, dst: *Sector) block.Error!void {
+        const self: *Cut = @ptrCast(@alignCast(ctx));
+        try self.disk.read(lba, dst);
+    }
+    fn write(ctx: *anyopaque, lba: u64, src: *const Sector) block.Error!void {
+        const self: *Cut = @ptrCast(@alignCast(ctx));
+        if (self.cut and lba < self.disk.sectors - audit.tail_sectors) return error.IoError;
+        try self.disk.write(lba, src);
+    }
+    fn flush(ctx: *anyopaque) block.Error!void {
+        const self: *Cut = @ptrCast(@alignCast(ctx));
+        try self.disk.flush();
+    }
+};
+
+test "FatFs validates committed growth and replays it once across all four families" {
+    const images = @import("../../fat_image.zig");
+    for (std.enums.values(@import("fatfs.zig").Family)) |kind| {
+        var buffer = try sampleDisk(kind);
+        defer buffer.deinit();
+        var cut: Cut = .{ .disk = buffer.device() };
+        const length = 256 * 1024 + 1;
+        {
+            const v = try Volume.mount(testing.allocator, cut.device());
+            defer v.deinit();
+            const f = try v.create(v.root, "interrupted-edit", false);
+            _ = try v.write(f, 0, "start");
+            cut.cut = true;
+            // Include a pending exFAT usage percentage change in the boot page.
+            try testing.expectError(error.IoError, v.resize(f, length));
+            try testing.expect(v.failed);
+        }
+        const data = mem.sliceAsBytes(buffer.data);
+        const before = std.hash.Crc32.hash(data);
+        const report = try images.inspectSnapshot(testing.allocator, data);
+        try testing.expectEqual(audit.Status.replay, report.status);
+        try testing.expectEqual(kind, report.family.?);
+        try testing.expectEqual(length, report.bytes);
+        try testing.expectEqual(before, std.hash.Crc32.hash(data));
+        cut.cut = false;
+        for ([_]bool{ true, false }) |replayed| {
+            const v = try Volume.mount(testing.allocator, cut.device());
+            defer v.deinit();
+            try testing.expectEqual(replayed, v.recovery == .replay);
+            const file = try v.lookup(v.root, "interrupted-edit");
+            try testing.expectEqual(length, file.size());
+            var buf: [5]u8 = undefined;
+            try testing.expectEqual(5, try v.read(file, 0, &buf));
+            try testing.expectEqualStrings("start", &buf);
+            try testing.expectEqual(5, try v.read(file, length - 5, &buf));
+            try testing.expect(mem.allEqual(u8, &buf, 0));
+        }
+    }
+}
+
+test "FAT read-only attributes survive an imported volume and block mutation" {
+    var buffer = try sampleDisk(.fat32);
+    defer buffer.deinit();
+    const disk = buffer.device();
+    {
+        const v = try Volume.mount(testing.allocator, disk);
+        defer v.deinit();
+        const file = try v.create(v.root, "keep", false);
+        _ = try v.write(file, 0, "text");
+        const pos = v.fs.metadata();
+        buffer.data[pos[1]][11] |= 1;
+    }
+    const v = try Volume.mount(testing.allocator, disk);
+    defer v.deinit();
+    const f = try v.lookup(v.root, "keep");
+    try testing.expect(f.readonly);
+    try testing.expectError(error.PermissionDenied, v.write(f, 0, "bad!"));
+    try testing.expectError(error.PermissionDenied, v.resize(f, 2));
+    try testing.expectError(error.PermissionDenied, v.unlink(v.root, "keep", false));
+    try testing.expectError(error.PermissionDenied, v.rename(v.root, "keep", v.root, "new", false));
 }

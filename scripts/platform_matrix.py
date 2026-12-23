@@ -82,7 +82,7 @@ def boot_records(log, arch, action):
         if any(records[0][key] != records[1][key] for key in ("kernel", "user")):
             raise ValueError("suite count changed between boots")
         if (re.findall(r"\[fatcheck\] (\w+) ", log) != ["clean", "replay", "clean"]
-                or "Recovered FAT mirror and directory, journal clean" not in log[pos:]):
+                or "Replayed allocation table and root directory" not in log[pos:]):
             raise ValueError("incomplete recovery report")
     elif action == "msix":
         if "[qemu_runner] PASS: four adapters" not in log[pos:]:
