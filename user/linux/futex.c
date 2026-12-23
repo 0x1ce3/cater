@@ -23,7 +23,7 @@
 } while (0)
 
 enum {
-    WAIT = 0, WAKE = 1, REQUEUE = 3, CMP_REQUEUE = 4,
+    WAIT = 0, WAKE = 1, REQUEUE = 3, CMP_REQUEUE = 4, WAKE_OP = 5,
     WAIT_BITSET = 9, WAKE_BITSET = 10, PRIVATE = 128, REALTIME = 256
 };
 
@@ -94,6 +94,31 @@ static void requeue(void) {
     CHECK(FUTEX(&to, WAKE | PRIVATE, INT_MAX, 0, 0, 0) == 1);
     for (unsigned i = 0; i < 3; i++) CHECK(!pthread_join(threads[i], NULL));
     CHECK(atomic_load(&completed) == 7);
+}
+
+/* Move the waiters first so neither wake depends on scheduling order. */
+static void wake_op(void) {
+    int other = 13;
+    atomic_store(&completed, 0);
+    pthread_t threads[3];
+    for (unsigned i = 0; i < 3; i++)
+        CHECK(!pthread_create(&threads[i], NULL, wait_for_bit, (void *)(uintptr_t)(1U << i)));
+    struct timespec end = deadline();
+    for (int i = 0; i < 3; i++) {
+        long n;
+        int *dst = i ? &other : &to;
+        while (!(n = FUTEX(&from, REQUEUE | PRIVATE, 0, 1, dst, 0))) pause_until(end);
+        CHECK(n == 1);
+    }
+    /* Add -1, compare the previous value with 12. Only the first queue wakes. */
+    CHECK(FUTEX(&to, WAKE_OP | PRIVATE, 1, 1, &other, 0x10fff00c) == 1 && other == 12);
+    CHECK(FUTEX(&other, REQUEUE | PRIVATE, 0, 1, &to, 0) == 1);
+    /* Set bit 5. Both queues wake because the previous value was 12. */
+    CHECK(FUTEX(&to, WAKE_OP | PRIVATE, 1, 1, &other, 0xa000500c) == 2 && other == 44);
+    for (unsigned i = 0; i < 3; i++) CHECK(!pthread_join(threads[i], NULL));
+    CHECK(atomic_load(&completed) == 7);
+    CHECK(FUTEX(&from, WAKE_OP | PRIVATE, 1, 1, NULL, 0) == -1 && errno == EFAULT);
+    CHECK(FUTEX(&from, WAKE_OP | PRIVATE, 1, 1, (char *)&other + 1, 0) == -1 && errno == EINVAL);
 }
 
 struct robust_head {
@@ -234,6 +259,7 @@ static void process_signal(void) {
 int test_futex(void) {
     errors();
     requeue();
+    wake_op();
     shared();
     interrupt_wait();
     process_signal();

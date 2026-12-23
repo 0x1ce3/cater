@@ -267,6 +267,8 @@ pub const Sys = struct {
     pub const brk: u64 = @backingInt(Numbers.brk);
     /// Linux munmap syscall number.
     pub const munmap: u64 = @backingInt(Numbers.munmap);
+    /// Linux extensible process or thread creation.
+    pub const clone3: u64 = @backingInt(Numbers.clone3);
     /// Linux clone syscall number.
     pub const clone: u64 = @backingInt(Numbers.clone);
     /// Linux execve syscall number.

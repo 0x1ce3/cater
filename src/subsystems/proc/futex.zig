@@ -115,6 +115,30 @@ pub fn wake(space: *mm.AddressSpace, address: u64, private: bool, count: u32, bi
     return moveLocked(Key.of(word, private), bits, count, null, 0);
 }
 
+/// Update the second word before testing its previous signed value.
+/// Both addresses share the same queue lock, even if they alias.
+pub fn wakeOp(space: *mm.AddressSpace, address: u64, private: bool, count: u32, address2: u64, limit: u32, op: abi.Futex.WakeOp) !u32 {
+    // Pin the first key before resolving a possible CoW write to the second.
+    // A private key is stable across that write. A shared key owns its frame.
+    const first = blk: {
+        const word = try Word.lock(space, address, false);
+        defer word.unlock();
+        const key = Key.of(word, private);
+        key.retain();
+        break :blk key;
+    };
+    defer first.release();
+    const second = try Word.lock(space, address2, true);
+    defer second.unlock();
+    const guard = lock.lock();
+    defer lock.unlock(guard);
+    var old = second.load();
+    while (@cmpxchgStrong(u32, second.ptr, old, op.replacement(old), .acq_rel, .acquire)) |observed| old = observed;
+    const woken = moveLocked(first, abi.Futex.any, count, null, 0);
+    if (!op.matches(old)) return woken;
+    return woken + moveLocked(Key.of(second, private), abi.Futex.any, limit, null, 0);
+}
+
 /// Pin the second key before locking the first word. Both may reside in
 /// the same page and acquiring the same VM lock twice would deadlock.
 pub fn requeue(space: *mm.AddressSpace, address: u64, private: bool, count: u32, address2: u64, limit: u32, compare: ?u32) !u32 {

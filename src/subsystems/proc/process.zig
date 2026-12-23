@@ -63,6 +63,7 @@ pub const children = @import("child_wait.zig");
 
 /// Process lifecycle, memory and executable loading failures.
 pub const ProcError = error{
+    BadUserPointer,
     ProcessTableFull,
     NoChild,
     InvalidSize,
@@ -458,11 +459,39 @@ fn publishLocked(proc: *Process, task: *Task) void {
     signal.refreshLocked(proc);
 }
 
-fn start(proc: *Process, frame: hal.Trap.TrapFrame, kind: enum { fresh, initial, spawn, fork }) ProcError!void {
+/// Per-process clone resources checked by the Linux personality.
+/// TID pointers belong to different address spaces after a normal fork.
+pub const ForkOptions = struct {
+    borrow: bool = false,
+    stack: u64 = 0,
+    parent_tid: ?u64 = null,
+    child_tid: ?u64 = null,
+    clear_tid: u64 = 0,
+    clear_handlers: bool = false,
+};
+
+const Start = union(enum) {
+    fresh,
+    initial,
+    spawn,
+    fork: ForkOptions,
+};
+
+fn start(proc: *Process, frame: hal.Trap.TrapFrame, kind: Start) ProcError!void {
     const task = try Task.create(proc, proc.pid, frame);
     proc.started_us = task.started_us;
     errdefer task.discard();
     {
+        // Resolve CoW before taking the lifecycle lock and publish the
+        // parent word only after all admission checks have passed.
+        const options = if (kind == .fork) kind.fork else ForkOptions{};
+        task.clear_child_tid = options.clear_tid;
+        if (options.child_tid) |addr| try usercopy.AtomicWord.store(proc.image.space, addr, proc.pid);
+        const parent_word = if (options.parent_tid) |addr|
+            try usercopy.AtomicWord.lock(currentTask().process.image.space, addr, true)
+        else
+            null;
+        defer if (parent_word) |word| word.unlock();
         const guard = proc_table_lock.lock();
         defer proc_table_lock.unlock(guard);
         // Publish the initial task, inherited signal state and membership
@@ -481,8 +510,9 @@ fn start(proc: *Process, frame: hal.Trap.TrapFrame, kind: enum { fresh, initial,
                 resources.inheritLocked(proc, source.process);
                 proc.signals.inherit(&source.process.signals);
                 task.signals.inherit(&source.signals, kind == .fork);
-                if (kind == .spawn) proc.signals.exec();
+                if (kind == .spawn or options.clear_handlers) proc.signals.exec();
             }
+            if (parent_word) |word| @atomicStore(u32, word.ptr, proc.pid, .release);
             proc.executed = kind != .fork;
             slot.* = proc;
             publishLocked(proc, task);
@@ -593,13 +623,11 @@ pub fn spawnRawUmodeTest(name_label: []const u8, code_bytes: []const u8) ProcErr
 
 /// Fork creates an independent CoW image. Linux vfork borrows the image
 /// until exec or exit, while all other process resources remain separate.
-pub fn cloneProcess(parent: *Process, parent_frame: *const hal.Trap.TrapFrame, kind: enum { fork, vfork }, stack: u64) !u32 {
-    if (stack != 0) {
-        if (kind != .vfork) return error.InvalidArgument;
-        try validateStack(parent, stack);
-    }
+pub fn cloneProcess(parent: *Process, parent_frame: *const hal.Trap.TrapFrame, options: ForkOptions) !u32 {
+    const stack = options.stack;
+    if (stack != 0) try validateStack(parent, stack);
     const gpa = mm_slab.allocator();
-    const image = if (kind == .vfork) parent.image.share() else try parent.image.fork();
+    const image = if (options.borrow) parent.image.share() else try parent.image.fork();
     errdefer image.discard();
 
     const child = try gpa.create(Process);
@@ -615,7 +643,7 @@ pub fn cloneProcess(parent: *Process, parent_frame: *const hal.Trap.TrapFrame, k
         .allocator = gpa,
         .pid = next_pid.fetchAdd(1, .monotonic),
         .ppid = parent.pid,
-        .vfork_active = kind == .vfork,
+        .vfork_active = options.borrow,
         .creation_mask = .init(parent.creation_mask.load(.monotonic)),
         .image = image,
         .fd_table = FdTable.init(),
@@ -629,10 +657,10 @@ pub fn cloneProcess(parent: *Process, parent_frame: *const hal.Trap.TrapFrame, k
 
     const child_frame = if (stack == 0) hal.Trap.cloneForkFrame(parent_frame) else hal.Trap.cloneThreadFrame(parent_frame, stack, null);
     const child_pid = child.pid;
-    try start(child, child_frame, .fork);
+    try start(child, child_frame, .{ .fork = options });
     // Publication can immediately race automatic or sibling reaping. The
     // PID remains sufficient even if the child has already disappeared.
-    if (kind == .vfork) waitVfork(parent, child_pid);
+    if (options.borrow) waitVfork(parent, child_pid);
     return child_pid;
 }
 
