@@ -28,6 +28,7 @@ for reproducible examples.
 | M72 | PID 1 supervision, persistent services and shell control |
 | M73 | GNU loader, glibc tools, NPTL, clone3 and atomic futex wake operations |
 | M74 | Separate writable ext2 volumes, owner permissions, hard links and symbolic links |
+| M75 | lwext4, interrupted write recovery, temporary Unix links and two build profiles |
 
 ## Repository maintenance
 
@@ -119,22 +120,34 @@ records 406 host tests per target, three image builds, 18 matrix boots
 and independent checks of
 three additional two-boot disks with e2fsprogs. The supported
 ext2 layout has one group, 4 KiB blocks and no journal. Shared writable
-mappings remain specific to FAT32. Hosted acceptance is pending.
+mappings remain specific to FAT32. [Hosted acceptance](https://github.com/0x1ce3/cater/actions/runs/51350433167) passed.
+
+## M75 completed locally
+
+**Ext filesystems.** [lwext4](subsystems/filesystem.md#ext2) handles
+ext2, ext3 and ext4. New images carry a separate redo log. Imported
+images can be copied into this format. The [distribution guide](../DISTRIBUTION.md)
+covers the default GPLv2 combined binaries and the lean build.
+Temporary files support symbolic and hard links and owner permissions.
+
+**Checks and limits.** The [M75 report](history/verification/m75.md)
+covers the three guest architectures, Linux-formatted disks, host fault
+injection and independent filesystem checks. Raw imported images can
+need offline repair after interruption. Shared writable mappings remain
+specific to FAT32. Full hosted acceptance is pending.
 
 ## Open work
 
-- **Storage.** Add interruption testing and recovery for interrupted ext2 writes before supporting more volume layouts.
-
+- **Storage.** Replace the FAT32 driver and both host formatters with FatFs. Share the block recovery protocol across disk families.
 - **Userspace compatibility.** Track [Linux ABI gaps](userspace/overview.md#system-calls-used-by-the-fixtures), including priority-inheritance futexes and additional C runtimes.
 - **PCIe.** Add conventional MSI and hotplug while preserving INTx fallback.
 - **Platforms.** LoongArch64 remains a longer-term HAL target.
 
 ### Proposed next milestone
 
-M75 should define ext2 write ordering and recovery after an interrupted
-commit. Inject failures at each sector write and flush during allocation,
-rename and unlink. Verify recovery or explicit read-only refusal with both
-Cater and e2fsprogs, then repeat the FAT32 and ext2 guest tests.
+M76 should use FatFs for the boot partition and FAT12, FAT16, FAT32
+and exFAT data disks. Exercise interrupted updates, long names, mappings,
+fresh boots and independent filesystem checks on all three targets.
 
 ## Verification
 
@@ -169,3 +182,4 @@ Historical test totals describe the version that was tested.
 | [M72](history/verification/m72.md) | PID 1 and persistent service control |
 | [M73](history/verification/m73.md) | GNU program startup, clone3 and futex operations |
 | [M74](history/verification/m74.md) | ext2 disk images, Unix permissions, links and directory moves |
+| [M75](history/verification/m75.md) | Library-backed ext volumes, log replay and build profiles |
