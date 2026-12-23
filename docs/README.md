@@ -7,7 +7,7 @@ The [capability matrix](capabilities.md) pairs example commands with known limit
 
 | Task | Guide |
 | --- | --- |
-| Launch musl programs or BusyBox | [Linux programs and threads](guides/linux.md) |
+| Launch musl, glibc or BusyBox programs | [Linux programs and threads](guides/linux.md) |
 | Pin a task, inspect priorities or cap resources | [Scheduling and process control](guides/processes.md) |
 | Inspect system activity and process records | [Clocks and monitoring](guides/monitoring.md) |
 | Start a service at boot, restart or stop it | [System services](guides/services.md) |

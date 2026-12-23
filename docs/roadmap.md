@@ -26,6 +26,7 @@ for reproducible examples.
 | M70 | x86-64 on QEMU `q35`, ACPI discovery and three-target acceptance |
 | M71 | Multiple QEMU and firmware versions, interrupt and exchange tests |
 | M72 | PID 1 supervision, persistent services and shell control |
+| M73 | GNU loader, glibc tools, NPTL, clone3 and atomic futex wake operations |
 
 ## Repository maintenance
 
@@ -87,11 +88,22 @@ records two normal boots and two self-test boots on each target. Full
 hosted acceptance is requested on merge. Service control is single-user.
 Dependency ordering and tracking detached daemons remain open.
 
+## M73 completed locally
+
+**GNU runtime.** The [GNU programs](guides/linux.md#gnu-programs) use
+the pinned loader and libraries alongside the existing musl programs.
+[Process creation](userspace/processes.md#threads-and-futexes) accepts
+versioned clone requests. A single futex operation can update a word
+and wake two queues.
+
+**Checks and limits.** The [M73 report](history/verification/m73.md)
+records 401 host tests per target, three images and six boots with 278
+user suites each. Hosted acceptance is requested on merge. The guest has
+a fixed runtime set. PI futexes,
+PID descriptors and namespace TID assignment remain unsupported.
+
 ## Open work
 
-The next functional areas are planned in this order.
-
-- **Linux programs.** Exercise the pinned glibc runtime and tools, extend process creation and test thread synchronization.
 - **Filesystems.** Add writable ext2, file modes, hard links, symbolic links and directory operations. Retain FAT32 data.
 
 Longer-term work includes the following items.
@@ -102,9 +114,10 @@ Longer-term work includes the following items.
 
 ### Proposed next milestone
 
-M73 should boot dynamically linked glibc applications and exercise
-process and thread creation, TLS, synchronization and error handling.
-Verify the Linux probes alongside both musl variants on each guest.
+M74 should mount a writable ext2 image independently of the FAT32
+disk, implement Unix modes and links, and extend directory operations.
+Verify two normal boots on each target, link and rename errors, open
+unlinked files, external ext2 images and offline filesystem consistency.
 
 ## Verification
 
@@ -137,3 +150,4 @@ Historical test totals describe the version that was tested.
 | [M70](history/verification/m70.md) | Q35 and three-architecture regression testing |
 | [M71](history/verification/m71.md) | Cross-version boot, interrupts, firmware and disk exchange |
 | [M72](history/verification/m72.md) | PID 1 and persistent service control |
+| [M73](history/verification/m73.md) | GNU program startup, clone3 and futex operations |

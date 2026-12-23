@@ -60,7 +60,7 @@ follow the order of the names. `renameat` is absent on RISC-V.
 | `exit` / `exit_group` | `93` / `94` | `60` / `231` | Terminate one task or the entire thread group |
 | `waitid` | `95` | `247` | Inspect or consume [child transitions](processes.md#process-groups-and-child-waits) |
 | `set_tid_address` | `96` | `218` | Register the exit-clear address and return the Linux thread ID |
-| `futex` | `98` | `202` | Compare, wait, wake and requeue aligned words |
+| `futex` | `98` | `202` | Compare, wait, wake, update a second word and requeue aligned words |
 | `set_robust_list` / `get_robust_list` | `99` / `100` | `273` / `274` | Register or inspect a thread's robust mutex list within its group |
 | `nanosleep` | `101` | `35` | Interruptible relative sleep |
 | `getitimer` / `setitimer` | `102` / `103` | `36` / `38` | Query and replace [interval timers](processes.md#interval-and-posix-timers) |
@@ -100,6 +100,7 @@ follow the order of the names. `renameat` is absent on RISC-V.
 | `recvmmsg` / `sendmmsg` | `243` / `269` | `299` / `307` | Receive or send a batch of socket messages |
 | `brk` / `munmap` / `mmap` | `214` / `215` / `222` | `12` / `11` / `9` | Dynamic heap, anonymous & file-backed W^X mappings |
 | `mprotect` | `226` | `10` | Change a [private mapping](files.md#file-mappings-and-writeback) under W^X |
+| `clone3` | `435` | `435` | [Versioned process and thread creation](processes.md#threads-and-futexes) with stack bounds, TLS and TID fields |
 | `clone` / `execve` / `wait4` | `220` / `221` / `260` | `56` / `59` / `61` | CoW `fork`, `vfork`, threads, ELF replacement and reaping with resource records |
 | `rt_tgsigqueueinfo` | `240` | `297` | Queue a signal value for a specified thread of a process |
 | `prlimit64` | `261` | `302` | Exchange a process's soft and hard limits |
