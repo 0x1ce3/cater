@@ -395,7 +395,7 @@ pub fn spawnFromVfs(
     const base_cwd = if (parent) |p| p.retainCwd() else null;
     defer if (base_cwd) |dir| dir.release();
 
-    const executable = try vfs.open(base_cwd, path, posix_abi.O_RDONLY, 0);
+    const executable = try vfs.openExecutable(base_cwd, path);
     defer executable.release();
     const elf_bytes = try vfs.readContentsAlloc(gpa, executable);
     defer gpa.free(elf_bytes);
@@ -705,7 +705,7 @@ pub fn execveFromVfs(
     const cwd = proc.retainCwd();
     defer if (cwd) |dir| dir.release();
 
-    const executable = try vfs.open(cwd, path, posix_abi.O_RDONLY, 0);
+    const executable = try vfs.openExecutable(cwd, path);
     defer executable.release();
     const elf_bytes = try vfs.readContentsAlloc(gpa, executable);
     defer gpa.free(elf_bytes);

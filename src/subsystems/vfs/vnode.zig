@@ -16,6 +16,7 @@ pub const VfsError = error{
     LinkLoop,
     NoSpace,
     FileSizeLimit,
+    FileTooLarge,
     Busy,
     NotFound,
     AlreadyExists,
@@ -86,6 +87,7 @@ pub const NodeStat = struct {
     mode: u32,
     size: u64,
     links: u32 = 1,
+    sectors_used: ?u64 = null,
     times: @import("timestamps.zig").Times = .{},
 };
 
@@ -150,6 +152,15 @@ pub const VnodeOps = struct {
     lookup: ?*const fn (dir: *Vnode, name: []const u8) VfsError!*Vnode = null,
     readdir: ?*const fn (dir: *Vnode, index: usize) VfsError!?DirEntry = null,
     create: ?*const fn (dir: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode = null,
+    /// Inodes and directories of a link-capable volume share this handler.
+    /// It validates the mount identity before creating another name.
+    link: ?*const fn (dir: *Vnode, name: []const u8, source: *Vnode) VfsError!void = null,
+    /// Store literal target text without requiring the target to exist.
+    symlink: ?*const fn (dir: *Vnode, name: []const u8, target: []const u8) VfsError!void = null,
+    /// Change the permissions on the inode shared by every hard link.
+    chmod: ?*const fn (*Vnode, u32) VfsError!void = null,
+    /// Apply owner permissions on filesystems that persist Unix modes.
+    owner_access: bool = false,
     /// Create a socket inode. The transport binding is kept outside the VFS.
     create_socket: ?*const fn (dir: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode = null,
     mkdir: ?*const fn (dir: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode = null,
@@ -223,6 +234,13 @@ pub const Vnode = struct {
     /// random byte access. Such records cannot back a mapping or pread.
     pub fn hasByteOffsets(self: *const Vnode) bool {
         return self.kind == .file and (self.ops.read != null or self.ops.write != null);
+    }
+
+    /// Enforce the guest's single owner identity on Unix-mode volumes.
+    /// Existing open descriptions retain the access granted at open time.
+    pub fn require(self: *Vnode, mask: u32) VfsError!void {
+        if (!self.ops.owner_access or mask == 0) return;
+        if ((self.ops.stat(self).mode >> 6) & mask != mask) return error.PermissionDenied;
     }
 
     /// Increments the atomic reference count on this node.

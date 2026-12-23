@@ -83,12 +83,22 @@ pub const Victim = struct {
     ino: u64,
     is_dir: bool,
     retained: ?*state.Target = null,
+    linked: bool = false,
 };
 
 fn detach(batch: *Batch, victim: Victim) void {
-    if (victim.retained) |target| target.unlinked = true;
     batch.emit(victim.ino, n.IN_ATTRIB | directory(victim.is_dir), 0, "", false);
+    if (victim.linked) return;
+    if (victim.retained) |target| target.unlinked = true;
     if (victim.retained == null) batch.emit(victim.ino, n.IN_DELETE_SELF, 0, "", false);
+}
+
+/// Select a surviving name when a hard link disappears. The caller owns
+/// the namespace lock and readers of a target hold the registry lock.
+pub fn rebind(target: *state.Target, parent: u64, name: []const u8) void {
+    const guard = registry.lock();
+    defer registry.unlock(guard);
+    target.bind(parent, name);
 }
 
 /// Move events for both parents share one nonzero cookie across queues.

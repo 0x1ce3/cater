@@ -71,10 +71,11 @@ pub fn initFromBootInfo(info: *const boot_info.BootInfo) VfsError!void {
 
 /// Mounts the optional writable disk before any application starts.
 pub fn mountData(disk: block.Device) VfsError!void {
-    const root = try fatfs.mount(mm_slab.allocator(), disk);
+    const ext = @import("ext2.zig").present(disk) catch return error.IoError;
+    const root = if (ext) try @import("extfs.zig").mount(mm_slab.allocator(), disk) else try fatfs.mount(mm_slab.allocator(), disk);
     defer root.release();
     try mount_mod.mount("/data", root);
-    log.info(.vfs, "Mounted /data (FAT32)", .{});
+    log.info(.vfs, "Mounted /data ({s})", .{if (ext) @as([]const u8, "ext2") else "FAT32"});
 }
 
 /// Returns true once the VFS root and core mounts are online.
@@ -88,35 +89,33 @@ pub fn open(base: ?*Vnode, raw_path: []const u8, flags: u32, mode: u32) VfsError
     const exclusive = create and flags & posix_abi.O_EXCL != 0;
     if (flags & posix_abi.O_ACCMODE == posix_abi.O_ACCMODE or
         (create and flags & posix_abi.O_DIRECTORY != 0)) return error.InvalidPath;
-    var open_flags = flags;
     const follow = !exclusive and flags & posix_abi.O_NOFOLLOW == 0;
-    const target = if (mount_mod.resolveFinal(base, raw_path, follow)) |existing| blk: {
-        if (exclusive) {
-            existing.release();
-            return error.AlreadyExists;
-        }
-        break :blk existing;
-    } else |err| blk: {
-        if (err != error.NotFound or !create or raw_path.len == 0 or raw_path[raw_path.len - 1] == '/') return err;
-        const info = try mount_mod.mutationParent(base, raw_path);
-        defer info.parent.release();
-        const create_fn = info.parent.ops.create orelse return error.ReadOnlyFs;
-        const created = create_fn(info.parent, info.leaf_name, mode) catch |e| {
-            if (e != error.AlreadyExists or exclusive) return e;
-            break :blk try mount_mod.child(info.parent, info.leaf_name);
-        };
-        // A fresh inode is already empty. Truncating it after publication
-        // could discard a concurrent writer's data and emit a false change.
-        open_flags &= ~posix_abi.O_TRUNC;
-        break :blk created;
-    };
+    var creation: mount_mod.Creation = .{ .mode = mode, .exclusive = exclusive };
+    const target = try mount_mod.walk(base, raw_path, follow, if (create) &creation else null);
     defer target.release();
-    return openNode(target, open_flags);
+    if (exclusive and !creation.created) return error.AlreadyExists;
+    // A new inode is already empty. Retrying truncate after publication
+    // could erase a concurrent write or deny the creating descriptor.
+    return openChecked(target, if (creation.created) flags & ~posix_abi.O_TRUNC else flags, creation.created);
+}
+
+/// Pin the executable after checking search and execute rights. The loader
+/// owns this description and never exposes its read access to userspace.
+pub fn openExecutable(base: ?*Vnode, path: []const u8) VfsError!*FileObject {
+    const target = try mount_mod.resolve(base, path);
+    defer target.release();
+    if (target.kind != .file) return error.PermissionDenied;
+    try target.require(1);
+    return FileObject.create(mm_slab.allocator(), target, posix_abi.O_RDONLY);
 }
 
 /// Apply ordinary open checks to a retained path or a device peer. The
 /// caller pins the original node until this function returns.
 pub fn openNode(target: *Vnode, flags: u32) VfsError!*FileObject {
+    return openChecked(target, flags, false);
+}
+
+fn openChecked(target: *Vnode, flags: u32, created: bool) VfsError!*FileObject {
     if ((flags & posix_abi.O_DIRECTORY) != 0 and target.kind != .directory) {
         return error.NotADirectory;
     }
@@ -130,6 +129,11 @@ pub fn openNode(target: *Vnode, flags: u32) VfsError!*FileObject {
     if (target.kind == .directory and acc != posix_abi.O_RDONLY) {
         return error.IsADirectory;
     }
+    if (!created) try target.require(switch (acc) {
+        posix_abi.O_RDONLY => 4,
+        posix_abi.O_WRONLY => 2,
+        else => 6,
+    });
     if ((flags & posix_abi.O_TRUNC) != 0 and acc != posix_abi.O_RDONLY and target.kind == .file) {
         const trunc_fn = target.ops.truncate orelse return error.ReadOnlyFs;
         try trunc_fn(target, 0, 0);
@@ -179,6 +183,26 @@ pub fn unlinkSocket(base: ?*Vnode, path: []const u8, inode: u64) VfsError!void {
     defer info.parent.release();
     const remove = info.parent.ops.unlink_socket orelse return error.NotFound;
     try remove(info.parent, info.leaf_name, inode);
+}
+
+/// Store the target literally. Relative names are interpreted at lookup.
+pub fn symlink(base: ?*Vnode, path: []const u8, target: []const u8) VfsError!void {
+    if (target.len == 0) return error.NotFound;
+    const info = try mount_mod.mutationParent(base, path);
+    defer info.parent.release();
+    if (path[path.len - 1] == '/') return error.NotFound;
+    const make = info.parent.ops.symlink orelse return if (info.parent.ops.create == null) error.ReadOnlyFs else error.NotSupported;
+    try make(info.parent, info.leaf_name, target);
+}
+
+/// Add a directory entry for a retained inode within the same volume.
+pub fn link(source: *Vnode, base: ?*Vnode, path: []const u8) VfsError!void {
+    const info = try mount_mod.mutationParent(base, path);
+    defer info.parent.release();
+    if (path[path.len - 1] == '/') return error.NotFound;
+    if (source.ops.link != info.parent.ops.link) return error.CrossDevice;
+    const make = info.parent.ops.link orelse return if (info.parent.ops.create == null) error.ReadOnlyFs else error.NotSupported;
+    try make(info.parent, info.leaf_name, source);
 }
 
 /// Remove a file or an empty directory relative to a retained base.

@@ -78,6 +78,12 @@ fn mountedChild(parent: *Vnode, leaf: []const u8) ?*Vnode {
 /// The namespace has one inode domain. Replace a covered mountpoint in a
 /// directory listing with the identity that lookup and stat will return.
 pub fn visibleEntry(parent: *Vnode, entry: *vnode_mod.DirEntry) void {
+    if (mem.eql(u8, entry.name(), "..")) {
+        for (mounts[0..mount_count]) |*m| {
+            if (m.root.?.ino == parent.ino) entry.ino = (m.parent orelse parent).ino;
+        }
+        return;
+    }
     const mounted = mountedChild(parent, entry.name()) orelse return;
     entry.ino = mounted.ino;
     entry.kind = mounted.kind;
@@ -99,6 +105,7 @@ fn ascend(node: *Vnode, entry: ?*vnode_mod.DirEntry) VfsError!*Vnode {
 /// non-directory prefix cannot disappear through lexical cancellation.
 pub fn child(parent: *Vnode, leaf: []const u8) VfsError!*Vnode {
     if (parent.kind != .directory) return error.NotADirectory;
+    try parent.require(1);
     if (leaf.len > 128) return error.NameTooLong;
     if (mem.eql(u8, leaf, ".")) return retained(parent);
     if (mem.eql(u8, leaf, "..")) return ascend(parent, null);
@@ -116,30 +123,81 @@ pub fn resolve(base: ?*Vnode, path: []const u8) VfsError!*Vnode {
 /// readlinkat and lstat can retain the final link itself. Each transition
 /// pins its successor before releasing the previous node.
 pub fn resolveFinal(base: ?*Vnode, path: []const u8, follow_final: bool) VfsError!*Vnode {
+    return walk(base, path, follow_final, null);
+}
+
+/// Resolve and optionally create the final target of a dangling link.
+pub const Creation = struct {
+    mode: u32,
+    exclusive: bool,
+    created: bool = false,
+};
+
+/// Resolve text links relative to their containing directory. Procfs
+/// can instead supply a retained target directly. All hops share one
+/// bound and the two alternating buffers keep kernel stack use constant.
+pub fn walk(base: ?*Vnode, path: []const u8, follow_final: bool, creation: ?*Creation) VfsError!*Vnode {
     if (path.len == 0) return error.NotFound;
-    const trailing = path[path.len - 1] == '/';
+    const allocator = if (@import("builtin").is_test) std.testing.allocator else @import("../../mm/slab.zig").allocator();
+    var workspace: ?*[2][4096]u8 = null;
+    defer if (workspace) |buf| allocator.destroy(buf);
+    var index: u1 = 0;
     var remaining: u8 = 40;
     var cur = retained(if (path[0] == '/') try rootNode() else base orelse try rootNode());
     errdefer cur.release();
-    var parts = mem.tokenizeScalar(u8, path, '/');
-    var part = parts.next();
-    while (part) |leaf| {
-        part = parts.next();
-        const next = try child(cur, leaf);
-        cur.release();
-        cur = next;
-        if (part == null and !trailing and !follow_final) break;
-        while (cur.kind == .symlink) {
+    var todo = path;
+    components: while (true) {
+        const rest = mem.trimStart(u8, todo, "/");
+        if (rest.len == 0) {
+            if (todo.len != 0 and cur.kind != .directory) return error.NotADirectory;
+            return cur;
+        }
+        const end = mem.indexOfScalar(u8, rest, '/') orelse rest.len;
+        const leaf = rest[0..end];
+        todo = rest[end..];
+        var next = child(cur, leaf) catch |err| blk: {
+            const create = creation orelse return err;
+            if (err != error.NotFound or todo.len != 0 or mem.eql(u8, leaf, ".") or mem.eql(u8, leaf, "..")) return err;
+            try cur.require(3);
+            const make = cur.ops.create orelse return error.ReadOnlyFs;
+            const made = make(cur, leaf, create.mode) catch |e| {
+                if (e != error.AlreadyExists or create.exclusive) return e;
+                break :blk try child(cur, leaf);
+            };
+            create.created = true;
+            break :blk made;
+        };
+        errdefer next.release();
+        while (next.kind == .symlink and (todo.len != 0 or follow_final)) {
             if (remaining == 0) return error.LinkLoop;
             remaining -= 1;
-            const follow = cur.ops.follow orelse return error.NotFound;
-            const target = try follow(cur);
-            cur.release();
-            cur = target;
+            if (next.ops.follow) |follow| {
+                const target = try follow(next);
+                next.release();
+                next = target;
+                continue;
+            }
+            const read = next.ops.readlink orelse return error.NotFound;
+            if (workspace == null) workspace = try allocator.create([2][4096]u8);
+            const buf = &workspace.?[index];
+            index ^= 1;
+            const target = try read(next, buf);
+            if (target.len == 0) return error.NotFound;
+            if (target.len + todo.len >= buf.len) return error.NameTooLong;
+            if (target.ptr != buf.ptr) @memcpy(buf[0..target.len], target);
+            @memcpy(buf[target.len..][0..todo.len], todo);
+            todo = buf[0 .. target.len + todo.len];
+            if (todo[0] == '/') {
+                const root = retained(try rootNode());
+                cur.release();
+                cur = root;
+            }
+            next.release();
+            continue :components;
         }
+        cur.release();
+        cur = next;
     }
-    if (trailing and cur.kind != .directory) return error.NotADirectory;
-    return cur;
 }
 
 fn splitLeaf(path: []const u8) VfsError!struct { prefix: []const u8, leaf: []const u8 } {
@@ -160,6 +218,7 @@ pub fn mutationParent(base: ?*Vnode, raw: []const u8) VfsError!ParentLookup {
     errdefer parent.release();
     if (parent.kind != .directory) return error.NotADirectory;
     if (mountedChild(parent, path.leaf) != null) return error.Busy;
+    try parent.require(3);
     return .{ .parent = parent, .leaf_name = path.leaf };
 }
 
