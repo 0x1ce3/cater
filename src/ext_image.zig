@@ -4,8 +4,8 @@
 const std = @import("std");
 const Io = std.Io;
 const block = @import("drivers/block/device.zig");
-const ext = @import("subsystems/vfs/ext2.zig");
-const journal = @import("subsystems/vfs/ext2_journal.zig");
+const ext = @import("subsystems/vfs/lwext4.zig");
+const journal = @import("subsystems/vfs/ext_journal.zig");
 /// Supported filesystem options for private fixtures.
 pub const Family = ext.Family;
 

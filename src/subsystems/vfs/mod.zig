@@ -71,8 +71,8 @@ pub fn initFromBootInfo(info: *const boot_info.BootInfo) VfsError!void {
 
 /// Mounts the optional writable disk before any application starts.
 pub fn mountData(disk: block.Device) VfsError!void {
-    var family: @import("ext2.zig").Family = undefined;
-    const ext = @import("ext2.zig").present(disk) catch return error.IoError;
+    var family: @import("lwext4.zig").Family = undefined;
+    const ext = @import("lwext4.zig").present(disk) catch return error.IoError;
     const root = if (ext) try @import("extfs.zig").mount(mm_slab.allocator(), disk, &family) else try fatfs.mount(mm_slab.allocator(), disk);
     defer root.release();
     try mount_mod.mount("/data", root);

@@ -5,7 +5,7 @@
 const std = @import("std");
 const block = @import("../../drivers/block/device.zig");
 const mem = std.mem;
-const journal = @import("ext2_journal.zig");
+const journal = @import("ext_journal.zig");
 const Page = journal.Page;
 const Allocator = mem.Allocator;
 

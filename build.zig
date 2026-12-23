@@ -92,7 +92,7 @@ pub fn build(b: *std.Build) void {
     const ext4 = b.option(bool, "ext4", "Include the GPL lwext4 extent and xattr modules") orelse true;
     installDistribution(b, arch, optimize, ext4);
     const ext_image = b.createModule(.{
-        .root_source_file = b.path("src/ext2_image.zig"),
+        .root_source_file = b.path("src/ext_image.zig"),
         .target = host_target,
         .optimize = .safe,
     });
@@ -415,7 +415,7 @@ fn buildInitrd(
         }),
     });
     const shared_probes = [_][]const u8{
-        "user/linux/ext2.c",
+        "user/linux/ext_files.c",
         "user/linux/threads.c",
         "user/linux/futex.c",
         "user/linux/lifecycle.c",
@@ -582,8 +582,8 @@ fn addStorage(b: *std.Build, mod: *std.Build.Module, target_flags: []const []con
         },
         if (ext4) &.{} else &.{ "-DCONFIG_EXT_FEATURE_SET_LVL=3", "-DCONFIG_EXTENTS_ENABLE=0", "-DCONFIG_XATTR_ENABLE=0" },
     }) catch @panic("out of memory");
-    // ext_backend.c includes ext4.c and ext4_fs.c for the inode-level API.
-    mod.addCSourceFile(.{ .file = b.path("src/subsystems/vfs/ext_backend.c"), .flags = flags });
+    // lwext4_bridge.c includes ext4.c and ext4_fs.c for the inode-level API.
+    mod.addCSourceFile(.{ .file = b.path("src/subsystems/vfs/lwext4_bridge.c"), .flags = flags });
     mod.addCSourceFiles(.{ .root = dep.path("src"), .files = &.{
         "ext4_balloc.c",   "ext4_bcache.c", "ext4_bitmap.c", "ext4_block_group.c",
         "ext4_blockdev.c", "ext4_crc32.c",  "ext4_dir.c",    "ext4_dir_idx.c",

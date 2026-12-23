@@ -33,8 +33,8 @@ Boot registers each mounted root and its containing directory. Descending throug
 
 ## ext2
 
-The [disk codec](../../src/subsystems/vfs/ext2.zig) and the
-[offline checker](../../src/ext2_image.zig) share a sector interface.
+The [disk codec](../../src/subsystems/vfs/lwext4.zig) and the
+[offline checker](../../src/ext_image.zig) share a sector interface.
 A recognized ext2 signature selects the ext2 driver even if validation
 then fails. The kernel never reformats a supplied disk. See the
 [guest guide](../guides/storage.md#using-ext2) and the

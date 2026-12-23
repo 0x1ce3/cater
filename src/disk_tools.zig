@@ -4,11 +4,11 @@
 /// FAT32 integrity and replay inspection.
 pub const fat = @import("fat_check.zig");
 /// ext2 formatting and allocation checks.
-pub const ext = @import("ext2_image.zig");
+pub const ext = @import("ext_image.zig");
 
 const std = @import("std");
 const block = @import("drivers/block/device.zig");
-const codec = @import("subsystems/vfs/ext2.zig");
+const codec = @import("subsystems/vfs/lwext4.zig");
 
 // Only the private two-boot fixture can select this adapter. A real
 // commit publishes its redo header, writes part of the first home block,

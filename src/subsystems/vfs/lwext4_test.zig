@@ -4,9 +4,9 @@
 const std = @import("std");
 const t = std.testing;
 const block = @import("../../drivers/block/device.zig");
-const ext = @import("ext2.zig");
+const ext = @import("lwext4.zig");
 const root = ext.root;
-const journal = @import("ext2_journal.zig");
+const journal = @import("ext_journal.zig");
 const home_sectors = 256 * 8;
 
 const Disk = struct {
