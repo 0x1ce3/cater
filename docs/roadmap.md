@@ -27,6 +27,7 @@ for reproducible examples.
 | M71 | Multiple QEMU and firmware versions, interrupt and exchange tests |
 | M72 | PID 1 supervision, persistent services and shell control |
 | M73 | GNU loader, glibc tools, NPTL, clone3 and atomic futex wake operations |
+| M74 | Separate writable ext2 volumes, owner permissions, hard links and symbolic links |
 
 ## Repository maintenance
 
@@ -84,8 +85,11 @@ foreground programs. [svc](guides/services.md) manages running services
 and installs a validated startup file on the data disk.
 
 **Checks and limits.** The [M72 report](history/verification/m72.md)
-records two normal boots and two self-test boots on each target. Full
-hosted acceptance is requested on merge. Service control is single-user.
+records two normal boots and two self-test boots on each target.
+[Hosted acceptance](https://github.com/0x1ce3/cater/actions/runs/51307068707)
+passed host, RISC-V and x86-64 checks. Both Arm groups reached suite
+269 of 272 before the 120-second watchdog expired. The M74 launcher
+allows 240 seconds for each self-test boot. Service control is single-user.
 Dependency ordering and tracking detached daemons remain open.
 
 ## M73 completed locally
@@ -98,15 +102,28 @@ and wake two queues.
 
 **Checks and limits.** The [M73 report](history/verification/m73.md)
 records 401 host tests per target, three images and six boots with 278
-user suites each. Hosted acceptance is requested on merge. The guest has
-a fixed runtime set. PI futexes,
-PID descriptors and namespace TID assignment remain unsupported.
+user suites each. [Full hosted acceptance](https://github.com/0x1ce3/cater/actions/runs/51310261442)
+passed on both host platforms and all six guest groups. The guest has
+a fixed runtime set. PI futexes, PID descriptors and namespace TID
+assignment remain unsupported.
+
+## M74 completed locally
+
+**Persistent storage.** The optional [ext2 disk](guides/storage.md#using-ext2)
+supports owner mode checks, links, sparse files and directory moves.
+Linux and SDK callers share one path walker. Existing FAT32 data disks
+remain the default and keep their own recovery and mapping support.
+
+**Checks and limits.** The [M74 report](history/verification/m74.md)
+records 406 host tests per target, three image builds, 18 matrix boots
+and independent checks of
+three additional two-boot disks with e2fsprogs. The supported
+ext2 layout has one group, 4 KiB blocks and no journal. Shared writable
+mappings remain specific to FAT32. Hosted acceptance is pending.
 
 ## Open work
 
-- **Filesystems.** Add writable ext2, file modes, hard links, symbolic links and directory operations. Retain FAT32 data.
-
-Longer-term work includes the following items.
+- **Storage.** Add interruption testing and recovery for interrupted ext2 writes before supporting more volume layouts.
 
 - **Userspace compatibility.** Track [Linux ABI gaps](userspace/overview.md#system-calls-used-by-the-fixtures), including priority-inheritance futexes and additional C runtimes.
 - **PCIe.** Add conventional MSI and hotplug while preserving INTx fallback.
@@ -114,10 +131,10 @@ Longer-term work includes the following items.
 
 ### Proposed next milestone
 
-M74 should mount a writable ext2 image independently of the FAT32
-disk, implement Unix modes and links, and extend directory operations.
-Verify two normal boots on each target, link and rename errors, open
-unlinked files, external ext2 images and offline filesystem consistency.
+M75 should define ext2 write ordering and recovery after an interrupted
+commit. Inject failures at each sector write and flush during allocation,
+rename and unlink. Verify recovery or explicit read-only refusal with both
+Cater and e2fsprogs, then repeat the FAT32 and ext2 guest tests.
 
 ## Verification
 
@@ -151,3 +168,4 @@ Historical test totals describe the version that was tested.
 | [M71](history/verification/m71.md) | Cross-version boot, interrupts, firmware and disk exchange |
 | [M72](history/verification/m72.md) | PID 1 and persistent service control |
 | [M73](history/verification/m73.md) | GNU program startup, clone3 and futex operations |
+| [M74](history/verification/m74.md) | ext2 disk images, Unix permissions, links and directory moves |

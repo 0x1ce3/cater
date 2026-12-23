@@ -36,6 +36,9 @@ follow the order of the names. `renameat` is absent on RISC-V.
 | `ioctl` | `29` | `16` | Read or change the [terminal session, foreground job, line modes and window](terminal.md#terminal-control) or manage [pseudoterminals](terminal.md#pseudoterminals), or read the [hardware clock](processes.md#wall-clock-and-deadlines) |
 | `flock` | `32` | `73` | Acquire, convert or release a [whole-file lock](files.md#advisory-locks) |
 | `mkdirat` / `unlinkat` | `34` / `35` | `258` / `263` | Create or unlink files and empty directories on writable mounts |
+| `symlinkat` / `linkat` | `36` / `37` | `266` / `265` | Create a [symbolic or hard link](files.md#modes-and-links) |
+| `faccessat` / `faccessat2` | `48` / `439` | `269` / `439` | Check existence and access relative to a directory |
+| `fchmod` / `fchmodat` / `fchmodat2` | `52` / `53` / `452` | `91` / `268` / `452` | Update mode through a descriptor or a path on ext2 |
 | `truncate` / `ftruncate` | `45` / `46` | `76` / `77` | Resize a regular file by path or writable descriptor |
 | `renameat` | `38` (Arm only) | `264` | Rename with zero flags |
 | `renameat2` | `276` | `316` | Move an entry within a writable mount |
@@ -53,7 +56,7 @@ follow the order of the names. `renameat` is absent on RISC-V.
 | `pselect6` / `ppoll` | `72` / `73` | `270` / `271` | Wait on descriptor sets or a poll array with a temporary signal mask |
 | `signalfd4` | `74` | `289` | Open or update a [signal descriptor](files.md#signal-descriptors) |
 | `vmsplice` / `splice` / `tee` | `75` / `76` / `77` | `278` / `275` / `276` | Move or duplicate a [pipe prefix](files.md#file-and-pipe-transfers) |
-| `readlinkat` | `78` | `267` | Inspect a [procfs link](processes.md#process-inspection) relative to a directory descriptor or by absolute path |
+| `readlinkat` | `78` | `267` | Inspect an ext2 link or a [procfs link](processes.md#process-inspection) relative to a directory descriptor or by absolute path |
 | `fstatat` / `fstat` | `79` / `80` | `262` / `5` | Populate the 128-byte Linux [file record](files.md#file-timestamps) |
 | `timerfd_create` / `timerfd_settime` / `timerfd_gettime` | `85` / `86` / `87` | `283` / `286` / `287` | Open, arm, disarm or query a pollable timer |
 | `utimensat` | `88` | `280` | [Set file times](files.md#file-timestamps) by path or open descriptor |
@@ -121,6 +124,7 @@ on x86-64. The other two targets pass `tls` first.
 | --- | --- | --- |
 | `open` / `creat` | `2` / `85` | Open relative to the current directory. `creat` requests write, create and truncate. |
 | `stat` / `lstat` / `access` | `4` / `6` / `21` | Query metadata or access by path. `lstat` preserves the final link. |
+| `link` / `symlink` / `chmod` | `86` / `88` / `90` | Create links or set a mode relative to the working directory. |
 | `mkdir` / `rename` / `unlink` / `rmdir` / `readlink` | `83` / `82` / `87` / `84` / `89` | Use the calling process's current directory. |
 | `dup2` / `pipe` | `33` / `22` | Duplicate or create descriptors without flags. Equal descriptors require a valid source. |
 | `poll` / `select` | `7` / `23` | Use millisecond or `timeval` timeouts. |

@@ -15,8 +15,8 @@ fn layer(path: []const u8) !Layer {
     if (mem.eql(u8, tree, "user")) return .user;
     if (!mem.eql(u8, tree, "src")) return error.UnknownTree;
     const name = fields.next() orelse return error.UnknownTree;
-    // The offline FAT inspector shares Layer 3 decoders with VFS tests.
-    if (mem.eql(u8, name, "fat_check.zig")) return .executive;
+    // Offline disk tools share layer 3 decoders with the mounted filesystems.
+    if (mem.eql(u8, name, "fat_check.zig") or mem.eql(u8, name, "disk_tools.zig") or mem.eql(u8, name, "ext2_image.zig")) return .executive;
     if (mem.endsWith(u8, name, ".zig") or mem.eql(u8, name, "ktest")) return .root;
     const groups = [_][]const []const u8{
         &.{ "lib", "abi", "hal", "boot" },

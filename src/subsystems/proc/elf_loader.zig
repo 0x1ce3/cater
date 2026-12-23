@@ -264,7 +264,9 @@ pub fn loadIntoAddressSpace(
     const program = try mapImage(target_as, elf_bytes, false, budget);
     var entry_pc = program.entry;
     if (program.interpreter) |name| {
-        const bytes = try vfs.readFileAlloc(target_as.allocator, null, name);
+        const interpreter = try vfs.openExecutable(null, name);
+        defer interpreter.release();
+        const bytes = try vfs.readContentsAlloc(target_as.allocator, interpreter);
         defer target_as.allocator.free(bytes);
         const loader = try mapImage(target_as, bytes, true, budget);
         entry_pc = loader.entry;

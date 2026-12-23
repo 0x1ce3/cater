@@ -16,7 +16,7 @@ binaries in the same session.
 
 - **Processes** use isolated page tables, copy-on-write fork, preemptive scheduling, threads and CPU affinity.
 - **Two syscall interfaces** support native capabilities and IPC alongside a target-specific Linux ABI subset tested with musl, glibc and BusyBox.
-- **Storage** includes a read-only boot archive, temporary RAM storage and a persistent, journaled FAT32 volume.
+- **Storage** includes a read-only boot archive, temporary RAM storage and a persistent data disk. Journaled FAT32 is the default. Use [ext2](docs/guides/storage.md#using-ext2) for Unix modes, hard links and symbolic links.
 - **Networking** covers IPv4 and IPv6, multiple Ethernet links, local sockets, UDP, TCP and DNS.
 - **Devices** are discovered at boot. VirtIO uses MMIO or PCI on `virt` and PCI on `q35`. Interrupts use PLIC, APLIC or IMSIC on RISC-V, GICv3 with ITS on Arm and local APIC with I/O APIC on x86-64.
 
@@ -49,6 +49,8 @@ zig build run -j1
 | RISC-V 64 | `zig build run -j1` | `cater-riscv64.img` |
 | AArch64 | `zig build run -Darch=aarch64 -j1` | `cater-aarch64.img` |
 | x86-64 | `zig build run -Darch=x86_64 -j1` | `cater-x86_64.img` |
+
+`zig build run -j1 -Ddata-fs=ext2` uses a separate `cater-ext2.img` and preserves `cater-data.img`.
 
 Use the same `-Darch` option with `zig build`, `test` and `test-qemu`.
 Run builds and guests sequentially on one host.

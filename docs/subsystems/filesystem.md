@@ -4,7 +4,7 @@
 
 POSIX file descriptors and native handles can refer to the same open `FileObject`.
 
-- **`Vnode` (`src/subsystems/vfs/vnode.zig`)**: Reference-counted filesystem node exposing a polymorphic `VnodeOps` VTable (`read`, `write`, `append`, `lookup`, `parent`, `rename`, `readdir`, `create`, `mkdir`, `unlink`, `truncate`, `stat`, `asVmo`, `follow`, `readlink`, `open_instance`, `destroy`).
+- **`Vnode` (`src/subsystems/vfs/vnode.zig`)**: Reference-counted filesystem node exposing a polymorphic `VnodeOps` VTable (`read`, `write`, `append`, `lookup`, `parent`, `rename`, `readdir`, `create`, `mkdir`, `link`, `symlink`, `chmod`, `unlink`, `truncate`, `stat`, `asVmo`, `follow`, `readlink`, `open_instance`, `destroy`).
 - **`FileObject` (`src/subsystems/vfs/file_object.zig`)**: Embeds `ob.ObjectHeader` with `ObjectType.file`, carrying a retained `*Vnode`, open flags, an atomic byte offset and a [serialized directory cursor](../architecture/concurrency-and-smp.md#directory-lifetime-and-iteration). Because `FileObject` is a first-class kernel object:
   - When the filesystem supplies `asVmo`, it exports file contents as a `VmObject` (`FileObject.asVmo()`) for private mappings and Cater Native `file_as_vmo`. The `share` operation supplies common frames for [shared mappings](../userspace/files.md#file-mappings-and-writeback).
   - It can be placed into a process `HandleTable` and transferred across processes over `Channel` IPC with capability rights.
@@ -18,7 +18,7 @@ POSIX file descriptors and native handles can refer to the same open `FileObject
 
 The [component walker](../../src/subsystems/vfs/mount.zig) starts at the namespace root, a working directory or a [directory descriptor](../userspace/files.md#directory-descriptors). Each component must exist before the walker can advance through `..`. For example, `missing/../etc` fails with `ENOENT` and `file/..` fails with `ENOTDIR`. A trailing slash requires a directory.
 
-Each procfs link resolves directly to a retained target. The walker follows up to 40 links per path, including intermediate components, and releases the previous vnode after acquiring its successor. `readlinkat` and `AT_SYMLINK_NOFOLLOW` can select the final link. A trailing slash requires a directory target. `O_NOFOLLOW` on a final link returns `ELOOP`, while `O_CREAT | O_EXCL` recognizes an existing link. Filesystem users cannot create arbitrary links.
+Each procfs link resolves directly to a retained target. The walker follows up to 40 links per path, including intermediate components, and releases the previous vnode after acquiring its successor. `readlinkat` and `AT_SYMLINK_NOFOLLOW` can select the final link. A trailing slash requires a directory target. `O_NOFOLLOW` on a final link returns `ELOOP`, while `O_CREAT | O_EXCL` recognizes an existing link. On ext2 the walker resolves relative targets from the directory containing each link. Absolute targets restart at the namespace root. Two alternating buffers bound expansion to 4095 bytes without recursion.
 
 Boot registers each mounted root and its containing directory. Descending through a mount point selects its root. Directory enumeration uses the mounted inode and type so that a child lookup and a directory entry agree. Ascending from that root returns the containing directory, and `/..` stays at `/`. The boot archive stores immutable names and parent links. RAM directory moves update both under the tree lock. On FAT32 each subdirectory points to its owning record, so opening its parent follows the current record even after a cross-directory move.
 
@@ -28,8 +28,41 @@ Boot registers each mounted root and its containing directory. Descending throug
 | `/tmp` | `ramfs` (`src/subsystems/vfs/ramfs.zig`) | Writable heap-backed filesystem supporting `create`, `mkdir`, `write`, `truncate`, `readdir`, `rename`, `unlink` and `asVmo`. Rank-3 locks protect the tree and individual file contents. No blocking I/O occurs under these locks. |
 | `/dev` | `devfs` (`src/subsystems/vfs/devfs.zig`) | `/dev/null`, `/dev/zero`, `/dev/console`, `/dev/tty`, [pseudoterminals](drivers.md#pseudoterminal-lifetime), optional [random devices](drivers.md#8-virtio-entropy) and the optional [hardware clock](../userspace/processes.md#wall-clock-and-deadlines). |
 | `/proc` | [`procfs`](../../src/subsystems/procfs/mod.zig) | Read-only [process and thread records](../userspace/processes.md#process-inspection), live links and descriptor inspection. |
-| `/data` | `fatfs` (`src/subsystems/vfs/fatfs.zig`) | Writable FAT32 volume on an optional VirtIO disk. |
+| `/data` | [fatfs](../../src/subsystems/vfs/fatfs.zig) or [extfs](../../src/subsystems/vfs/extfs.zig) | The optional VirtIO disk holds FAT32 by default or a separate ext2 volume. |
 | *(anonymous)* | [`pipe`](../../src/subsystems/vfs/pipe.zig) | Two directions share an inode, capacity and queue. Closing the last writer gives EOF after draining. Closing the last reader breaks subsequent writes. |
+
+## ext2
+
+The [disk codec](../../src/subsystems/vfs/ext2.zig) and the
+[offline checker](../../src/ext2_image.zig) share a sector interface.
+A recognized ext2 signature selects the ext2 driver even if validation
+then fails. The kernel never reformats a supplied disk. See the
+[guest guide](../guides/storage.md#using-ext2) and the
+[ext2 disk format](https://www.nongnu.org/ext2-doc/ext2.html).
+
+| Property | Supported subset |
+| --- | --- |
+| Layout | Unpartitioned revision 1, one group, 4 KiB blocks, up to 128 MiB, up to 8192 inodes of 128 or 256 bytes. Cater creates a 32 MiB disk with 1024 inodes. |
+| Features | Directory file types required. Sparse superblocks and the large-file feature bit accepted. No journal, indexed directories, extended attributes or special files. |
+| Files | Twelve direct blocks plus 1024 single-indirect blocks, at most 4,243,456 bytes. Holes return zeros. Truncation releases unused pointers and clears the tail. |
+| Names | Case-sensitive, up to 128 bytes per component. Symbolic links hold 1–4095 bytes. Targets shorter than 60 bytes live inside the inode. |
+| Metadata | Root-owned files and directories. Modes and link counts persist. Timestamps have second precision. Explicit updates clamp to 0–2147483647 seconds. Reads do not write access times. |
+
+Mount checks the bitmaps, counters, block ownership, directory names,
+types, link counts, parent relationships and reachability. A sleepable
+mount mutex serializes the vnode cache and on-disk edits. The driver
+stages changed blocks in memory and discards them on preparation errors.
+A successful commit flushes the device. An I/O failure during commit
+disables further disk edits on the mount. A power loss can leave a
+partial update. Check the image offline before attempting recovery.
+
+Each linked inode owns one cached vnode. Hard links share that identity,
+so locks and mode changes apply to every alias. After removal, another
+name can identify the same inode. Before deleting the last name of an
+open regular file, the driver reserves space for the contents in RAM.
+Existing descriptions keep the old identity and release it without
+blocking on disk I/O. Open directories remain busy. The driver supports
+private mappings and native snapshots. Shared file mappings require FAT32.
 
 ## Anonymous pipes
 

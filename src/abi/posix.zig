@@ -102,6 +102,10 @@ pub const AT_REMOVEDIR: u32 = 0x200;
 pub const AT_EMPTY_PATH: u32 = 0x1000;
 /// Do not follow a final symbolic link.
 pub const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
+/// Resolve the source of a hard link before linking it.
+pub const AT_SYMLINK_FOLLOW: u32 = 0x400;
+/// Use effective credentials for faccessat2.
+pub const AT_EACCESS: u32 = 0x200;
 /// Suppress automount traversal, which local mounts never require.
 pub const AT_NO_AUTOMOUNT: u32 = 0x800;
 /// Request synchronized local metadata.

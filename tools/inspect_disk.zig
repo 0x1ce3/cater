@@ -2,7 +2,7 @@
 //! inspect a bounded snapshot and re-read its contents to detect changes.
 
 const std = @import("std");
-const audit = @import("fat_check");
+const audit = @import("disk_tools").fat;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
 // At most 1024 sectors per FAT and one data sector per FAT entry.

@@ -11,7 +11,7 @@ message selects the same checks.
 | Documentation, Markdown and license only | Links, fragments, commit messages and script tests |
 | Maintenance scripts, layer scanner or cache cleaner only | Repository checks and Ubuntu and Windows host tests |
 | Other changes, including unknown paths | Host checks, formatting on Ubuntu and the normal two-boot test |
-| Full acceptance | Both host platforms, all three target ABIs and all 34 guest configurations |
+| Full acceptance | Both host platforms, all three target ABIs and all 37 guest configurations |
 
 The selector compares the previous push tip with the new tip, or the PR base
 with GitHub's test merge. It treats a move as a deletion and an addition.
@@ -22,18 +22,21 @@ Use it for branch protection.
 ## Guest regression
 
 The [QEMU workflow](../../.github/workflows/qemu.yml) runs at most two
-groups concurrently on separate machines. Full runs cover 13 RISC-V, 11 AArch64 and
-10 x86-64 configurations. Within a group the steps reuse
+groups concurrently on separate machines. Full runs cover 14 RISC-V, 12 AArch64 and
+11 x86-64 configurations. Within a group the steps reuse
 build outputs and run sequentially to avoid device and port conflicts.
 
 | Group | Configurations |
 | --- | --- |
-| Base | Normal, supervised services, safe, multicast and IPv6 on each target. The sixth run switches `virt` to PCI and Q35 to PCI without MSI-X. |
+| Base | Normal, supervised services, ext2, safe, multicast and IPv6 on each target. The seventh run switches `virt` to PCI and Q35 to PCI without MSI-X. |
 | Hardware | PCI assignment, mixed MSI-X and multi-link PCI with and without MSI-X on all targets. Both `virt` guests also exercise multi-link MMIO. RISC-V adds direct APLIC and IMSIC assignment. |
 
 The ordinary integration path runs only the normal step in the base group.
 Each group has a 35-minute timeout. The guest watchdog still applies to
-each boot. Failed guest commands retain their serial log for seven days.
+each boot. Full self-tests allow 240 seconds per boot. Focused interactive
+fixtures allow 120 seconds. Full base jobs run `e2fsck -fn` after both
+ext2 boots. RISC-V starts with a copy of a `mke2fs` volume and the other
+guests start with the Cater formatter. Failed guest commands retain their serial log for seven days.
 The base job also [checks the captured output](../../scripts/platform_matrix.py)
 for both ordered suite sequences, resource records and the offline recovery
 reports. Full runs keep a separate `platform-<arch>` artifact for each guest for

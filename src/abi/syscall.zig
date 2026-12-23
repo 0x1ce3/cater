@@ -37,6 +37,20 @@ pub const Sys = struct {
     pub const flock: u64 = @backingInt(Numbers.flock);
     /// Linux mkdirat syscall number.
     pub const mkdirat: u64 = @backingInt(Numbers.mkdirat);
+    /// Linux linkat syscall number.
+    pub const linkat: u64 = @backingInt(Numbers.linkat);
+    /// Linux symlinkat syscall number.
+    pub const symlinkat: u64 = @backingInt(Numbers.symlinkat);
+    /// Linux fchmod syscall number.
+    pub const fchmod: u64 = @backingInt(Numbers.fchmod);
+    /// Linux fchmodat syscall number.
+    pub const fchmodat: u64 = @backingInt(Numbers.fchmodat);
+    /// Linux fchmodat2 syscall number.
+    pub const fchmodat2: u64 = @backingInt(Numbers.fchmodat2);
+    /// Linux faccessat syscall number.
+    pub const faccessat: u64 = @backingInt(Numbers.faccessat);
+    /// Linux faccessat2 syscall number.
+    pub const faccessat2: u64 = @backingInt(Numbers.faccessat2);
     /// Linux unlinkat syscall number.
     pub const unlinkat: u64 = @backingInt(Numbers.unlinkat);
     /// Legacy renameat is missing on the RISC-V Linux ABI.

@@ -511,6 +511,31 @@ pub fn fchdir(dir: i32) i64 {
     return syscall1(posix.Sys.fchdir, @bitCast(@as(i64, dir)));
 }
 
+/// Add a second name for an existing file relative to two directory handles.
+pub fn linkat(src: i32, old: [*:0]const u8, dest: i32, name: [*:0]const u8, flags: u32) i64 {
+    return syscall6(posix.Sys.linkat, @bitCast(@as(i64, src)), @intFromPtr(old), @bitCast(@as(i64, dest)), @intFromPtr(name), flags, 0);
+}
+
+/// Create a symbolic link with an uninterpreted target.
+pub fn symlinkat(target: [*:0]const u8, dir: i32, name: [*:0]const u8) i64 {
+    return syscall3(posix.Sys.symlinkat, @intFromPtr(target), @bitCast(@as(i64, dir)), @intFromPtr(name));
+}
+
+/// Change the mode through an open file.
+pub fn fchmod(fd: i32, mode: u32) i64 {
+    return syscall2(posix.Sys.fchmod, @bitCast(@as(i64, fd)), mode);
+}
+
+/// Change an inode's mode relative to a directory, optionally without following links.
+pub fn fchmodat(dir: i32, name: [*:0]const u8, mode: u32, flags: u32) i64 {
+    return syscall4(posix.Sys.fchmodat2, @bitCast(@as(i64, dir)), @intFromPtr(name), mode, flags);
+}
+
+/// Check owner access without opening a descriptor.
+pub fn faccessat(dir: i32, name: [*:0]const u8, mask: u32, flags: u32) i64 {
+    return syscall4(posix.Sys.faccessat2, @bitCast(@as(i64, dir)), @intFromPtr(name), mask, flags);
+}
+
 /// Read up to buf.len bytes from a link without appending a NUL.
 pub fn readlinkat(dir: i32, path: [*:0]const u8, buf: []u8) i64 {
     return syscall4(posix.Sys.readlinkat, @bitCast(@as(i64, dir)), @intFromPtr(path), @intFromPtr(buf.ptr), buf.len);
