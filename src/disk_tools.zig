@@ -2,7 +2,7 @@
 //! sector interface and each caller owns a separate offline device.
 
 /// FAT32 integrity and replay inspection.
-pub const fat = @import("fat_check.zig");
+pub const fat = @import("subsystems/vfs/fat_audit.zig");
 /// ext formatting and allocation checks.
 pub const ext = @import("ext_image.zig");
 
@@ -42,7 +42,7 @@ const Interrupted = struct {
 pub fn interruptExt(io: std.Io, allocator: std.mem.Allocator, path: []const u8) !void {
     const file = try std.Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write });
     defer file.close(io);
-    var host: ext.Host = .{ .file = file, .io = io, .readonly = false };
+    var host: @import("drivers/block/file.zig") = .{ .file = file, .io = io, .readonly = false };
     const disk = host.device(try file.length(io));
     const before = try codec.Volume.inspect(allocator, disk);
     if (!before.protected or before.pending != 0) return error.WrongDisk;

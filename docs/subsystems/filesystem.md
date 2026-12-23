@@ -28,7 +28,7 @@ Boot registers each mounted root and its containing directory. Descending throug
 | `/tmp` | `ramfs` (`src/subsystems/vfs/ramfs.zig`) | Writable heap-backed filesystem supporting `create`, `mkdir`, `write`, `truncate`, `readdir`, `rename`, `unlink` and `asVmo`. Rank-3 locks protect the tree and individual file contents. No blocking I/O occurs under these locks. |
 | `/dev` | `devfs` (`src/subsystems/vfs/devfs.zig`) | `/dev/null`, `/dev/zero`, `/dev/console`, `/dev/tty`, [pseudoterminals](drivers.md#pseudoterminal-lifetime), optional [random devices](drivers.md#8-virtio-entropy) and the optional [hardware clock](../userspace/processes.md#wall-clock-and-deadlines). |
 | `/proc` | [`procfs`](../../src/subsystems/procfs/mod.zig) | Read-only [process and thread records](../userspace/processes.md#process-inspection), live links and descriptor inspection. |
-| `/data` | [fatfs](../../src/subsystems/vfs/fatfs.zig) or [extfs](../../src/subsystems/vfs/extfs.zig) | The optional VirtIO disk holds FAT32 by default or a separate ext2, ext3 or ext4 volume. |
+| `/data` | [fatfs](../../src/subsystems/vfs/fat_vfs.zig) or [extfs](../../src/subsystems/vfs/extfs.zig) | The optional VirtIO disk holds FAT32 by default or a separate ext2, ext3 or ext4 volume. |
 | *(anonymous)* | [`pipe`](../../src/subsystems/vfs/pipe.zig) | Two directions share an inode, capacity and queue. Closing the last writer gives EOF after draining. Closing the last reader breaks subsequent writes. |
 
 ## ext2
@@ -57,7 +57,7 @@ offline `e2fsck`. The Linux [superblock fields](https://docs.kernel.org/filesyst
 identify clean orphan files and UUID-derived seeds. Treat imported volumes
 as trusted system inputs and keep a backup.
 
-The [redo log](../../src/subsystems/vfs/ext_journal.zig) occupies 9232
+The [redo log](../../src/subsystems/vfs/block_journal.zig) occupies 9232
 sectors outside the filesystem. A transaction stages dirty 4096-byte pages.
 It writes up to 1152 page images and destination numbers, flushes, publishes
 a checksummed single-sector record, flushes, updates home blocks, flushes
@@ -170,7 +170,7 @@ The protocol assumes atomic 512-byte sector writes, an exclusive writer and work
 
 Run [`fatcheck`](../guides/storage.md#checking-a-data-disk) on an offline `CATER DATA` image. The [host adapter](../../tools/inspect_disk.zig) opens it read-only, checks the size against the supported geometry, takes an in-memory snapshot and verifies a second full read against the original SHA-256. The image limit is 133152 sectors of 512 bytes. Changes detected during the scan give `ImageChanged`. The two reads cannot exclude a concurrent writer, so stop all writers before inspection.
 
-1. The [scanner](../../src/fat_check.zig) uses the kernel's boot record decoder. It verifies the actual sector count, FAT size and bounds, the optional backup boot record and FSInfo signatures, copies and hint ranges. Free space is counted from the FAT. The hints are advisory.
+1. The [scanner](../../src/subsystems/vfs/fat_audit.zig) uses the kernel's boot record decoder. It verifies the actual sector count, FAT size and bounds, the optional backup boot record and FSInfo signatures, copies and hint ranges. Free space is counted from the FAT. The hints are advisory.
 2. The [journal decoder](../../src/subsystems/vfs/fat_journal.zig) validates the decision, selected FAT digest and, for replay, all destination bounds, uniqueness and payload checksums. A prepared transaction projects selected FAT 1 sectors over FAT 2. A committed transaction projects FAT 2 over FAT 1 and redirects reads of affected home sectors to the logged images. All other sectors come from their original addresses. Mount applies a validated decision to disk. Inspection only reads from this projected view.
 3. The scanner compares both projected FATs and walks the directory tree iteratively. It verifies dot links, directory sizes, VFAT sequences across clusters, short aliases and case-insensitive ASCII name uniqueness. Every live cluster records the directory entry that claimed it. A second claim by the same entry is a cycle. A different owner is a cross-link. File chains must match their byte lengths. After the walk, allocated clusters without owners are reported as orphans, even though the kernel can leave these clusters reserved.
 4. The first structural error stops the scan. Coordinates are zero-based home sectors, zero-based slots within a sector and FAT cluster numbers. A second location can identify the conflicting entry or mirror. Sector zero represents the root owner. An orphan report includes the total number of unclaimed clusters. Partial counts on corrupt images are diagnostic only.

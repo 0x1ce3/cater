@@ -4,7 +4,7 @@
 
 const stats = @import("../abi/monitor.zig");
 const slab = @import("../mm/slab.zig");
-const fatfs = @import("vfs/fatfs.zig");
+const fatfs = @import("vfs/fat_vfs.zig");
 const frame = @import("../mm/frame.zig");
 const scheduler = @import("../ke/sched/scheduler.zig");
 const proc = @import("proc/process.zig");

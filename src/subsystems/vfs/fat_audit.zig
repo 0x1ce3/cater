@@ -4,10 +4,10 @@
 
 const std = @import("std");
 const mem = std.mem;
-const block = @import("drivers/block/device.zig");
-const fat = @import("subsystems/vfs/fat32.zig");
-const journal = @import("subsystems/vfs/fat_journal.zig");
-const names = @import("subsystems/vfs/vfat.zig");
+const block = @import("../../drivers/block/device.zig");
+const fat = @import("fat32.zig");
+const journal = @import("fat_journal.zig");
+const names = @import("vfat.zig");
 const Sector = block.Sector;
 const end_of_chain = 0x0fff_fff8;
 const root_owner = std.math.maxInt(u32);

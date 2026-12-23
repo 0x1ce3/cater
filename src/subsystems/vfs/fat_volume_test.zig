@@ -7,7 +7,7 @@ const testing = std.testing;
 const block = @import("../../drivers/block/device.zig");
 const fat = @import("fat32.zig");
 const Volume = fat.Volume;
-const audit = @import("../../fat_check.zig");
+const audit = @import("fat_audit.zig");
 const Sector = block.Sector;
 
 const fat_start = 32;
