@@ -1,0 +1,121 @@
+/* Linux ABI checks on a scratch volume. Only setup mutates the disk so
+ * the dynamic client exercises independently reconstructed inode state. */
+#define _GNU_SOURCE
+#include "probes.h"
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define CHECK(expr) do { \
+    if (!(expr)) { \
+        fprintf(stderr, "ext2 failed at %d: %s (errno %d)\n", __LINE__, #expr, errno); \
+        return 1; \
+    } \
+} while (0)
+
+static const char target[] = "../tree/./././././././././././././././././././././././././././././text";
+static const off_t offset = 12 * 4096 + 23;
+
+static int create_tree(int root) {
+    struct stat st;
+    char buf[64];
+    int fd = openat(root, "alias", O_RDWR);
+    CHECK(fd >= 0);
+    CHECK(fchmod(fd, 0400) == 0);
+    CHECK(openat(root, "tree/text", O_WRONLY) == -1 && errno == EACCES);
+    CHECK(truncate("/data/soft", 0) == -1 && errno == EACCES);
+    CHECK(faccessat(root, "soft", W_OK, 0) == -1 && errno == EACCES);
+    CHECK(pwrite(fd, "e", 1, 0) == 1);
+    CHECK(fchmodat(root, "tree/text", 0640, 0) == 0 && close(fd) == 0);
+    CHECK(fchmodat(root, "tree", 0600, 0) == 0);
+    CHECK(openat(root, "soft", O_RDONLY) == -1 && errno == EACCES);
+    CHECK(fchmodat(root, "tree", 0700, 0) == 0);
+    CHECK(linkat(root, "soft", AT_FDCWD, "/tmp/no", 0) == -1 && errno == EXDEV);
+    CHECK(linkat(AT_FDCWD, "/bin/ls", root, "no", 0) == -1 && errno == EXDEV);
+    CHECK(linkat(root, "tree", root, "no", 0) == -1 && errno == EPERM);
+    CHECK(linkat(root, "soft", root, "other", AT_SYMLINK_FOLLOW) == 0);
+    CHECK(linkat(root, "soft", root, "copy", 0) == 0);
+    CHECK(unlinkat(root, "tree", AT_REMOVEDIR) == -1 && errno == ENOTEMPTY);
+    CHECK(openat(root, "soft", O_NOFOLLOW) == -1 && errno == ELOOP);
+    CHECK(symlinkat("/data/soft", root, "abs") == 0);
+    CHECK(symlinkat("two", root, "one") == 0 && symlinkat("one", root, "two") == 0);
+    CHECK(openat(root, "one", O_RDONLY) == -1 && errno == ELOOP);
+    CHECK(unlinkat(root, "one", 0) == 0 && unlinkat(root, "two", 0) == 0);
+    CHECK(symlinkat("sparse", root, "tree/create") == 0);
+    CHECK(openat(root, "tree/create", O_CREAT | O_EXCL, 0600) == -1 && errno == EEXIST);
+    fd = openat(root, "tree/create", O_CREAT | O_RDWR, 0600);
+    CHECK(fd >= 0);
+    CHECK(pwrite(fd, "before", 6, offset) == 6);
+    CHECK(ftruncate(fd, 32) == 0 && pwrite(fd, "after", 5, offset) == 5);
+    CHECK(ftruncate(fd, 5 * 1024 * 1024) == -1 && errno == EFBIG);
+    CHECK(fsync(fd) == 0 && close(fd) == 0);
+
+    CHECK(mkdirat(root, "sub", 0700) == 0 && mkdirat(root, "sub/kid", 0700) == 0);
+    int dir = openat(root, "sub/kid", O_RDONLY | O_DIRECTORY);
+    CHECK(dir >= 0 && fchdir(dir) == 0);
+    CHECK(renameat(root, "sub", dir, "cycle") == -1 && errno == EINVAL);
+    CHECK(renameat(root, "sub/kid", root, "moved") == 0);
+    CHECK(getcwd(buf, sizeof(buf)) && !strcmp(buf, "/data/moved"));
+    CHECK(symlinkat(target, dir, "long") == 0);
+    CHECK(chdir("..") == 0 && getcwd(buf, sizeof(buf)) && !strcmp(buf, "/data"));
+    CHECK(close(dir) == 0 && unlinkat(root, "sub", AT_REMOVEDIR) == 0);
+
+    fd = openat(root, "replaced", O_CREAT | O_EXCL | O_RDWR, 0600);
+    CHECK(fd >= 0 && write(fd, "old", 3) == 3);
+    CHECK(renameat(root, "other", root, "replaced") == 0);
+    CHECK(fstat(fd, &st) == 0 && st.st_nlink == 0);
+    CHECK(pread(fd, buf, 3, 0) == 3 && !memcmp(buf, "old", 3));
+    CHECK(pwrite(fd, "x", 1, 3) == 1 && close(fd) == 0);
+    CHECK(renameat(root, "replaced", root, "alias") == 0);
+    CHECK(unlinkat(root, "replaced", 0) == 0);
+    return 0;
+}
+
+int test_ext2(int restore) {
+    struct stat text, st;
+    char buf[sizeof(target)];
+    int root = open("/data", O_RDONLY | O_DIRECTORY);
+    CHECK(root >= 0);
+    if (!restore && create_tree(root)) return 1;
+
+    CHECK(fstatat(root, "tree/text", &text, 0) == 0 && text.st_nlink == 2);
+    CHECK((text.st_mode & 0777) == 0640 && S_ISREG(text.st_mode));
+    const char *names[] = {"alias", "soft", "copy", "abs", "moved/long"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
+        CHECK(fstatat(root, names[i], &st, 0) == 0 && st.st_ino == text.st_ino);
+    }
+    CHECK(fstatat(root, "copy", &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode));
+    CHECK(st.st_nlink == 2 && st.st_size == 9);
+    CHECK(readlinkat(root, "soft", buf, 4) == 4 && !memcmp(buf, "tree", 4));
+    CHECK(readlinkat(root, "moved/long", buf, sizeof(buf)) == sizeof(target) - 1);
+    CHECK(!memcmp(buf, target, sizeof(target) - 1));
+    int fd = openat(root, "tree/sparse", O_RDONLY);
+    CHECK(fd >= 0 && fstat(fd, &st) == 0 && st.st_blocks == 16);
+    CHECK(pread(fd, buf, 12, offset - 7) == 12);
+    CHECK(!memcmp(buf, "\0\0\0\0\0\0\0after", 12) && close(fd) == 0);
+    CHECK(openat(root, "run", O_RDONLY) == -1 && errno == EACCES);
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        execl("/data/run", "run", "executed from ext2", (char *)NULL);
+        _exit(127);
+    }
+    int status;
+    CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    DIR *dir = fdopendir(root);
+    CHECK(dir != NULL);
+    int dot = 0, up = 0, link = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir))) {
+        if (!strcmp(entry->d_name, ".")) dot++;
+        if (!strcmp(entry->d_name, "..")) up++;
+        if (!strcmp(entry->d_name, "soft") && entry->d_type == DT_LNK) link++;
+    }
+    CHECK(dot == 1 && up == 1 && link == 1 && closedir(dir) == 0);
+    puts(restore ? "ext2 restore passed" : "ext2 setup passed");
+    return 0;
+}

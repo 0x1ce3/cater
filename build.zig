@@ -220,6 +220,7 @@ pub fn build(b: *std.Build) void {
         .{ "groups", "Verify IPv4 broadcast, multicast and IGMP on an isolated Ethernet link" },
         .{ "ipv6", "Verify IPv6 discovery, routing, UDP and MLD on an isolated Ethernet link" },
         .{ "exchange", "Exchange files on a private disk (-- save|check ID)" },
+        .{ "ext2", "Check a private ext2 disk over two boots (-- [--seed IMAGE] [--save NEW])" },
         .{ "services", "Check PID 1 service control and persistent startup across two normal boots" },
     }) |fixture| {
         const step = b.step("test-" ++ fixture[0], fixture[1]);
@@ -242,7 +243,7 @@ pub fn build(b: *std.Build) void {
         if (fw_dir) |p| runner.addArgs(&.{ "--fw-dir", p });
         if (fw_vars) |p| runner.addArgs(&.{ "--fw-vars", p });
         runner.addArg("--" ++ fixture[0]);
-        if (comptime std.mem.eql(u8, fixture[0], "exchange")) runner.addPassthruArgs();
+        if (comptime std.mem.eql(u8, fixture[0], "exchange") or std.mem.eql(u8, fixture[0], "ext2")) runner.addPassthruArgs();
         step.dependOn(&runner.step);
     }
 
@@ -407,17 +408,40 @@ fn buildInitrd(
         }),
     });
     const shared_probes = [_][]const u8{
-        "user/linux/threads.c",      "user/linux/futex.c",        "user/linux/lifecycle.c",
-        "user/linux/udp_controls.c", "user/linux/local.c",        "user/linux/named.c",
-        "user/linux/events.c",       "user/linux/signal_files.c", "user/linux/processes.c",
-        "user/linux/terminal.c",     "user/linux/usage.c",        "user/linux/launch.c",
-        "user/linux/timers.c",       "user/linux/limits.c",       "user/linux/memory.c",
-        "user/linux/affinity.c",     "user/linux/scheduling.c",   "user/linux/pty.c",
-        "user/linux/recording.c",    "user/linux/procfs.c",       "user/linux/monitor.c",
-        "user/linux/clock.c",        "user/linux/file_times.c",   "user/linux/loopback.c",
-        "user/linux/groups.c",       "user/linux/ipv6.c",         "user/linux/links.c",
-        "user/linux/netlink.c",      "user/linux/transfers.c",    "user/linux/locks.c",
-        "user/linux/notify.c",       "user/linux/logs.c",         "user/linux/probes.c",
+        "user/linux/ext2.c",
+        "user/linux/threads.c",
+        "user/linux/futex.c",
+        "user/linux/lifecycle.c",
+        "user/linux/udp_controls.c",
+        "user/linux/local.c",
+        "user/linux/named.c",
+        "user/linux/events.c",
+        "user/linux/signal_files.c",
+        "user/linux/processes.c",
+        "user/linux/terminal.c",
+        "user/linux/usage.c",
+        "user/linux/launch.c",
+        "user/linux/timers.c",
+        "user/linux/limits.c",
+        "user/linux/memory.c",
+        "user/linux/affinity.c",
+        "user/linux/scheduling.c",
+        "user/linux/pty.c",
+        "user/linux/recording.c",
+        "user/linux/procfs.c",
+        "user/linux/monitor.c",
+        "user/linux/clock.c",
+        "user/linux/file_times.c",
+        "user/linux/loopback.c",
+        "user/linux/groups.c",
+        "user/linux/ipv6.c",
+        "user/linux/links.c",
+        "user/linux/netlink.c",
+        "user/linux/transfers.c",
+        "user/linux/locks.c",
+        "user/linux/notify.c",
+        "user/linux/logs.c",
+        "user/linux/probes.c",
     };
     probe.root_module.addCSourceFiles(.{ .files = &([_][]const u8{ "user/linux/musl_test.c", "user/linux/signals.c" } ++ shared_probes), .flags = warnings });
     run_mktar.addArg("--file");

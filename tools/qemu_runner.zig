@@ -44,7 +44,10 @@ pub fn main(init: std.process.Init) !void {
     var test_mode: bool = false;
     var exchange: ?@import("terminal_script.zig").Exchange = null;
     var services = false;
+    var ext_test = false;
     var use_ext = false;
+    var seed: ?[]const u8 = null;
+    var save: ?[]const u8 = null;
     const ext = @import("disk_tools").ext;
     var private: ?Link = null;
     var links_test = false;
@@ -140,8 +143,15 @@ pub fn main(init: std.process.Init) !void {
             if (private != null) return error.InvalidArguments;
             private = std.meta.stringToEnum(Link, arg[2..]) orelse return error.InvalidArguments;
             headless = true;
+        } else if (mem.eql(u8, arg, "--ext2")) {
+            ext_test = true;
+            headless = true;
         } else if (mem.eql(u8, arg, "--data-ext2")) {
             use_ext = true;
+        } else if (mem.eql(u8, arg, "--seed") or mem.eql(u8, arg, "--save")) {
+            idx += 1;
+            if (!ext_test or idx >= args.len) return error.InvalidArguments;
+            if (mem.eql(u8, arg, "--seed")) seed = args[idx] else save = args[idx];
         } else if (mem.eql(u8, arg, "--services")) {
             services = true;
             headless = true;
@@ -164,7 +174,7 @@ pub fn main(init: std.process.Init) !void {
     // The full self-test image can take over two minutes per boot under
     // shared AArch64 emulation. Short interactive fixtures keep their bound.
     const timeout_sec = timeout_override orelse @as(u64, if (test_mode) 240 else 120);
-    if (use_ext and (test_mode or mixed or private != null or links_test or services or exchange != null))
+    if ((ext_test or use_ext) and (test_mode or mixed or private != null or links_test or services or exchange != null))
         return error.InvalidArguments;
     if (services and exchange != null) return error.InvalidArguments;
     if ((exchange != null or services) and (test_mode or mixed or private != null or links_test)) return error.InvalidArguments;
@@ -186,8 +196,11 @@ pub fn main(init: std.process.Init) !void {
 
     // Test boots share only their own scratch disk. Interactive data lives
     // outside the build cache so installing a new kernel preserves user files.
-    const temporary = test_mode or private != null or links_test or mixed or services;
-    const data_path = if (exchange) |run| blk: {
+    const temporary = test_mode or private != null or links_test or mixed or services or (ext_test and save == null);
+    const data_path = if (save) |path| blk: {
+        try ext.create(io, arena, path, seed);
+        break :blk path;
+    } else if (exchange) |run| blk: {
         const path = try std.fmt.allocPrint(arena, "zig-out/img/exchange-{s}.img", .{run.id});
         if (arch == .riscv64 and run.phase == .save) {
             try mkimage.createDataDisk(io, arena, path);
@@ -197,7 +210,7 @@ pub fn main(init: std.process.Init) !void {
         var nonce: u64 = undefined;
         io.random(mem.asBytes(&nonce));
         const path = try std.fmt.allocPrint(arena, "zig-out/img/ktest-{x}.img", .{nonce});
-        try mkimage.createDataDisk(io, arena, path);
+        if (ext_test) try ext.create(io, arena, path, seed) else try mkimage.createDataDisk(io, arena, path);
         break :blk path;
     } else if (use_ext) blk: {
         const path = "cater-ext2.img";
@@ -310,19 +323,28 @@ pub fn main(init: std.process.Init) !void {
     if (ethernet) try argv.appendSlice(arena, &.{ "-device", if (links_test and pci) pci_net ++ ",addr=5" else if (pci) pci_net else mmio_net });
     if (links_test or net_links > 1) try extraLinks(arena, &argv, pci, if (links_test) 2 else net_links, if (links_test) .bridged else .normal);
     if (links_test) return runLinks(io, arena, argv.items, timeout_sec, pci, irq);
-    if (services) {
+    if (services or ext_test) {
         for ([_]bool{ false, true }) |restored| {
-            var script = @import("terminal_script.zig").Script.servicesTest(restored);
-            const result = try captureBoot(io, arena, argv.items, timeout_sec, if (restored) "service restore" else "service setup", &script);
+            const Script = @import("terminal_script.zig").Script;
+            var script = if (services) Script.servicesTest(restored) else Script.extTest(restored);
+            const phase = if (ext_test) @as([]const u8, if (restored) "ext2 restore" else "ext2 setup") else if (restored) "service restore" else "service setup";
+            const result = try captureBoot(io, arena, argv.items, timeout_sec, phase, &script);
             if (!result.term.success() or script.missing() != null or
                 mem.indexOf(u8, result.captured.items, "KERNEL PANIC:") != null or
                 mem.indexOf(u8, result.captured.items, "[USER PANIC]") != null or
                 mem.indexOf(u8, result.captured.items, "spawned PID 1 (/bin/init)") == null)
-                return error.ServiceTestFailed;
+                return error.InteractiveTestFailed;
+            if (ext_test) {
+                if (mem.indexOf(u8, result.captured.items, "Mounted /data (ext2)") == null) return error.Ext2MountFailed;
+                const pass = if (restored) @as([]const u8, "ext2 restore passed") else "ext2 setup passed";
+                if (mem.indexOf(u8, result.captured.items, pass) == null) return error.Ext2ProbeFailed;
+                try ext.inspect(io, arena, data_path);
+                continue;
+            }
             const report = try inspect_disk.expect(io, data_path, .clean);
             if (report.files != 2) return error.ServiceTestFailed;
         }
-        std.debug.print("[qemu_runner] PASS: service supervision and persistent configuration\n", .{});
+        if (ext_test) std.debug.print("[qemu_runner] PASS: ext2 operations and remount\n", .{}) else std.debug.print("[qemu_runner] PASS: service supervision and persistent configuration\n", .{});
         return;
     }
     if (exchange) |run| {
