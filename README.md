@@ -3,7 +3,7 @@
 # Cater Kernel
 
 [![CI](https://github.com/0x1ce3/cater/actions/workflows/ci.yml/badge.svg)](https://github.com/0x1ce3/cater/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Cater sources](https://img.shields.io/badge/Cater_sources-MIT-blue)](LICENSE) [![Default kernel](https://img.shields.io/badge/default_kernel-GPLv2-blue)](DISTRIBUTION.md)
 
 Cater is a 64-bit operating system kernel written in Zig. It boots on QEMU
 `virt` for RISC-V 64 and AArch64, and on QEMU `q35` for x86-64. It starts
@@ -16,7 +16,7 @@ binaries in the same session.
 
 - **Processes** use isolated page tables, copy-on-write fork, preemptive scheduling, threads and CPU affinity.
 - **Two syscall interfaces** support native capabilities and IPC alongside a target-specific Linux ABI subset tested with musl, glibc and BusyBox.
-- **Storage** includes a read-only boot archive, temporary RAM storage and a persistent data disk. Journaled FAT32 is the default. Use [ext2](docs/guides/storage.md#using-ext2) for Unix modes, hard links and symbolic links.
+- **Storage** includes a read-only boot archive, temporary RAM storage and a persistent data disk. Journaled FAT32 is the default. Use [ext2, ext3 or ext4](docs/guides/storage.md#using-ext2) for Unix modes, hard links and symbolic links.
 - **Networking** covers IPv4 and IPv6, multiple Ethernet links, local sockets, UDP, TCP and DNS.
 - **Devices** are discovered at boot. VirtIO uses MMIO or PCI on `virt` and PCI on `q35`. Interrupts use PLIC, APLIC or IMSIC on RISC-V, GICv3 with ITS on Arm and local APIC with I/O APIC on x86-64.
 
@@ -50,7 +50,7 @@ zig build run -j1
 | AArch64 | `zig build run -Darch=aarch64 -j1` | `cater-aarch64.img` |
 | x86-64 | `zig build run -Darch=x86_64 -j1` | `cater-x86_64.img` |
 
-`zig build run -j1 -Ddata-fs=ext2` uses a separate `cater-ext2.img` and preserves `cater-data.img`.
+`zig build run -j1 -Ddata-fs=ext4` uses `cater-ext4.img` and preserves `cater-data.img`. The `ext2` and `ext3` options also use separate disks.
 
 Use the same `-Darch` option with `zig build`, `test` and `test-qemu`.
 Run builds and guests sequentially on one host.
@@ -111,4 +111,8 @@ commit conventions. See the [roadmap](docs/roadmap.md) for open work.
 
 ## License
 
-Cater is distributed under the [MIT License](LICENSE).
+Cater source code uses the [MIT License](LICENSE). The default linked
+kernel and ext tools include GPL components of lwext4. Distribute them
+under GPLv2 with matching sources. Use `-Dext4=false` to omit those two
+modules. See the [distribution instructions](DISTRIBUTION.md) for both
+profiles, source collection and independent boot image components.

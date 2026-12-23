@@ -123,8 +123,11 @@ find /data/backup -name note.txt
 ## Using ext2
 
 Use `zig build run -j1 -Ddata-fs=ext2` for a separate persistent disk.
-The launcher creates `cater-ext2.img` on first use and verifies it on
-subsequent starts. The default `zig build run -j1` continues to use
+Choose `ext3` or `ext4` the same way. The launcher creates the matching
+`cater-ext2.img`, `cater-ext3.img` or `cater-ext4.img` on first use and
+verifies the family and volume on subsequent starts. The default build
+supports all three. The [lean build](../../DISTRIBUTION.md#lean-build)
+accepts compatible ext2 and ext3 disks. The default `zig build run -j1` continues to use
 `cater-data.img`. Each disk has its own files and service configuration.
 
 Try these commands in Cater with an unused directory name.
@@ -152,6 +155,11 @@ link `latest` keeps the literal text `draft`, so it now dangles. Reboot
 with the same option and run `cat /data/notes/saved` to see both lines.
 Use `ln -L` to follow a symbolic source before adding a hard link.
 
+The same link and owner operations work in `/tmp`. Use `chmod u=rw,g=r,o= saved`
+for a symbolic mode. `ln -sfT saved latest` replaces only the destination
+entry. `cp -P latest other` copies the link itself. Recursive copies keep
+symbolic targets intact, including dangling links.
+
 ### Offline ext2 checks
 
 Stop QEMU before examining a persistent disk. The built-in checker
@@ -159,8 +167,8 @@ opens existing images read-only. Creation and test exports require
 a new destination name.
 
 ```sh
-zig build ext2check -j1 -- cater-ext2.img
-zig build ext2check -j1 -- --create blank.img
+zig build extcheck -j1 -- cater-ext2.img
+zig build extcheck -j1 -- --create ext2 blank.img
 zig build test-ext2 -j1 -- --seed blank.img --save result.img
 e2fsck -fn result.img
 ```
@@ -174,6 +182,30 @@ current user owns the seed. The test expects no other guest files.
 mke2fs -t ext2 -b 4096 -I 128 -N 1024 -m 0 -O none,filetype,sparse_super,large_file new-seed.img 8192
 ```
 
-Review the [supported layout and failure model](../subsystems/filesystem.md#ext2)
-before importing data. Keep an offline backup. The ext2 driver has no
-journal or automatic repair.
+The same commands work with `--create ext3` or `--create ext4` and
+`test-ext3` or `test-ext4`. The second boot must recover a file whose
+transaction was interrupted during the copy back to the home blocks.
+
+### Import, recover and export
+
+Keep an offline backup. Start with a clean, unpartitioned filesystem.
+Use the matching name in an empty working tree or save the copy under
+a new name for later use. Never overwrite a persistent image.
+
+```sh
+zig build extcheck -j1 -- --protect linux.img cater-ext4.img
+zig build run -j1 -Ddata-fs=ext4
+# After poweroff
+zig build extcheck -j1 -- cater-ext4.img
+zig build extcheck -j1 -- --export cater-ext4.img linux-copy.img
+e2fsck -fn linux-copy.img
+```
+
+`--protect` adds a private recovery log beyond the filesystem.
+`--export` writes a plain image with the validated pending transaction
+applied to the copy. Both leave the input untouched. A read-only check
+reports `replay required` and returns an error when the commit record is
+still live. Boot Cater with the protected image to finish replay. Avoid
+mounting it on another OS before then. Legacy raw volumes have no recovery
+tail. Check a damaged copy with e2fsprogs before importing it again.
+See the [supported layout and failure model](../subsystems/filesystem.md#ext2).

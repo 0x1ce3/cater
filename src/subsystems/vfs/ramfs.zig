@@ -1,4 +1,4 @@
-//! Writable in-memory filesystem (`ramfs`) mounted at `/tmp`.
+//! Layer 3 writable in-memory filesystem (`ramfs`) mounted at `/tmp`.
 //!
 //! Stores directories and dynamically resizable byte-buffer files in Cater's
 //! kernel slab heap. One rank-3 lock protects directory links and moves.
@@ -39,6 +39,39 @@ const RamNode = struct {
     parent: ?*RamNode = null,
     name: []const u8 = "",
     children: std.ArrayList(RamChild) = .empty,
+    // The tree lock owns the primary name and all other live aliases.
+    // Each directory owns its own name buffer and one vnode reference.
+    aliases: std.ArrayList(Name) = .empty,
+
+    const Name = struct { parent: *RamNode, text: []const u8 };
+
+    fn aliasIndex(self: *RamNode, name: []const u8) usize {
+        for (self.aliases.items, 0..) |other, i| {
+            if (other.text.ptr == name.ptr) return i;
+        }
+        unreachable;
+    }
+
+    fn detach(self: *RamNode, name: []const u8) void {
+        if (self.name.ptr != name.ptr) {
+            _ = self.aliases.swapRemove(self.aliasIndex(name));
+        } else if (self.aliases.pop()) |next| {
+            self.parent = next.parent;
+            self.name = next.text;
+            notify.rebind(&self.target, next.parent.vnode.ino, next.text);
+        } else {
+            self.parent = null;
+            self.name = "";
+        }
+    }
+
+    fn move(self: *RamNode, old: []const u8, to: *RamNode, new: []const u8) void {
+        if (self.name.ptr != old.ptr) {
+            self.aliases.items[self.aliasIndex(old)] = .{ .parent = self.parent.?, .text = self.name };
+        }
+        self.parent = to;
+        self.name = new;
+    }
 
     fn fromVnode(v: *Vnode) *RamNode {
         return @fieldParentPtr("vnode", v);
@@ -46,6 +79,11 @@ const RamNode = struct {
 };
 
 const ram_vnode_ops = VnodeOps{
+    .owner_access = true,
+    .link = ramLink,
+    .symlink = ramSymlink,
+    .readlink = ramReadlink,
+    .chmod = ramChmod,
     .read = ramRead,
     .write = ramWrite,
     .append = ramAppend,
@@ -190,6 +228,7 @@ fn ramRename(from_v: *Vnode, old: []const u8, to_v: *Vnode, name: []const u8, ex
     }
     if (dest) |i| {
         const target = to.children.items[i].node;
+        if (target == source.node) return;
         if (target.vnode.kind == .directory) {
             if (source.node.vnode.kind != .directory) return error.IsADirectory;
             if (target.children.items.len != 0) return error.NotEmpty;
@@ -200,8 +239,7 @@ fn ramRename(from_v: *Vnode, old: []const u8, to_v: *Vnode, name: []const u8, ex
     const moved = RamChild{ .name = owned, .node = source.node };
     if (dest) |i| {
         victim = to.children.items[i];
-        victim.?.node.parent = null;
-        victim.?.node.name = "";
+        victim.?.node.detach(victim.?.name);
         to.children.items[i] = moved;
         _ = from.children.orderedRemove(index);
     } else if (from == to) {
@@ -210,8 +248,7 @@ fn ramRename(from_v: *Vnode, old: []const u8, to_v: *Vnode, name: []const u8, ex
         _ = from.children.orderedRemove(index);
         to.children.appendAssumeCapacity(moved);
     }
-    source.node.parent = to;
-    source.node.name = owned;
+    source.node.move(source.name, to, owned);
     const now = vnode_mod.now();
     from.times.write(now);
     if (from != to) to.times.write(now);
@@ -221,6 +258,7 @@ fn ramRename(from_v: *Vnode, old: []const u8, to_v: *Vnode, name: []const u8, ex
         .ino = previous.node.vnode.ino,
         .is_dir = previous.node.vnode.kind == .directory,
         .retained = &previous.node.target,
+        .linked = previous.node.parent != null,
     } else null);
     from.allocator.free(source.name);
     _ = vnode_mod.move_generation.fetchAdd(1, .release);
@@ -256,18 +294,64 @@ fn ramReaddir(dir_v: *Vnode, index: usize) VfsError!?DirEntry {
 }
 
 fn ramCreate(dir_v: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode {
-    return ramCreateChild(dir_v, name, .file, mode);
+    return ramCreateChild(dir_v, name, .file, mode, "");
 }
 
 fn ramSocket(dir_v: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode {
-    return ramCreateChild(dir_v, name, .socket, mode);
+    return ramCreateChild(dir_v, name, .socket, mode, "");
 }
 
 fn ramMkdir(dir_v: *Vnode, name: []const u8, mode: u32) VfsError!*Vnode {
-    return ramCreateChild(dir_v, name, .directory, mode);
+    return ramCreateChild(dir_v, name, .directory, mode, "");
 }
 
-fn ramCreateChild(dir_v: *Vnode, name: []const u8, kind: vnode_mod.NodeKind, mode: u32) VfsError!*Vnode {
+fn ramChmod(v: *Vnode, mode: u32) VfsError!void {
+    if (v.kind == .symlink) return error.NotSupported;
+    const guard = tree_lock.lock();
+    defer tree_lock.unlock(guard);
+    v.mode = mode & 0o7777;
+    RamNode.fromVnode(v).link_change = vnode_mod.now();
+    notify.activity(v, event.IN_ATTRIB);
+}
+
+fn ramLink(dir_v: *Vnode, name: []const u8, src: *Vnode) VfsError!void {
+    if (src.ops != &ram_vnode_ops) return error.CrossDevice;
+    if (src.kind != .file and src.kind != .symlink) return error.NotSupported;
+    if (name.len == 0 or name.len > 128) return error.NameTooLong;
+    const dir = RamNode.fromVnode(dir_v);
+    const node = RamNode.fromVnode(src);
+    const guard = tree_lock.lock();
+    defer tree_lock.unlock(guard);
+    if (node.parent == null) return error.NotFound;
+    if (childIndex(dir, name) != null) return error.AlreadyExists;
+    try node.aliases.ensureUnusedCapacity(node.allocator, 1);
+    try dir.children.ensureUnusedCapacity(dir.allocator, 1);
+    const owned = try dir.allocator.dupe(u8, name);
+    src.retain();
+    node.aliases.appendAssumeCapacity(.{ .parent = dir, .text = owned });
+    dir.children.appendAssumeCapacity(.{ .name = owned, .node = node });
+    node.link_change = vnode_mod.now();
+    dir.times.write(node.link_change);
+    notify.created(dir_v.ino, name, false);
+    notify.activity(src, event.IN_ATTRIB);
+}
+
+fn ramSymlink(dir: *Vnode, name: []const u8, target: []const u8) VfsError!void {
+    if (target.len == 0 or target.len >= 4096) return error.InvalidPath;
+    const child = try ramCreateChild(dir, name, .symlink, 0o777, target);
+    child.release();
+}
+
+fn ramReadlink(v: *Vnode, dst: []u8) VfsError![]const u8 {
+    if (v.kind != .symlink) return error.InvalidPath;
+    // Link text is immutable from namespace publication until final release.
+    const data = RamNode.fromVnode(v).data.items;
+    const n = @min(data.len, dst.len);
+    @memcpy(dst[0..n], data[0..n]);
+    return dst[0..n];
+}
+
+fn ramCreateChild(dir_v: *Vnode, name: []const u8, kind: vnode_mod.NodeKind, mode: u32, text: []const u8) VfsError!*Vnode {
     const dir = RamNode.fromVnode(dir_v);
     if (dir_v.kind != .directory) return error.NotADirectory;
     if (name.len == 0 or name.len > 128) return error.NameTooLong;
@@ -281,6 +365,7 @@ fn ramCreateChild(dir_v: *Vnode, name: []const u8, kind: vnode_mod.NodeKind, mod
 
     const child = try createRamNode(dir.allocator, kind, mode);
     errdefer child.vnode.release();
+    try child.data.appendSlice(dir.allocator, text);
     const owned_name = try dir.allocator.dupe(u8, name);
     errdefer dir.allocator.free(owned_name);
 
@@ -326,8 +411,7 @@ fn unlinkChild(dir_v: *Vnode, name: []const u8, is_dir: bool, socket_inode: ?u64
             } else {
                 if (entry.node.vnode.kind == .directory) return error.IsADirectory;
             }
-            entry.node.parent = null;
-            entry.node.name = "";
+            entry.node.detach(entry.name);
             removed_name = entry.name;
             removed_node = entry.node;
             const now = vnode_mod.now();
@@ -337,6 +421,7 @@ fn unlinkChild(dir_v: *Vnode, name: []const u8, is_dir: bool, socket_inode: ?u64
                 .ino = entry.node.vnode.ino,
                 .is_dir = is_dir,
                 .retained = &entry.node.target,
+                .linked = entry.node.parent != null,
             });
             _ = dir.children.swapRemove(idx);
             break;
@@ -359,16 +444,21 @@ fn ramSetTimes(v: *Vnode, change: fields.Update) VfsError!void {
 
 fn ramStat(v: *Vnode) NodeStat {
     const node = RamNode.fromVnode(v);
-    var result = NodeStat{ .ino = v.ino, .kind = v.kind, .mode = v.mode, .size = 0 };
+    var result = NodeStat{ .ino = v.ino, .kind = v.kind, .mode = 0, .size = 0 };
     // Like Linux stat, a concurrent rename can fall between the link and
     // data observations. Never take both rank-3 locks at the same time.
     const link_change = blk: {
         const guard = tree_lock.lock();
         defer tree_lock.unlock(guard);
+        result.mode = v.mode;
         if (v.kind == .directory) {
             result.times = node.times;
-        } else if (node.parent == null) {
-            result.links = 0;
+            result.links = 2;
+            for (node.children.items) |entry| {
+                if (entry.node.vnode.kind == .directory) result.links += 1;
+            }
+        } else {
+            result.links = if (node.parent == null) 0 else @intCast(1 + node.aliases.items.len);
         }
         break :blk node.link_change;
     };
@@ -404,6 +494,7 @@ fn ramDestroy(v: *Vnode) void {
     const node = RamNode.fromVnode(v);
     const alloc = node.allocator;
     node.data.deinit(alloc);
+    node.aliases.deinit(alloc);
     for (node.children.items) |child| {
         alloc.free(child.name);
         child.node.vnode.release();

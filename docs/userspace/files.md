@@ -6,7 +6,7 @@ The [SDK](../../user/lib/posix.zig) exposes the Linux calls directly. Callers lo
 
 | Call | Sources and destinations | Important cases |
 | --- | --- | --- |
-| [`copy_file_range`](https://man7.org/linux/man-pages/man2/copy_file_range.2.html) | Regular files including RAM, FAT32 and ext2 | Flags must be zero. Append destinations return `EBADF`. For a shared inode, the entire range after EOF and file size clipping must be disjoint, including bytes beyond this call's buffer. |
+| [`copy_file_range`](https://man7.org/linux/man-pages/man2/copy_file_range.2.html) | Regular files including RAM, FAT32 and ext volumes | Flags must be zero. Append destinations return `EBADF`. For a shared inode, the entire range after EOF and file size clipping must be disjoint, including bytes beyond this call's buffer. |
 | [`sendfile`](https://man7.org/linux/man-pages/man2/sendfile.2.html) | A regular input, optional input offset and writable destination | Self-copy, append and negative offsets fail with `EINVAL`. An output pipe can take a short prefix. |
 | [`splice`](https://man7.org/linux/man-pages/man2/splice.2.html) | At least one anonymous pipe. The other end may be a different pipe, a regular file, `/dev/null`, `/dev/zero`, a local stream or TCP over IPv4 or IPv6. | Offsets on streams return `ESPIPE`. The input retains any unaccepted bytes. |
 | [`tee`](https://man7.org/linux/man-pages/man2/tee.2.html) | Two distinct pipes | Duplicate a prefix and leave the input readable. The caller must arrange to consume that prefix before duplicating the next one. |
@@ -96,28 +96,28 @@ the flag-bearing Linux calls. The legacy kernel variants ignore the
 fourth argument. See the [ext2 example](../guides/storage.md#using-ext2).
 
 - A [hard link](https://man7.org/linux/man-pages/man2/link.2.html) preserves
-  the source inode. Directories give `EPERM` and crossing an ext2 boundary
+  the source inode. Directories give `EPERM` and crossing a mount boundary
   gives `EXDEV`. The default links a symbolic inode itself.
   `AT_SYMLINK_FOLLOW` selects its target. Existing names give `EEXIST`.
 - A [symbolic link](https://man7.org/linux/man-pages/man2/symlink.2.html)
   may dangle. `readlinkat` returns at most the supplied capacity with no
   terminator. An ordinary create can follow a dangling link. An exclusive
   create fails if the link exists. The path walker follows at most 40 links.
-- On ext2, the single guest identity uses the owner permission bits. It
+- On `/tmp` and ext volumes, the single guest identity uses the owner permission bits. It
   needs search permission for each directory and write plus search to
   change directory entries. Execute-only files can run. A new open
   checks the requested read and write access. A mode change leaves the
   access of already open descriptions intact. Group, other and special
   bits are stored. They confer no additional privileges.
 - Changing the mode of the link itself is unsupported. Directory enumeration
-  includes `.` and `..` on ext2. The SDK iterator skips both. For a sparse
-  file `st_blocks` includes the allocated indirect block in 512-byte units.
+  includes `.` and `..` on ext volumes. The SDK iterator skips both. For a sparse
+  file `st_blocks` counts allocated data and index blocks in 512-byte units.
 
 ## Moving files
 
 The [SDK](../../user/lib/posix.zig) implements `rename(old, new)` using `renameat2` with `AT_FDCWD` twice and flags zero. `RENAME_NOREPLACE` rejects an existing destination with `EEXIST`. Other flags return `EINVAL`. The [shell examples](../guides/storage.md#moving-and-editing-files) use the same calls.
 
-A successful move retains the source inode, offset and any open views. A closed file or empty directory of the same type can be replaced. A busy destination or mount root returns `EBUSY`, a nonempty directory returns `ENOTEMPTY` and moving a directory inside itself returns `EINVAL`. Moving across mounts returns `EXDEV`. Both `/tmp` and `/data` support moves. FAT32 rejects an open replacement target. In `/tmp` and on ext2 an open regular file can be replaced and its old descriptors retain their original contents. Both mounts protect directories held open or used as working directories from removal or replacement.
+A successful move retains the source inode, offset and any open views. A closed file or empty directory of the same type can be replaced. A busy destination or mount root returns `EBUSY`, a nonempty directory returns `ENOTEMPTY` and moving a directory inside itself returns `EINVAL`. Moving across mounts returns `EXDEV`. Both `/tmp` and `/data` support moves. FAT32 rejects an open replacement target. In `/tmp` and on ext volumes an open regular file can be replaced and its old descriptors retain their original contents. Both mounts protect directories held open or used as working directories from removal or replacement.
 
 ## File mappings and writeback
 

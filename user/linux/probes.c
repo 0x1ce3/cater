@@ -2,8 +2,8 @@
 #include "probes.h"
 
 int run_probe(int argc, char **argv, const char *image, int (*dso_add)(int)) {
-    if (argc == 2 && !strcmp(argv[1], "--ext2-setup")) return test_ext2(0);
-    if (argc == 2 && !strcmp(argv[1], "--ext2-restore")) return test_ext2(1);
+    if (argc == 2 && !strcmp(argv[1], "--ext-setup")) return test_ext(0);
+    if (argc == 2 && !strcmp(argv[1], "--ext-restore")) return test_ext(1);
     if (argc == 4 && !strcmp(argv[1], "--signal-fd-exec")) return signal_after_exec(argv[2], argv[3]);
     if (argc == 4 && !strcmp(argv[1], "--received-exec")) return test_received_exec(argv[2], argv[3]);
     if (argc == 2 && !strcmp(argv[1], "--vm-limits")) return test_vm_limits();

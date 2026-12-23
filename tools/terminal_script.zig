@@ -193,7 +193,7 @@ const group_steps = [_]Step{
 
 const ext_setup = [_]Step{
     .{ .expect = prompt, .send = "mkdir /data/tree\n" },
-    .{ .expect = prompt, .send = "echo ext2-first > /data/tree/text\n" },
+    .{ .expect = prompt, .send = "echo ext-first > /data/tree/text\n" },
     .{ .expect = prompt, .send = "ln /data/tree/text /data/alias\n" },
     .{ .expect = prompt, .send = "ln -s tree/text /data/soft\n" },
     .{ .expect = prompt, .send = "readlink /data/soft\n" },
@@ -205,25 +205,39 @@ const ext_setup = [_]Step{
     .{ .expect = "destination exists" },
     .{ .expect = prompt, .send = "chmod 888 /data/alias\n" },
     .{ .expect = "usage: chmod" },
+    .{ .expect = prompt, .send = "mkdir /tmp/links\n" },
+    .{ .expect = prompt, .send = "ln -s missing /tmp/links/ref\n" },
+    .{ .expect = prompt, .send = "ln -sfT unresolved /tmp/links/ref\n" },
+    .{ .expect = prompt, .send = "ln -s . /tmp/links/loop\n" },
+    .{ .expect = prompt, .send = "cp -r /tmp/links /data/saved\n" },
+    .{ .expect = prompt, .send = "ls -l /data/saved/ref\n" },
+    .{ .expect = "/data/saved/ref -> unresolved" },
+    .{ .expect = prompt, .send = "ln -L /data/soft /data/saved\n" },
+    .{ .expect = prompt, .send = "chmod u=rw,g=u-w,o= /data/saved/soft\n" },
+    .{ .expect = prompt, .send = "ls -ld /data/saved/soft\n" },
+    .{ .expect = "- 0640" },
+    .{ .expect = prompt, .send = "rm /data/saved/soft\n" },
     .{ .expect = prompt, .send = "cp /bin/echo /data/run\n" },
     .{ .expect = prompt, .send = "chmod 600 /data/run\n" },
     .{ .expect = prompt, .send = "/data/run denied\n" },
     .{ .expect = "permission denied: /data/run" },
-    .{ .expect = prompt, .send = "chmod 100 /data/run\n" },
+    .{ .expect = prompt, .send = "chmod u=x,go= /data/run\n" },
     .{ .expect = prompt, .send = "echo 'job auto never /bin/busybox sleep 90' > /tmp/config\n" },
     .{ .expect = prompt, .send = "svc apply /tmp/config\n" },
     .{ .expect = "loaded 1 services" },
-    .{ .expect = prompt, .send = "musl-test --ext2-setup\n" },
+    .{ .expect = prompt, .send = "musl-test --ext-setup\n" },
     .{ .expect = prompt, .send = "poweroff\n" },
     .{ .expect = "Powering off Cater..." },
 };
 
 const ext_restore = [_]Step{
+    .{ .expect = prompt, .send = "cat /data/recovered\n" },
+    .{ .expect = "durable after replay" },
     .{ .expect = prompt, .send = "/usr/gnu/busybox cat /data/soft\n" },
-    .{ .expect = "ext2-first" },
+    .{ .expect = "ext-first" },
     .{ .expect = prompt, .send = "svc status job\n" },
     .{ .expect = "starts=1 last=null auto never" },
-    .{ .expect = prompt, .send = "dynamic-test --ext2-restore\n" },
+    .{ .expect = prompt, .send = "dynamic-test --ext-restore\n" },
     .{ .expect = prompt, .send = "poweroff\n" },
     .{ .expect = "Powering off Cater..." },
 };
@@ -375,7 +389,7 @@ pub const Script = struct {
     pending: []const u8 = "",
     echo_at: usize = 0,
 
-    /// Verify the ext2 data disk on normal boots, including clean shutdown.
+    /// Verify the ext data disk on normal boots, including clean shutdown.
     pub fn extTest(restored: bool) Script {
         return .{ .plan = if (restored) &ext_restore else &ext_setup };
     }

@@ -1,4 +1,4 @@
-//! Layer 3 VFS adapter for ext2. One sleepable mutex serializes all
+//! Layer 3 VFS adapter for lwext4. One sleepable mutex serializes all
 //! volume operations and cached metadata. A linked inode owns one cache
 //! reference. A detached open file survives in RAM until its final close.
 //! A vnode destructor never waits for a disk operation.
@@ -6,7 +6,7 @@
 const std = @import("std");
 const block = @import("../../drivers/block/device.zig");
 const Mutex = @import("../../ke/sync/mutex.zig").Mutex;
-const ext = @import("ext2.zig");
+const ext = @import("lwext4.zig");
 const v = @import("vnode.zig");
 const mm = @import("../../mm/vmo.zig");
 const notify = @import("notify.zig");
@@ -489,10 +489,13 @@ const Node = struct {
     }
 };
 
-/// Acquire the data volume only after validating the complete block group.
-pub fn mount(allocator: std.mem.Allocator, disk: block.Device) Error!*Vnode {
+/// Acquire the data volume only after validating all block groups.
+pub fn mount(allocator: std.mem.Allocator, disk: block.Device, family: *ext.Family) Error!*Vnode {
     const volume = ext.Volume.mount(allocator, disk) catch |e| return translate(e);
     errdefer volume.deinit();
+    family.* = volume.family;
+    if (volume.log.pending != 0)
+        @import("../../ke/log.zig").info(.vfs, "ext recovery completed ({d} blocks)", .{volume.log.pending});
     defer volume.finish();
     const fs = try allocator.create(Mount);
     errdefer allocator.destroy(fs);

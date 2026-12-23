@@ -171,3 +171,4 @@ flowchart TB
 - [x] **M72 — Service supervision.** [PID 1 and svc](../guides/services.md) start, stop and restart foreground groups from a persistent configuration. [Verification](verification/m72.md) covers normal boots, invalid updates and failure recovery.
 - [x] **M73 — GNU runtime.** [GNU programs](../guides/linux.md#gnu-programs) run with a pinned glibc loader, NPTL, `clone3` and atomic futex wake operations. [Verification](verification/m73.md) covers all three target ABIs and Linux error handling.
 - [x] **M74 — Writable ext2.** [Storage](../guides/storage.md#using-ext2) supports Unix mode checks, persistent links and directory moves. [Verification](verification/m74.md) covers cross-boot access and independent volume checks.
+- [x] **M75 — Ext volumes.** [lwext4](../subsystems/filesystem.md#ext2) handles three disk formats and protected write recovery. [Verification](verification/m75.md) covers injected faults, foreign images and full and lean builds.

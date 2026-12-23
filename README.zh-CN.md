@@ -3,7 +3,7 @@
 # Cater Kernel
 
 [![CI](https://github.com/0x1ce3/cater/actions/workflows/ci.yml/badge.svg)](https://github.com/0x1ce3/cater/actions/workflows/ci.yml)
-[![许可证](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Cater 源码](https://img.shields.io/badge/Cater_sources-MIT-blue)](LICENSE) [![默认内核](https://img.shields.io/badge/default_kernel-GPLv2-blue)](DISTRIBUTION.md)
 
 Cater 是一个用 Zig 编写的 64 位操作系统内核。支持 QEMU `virt` 上的 RISC-V 64 和 AArch64，以及 QEMU `q35` 上的 x86-64。默认启动四个 CPU。进入串口 Shell 后，可以同时运行 Cater 原生程序和部分 Linux 二进制程序。
 
@@ -13,7 +13,7 @@ Cater 是一个用 Zig 编写的 64 位操作系统内核。支持 QEMU `virt` �
 
 - **进程管理**支持独立页表、写时复制、抢占式调度、线程和 CPU 亲和性。
 - **双系统调用接口**提供原生的权限句柄与进程间通信，并兼容目标架构的部分 Linux 系统调用。兼容性测试覆盖 musl、glibc 和 BusyBox。
-- **存储**包括只读启动归档、临时内存文件系统和持久化数据盘。默认使用带日志的 FAT32，也可选用支持 Unix 权限、硬链接和符号链接的 [ext2](docs/guides/storage.md#using-ext2)。
+- **存储**包括只读启动归档、临时内存文件系统和持久化数据盘。默认使用带日志的 FAT32，也可选用支持 Unix 权限、硬链接和符号链接的 [ext2、ext3 或 ext4](docs/guides/storage.md#using-ext2)。
 - **网络**支持 IPv4、IPv6、多网卡、本地套接字、UDP、TCP 和 DNS。
 - **设备管理**支持启动时发现硬件。VirtIO 在 `virt` 上使用 MMIO 或 PCI，在 `q35` 上使用 PCI。中断控制器包括 RISC-V 的 PLIC、APLIC、IMSIC，Arm 的 GICv3 和 ITS，以及 x86-64 的本地 APIC 和 I/O APIC。
 
@@ -42,7 +42,7 @@ zig build run -j1
 | AArch64 | `zig build run -Darch=aarch64 -j1` | `cater-aarch64.img` |
 | x86-64 | `zig build run -Darch=x86_64 -j1` | `cater-x86_64.img` |
 
-`zig build run -j1 -Ddata-fs=ext2` 单独使用 `cater-ext2.img`，保留已有的 `cater-data.img`。
+`zig build run -j1 -Ddata-fs=ext4` 单独使用 `cater-ext4.img`，保留已有的 `cater-data.img`。`ext2` 和 `ext3` 选项也各自使用独立磁盘。
 
 `zig build`、`test` 和 `test-qemu` 使用相同的 `-Darch` 选项。同一宿主机上的构建和虚拟机请依次运行。
 
@@ -97,4 +97,4 @@ zig build test-qemu -j1
 
 ## 许可证
 
-Cater 使用 [MIT 许可证](LICENSE)。
+Cater 自有源码使用 [MIT 许可证](LICENSE)。默认内核和 ext 工具链接了 lwext4 的 GPL 模块，分发时须遵循 GPLv2 并提供对应源码。可用 `-Dext4=false` 排除这两个模块。两种构建的发布要求、源码收集方式及启动镜像内独立组件的说明见[分发指南](DISTRIBUTION.md)。

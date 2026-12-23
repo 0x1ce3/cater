@@ -19,7 +19,7 @@ comptime {
     _ = @import("personalities/select_sets.zig");
     _ = @import("subsystems/net/local_index.zig");
     _ = @import("subsystems/vfs/event_state.zig");
-    _ = @import("subsystems/vfs/ext2_test.zig");
+    _ = @import("subsystems/vfs/lwext4_test.zig");
     _ = @import("subsystems/vfs/timestamps.zig");
     _ = @import("subsystems/vfs/pipe_buffer.zig");
     _ = @import("subsystems/vfs/lock_state.zig");

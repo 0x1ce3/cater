@@ -1,6 +1,7 @@
 # Cater documentation
 
 Start with [building and booting the kernel](getting-started.md).
+Read the [distribution instructions](../DISTRIBUTION.md) before releasing binaries.
 The [capability matrix](capabilities.md) pairs example commands with known limits.
 
 ## Using the guest

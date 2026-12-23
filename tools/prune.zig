@@ -17,7 +17,7 @@ const Output = struct {
 const archive_names = [_][]const u8{ "cater-riscv64.img", "cater-riscv64-ktest.img", "cater-aarch64.img", "cater-aarch64-ktest.img", "cater-x86_64.img", "cater-x86_64-ktest.img", "initrd.tar" };
 const outputs = blk: {
     const target_names = artifacts.user_apps ++ [_][]const u8{ "cater.elf", "cater-ktest.elf", "musl-test", "dynamic-test", "glibc-test", "libplugin.so", "libcounter.so" };
-    const tools = [_][]const u8{ "qemu-runner", "fatcheck", "ext2check", "mktar", "mkimage", "test", "root", "configurer", "prune" };
+    const tools = [_][]const u8{ "qemu-runner", "fatcheck", "extcheck", "mktar", "mkimage", "test", "root", "configurer", "prune" };
     var list: [archive_names.len + target_names.len + 2 * tools.len]Output = undefined;
     for (archive_names, 0..) |name, i| list[i] = .{ .name = name, .archive = true };
     for (target_names, archive_names.len..) |name, i| {

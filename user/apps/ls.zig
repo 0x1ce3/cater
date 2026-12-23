@@ -43,11 +43,22 @@ fn show(opts: Options, parent: i32, name: [:0]const u8) !void {
     var buf: [48]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
     cater.datetime.render(&w, ts, "%F %T") catch try w.writeByte('?');
-    cater.io.print("{c} {o:0>4} {d:>10} {s} {s}\n", .{ kindChar(kind), st.st_mode & 0o7777, @abs(st.st_size), w.buffered(), name });
+    cater.io.print("{c} {o:0>4} {d:>10} {s} {s}", .{ kindChar(kind), st.st_mode & 0o7777, @abs(st.st_size), w.buffered(), name });
+    if (kind == p.DT_LNK) {
+        var text: [4096]u8 = undefined;
+        const n = api.readlinkat(parent, name.ptr, &text);
+        if (n >= 0) {
+            try cater.io.writeFully(1, " -> ");
+            try cater.io.writeFully(1, text[0..@intCast(n)]);
+        }
+    }
+    try cater.io.writeFully(1, "\n");
 }
 
 fn list(opts: Options, path: [:0]const u8) !void {
-    if (opts.directory) return show(opts, p.AT_FDCWD, path);
+    var info: p.Stat = undefined;
+    if (opts.directory or (api.fstatat(p.AT_FDCWD, path.ptr, &info, p.AT_SYMLINK_NOFOLLOW) == 0 and
+        info.st_mode & p.S_IFMT == p.S_IFLNK)) return show(opts, p.AT_FDCWD, path);
     const raw = api.open(path.ptr, p.O_RDONLY | p.O_DIRECTORY, 0);
     if (raw == p.negErrno(.ENOTDIR)) return show(opts, p.AT_FDCWD, path);
     if (raw < 0) return error.OpenFailed;

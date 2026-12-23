@@ -125,6 +125,8 @@ static int rejected_images(void) {
         },
     };
     char *args[] = {"bad", NULL};
+    CHECK(execve(path, args, args + 1) == -1 && errno == EACCES);
+    CHECK(fchmod(fd, 0700) == 0);
     for (int variant = 0; variant < 6; variant++) {
         if (variant == 1) {
             test.ph[1].p_type = PT_NULL;

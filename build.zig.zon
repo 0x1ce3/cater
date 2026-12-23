@@ -38,6 +38,10 @@
             .url = "git+https://github.com/docker-library/busybox.git#8767d2837db77ae4e6a3444c3e4bf5c7f240b753",
             .hash = "N-V-__8AAN_XeAD_OimhSyKPEmkDKThlUUT-HnFC_umx8D-l",
         },
+        .lwext4 = .{
+            .url = "https://codeload.github.com/gkostka/lwext4/tar.gz/b2d8fe025940cf4091fc40334aedd64d56034cdc",
+            .hash = "N-V-__8AANpxFgB2eA53zjguaH_8Q8JHLuCYhbgbbR7MlzMk",
+        },
     },
     .paths = .{
         "build.zig",
@@ -49,5 +53,6 @@
         "user",
         "LICENSE",
         "README.md",
+        "DISTRIBUTION.md",
     },
 }

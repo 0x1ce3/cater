@@ -7,7 +7,7 @@
 
 int test_threads(int (*dso_add)(int));
 int test_futex(void);
-int test_ext2(int restore);
+int test_ext(int restore);
 int test_lifecycle(void);
 int test_thread_mappings(void);
 int test_udp_controls(const char *gateway);

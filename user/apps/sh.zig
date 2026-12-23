@@ -123,8 +123,8 @@ pub fn main(args: []const [:0]const u8, env: cater.command.Environment) u8 {
                     "Watches:   inotify [-v] [-e events] [-n count] [-t idle] path, tail [-n lines|-c bytes] [-f|-F] [file]\n" ++
                     "Locks:     flock [-s|-x] [-n|-w duration] [--fcntl] path command, lslocks [-b] [-p pid] [-i inode]\n" ++
                     "Events:    events [samples [period-ms]], timeout [--cpu] [-g] [-v] [-k grace] duration command [args...]\n" ++
-                    "Files:     ln [-s|-L] TARGET LINK, chmod OCTAL PATH..., readlink PATH\n" ++
-                    "Files:     ls [-lduc], cp [-rnp], stat [-L] [-c FORMAT] FILE..., touch [-acmh] [-d TIME | -r REF] FILE...\n" ++
+                    "Files:     ln [-sfT] [-L|-P] TARGET LINK, chmod MODE PATH..., readlink PATH\n" ++
+                    "Files:     ls [-lduc], cp [-rnpP], stat [-L] [-c FORMAT] FILE..., touch [-acmh] [-d TIME | -r REF] FILE...\n" ++
                     "Clock:     date [-u] [-I] [--rtc | -d TIME | -r FILE] [+FORMAT], busybox hwclock -ru\n" ++
                     "Monitor:   top [-b1m] [-n count] [-d delay] [-p pid] [-l rows], free [-b|-k|-m|-h], uptime [-p], vmstat [delay [count]]\n" ++
                     "Procfs:    pfiles [-v] [pid], cat /proc/self/status, ls /proc/1/task\n" ++
