@@ -8,6 +8,7 @@ comptime {
     _ = @import("apps/monitor_args.zig");
     _ = @import("apps/priority_args.zig");
     _ = @import("apps/recording.zig");
+    _ = @import("apps/service_policy.zig");
     _ = @import("apps/shell_parser.zig");
     _ = @import("apps/shell_pipeline.zig");
     _ = @import("apps/tail_args.zig");
