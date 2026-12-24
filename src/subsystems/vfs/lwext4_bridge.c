@@ -53,12 +53,13 @@ static Session *session(void *ctx, uint64_t sectors) {
     return s;
 }
 
-int cater_ext_format(void *ctx, uint64_t sectors, const uint8_t *uuid, int type) {
+int cater_ext_format(void *ctx, uint64_t sectors, const uint8_t *uuid, int type,
+                     uint32_t inodes) {
     if (type < F_SET_EXT2 || type > CONFIG_EXT_FEATURE_SET_LVL) return ENOTSUP;
     Session *s = session(ctx, sectors);
     if (!s) return ENOMEM;
     struct ext4_mkfs_info info = {
-        .block_size = 4096, .inodes = 1024, .journal = type != F_SET_EXT2,
+        .block_size = 4096, .inodes = inodes, .journal = type != F_SET_EXT2,
         .label = "Cater",
     };
     memcpy(info.uuid, uuid, sizeof(info.uuid));
@@ -124,6 +125,23 @@ int cater_ext_open(void *ctx, uint64_t sectors, Session **out) {
     return EOK;
 }
 
+/* A volatile volume has one group, one bit per 4 KiB backing block.
+ * Only accept the geometry produced by the private formatter. */
+int cater_ext_memory_bitmap(Session *s, uint32_t *out) {
+    struct ext4_sblock *sb = &s->mp.fs.sb;
+    if (ext4_block_group_cnt(sb) != 1 || ext4_get32(sb, first_data_block) ||
+        ext4_sb_get_block_size(sb) != 4096) return EINVAL;
+    struct ext4_block_group_ref ref;
+    int rc = ext4_fs_get_block_group_ref(&s->mp.fs, 0, &ref);
+    if (rc) return rc;
+    uint64_t index = ext4_bg_get_block_bitmap(ref.block_group, sb);
+    rc = ext4_fs_put_block_group_ref(&ref);
+    if (rc) return rc;
+    if (!index || index >= ext4_sb_get_blocks_cnt(sb)) return EINVAL;
+    *out = (uint32_t)index;
+    return EOK;
+}
+
 int cater_ext_flush(Session *s) {
     int rc = ext4_block_cache_flush(&s->disk);
     return rc ? rc : ext4_fs_fini(&s->mp.fs);
@@ -147,6 +165,8 @@ int cater_ext_stat(Session *s, uint32_t id, Info *out) {
     if (!ext4_fs_verify_inode_csum(&ref)) return release_ref(&ref, EINVAL);
     uint64_t size = ext4_inode_get_size(sb, ref.inode);
     if (size > UINT32_MAX) return release_ref(&ref, EFBIG);
+    if (size && ext4_inode_is_type(sb, ref.inode, EXT4_INODE_MODE_SOCKET))
+        return release_ref(&ref, EINVAL);
     *out = (Info) {
         .mode = ext4_inode_get_mode(sb, ref.inode),
         .links = ext4_inode_get_links_cnt(ref.inode),
@@ -286,7 +306,10 @@ int cater_ext_drop(Session *s, uint32_t dir, const char *name, uint32_t len,
     } else {
         rc = ext4_unlink(&s->mp, &parent, &child, name, len);
         if (!rc && (directory || !ext4_inode_get_links_cnt(child.inode))) {
-            rc = ext4_fs_truncate_inode(&child, 0);
+            /* Socket inodes have no data. lwext4 permits truncation only
+             * for regular files, symbolic links and directories. */
+            if (!ext4_inode_is_type(&fs->sb, child.inode, EXT4_INODE_MODE_SOCKET))
+                rc = ext4_fs_truncate_inode(&child, 0);
             if (!rc) {
                 ext4_inode_set_links_cnt(child.inode, 0);
                 ext4_inode_set_del_time(child.inode, now);
@@ -305,6 +328,21 @@ int cater_ext_read(Session *s, uint32_t id, uint64_t pos, void *dst,
                    size_t size, size_t *read) {
     ext4_file file = { .mp = &s->mp, .inode = id, .flags = O_RDONLY, .fpos = pos };
     return ext4_fread(&file, dst, size, read);
+}
+
+/* Use the same mapping lookup as ext4_fread. A retained open file only
+ * needs storage for mapped blocks, even near the logical length limit. */
+int cater_ext_next_data(Session *s, uint32_t id, uint32_t *index, uint32_t end) {
+    Ref ref;
+    int rc = ext4_fs_get_inode_ref(&s->mp.fs, id, &ref);
+    if (rc) return rc;
+    while (*index < end) {
+        ext4_fsblk_t address = 0;
+        rc = ext4_fs_get_inode_dblk_idx(&ref, *index, &address, true);
+        if (rc || address) break;
+        ++*index;
+    }
+    return release_ref(&ref, rc);
 }
 
 /* The path API clamps writes past EOF. Use the library's inode allocator

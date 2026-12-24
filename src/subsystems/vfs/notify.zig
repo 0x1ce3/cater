@@ -78,7 +78,7 @@ pub fn activity(node: *v.Vnode, mask: u32) void {
 }
 
 /// Preserve old and new parent identities in a single publication. The
-/// replacement inode can outlive its directory entry on RAM filesystems.
+/// replacement inode can outlive its directory entry on ext volumes.
 pub const Victim = struct {
     ino: u64,
     is_dir: bool,
@@ -123,7 +123,7 @@ pub fn removed(parent: u64, name: []const u8, victim: Victim) void {
     batch.emit(parent, n.IN_DELETE | directory(victim.is_dir), 0, name, false);
 }
 
-/// A retained RAM inode finally lost its last reference after unlink.
+/// A retained inode finally lost its last reference after unlink.
 pub fn retired(node: *v.Vnode) void {
     const target = node.notify_target orelse return;
     var batch = Batch.begin();
