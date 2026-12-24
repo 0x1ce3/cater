@@ -133,6 +133,8 @@ pub const Sys = struct {
     pub const set_tid_address: u64 = @backingInt(Numbers.set_tid_address);
     /// Wait, wake or requeue threads on a 32-bit user word.
     pub const futex: u64 = @backingInt(Numbers.futex);
+    /// Wait for one address in a Linux futex vector.
+    pub const futex_waitv: u64 = @backingInt(Numbers.futex_waitv);
     /// Register the calling thread's robust mutex list.
     pub const set_robust_list: u64 = @backingInt(Numbers.set_robust_list);
     /// Inspect a robust mutex list registration.

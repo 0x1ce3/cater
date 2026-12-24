@@ -186,6 +186,8 @@ pub fn finish(p: *Process, nr: u64, args: [6]u64, result: i64) void {
                 }
                 proc.currentTask().restart_arg = args[0];
             },
+            // Replaying a vector preserves the absolute timeout.
+            abi.Sys.futex_waitv => proc.currentTask().restart_arg = args[0],
             abi.Sys.futex => {
                 // Restart unbounded waits without extending any timeout.
                 if (args[3] == 0) proc.currentTask().restart_arg = args[0];

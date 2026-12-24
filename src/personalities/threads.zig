@@ -85,6 +85,28 @@ pub fn operate(p: *proc.Process, args: [6]u64) !i64 {
     }
 }
 
+/// Snapshot and validate the entire user array before publishing a waiter.
+/// Linux interprets the optional timeout as an absolute clock reading.
+pub fn waitVector(p: *proc.Process, args: [6]u64) !i64 {
+    const n: u32 = @truncate(args[1]);
+    const flags: u32 = @truncate(args[2]);
+    if (args[0] == 0 or n == 0 or n > abi.FutexWait.limit or flags != 0) return neg(.EINVAL);
+    const space = p.image.space;
+    const deadline: u64 = if (args[3] == 0) std.math.maxInt(u64) else blk: {
+        const clock: u32 = @truncate(args[4]);
+        if (clock != abi.CLOCK_MONOTONIC and clock != abi.CLOCK_REALTIME) return neg(.EINVAL);
+        const ts = try copy.readUserValue(abi.Timespec, space, args[3]);
+        const us = try ts.waitMicros();
+        break :blk if (clock == abi.CLOCK_REALTIME) time.deadlineUs(us) else us;
+    };
+    const allocator = @import("../mm/slab.zig").allocator();
+    const list = try allocator.alloc(abi.FutexWait, n);
+    defer allocator.free(list);
+    try copy.copyFromUser(space, std.mem.sliceAsBytes(list), args[0]);
+    for (list) |item| if (!item.valid()) return neg(.EINVAL);
+    return try futex.waitVector(space, list, deadline);
+}
+
 /// Register an exit-time list, query its head or manage CPU affinity.
 /// Zero selects the calling TID. Copy mask bytes outside the lifecycle lock.
 pub fn query(p: *proc.Process, nr: u64, args: [6]u64) !i64 {

@@ -556,6 +556,44 @@ pub const Futex = struct {
     };
 };
 
+/// Linux futex_waitv supports at most 128 independent comparisons.
+pub const FutexWait = extern struct {
+    value: u64,
+    address: u64,
+    flags: u32 = word_size,
+    reserved: u32 = 0,
+
+    /// FUTEX_32 identifies a 32-bit word even on a 64-bit guest.
+    pub const word_size: u32 = 2;
+    /// Maximum descriptors in a single wait.
+    pub const limit = 128;
+
+    /// Keep reserved bits clear and reject upper bits in narrow operands.
+    pub fn valid(self: FutexWait) bool {
+        return self.reserved == 0 and self.flags & ~Futex.private == word_size and self.value <= std.math.maxInt(u32);
+    }
+};
+
+test "futex wait vector layout, flags and unsigned input range match Linux" {
+    const t = std.testing;
+    try t.expectEqual(449, Sys.futex_waitv);
+    try t.expectEqual(24, @sizeOf(FutexWait));
+    try t.expectEqual(8, @offsetOf(FutexWait, "address"));
+    try t.expectEqual(16, @offsetOf(FutexWait, "flags"));
+    var item = FutexWait{ .value = 0xffff_ffff, .address = 0x4000 };
+    try t.expect(item.valid());
+    item.flags |= Futex.private;
+    try t.expect(item.valid());
+    item.value += 1;
+    try t.expect(!item.valid());
+    item.value = 0;
+    item.reserved = 1;
+    try t.expect(!item.valid());
+    item.reserved = 0;
+    item.flags = 0;
+    try t.expect(!item.valid());
+}
+
 /// Linux robust_list_head on a 64-bit user ABI.
 pub const RobustListHead = extern struct {
     next: u64,
