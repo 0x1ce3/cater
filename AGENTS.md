@@ -22,7 +22,7 @@ package are `cater`.
    - **Startup** in `kernel/main.zig` and `kernel/startup/` assembles layers and injects devices, mounts and the initial terminal. Keep concrete policies out of lower layers.
    - **Userspace (`userspace/`)**: Standalone U-mode binaries cross-compiled into `initrd.tar`; strictly forbidden from importing internal kernel packages (use only local user modules, the Cater SDK, `std` and `cater_abi`).
    - **Host tools (`tools/`)** access disk formats through `disk_tools` and `disk_formats`. Never pull live mounts, scheduler state, VM or drivers into offline utilities.
-   - **Dependency checks** in `tools/checks/layers.zig` reject cycles and invalid layer or module imports, including inactive target alternatives. Keep the graph acyclic within each layer as well.
+   - **Dependency checks** in `tools/checks/layers.zig` reject cycles between files and directories at every depth, invalid layer or module imports and inactive target violations. Keep the graph acyclic within each layer as well.
    - Lower layers **never** import higher layers directly; upward notifications use callbacks, VTables, or trap dispatch hooks.
 
 2. **Zero Architecture Leakage into Core Kernel**:

@@ -80,10 +80,9 @@ checks and cache maintenance each have a separate owner in [tools](../../tools/)
 Every `zig build test` runs an [uncached scanner](../../tools/checks/layers.zig)
 from the project root. It tokenizes Zig imports in the build, ABI, kernel,
 userspace and tools, normalizes relative paths and follows named modules.
-It checks file cycles across all target alternatives and also groups kernel
-files by owner to catch reverse dependencies through different files.
-Concrete filesystems such as procfs are separate from the general VFS.
-Neither syscall personality may import the other. The scanner checks
-layer direction, the
-offline disk dependency graph and the separation of applications and tests.
+It checks files across all target alternatives, then repeats cycle detection
+at every directory depth. This catches mutual imports between subsystems and
+between nested modules even when the edges use unrelated files. Neither
+syscall personality may import the other. The scanner also checks layer
+direction, offline disk dependencies and the separation of applications and tests.
 See [test profiles](../development/testing.md) and the [roadmap](../roadmap.md).

@@ -110,26 +110,16 @@ fn offline(path: Path) bool {
         eq(path, "kernel/fs/vfs/timestamps.zig") or eq(path, "kernel/fs/vfs/notify_state.zig");
 }
 
-// File cycles alone miss A/one -> B/two and B/three -> A/four. Treat
-// filesystem adapters as separate components: procfs observes processes,
-// while processes use generic VFS records and never import procfs.
-fn component(path: Path) ?Path {
-    if (!under(path, "kernel/")) return null;
-    const rest = path["kernel/".len..];
-    const group = mem.sliceTo(rest, '/');
-    if (mem.endsWith(u8, group, ".zig")) return null;
-    if (eq(group, "fs")) {
-        const owner = mem.sliceTo(rest["fs/".len..], '/');
-        for ([_]Path{ "devfs.zig", "procfs", "tarfs.zig", "ext", "fat", "media", "locks" }) |name| {
-            if (eq(name, owner)) return rest[0 .. "fs/".len + owner.len];
-        }
-        return "fs/vfs";
+// Test every directory depth. Sibling folders can depend on each other
+// through different files without any one file participating in a cycle.
+fn component(path: Path, depth: usize) Path {
+    var remaining = depth;
+    for (path, 0..) |byte, index| {
+        if (byte != '/') continue;
+        remaining -= 1;
+        if (remaining == 0) return path[0..index];
     }
-    if (eq(group, "syscalls")) {
-        const owner = mem.sliceTo(rest["syscalls/".len..], '/');
-        return rest[0 .. "syscalls/".len + owner.len];
-    }
-    return group;
+    return path;
 }
 
 const Node = struct {
@@ -214,18 +204,26 @@ const Graph = struct {
     }
 
     fn checkComponents(self: *Graph) !void {
-        var groups: Graph = .{ .alloc = self.alloc, .diagnostics = self.diagnostics };
-        var entries = self.files.iterator();
-        while (entries.next()) |entry| {
-            const from = component(entry.key_ptr.*) orelse continue;
-            const group = try groups.files.getOrPut(self.alloc, from);
-            if (!group.found_existing) group.value_ptr.* = .{};
-            for (entry.value_ptr.imports.items) |dest| {
-                const to = component(dest) orelse continue;
-                if (!eq(from, to)) try group.value_ptr.imports.append(self.alloc, to);
+        var depth: usize = 1;
+        while (true) : (depth += 1) {
+            var groups: Graph = .{ .alloc = self.alloc, .diagnostics = self.diagnostics };
+            var entries = self.files.iterator();
+            var collapsed = false;
+            while (entries.next()) |entry| {
+                const path = entry.key_ptr.*;
+                const from = component(path, depth);
+                if (from.len < path.len) collapsed = true;
+                const group = try groups.files.getOrPut(self.alloc, from);
+                if (!group.found_existing) group.value_ptr.* = .{};
+                for (entry.value_ptr.imports.items) |dest| {
+                    const to = component(dest, depth);
+                    if (!eq(from, to)) try group.value_ptr.imports.append(self.alloc, to);
+                }
             }
+            // The file graph was already checked, including self-imports.
+            if (!collapsed) return;
+            try groups.validate();
         }
-        try groups.validate();
     }
 
     fn validate(self: *Graph) !void {
@@ -362,4 +360,20 @@ test "independent files may still create a dependency between components in both
     try testing.expectError(error.PersonalityImport, checkFile("kernel/syscalls/native/mod.zig",
         \\const args = @import("../linux/common.zig");
     ));
+}
+
+test "nested protocols cannot import each other through unrelated entry points" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var graph: Graph = .{ .alloc = arena.allocator() };
+    try graph.scan("kernel/net/ipv6/input.zig",
+        \\const ports = @import("../udp/table.zig");
+    );
+    try graph.scan("kernel/net/udp/table.zig", "");
+    try graph.scan("kernel/net/udp/bind.zig",
+        \\const config = @import("../ipv6/autoconf.zig");
+    );
+    try graph.scan("kernel/net/ipv6/autoconf.zig", "");
+    try graph.validate();
+    try testing.expectError(error.ImportCycle, graph.checkComponents());
 }
