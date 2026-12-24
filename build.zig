@@ -68,7 +68,7 @@ pub fn build(b: *std.Build) void {
     guest.addOption(Arch, "arch", arch);
     const guest_mod = guest.createModule();
 
-    // Host build tools (pure Zig, zero external dependencies).
+    // The image builders and launcher share the filesystem libraries with the guest.
     const mkimage_exe = b.addExecutable(.{
         .name = "mkimage",
         .root_module = b.createModule(.{
@@ -89,7 +89,7 @@ pub fn build(b: *std.Build) void {
 
     mktar_exe.root_module.addImport("guest", guest_mod);
 
-    const ext4 = b.option(bool, "ext4", "Include the GPL lwext4 extent and xattr modules") orelse true;
+    const ext4 = b.option(bool, "ext4", "Include GPL modules for ext4 and NTFS") orelse true;
     installDistribution(b, arch, optimize, ext4);
     const ext_image = b.createModule(.{
         .root_source_file = b.path("src/ext_image.zig"),
@@ -147,6 +147,9 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
+    const profile = b.addOptions();
+    profile.addOption(bool, "ntfs", ext4);
+    qemu_runner_exe.root_module.addOptions("profile", profile);
     addLwext4(b, qemu_runner_exe.root_module, &.{}, ext4);
     qemu_runner_exe.root_module.addImport("guest", guest_mod);
     qemu_runner_exe.root_module.addImport("disk_tools", disk_tools);
@@ -178,8 +181,10 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Boot Cater in interactive QEMU (Flanterm + serial)");
     const DataFs = enum { fat12, fat16, fat32, exfat, ext2, ext3, ext4 };
     const data_fs = b.option(DataFs, "data-fs", "Interactive filesystem (fat12, fat16, fat32, exfat, ext2, ext3 or ext4)") orelse .fat32;
+    const media = b.option([]const u8, "media", "Read-only ISO 9660 or NTFS volume for /media");
     const run_qemu = b.addRunArtifact(qemu_runner_exe);
     if (!ktest and data_fs != .fat32) run_qemu.addArg(b.fmt("--data-{s}", .{@tagName(data_fs)}));
+    if (media) |path| run_qemu.addArgs(&.{ "--media-image", path });
     run_qemu.addArgs(irq_args);
     run_qemu.addArg("--image");
     run_qemu.addFileArg(normal_img.disk_img);
@@ -234,6 +239,7 @@ pub fn build(b: *std.Build) void {
         .{ "ext2", "Check a private ext2 disk over two boots (-- [--seed IMAGE] [--save NEW])" },
         .{ "ext3", "Check a private ext3 disk over two boots (-- [--seed IMAGE] [--save NEW])" },
         .{ "ext4", "Check a private ext4 disk over two boots (-- [--seed IMAGE] [--save NEW])" },
+        .{ "media", "Read a separate -Dmedia image and copy files to a private -Ddata-fs disk" },
         .{ "services", "Check PID 1 service control and persistent startup across two normal boots" },
     }) |fixture| {
         const step = b.step("test-" ++ fixture[0], fixture[1]);
@@ -255,6 +261,10 @@ pub fn build(b: *std.Build) void {
         if (fw_code) |p| runner.addArgs(&.{ "--fw-code", p });
         if (fw_dir) |p| runner.addArgs(&.{ "--fw-dir", p });
         if (fw_vars) |p| runner.addArgs(&.{ "--fw-vars", p });
+        if (comptime std.mem.eql(u8, fixture[0], "media")) {
+            if (media) |path| runner.addArgs(&.{ "--media-image", path });
+            runner.addArg(b.fmt("--data-{s}", .{@tagName(data_fs)}));
+        }
         runner.addArg("--" ++ fixture[0]);
         if (comptime std.mem.eql(u8, fixture[0], "exchange") or @hasField(DataFs, fixture[0])) runner.addPassthruArgs();
         step.dependOn(&runner.step);
@@ -281,6 +291,7 @@ pub fn build(b: *std.Build) void {
         if (std.mem.eql(u8, path, "src/host_tests.zig")) {
             addLwext4(b, t.root_module, &.{}, ext4);
             addFatFs(b, t.root_module, &.{});
+            addMedia(b, t.root_module, &.{}, ext4);
         }
         if (std.mem.eql(u8, path, "tools/host_tests.zig")) t.root_module.addImport("disk_tools", disk_tools);
         t.root_module.addImport("guest", guest_mod);
@@ -351,6 +362,7 @@ fn buildInitrd(
         "--dir",    "dev",
         "--dir",    "proc",
         "--dir",    "data",
+        "--dir",    "media",
         "--inline", "etc/motd=Welcome to Cater Kernel\n",
         "--inline", "etc/hosts=127.0.0.1 localhost\n",
     });
@@ -567,6 +579,15 @@ fn installDistribution(b: *std.Build, arch: Arch, optimize: std.lang.Optimize, e
             .include_extensions = &.{ ".c", ".h" },
         }).step);
     }
+    inline for (.{ "lib9660", "ntfs3g" }) |package| {
+        if (ext4 or comptime std.mem.eql(u8, package, "lib9660")) {
+            notes.dependOn(&b.addInstallDirectory(.{
+                .source_dir = b.dependency(package, .{}).path(""),
+                .install_dir = .prefix,
+                .install_subdir = b.pathJoin(&.{ label, package }),
+            }).step);
+        }
+    }
     inline for (.{ "build.zig", "build.zig.zon", "LICENSE", "DISTRIBUTION.md", "README.md" }) |path| {
         sources.dependOn(&b.addInstallFile(b.path(path), b.pathJoin(&.{ "source", path })).step);
     }
@@ -577,6 +598,35 @@ fn installDistribution(b: *std.Build, arch: Arch, optimize: std.lang.Optimize, e
             .install_subdir = b.pathJoin(&.{ "source", dir }),
         }).step);
     }
+}
+
+fn addMedia(b: *std.Build, mod: *std.Build.Module, target_flags: []const []const u8, full: bool) void {
+    mod.addIncludePath(b.path("src/lib/fs_env"));
+    mod.addIncludePath(b.dependency("lib9660", .{}).path(""));
+    const common = if (target_flags.len != 0) target_flags else &[_][]const u8{ "-O2", "-ffreestanding", "-fno-stack-protector" };
+    const iso_flags = std.mem.concat(b.allocator, []const u8, &.{
+        common, &.{ "-fwrapv", "-std=c11" }, if (full) &.{"-DCATER_WITH_NTFS"} else &.{},
+    }) catch @panic("out of memory");
+    mod.addCSourceFile(.{ .file = b.path("src/subsystems/vfs/iso9660_bridge.c"), .flags = iso_flags });
+    if (!full) return;
+    const ntfs = b.dependency("ntfs3g", .{});
+    mod.addIncludePath(ntfs.path("include/ntfs-3g"));
+    // Restrict errno and the embedded profile to the NTFS translation units.
+    const ntfs_flags = std.mem.concat(b.allocator, []const u8, &.{
+        common,
+        &.{
+            "-std=gnu11",                    "-fwrapv",            "-ffunction-sections", "-fdata-sections",
+            "-Wno-address-of-packed-member", "-U_WIN32",           "-U_MSC_VER",          "-Ulinux",
+            "-DHAVE_CONFIG_H=1",             "-Isrc/lib/ntfs_env",
+        },
+    }) catch @panic("out of memory");
+    mod.addCSourceFile(.{ .file = b.path("src/subsystems/vfs/ntfs_bridge.c"), .flags = ntfs_flags });
+    mod.addCSourceFiles(.{ .root = ntfs.path("libntfs-3g"), .files = &.{
+        "acls.c",     "attrib.c",   "attrlist.c", "bitmap.c", "bootsect.c", "cache.c",     "collate.c",
+        "compress.c", "debug.c",    "device.c",   "dir.c",    "ea.c",       "index.c",     "inode.c",
+        "lcnalloc.c", "logfile.c",  "mft.c",      "misc.c",   "mst.c",      "object_id.c", "reparse.c",
+        "runlist.c",  "security.c", "unistr.c",   "volume.c",
+    }, .flags = ntfs_flags });
 }
 
 fn addFatFs(b: *std.Build, mod: *std.Build.Module, target_flags: []const []const u8) void {
@@ -681,6 +731,7 @@ fn buildKernelAndImage(
 
     addFatFs(b, kernel_mod, freestanding_c_flags);
     addLwext4(b, kernel_mod, freestanding_c_flags, ext4);
+    addMedia(b, kernel_mod, freestanding_c_flags, ext4);
 
     // Compile freestanding Flanterm ANSI framebuffer terminal library.
     kernel_mod.addIncludePath(flanterm_dep.path("src"));

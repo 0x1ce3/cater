@@ -16,6 +16,14 @@ for distribution of each combined executable containing those modules.
 This includes a kernel built for a FAT data disk. The full license text
 is installed as `share/cater/ext4/lwext4/LICENSE`.
 
+The default kernel also links the read-only importer built from
+[NTFS-3G](https://github.com/pbatard/ntfs-3g/tree/d2901a3d5da0bbc8f993e42a7c249e2b46decd8c).
+The combined kernel uses the same GPL version 2 distribution terms.
+The package includes the original source, COPYING, COPYING.LIB and
+per-file notices under `share/cater/ext4/ntfs3g/`. Both kernel profiles
+include [lib9660](https://github.com/erincandescent/lib9660/tree/17704f87e833f3de46b1546864d47ef4a6d12b97).
+Preserve the copyright and permission notice from `lib9660/COPYING`.
+
 For each default release, distribute the corresponding complete source
 alongside the binaries. For downloads, put both archives on the same
 release page with equivalent access. The GPL covers the combined kernel,
@@ -51,8 +59,8 @@ zig build -j1 -Dext4=false -p release/lean
 zig build sources -j1 -Dext4=false -p release/lean
 ```
 
-This profile excludes both GPL implementation files from the compiler
-input and the installed lwext4 sources. It supports compatible ext2 and
+This profile excludes NTFS-3G and the two GPL lwext4 implementation
+files from the compiler inputs and installed library sources. It supports compatible ext2 and
 ext3 volumes. It rejects extents and cannot format ext4. Distribute its
 notices in `share/cater/lean/` with the binaries. lwext4's top-level GPL
 text remains there for reference. Individual permissive notices govern

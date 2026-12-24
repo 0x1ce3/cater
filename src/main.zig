@@ -217,6 +217,13 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
             log.warn(.vfs, "Skipping /data ({s})", .{@errorName(err)});
         };
     }
+    for (drives.sources[0..drives.count]) |disk| {
+        const mounted = subsystems.vfs.mountMedia(disk) catch |err| {
+            log.warn(.vfs, "Skipping /media ({s})", .{@errorName(err)});
+            continue;
+        };
+        if (mounted) break;
+    }
     subsystems.net.start(nics[0..nic_count], mm_slab.allocator(), interrupts.controller(), @intCast(percpu.current().arch_id)) catch |err| {
         log.warn(.net, "Network unavailable ({s})", .{@errorName(err)});
     };

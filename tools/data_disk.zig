@@ -45,8 +45,9 @@ pub const Choice = union(enum) {
         if (!mem.eql(u8, self.name(), actual)) return error.WrongFilesystem;
     }
 
-    /// Interrupt the first commit only after a successful shutdown and audit.
-    pub fn afterBoot(self: Choice, io: Io, alloc: mem.Allocator, path: []const u8, log: []const u8, restored: bool) !void {
+    /// Audit every scratch disk. Only the setup boot stages a recovery test.
+    pub fn afterBoot(self: Choice, io: Io, alloc: mem.Allocator, path: []const u8, log: []const u8, phase: enum { setup, restore, import }) !void {
+        const restored = phase == .restore;
         const label = switch (self) {
             .fat => |kind| kind.label(),
             .ext => |kind| @tagName(kind),
@@ -57,10 +58,11 @@ pub const Choice = union(enum) {
         if ((mem.indexOf(u8, log, recovery) != null) != restored) return error.RecoveryFailed;
         switch (self) {
             .ext => |family| {
+                const checked = try ext.check(io, alloc, path);
+                if (checked.pending != 0 or checked.family != family or !checked.protected) return error.ExtAuditFailed;
+                if (phase == .import) return;
                 const pass = if (restored) @as([]const u8, "ext restore passed") else "ext setup passed";
                 if (mem.indexOf(u8, log, pass) == null) return error.ExtProbeFailed;
-                const checked = try ext.check(io, alloc, path);
-                if (checked.pending != 0 or checked.family != family) return error.ExtAuditFailed;
                 // Two non-adjacent data blocks plus indirect indexes for
                 // non-extent files, reported in 512-byte Linux units.
                 const units: u32 = if (family == .ext4) 2 else 5;
@@ -71,8 +73,11 @@ pub const Choice = union(enum) {
             .fat => |family| {
                 const report = try fat.check(io, alloc, path);
                 if (report.pending or report.family != family or !report.protected) return error.FatAuditFailed;
-                if (family == .fat32) _ = try inspect.expect(io, path, .clean);
-                if (!restored) {
+                if (family == .fat32) {
+                    const checked = try inspect.expect(io, path, .clean);
+                    if (phase == .import and checked.files != 1) return error.MediaTestFailed;
+                }
+                if (phase == .setup) {
                     try tools.interruptFat(io, alloc, path);
                     if (!(try fat.check(io, alloc, path)).pending) return error.MissedInterruption;
                 }
