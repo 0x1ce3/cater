@@ -46,7 +46,7 @@ jobs:
             x86_64) packages=(qemu-system-x86 ovmf) ;;
             *) exit 1 ;;
           esac
-          sudo apt-get "${apt_options[@]}" install -y "${packages[@]}" seabios e2fsprogs dosfstools exfatprogs
+          sudo apt-get "${apt_options[@]}" install -y "${packages[@]}" seabios e2fsprogs dosfstools exfatprogs genisoimage ntfs-3g
           "qemu-system-$GUEST" --version
 
       - name: Build kernel image and run four-CPU QEMU self-test
@@ -77,6 +77,14 @@ jobs:
             versions.txt
           retention-days: 7
           if-no-files-found: error
+
+      - name: Import files from read-only ISO 9660 and NTFS volumes
+        if: inputs.full && matrix.group == 'base'
+        shell: bash
+        run: |
+          python3 -B scripts/media_fixtures.py media
+          zig build -j1 -Darch="$GUEST" test-media -Dmedia=media/test.iso 2>&1 | tee qemu.log
+          zig build -j1 -Darch="$GUEST" test-media -Dmedia=media/test.ntfs -Ddata-fs=ext4 2>&1 | tee qemu.log
 
       - name: Verify FAT family recovery, external seeds and raw exports
         if: inputs.full && matrix.group == 'base'

@@ -80,6 +80,14 @@ jobs:
             test -f "full/share/cater/ext4/fatfs/$file"
             test -f "lean/share/cater/lean/fatfs/$file"
           done
+          for file in COPYING COPYING.LIB libntfs-3g/volume.c include/ntfs-3g/volume.h; do
+            test -f "full/share/cater/ext4/ntfs3g/$file"
+          done
+          test ! -e lean/share/cater/lean/ntfs3g
+          for file in COPYING lib9660.c lib9660.h; do
+            test -f "full/share/cater/ext4/lib9660/$file"
+            test -f "lean/share/cater/lean/lib9660/$file"
+          done
           test -f lean/share/cater/lean/lwext4/src/ext4.c
           for file in ext4_extent.c ext4_xattr.c; do
             test -f "full/share/cater/ext4/lwext4/src/$file"
