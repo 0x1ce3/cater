@@ -11,7 +11,9 @@ const mem = std.mem;
 const addr = @import("addr.zig");
 const frame_mod = @import("frame.zig");
 
+/// Address in the machine's physical address space.
 pub const PhysAddr = addr.PhysAddr;
+/// Number of bytes in a base page.
 pub const page_size = addr.page_size;
 
 /// Supported fixed slab size classes in bytes.

@@ -5,7 +5,9 @@
 
 const addr = @import("../lib/addr.zig");
 
+/// Address in the machine's physical address space.
 pub const PhysAddr = addr.PhysAddr;
+/// Address in a virtual mapping.
 pub const VirtAddr = addr.VirtAddr;
 
 /// Architecture-independent virtual memory protection and caching flags.

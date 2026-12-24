@@ -19,9 +19,13 @@ const mm_vmo = @import("../../memory/vmo.zig");
 const vnode_mod = @import("vnode.zig");
 const posix_abi = @import("cater_abi").posix;
 
+/// Reference-counted filesystem node behind an open description.
 pub const Vnode = vnode_mod.Vnode;
+/// Filesystem failures exposed to open file operations.
 pub const VfsError = vnode_mod.VfsError;
+/// One named directory record.
 pub const DirEntry = vnode_mod.DirEntry;
+/// Metadata returned by the underlying node.
 pub const NodeStat = vnode_mod.NodeStat;
 
 /// Open file description (`ob.ObjectType.file`) referencing a retained `*Vnode`.

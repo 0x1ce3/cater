@@ -56,20 +56,27 @@ pub const UTIME_OMIT: i64 = (1 << 30) - 2;
 
 /// File open mode and creation flags (`openat`).
 pub const O_ACCMODE: u32 = 0o3;
+/// Request read access without write access.
 pub const O_RDONLY: u32 = 0;
+/// Request write access without read access.
 pub const O_WRONLY: u32 = 1;
+/// Request both read and write access.
 pub const O_RDWR: u32 = 2;
+/// Create the file if the final name is absent.
 pub const O_CREAT: u32 = 0o100;
 /// Combine with O_CREAT to create only if the name is unused.
 pub const O_EXCL: u32 = 0o200;
 /// Do not acquire a controlling terminal when opening a slave.
 pub const O_NOCTTY: u32 = 0o400;
+/// Empty an existing regular file on a writable open.
 pub const O_TRUNC: u32 = 0o1000;
+/// Place each write at the current end of the file.
 pub const O_APPEND: u32 = 0o2000;
 /// Force append on this pwritev2 operation.
 pub const RWF_APPEND: u32 = 0x10;
 /// Ignore the open description's append flag for this pwritev2.
 pub const RWF_NOAPPEND: u32 = 0x20;
+/// Report unavailable I/O without waiting for readiness.
 pub const O_NONBLOCK: u32 = 0o4000;
 /// Linux large-offset marker. File offsets are already 64-bit in Cater.
 pub const O_LARGEFILE: u32 = if (arch == .aarch64) 0o400000 else 0o100000;
@@ -77,6 +84,7 @@ pub const O_LARGEFILE: u32 = if (arch == .aarch64) 0o400000 else 0o100000;
 pub const O_DIRECTORY: u32 = if (arch == .aarch64) 0o40000 else 0o200000;
 /// Reject a final symbolic link when opening a path.
 pub const O_NOFOLLOW: u32 = if (arch == .aarch64) 0o100000 else 0o400000;
+/// Close the new descriptor on successful exec.
 pub const O_CLOEXEC: u32 = 0o2000000;
 
 const socket_abi = @import("socket.zig");
@@ -256,21 +264,29 @@ pub const SockAddrIn = socket_abi.SockAddrIn;
 
 /// File seek origin constants (`lseek`).
 pub const SEEK_SET: u32 = 0;
+/// Measure the offset from the open file's current position.
 pub const SEEK_CUR: u32 = 1;
+/// Measure the offset from the end of the file.
 pub const SEEK_END: u32 = 2;
 /// Seek a kernel message stream to the last clear position.
 pub const SEEK_DATA: u32 = 3;
 
 /// Memory protection flags (`mmap`).
 pub const PROT_NONE: u32 = 0x0;
+/// Permit loads from the mapping.
 pub const PROT_READ: u32 = 0x1;
+/// Permit stores to the mapping.
 pub const PROT_WRITE: u32 = 0x2;
+/// Permit instruction fetches from the mapping.
 pub const PROT_EXEC: u32 = 0x4;
 
 /// Memory mapping flags (`mmap`).
 pub const MAP_SHARED: u32 = 0x01;
+/// Keep modified pages private to the mapping.
 pub const MAP_PRIVATE: u32 = 0x02;
+/// Request the exact virtual address supplied by the caller.
 pub const MAP_FIXED: u32 = 0x10;
+/// Request zero-filled storage without a file backing.
 pub const MAP_ANONYMOUS: u32 = 0x20;
 /// Legacy loader hint, ignored by Linux.
 pub const MAP_DENYWRITE: u32 = 0x0800;
@@ -407,9 +423,13 @@ pub const DT_LNK = file_info_abi.DT_LNK;
 pub const S_IFMT: u32 = 0o170000;
 /// Socket inode type for fstat.
 pub const S_IFSOCK: u32 = 0o140000;
+/// FIFO or pipe inode type.
 pub const S_IFIFO: u32 = 0o010000;
+/// Character device inode type.
 pub const S_IFCHR: u32 = 0o020000;
+/// Directory inode type.
 pub const S_IFDIR: u32 = 0o040000;
+/// Regular file inode type.
 pub const S_IFREG: u32 = 0o100000;
 /// Mode bits for a symbolic link.
 pub const S_IFLNK: u32 = 0o120000;
@@ -810,6 +830,7 @@ pub const RUSAGE_CHILDREN: i32 = -1;
 
 /// Clock IDs for `clock_gettime`.
 pub const CLOCK_REALTIME: u32 = 0;
+/// Elapsed time independent of wall-clock adjustments.
 pub const CLOCK_MONOTONIC: u32 = 1;
 /// CPU time used by all process members.
 pub const CLOCK_PROCESS_CPUTIME_ID: u32 = 2;

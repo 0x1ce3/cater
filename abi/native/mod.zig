@@ -15,21 +15,33 @@ pub const syscall_base: u64 = 0xCA7E_0000;
 
 /// Cater Native capability, VMO, Channel IPC, and process spawn syscall IDs.
 pub const Sys = struct {
+    /// Read basic system identity and resource information.
     pub const sys_info: u64 = syscall_base + 0x00;
+    /// Create a virtual memory object and return a handle.
     pub const vmo_create: u64 = syscall_base + 0x01;
+    /// Map an object into the caller's address space.
     pub const vmo_map: u64 = syscall_base + 0x02;
+    /// Copy bytes from a memory object into a user buffer.
     pub const vmo_read: u64 = syscall_base + 0x03;
+    /// Copy bytes from a user buffer into a memory object.
     pub const vmo_write: u64 = syscall_base + 0x04;
     /// Read the calling thread's I/O wait counters.
     pub const io_stats: u64 = syscall_base + 0x05;
     /// Whole-machine totals plus a bounded prefix of per-CPU counters.
     pub const system_stats: u64 = syscall_base + 0x06;
+    /// Create a connected pair of channel endpoints.
     pub const channel_create: u64 = syscall_base + 0x10;
+    /// Enqueue a message and transfer its attached capabilities.
     pub const channel_send: u64 = syscall_base + 0x11;
+    /// Dequeue a message and install received capabilities.
     pub const channel_recv: u64 = syscall_base + 0x12;
+    /// Drop a reference from the caller's handle table.
     pub const handle_close: u64 = syscall_base + 0x20;
+    /// Create another handle without granting additional rights.
     pub const handle_dup: u64 = syscall_base + 0x21;
+    /// Export file contents as a virtual memory object.
     pub const file_as_vmo: u64 = syscall_base + 0x30;
+    /// Start a process from an executable memory object.
     pub const process_spawn: u64 = syscall_base + 0x40;
     /// Copy the process table's public identities and states.
     pub const processes: u64 = syscall_base + 0x41;
@@ -103,15 +115,25 @@ pub const Sys = struct {
 
 /// Capability rights bitmask constants matching `kernel/objects/rights.zig`.
 pub const Rights = struct {
+    /// Empty rights mask.
     pub const none: u32 = 0;
+    /// Permit reading object contents.
     pub const read: u32 = 1 << 0;
+    /// Permit modifying object contents.
     pub const write: u32 = 1 << 1;
+    /// Permit executable access to the object.
     pub const execute: u32 = 1 << 2;
+    /// Permit address space mappings.
     pub const map: u32 = 1 << 3;
+    /// Permit duplication into a second handle.
     pub const duplicate: u32 = 1 << 4;
+    /// Permit sending a handle over a channel.
     pub const transfer: u32 = 1 << 5;
+    /// Permit waiting on the object.
     pub const wait: u32 = 1 << 6;
+    /// Permit object management operations.
     pub const manage: u32 = 1 << 7;
+    /// Union of the defined capability rights.
     pub const all: u32 = 0xFF;
 };
 

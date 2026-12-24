@@ -14,8 +14,11 @@ const handle_mod = @import("../objects/handle.zig");
 const spinlock = @import("../core/sync/spinlock.zig");
 const io_wait = @import("../core/sched/io_wait.zig");
 
+/// Generation-tagged identifier in a process handle table.
 pub const Handle = handle_mod.Handle;
+/// Per-process owner of capabilities sent or received by IPC.
 pub const HandleTable = handle_mod.HandleTable;
+/// Retained object and rights while a message is in transit.
 pub const TransferredCapability = handle_mod.TransferredCapability;
 
 /// Maximum inline byte payload per channel message.

@@ -11,8 +11,11 @@ const addr = @import("addr.zig");
 const align_util = @import("../lib/align.zig");
 const boot_info = @import("../boot/boot_info.zig");
 
+/// Address in the machine's physical address space.
 pub const PhysAddr = addr.PhysAddr;
+/// Number of bytes in a base page.
 pub const page_size = addr.page_size;
+/// Number of offset bits in a base page.
 pub const page_shift = addr.page_shift;
 
 /// Maximum buddy allocation order (`2^10 * 4 KiB = 4 MiB` contiguous block).

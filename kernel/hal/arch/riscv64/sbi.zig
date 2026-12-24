@@ -20,14 +20,23 @@ pub const SbiRet = struct {
 
 /// SBI Extension Identifiers (EID).
 pub const Eid = struct {
+    /// Legacy SBI single-byte console output.
     pub const legacy_console_putchar: usize = 0x01;
+    /// Legacy SBI power-off request.
     pub const legacy_shutdown: usize = 0x08;
+    /// SBI base extension for version and feature discovery.
     pub const base: usize = 0x10;
+    /// SBI timer programming extension.
     pub const time: usize = 0x5449_4D45; // "TIME"
+    /// SBI interprocessor interrupt extension.
     pub const spi: usize = 0x0073_5049; // "sPI"
+    /// SBI remote fence extension.
     pub const rfnc: usize = 0x5246_4E43; // "RFNC"
+    /// SBI hart state management extension.
     pub const hsm: usize = 0x0048_534D; // "HSM"
+    /// SBI system reset extension.
     pub const srst: usize = 0x5352_5354; // "SRST"
+    /// SBI debug console extension.
     pub const dbcn: usize = 0x4442_434E; // "DBCN"
 };
 

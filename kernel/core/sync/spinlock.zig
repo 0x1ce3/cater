@@ -9,6 +9,7 @@ const hal = @import("../../hal/hal.zig");
 const percpu = @import("../percpu.zig");
 const lock_order = @import("lock_order.zig");
 
+/// Acquisition order checked for nested locks.
 pub const LockRank = lock_order.LockRank;
 
 /// RAII-style interrupt-state token returned by `IrqSpinLock.lock()`.

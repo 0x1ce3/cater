@@ -9,8 +9,11 @@ const mem = std.mem;
 const object = @import("object.zig");
 const rights_mod = @import("rights.zig");
 
+/// Reference count and identity shared by kernel objects.
 pub const ObjectHeader = object.ObjectHeader;
+/// Kind checked during typed handle lookup.
 pub const ObjectType = object.ObjectType;
+/// Operations allowed through an individual handle.
 pub const Rights = rights_mod.Rights;
 
 /// 32-bit opaque capability handle carrying slot index and ABA generation tag.

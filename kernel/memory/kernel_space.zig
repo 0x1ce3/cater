@@ -17,9 +17,13 @@ const boot_info = @import("../boot/boot_info.zig");
 const align_util = @import("../lib/align.zig");
 const log = @import("../core/diagnostics/log.zig");
 
+/// Address in the machine's physical address space.
 pub const PhysAddr = addr.PhysAddr;
+/// Address in a virtual mapping.
 pub const VirtAddr = addr.VirtAddr;
+/// Architecture-independent page permissions and attributes.
 pub const PageFlags = hal.mmu_types.PageFlags;
+/// Number of bytes in a base page.
 pub const page_size = addr.page_size;
 
 const size_2m: usize = 2 * 1024 * 1024;

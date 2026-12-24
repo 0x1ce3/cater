@@ -12,7 +12,9 @@ const frame = @import("frame.zig");
 const align_util = @import("../lib/align.zig");
 const ob = @import("../objects/object.zig");
 
+/// Address in the machine's physical address space.
 pub const PhysAddr = addr.PhysAddr;
+/// Number of bytes in a base page.
 pub const page_size = addr.page_size;
 
 /// Backing storage policy for a `VmObject`.

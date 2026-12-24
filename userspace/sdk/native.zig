@@ -7,6 +7,7 @@
 const abi = @import("cater_abi");
 const posix_wrap = @import("posix.zig");
 
+/// Public wire records and call numbers used by the SDK wrappers.
 pub const native = abi.native;
 
 /// Fill as many process records as fit. A successful result is the count.

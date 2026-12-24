@@ -13,6 +13,7 @@ const frame = @import("frame.zig");
 const address_space = @import("address_space.zig");
 const align_util = @import("../lib/align.zig");
 
+/// Process mapping owner used to translate user buffers.
 pub const AddressSpace = address_space.AddressSpace;
 const page_size = addr.page_size;
 

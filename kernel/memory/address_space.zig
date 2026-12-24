@@ -23,9 +23,13 @@ const Mutex = @import("../core/sched/mutex.zig").Mutex;
 const percpu = @import("../core/percpu.zig");
 const spinlock = @import("../core/sync/spinlock.zig");
 
+/// Address in the machine's physical address space.
 pub const PhysAddr = addr.PhysAddr;
+/// Address in a virtual mapping.
 pub const VirtAddr = addr.VirtAddr;
+/// Architecture-independent page permissions and attributes.
 pub const PageFlags = hal.mmu_types.PageFlags;
+/// Number of bytes in a base page.
 pub const page_size = addr.page_size;
 
 /// Lowest valid user virtual address (first 64 KiB permanently unmapped to catch NULL derefs).

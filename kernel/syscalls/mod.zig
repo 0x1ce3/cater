@@ -11,7 +11,9 @@ const log = @import("../core/diagnostics/log.zig");
 const native_abi = @import("cater_abi").native;
 const proc_mod = @import("../process/process.zig");
 
+/// Linux ABI dispatcher for the selected guest architecture.
 pub const posix = @import("linux/mod.zig");
+/// Cater Native ABI dispatcher for capability operations.
 pub const native = @import("native/mod.zig");
 
 /// Supported syscall ABI personality identifiers.

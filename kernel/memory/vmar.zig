@@ -14,9 +14,13 @@ const hal = @import("../hal/hal.zig");
 const align_util = @import("../lib/align.zig");
 const ob = @import("../objects/object.zig");
 
+/// Address in a virtual mapping.
 pub const VirtAddr = addr.VirtAddr;
+/// Address in the machine's physical address space.
 pub const PhysAddr = addr.PhysAddr;
+/// Architecture-independent page permissions and attributes.
 pub const PageFlags = hal.mmu_types.PageFlags;
+/// Number of bytes in a base page.
 pub const page_size = addr.page_size;
 
 fn compareVirtAddr(a: u64, b: u64) std.math.Order {

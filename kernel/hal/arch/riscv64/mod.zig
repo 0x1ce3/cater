@@ -100,16 +100,25 @@ pub const PerCpu = struct {
 
 /// Trap vector management, syscall frame accessors, and U-mode entry.
 pub const Trap = struct {
+    /// Saved register state at the trap boundary.
     pub const TrapFrame = trap.TrapFrame;
+    /// Install the current CPU's trap entry point.
     pub const init = trap.init;
+    /// Bind architecture-neutral trap handlers.
     pub const setHooks = trap.setHooks;
+    /// Prepare a register image for the first user return.
     pub const initUserFrame = trap.initUserFrame;
     /// Resume a child with optional replacements for its stack and TLS.
     pub const cloneFrame = trap.cloneFrame;
+    /// Read the system call number from a7.
     pub const syscallNumber = trap.syscallNumber;
+    /// Read the argument registers a0 through a5.
     pub const syscallArgs = trap.syscallArgs;
+    /// Write a system call result into the saved a0.
     pub const setSyscallResult = trap.setSyscallResult;
+    /// Skip the completed ECALL instruction.
     pub const advanceSyscallPc = trap.advanceSyscallPc;
+    /// Restore the saved context and leave supervisor mode.
     pub const returnToUser = trap.returnToUser;
 };
 
@@ -173,7 +182,9 @@ pub const Context = struct {
 
 /// Symmetric multiprocessing primitives backed by SBI `sPI` and Limine MP handoff.
 pub const Smp = struct {
+    /// Request an interprocessor interrupt through firmware.
     pub const sendIpi = riscv_smp.sendIpi;
+    /// Release a secondary CPU through the boot handoff.
     pub const startSecondaryCpu = riscv_smp.startSecondaryCpu;
 };
 
@@ -197,11 +208,13 @@ pub const Time = struct {
 
 /// Early emergency debug console backed by SBI DBCN / legacy putchar.
 pub const Console = struct {
+    /// Emit one byte through the SBI debug console.
     pub const writeByte = sbi.debugConsoleWriteByte;
 };
 
 /// Firmware poweroff fallback via SBI SRST.
 pub const Power = struct {
+    /// Report the final exit state to firmware and halt.
     pub fn shutdown(failed: bool) noreturn {
         sbi.systemReset(.shutdown, if (failed) .system_failure else .no_reason);
     }

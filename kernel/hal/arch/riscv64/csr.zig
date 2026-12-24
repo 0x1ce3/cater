@@ -29,9 +29,13 @@ pub const Sie = struct {
 
 /// Supervisor Address Translation and Protection (`satp`) mode field values.
 pub const SatpMode = struct {
+    /// Disable page translation.
     pub const bare: u64 = 0;
+    /// Select three-level translation with 39-bit virtual addresses.
     pub const sv39: u64 = 8;
+    /// Select four-level translation with 48-bit virtual addresses.
     pub const sv48: u64 = 9;
+    /// Select five-level translation with 57-bit virtual addresses.
     pub const sv57: u64 = 10;
 };
 
