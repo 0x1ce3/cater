@@ -135,7 +135,7 @@ date -r /data/example -I
 ls -l /data
 ```
 
-[`touch`](../../userspace/apps/touch.zig) sets the access and modification times. Use `-a` or `-m` to change only one field, `-r FILE` to copy a reference pair and `-c` to skip missing targets. [`stat`](../../userspace/apps/stat.zig) shows UTC times. `%X`, `%Y`, `%Z` and `%W` print Unix seconds for access, modification, metadata change and birth. A missing birth time appears as `-` or zero seconds. `stat -L` follows the final link. `ls -lu` and `ls -lc` select access and change times. `date -r FILE` formats the last modification.
+[`touch`](../../userspace/apps/files/touch.zig) sets the access and modification times. Use `-a` or `-m` to change only one field, `-r FILE` to copy a reference pair and `-c` to skip missing targets. [`stat`](../../userspace/apps/files/stat.zig) shows UTC times. `%X`, `%Y`, `%Z` and `%W` print Unix seconds for access, modification, metadata change and birth. A missing birth time appears as `-` or zero seconds. `stat -L` follows the final link. `ls -lu` and `ls -lc` select access and change times. `date -r FILE` formats the last modification.
 
 `/tmp` keeps nanosecond fields. [FatFs](../subsystems/filesystem.md#file-times) stores access dates, two-second modification times and hundredths for creation, all in UTC. The example's modification time becomes `00:00:00` on `/data`. Change time is separate while mounted and uses the last modification time on remount.
 

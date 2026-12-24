@@ -3,7 +3,7 @@
 
 const std = @import("std");
 const cater = @import("cater");
-const out = @import("monitor_output.zig");
+const out = @import("output.zig");
 
 const usage = "usage: free [-b|-k|-m|-h]\nShow memory in bytes, KiB (default), MiB or human-readable units.\n";
 const Unit = enum { bytes, kib, mib, human };

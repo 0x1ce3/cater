@@ -6,6 +6,15 @@ const std = @import("std");
 const api = @import("posix.zig");
 const p = @import("cater_abi").posix;
 
+/// Bounded command grammar shared by the shell and service definitions.
+pub const parser = @import("command_line.zig");
+/// Checked unsigned and fixed-point decimal arguments.
+pub const number = @import("decimal.zig");
+/// Exact durations with unit suffixes.
+pub const duration = @import("duration.zig");
+/// Linux signal names and numbers.
+pub const signal = @import("signal_arg.zig").signal;
+
 /// Null-terminated array of borrowed, null-terminated environment strings.
 pub const Environment = [*:null]const ?[*:0]const u8;
 

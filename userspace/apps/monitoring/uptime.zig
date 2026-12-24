@@ -3,7 +3,7 @@
 
 const std = @import("std");
 const cater = @import("cater");
-const out = @import("monitor_output.zig");
+const out = @import("output.zig");
 
 const usage = "usage: uptime [-p]\nShow uptime, process and task counts, and 1, 5 and 15 minute loads.\n";
 

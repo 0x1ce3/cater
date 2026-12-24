@@ -16,9 +16,9 @@ pub const Options = struct {
     command: usize,
 };
 
-const signal = @import("signal_arg.zig").signal;
+const signal = @import("cater").command.signal;
 
-const duration = @import("duration.zig").parse;
+const duration = @import("cater").command.duration.parse;
 
 /// Parse options through the duration. Leave command arguments untouched.
 pub fn parse(args: []const [:0]const u8) !Options {

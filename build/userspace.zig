@@ -34,12 +34,13 @@ pub fn addApps(
     // DWARF for every executable would fill the boot partition even when
     // the loadable segments fit easily. Leave one program intact on request.
     var matched = false;
-    for (artifacts.user_apps) |app_name| {
-        if (!verification and std.mem.eql(u8, app_name, "utest")) continue;
+    for (artifacts.programs) |program| {
+        if (!verification and program.test_only) continue;
+        const app_name = program.name;
         const keep_symbols = if (symbols) |name| std.mem.eql(u8, name, app_name) else false;
         matched = matched or keep_symbols;
         const app_mod = b.createModule(.{
-            .root_source_file = b.path(if (std.mem.eql(u8, app_name, "utest")) "userspace/tests/utest.zig" else b.fmt("userspace/apps/{s}.zig", .{app_name})),
+            .root_source_file = b.path(program.source),
             .target = user_target,
             .optimize = optimize,
             .code_model = if (arch == .riscv64) .medany else .small,

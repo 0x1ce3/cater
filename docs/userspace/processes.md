@@ -185,7 +185,7 @@ The [read-only system records](../../kernel/fs/procfs/system.zig) use the same [
 
 `btime` is the Unix origin rounded down to whole seconds. IRQ duration, I/O wait, steal and guest times are not separately tracked. The counts for occupied file slots exclude anonymous memory and boot archive payloads. CPU rows are sampled in turn. Two opens can straddle an accounting update, and a task can migrate between CPU reads.
 
-[`top`](../../userspace/apps/top.zig) uses process clock deltas relative to elapsed time. Its `live` state covers sleeping and runnable processes. A multithreaded process can exceed 100% while each CPU row sums to 100% over a nonempty interval. Reports match previous measurements by PID or CPU ID. [`vmstat`](../../userspace/apps/vmstat.zig) uses the measured interval for interrupt and switch rates, including time spent printing. Its first row covers time since boot. Memory reported by [`free`](../../userspace/apps/free.zig) includes cached and slab memory within used bytes.
+[`top`](../../userspace/apps/monitoring/top.zig) uses process clock deltas relative to elapsed time. Its `live` state covers sleeping and runnable processes. A multithreaded process can exceed 100% while each CPU row sums to 100% over a nonempty interval. Reports match previous measurements by PID or CPU ID. [`vmstat`](../../userspace/apps/monitoring/vmstat.zig) uses the measured interval for interrupt and switch rates, including time spent printing. Its first row covers time since boot. Memory reported by [`free`](../../userspace/apps/monitoring/free.zig) includes cached and slab memory within used bytes.
 
 Suites 142–149 exercise [Linux readers](../../userspace/probes/linux/monitor.c), four pinned workers, load decay inputs, allocation pressure, file-cache reuse and eviction, task churn, [native copy boundaries](../../userspace/tests/monitor.zig) and both BusyBox builds. The [serial host test](../../tools/qemu/terminal_script.zig) changes the live `top` display and exits before the session recorder starts.
 
@@ -203,7 +203,7 @@ The read-only [procfs mount](../subsystems/filesystem.md#2-mount-topology--files
 
 A process record totals group CPU time. A task record uses the thread's own runtime, mask, placement and start time. Memory and descriptors belong to the process. An open file holds stable bytes for short reads, `pread64` and seeks. Path metadata advertises size zero until open. Directory numbers are captured at open and each subsequent path lookup checks the live object. Reopen to refresh. Separate opens can observe different instants. A zombie retains final statistics and an empty argument list until reaped. Its `cwd` and `exe` are unavailable.
 
-[`cater.procfs`](../../userspace/sdk/procfs.zig) detects incomplete files and links. [`pfiles`](../../userspace/apps/pfiles.zig) checks the inode after a verbose lookup and retries changes. A close and reopen of the same inode can still race this display. An unlinked file without a reverse path can have valid descriptor metadata and no printable path. Reopening a regular file through `fd/N` starts a fresh cursor. Anonymous streams, sockets and event objects reject reopen with `ENXIO`. Reopening a terminal invokes its device open rules, including slave locking and exclusive mode.
+[`cater.procfs`](../../userspace/sdk/procfs.zig) detects incomplete files and links. [`pfiles`](../../userspace/apps/monitoring/pfiles.zig) checks the inode after a verbose lookup and retries changes. A close and reopen of the same inode can still race this display. An unlinked file without a reverse path can have valid descriptor metadata and no printable path. Reopening a regular file through `fd/N` starts a fresh cursor. Anonymous streams, sockets and event objects reject reopen with `ENXIO`. Reopening a terminal invokes its device open rules, including slave locking and exclusive mode.
 
 All processes share one user identity. Arguments and open files are visible to peers. There are no environment, full memory map, namespace or writable control files. Linux [`sysinfo`](https://man7.org/linux/man-pages/man2/sysinfo.2.html) reports uptime rounded up to seconds, live tasks and managed and free RAM in bytes. The [system statistics](#system-monitoring) also supply load averages. Swap and untracked memory classes read zero.
 
@@ -219,7 +219,7 @@ Try [`ps`, `setsid` and `timeout -g`](../guides/terminal.md#process-groups-and-s
 - A stopped group that loses its last outside parent in the same session receives `SIGHUP` and then `SIGCONT`. Reparenting to PID 1 does not restore that relationship. A default terminal stop signal is ignored in an orphaned group. `SIGSTOP` still stops it.
 - [`wait4` and `waitid`](https://man7.org/linux/man-pages/man2/wait.2.html) consider only children. For `wait4`, zero selects the caller's group as of syscall entry, numbers below -1 select a named group, -1 selects any child and a positive PID names one child. `waitid` accepts `P_PID`, `P_PGID` or `P_ALL` and requires at least one of `WEXITED`, `WSTOPPED` and `WCONTINUED`. `WNOWAIT` leaves the event for a later call. With `WNOHANG`, an eligible child without a matching transition returns a zeroed record. No eligible children gives `ECHILD`. The optional [resource record](#cpu-time-and-resource-usage) is available on either wait. PID descriptors remain unsupported.
 
-The [native process list](../../abi/native/mod.zig) reports up to 64 running, stopped and unreaped processes. Each 52-byte record holds four IDs, a thread count, a state, a name length and a zero-padded 32-byte executable basename. The [viewer](../../userspace/apps/ps.zig) sorts by PID and replaces terminal controls in names. The snapshot omits command arguments and environment strings.
+The [native process list](../../abi/native/mod.zig) reports up to 64 running, stopped and unreaped processes. Each 52-byte record holds four IDs, a thread count, a state, a name length and a zero-padded 32-byte executable basename. The [viewer](../../userspace/apps/process/ps.zig) sorts by PID and replaces terminal controls in names. The snapshot omits command arguments and environment strings.
 
 Suites 70–75 exercise membership, orphaning, group delivery, concurrent waits, diagnostics and grouped deadlines. Repeat the [Linux probes](../../userspace/probes/linux/processes.c) using `musl-test` or `dynamic-test` with `--groups`, `--waitid` or `--job-signals`.
 
@@ -239,9 +239,9 @@ See the [Linux signal overview](https://man7.org/linux/man-pages/man7/signal.7.h
 
 ## Service supervision
 
-On a normal boot [init](../../userspace/apps/init.zig) binds the abstract local
+On a normal boot [init](../../userspace/init/main.zig) binds the abstract local
 sequenced-packet socket `cater.init` before it forks any children. The
-[client](../../userspace/apps/svc.zig) checks the peer PID. This is a single-user
+[client](../../userspace/init/svc.zig) checks the peer PID. This is a single-user
 system. Every local process can request changes. The socket carries one
 request and one reply per connection. PID 1 rejects truncated messages
 and ancillary file descriptors. Four nonblocking client slots expire
@@ -257,7 +257,7 @@ The console shell exits with status 100 for `poweroff`. PID 1 then
 closes the controller, cancels restarts, stops supervised groups and
 reaps their leaders before platform shutdown.
 
-The [manager](../../userspace/apps/service_manager.zig) parses a complete
+The [manager](../../userspace/init/manager.zig) parses a complete
 [configuration](../guides/services.md) into owned records and checks
 space for retiring children. Applying a file stages it on the data
 volume, syncs the file and renames it before changing the live table.

@@ -7,9 +7,8 @@ const cater = @import("cater");
 const p = cater.abi.posix;
 const api = cater.posix;
 const io = cater.io;
-const parser = @import("shell_parser.zig");
-const arg = @import("signal_arg.zig");
-const Pipeline = @import("shell_pipeline.zig").Pipeline(parser.max_stages);
+const parser = cater.command.parser;
+const Pipeline = @import("pipeline.zig").Pipeline(parser.max_stages);
 const modes_request = p.tty.TCSETS;
 
 const Job = struct {
@@ -180,7 +179,7 @@ pub const Manager = struct {
     fn select(self: *Manager, key: ?[]const u8) !*Job {
         if (key) |name| {
             if (name.len < 2 or name[0] != '%') return error.ExpectedJob;
-            const n = arg.decimal(name[1..]) catch return error.ExpectedJob;
+            const n = cater.command.number.decimal(name[1..]) catch return error.ExpectedJob;
             if (n < 1 or n > self.jobs.len or self.jobs[n - 1].number == 0) return error.NoSuchJob;
             return &self.jobs[n - 1];
         }
@@ -303,11 +302,11 @@ pub const Manager = struct {
             if (args.len < 2 or args.len > 3) return error.Usage;
             const sig = if (args.len == 2) p.SIGTERM else blk: {
                 if (args[1].len < 2 or args[1][0] != '-') return error.Usage;
-                break :blk arg.signal(args[1][1..]) catch return error.InvalidSignal;
+                break :blk cater.command.signal(args[1][1..]) catch return error.InvalidSignal;
             };
             const to = args[args.len - 1];
             if (std.mem.startsWith(u8, to, "%")) return (try self.select(to)).signal(sig);
-            const pid = arg.decimal(to) catch return error.ExpectedPid;
+            const pid = cater.command.number.decimal(to) catch return error.ExpectedPid;
             if (pid == 0 or pid > std.math.maxInt(i32)) return error.ExpectedPid;
             if (api.kill(@intCast(pid), sig) != 0) return error.Signal;
             return;

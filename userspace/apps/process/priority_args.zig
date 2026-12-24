@@ -2,7 +2,7 @@
 //! changing a target. No argument is converted through an unsigned wrap.
 
 const std = @import("std");
-const decimal = @import("signal_arg.zig").decimal;
+const decimal = @import("cater").command.number.decimal;
 const mem = std.mem;
 
 /// Signed nice adjustments and absolute values. The kernel clamps the latter.

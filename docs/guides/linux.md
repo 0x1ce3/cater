@@ -94,6 +94,6 @@ musl-test --futex
 dynamic-test --lifecycle
 ```
 
-[`threads`](../../userspace/apps/threads.zig) starts 1–16 workers with the [Cater SDK](../../userspace/sdk/thread.zig). It prints the process ID, each thread ID, its CPU and its affinity mask. On the default four-hart machine the last line reads `Joined 8 workers on 4 CPUs`.
+[`threads`](../../userspace/apps/process/threads.zig) starts 1–16 workers with the [Cater SDK](../../userspace/sdk/thread.zig). It prints the process ID, each thread ID, its CPU and its affinity mask. On the default four-hart machine the last line reads `Joined 8 workers on 4 CPUs`.
 
 Both Linux probes accept `--threads`, `--futex` and `--lifecycle`. The last check deliberately faults a child after another thread makes the page read-only. A warning for that child followed by `musl lifecycle passed` is expected. With a writable data disk, `musl-test --thread-mappings` checks concurrent page faults and writeback through a temporary file on `/data`. See [thread and futex support](../userspace/processes.md#threads-and-futexes) for limits.

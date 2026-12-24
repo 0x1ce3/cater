@@ -10,7 +10,7 @@ const mem = std.mem;
 const cater = @import("cater");
 const posix = cater.abi.posix;
 
-const parser = @import("shell_parser.zig");
+const parser = cater.command.parser;
 const Output = parser.Output;
 const Builtin = enum { exit, help, jobs, fg, bg, wait, kill, pwd, cd, mkdir, rmdir, rm, mv, sync, sysinfo, clear, poweroff };
 
@@ -34,7 +34,7 @@ pub fn main(args: []const [:0]const u8, env: cater.command.Environment) u8 {
     var line_buf: [parser.max_line]u8 = undefined;
     var cwd_buf: [4096]u8 = undefined;
 
-    var manager: @import("shell_jobs.zig").Manager = .{};
+    var manager: @import("jobs.zig").Manager = .{};
     manager.start() catch |err| {
         cater.io.eprint("sh: job control setup failed ({s})\n", .{@errorName(err)});
         return 1;
@@ -194,7 +194,7 @@ pub fn main(args: []const [:0]const u8, env: cater.command.Environment) u8 {
             .clear => cater.io.writeAll(1, "\x1b[2J\x1b[H"),
             .poweroff => {
                 cater.io.writeAll(1, "Powering off Cater...\n");
-                if (args.len == 2 and mem.eql(u8, args[1], "--init")) return @import("service_policy.zig").poweroff_status;
+                if (args.len == 2 and mem.eql(u8, args[1], "--init")) return cater.service.poweroff_status;
                 cater.native.debugPoweroff(0);
             },
         }

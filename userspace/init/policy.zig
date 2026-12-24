@@ -3,7 +3,7 @@
 //! so a complete replacement can be validated before changing a child.
 
 const std = @import("std");
-const parser = @import("shell_parser.zig");
+const parser = @import("cater").command.parser;
 const eql = std.mem.eql;
 
 /// Limits keep configuration, an update and the packet buffers on PID 1's stack.
@@ -14,8 +14,6 @@ pub const max_file = 3072;
 pub const config_path = "/data/services.conf";
 /// A control packet starts with the verb and a newline, then its argument.
 pub const max_packet = max_file + 32;
-/// Reserved normal exit of the console shell started with --init.
-pub const poweroff_status = 100;
 /// Supported operations on PID 1's control socket.
 pub const Action = enum { status, start, stop, restart, reload, apply, enable, disable, ready, wait };
 

@@ -4,8 +4,7 @@
 const std = @import("std");
 const mem = std.mem;
 
-/// Parse a complete decimal argument without signs or separators.
-pub const decimal = @import("decimal.zig").decimal;
+const decimal = @import("decimal.zig").decimal;
 
 /// Resolve a Linux signal name or number in the supported mask.
 pub fn signal(arg: []const u8) !u32 {

@@ -5,7 +5,7 @@ const std = @import("std");
 const cater = @import("cater");
 const api = cater.posix;
 const p = cater.abi.posix;
-const policy = @import("service_policy.zig");
+const policy = @import("policy.zig");
 
 /// Read one regular file, checking for an oversized suffix even after short reads.
 pub fn read(path: [*:0]const u8, buf: *[policy.max_file + 1]u8) ![]const u8 {

@@ -33,7 +33,7 @@ irqstat -i 10 -d 250ms -n 4
 cat /proc/interrupts
 ```
 
-[`irqstat`](../../userspace/apps/irqstat.zig) shows each source once with the destination CPU, hardware hart, controller context and attached devices. `-i` selects a decimal source. `-d` alone takes two samples. `-n` includes the first sample, whose delta is zero. A shared line can wake multiple devices. The `EXT` row counts external trap entries, each of which may drain several sources. See [interrupt routing](../subsystems/drivers.md#interrupt-routing) for details.
+[`irqstat`](../../userspace/apps/monitoring/irqstat.zig) shows each source once with the destination CPU, hardware hart, controller context and attached devices. `-i` selects a decimal source. `-d` alone takes two samples. `-n` includes the first sample, whose delta is zero. A shared line can wake multiple devices. The `EXT` row counts external trap entries, each of which may drain several sources. See [interrupt routing](../subsystems/drivers.md#interrupt-routing) for details.
 
 ### PCI interrupt modes
 

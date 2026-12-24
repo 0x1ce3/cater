@@ -153,11 +153,11 @@ A [circular buffer](../../kernel/fs/vfs/pipe_buffer.zig) starts with one page. T
 
 ## System log nodes
 
-[Devfs](../../kernel/fs/devfs.zig) publishes `/dev/kmsg` as a character device and reserves `/dev/log` for an optional Unix socket. Each successful bind creates a distinct socket inode. Lookup retains the current node under the namespace lock. Unlink detaches its name before releasing the reference. The [foreground receiver](../../userspace/apps/syslogd.zig) uses the bound socket identity for cleanup so an earlier owner cannot remove a replacement. Closing an ordinary socket alone leaves its pathname intact.
+[Devfs](../../kernel/fs/devfs.zig) publishes `/dev/kmsg` as a character device and reserves `/dev/log` for an optional Unix socket. Each successful bind creates a distinct socket inode. Lookup retains the current node under the namespace lock. Unlink detaches its name before releasing the reference. The [foreground receiver](../../userspace/services/syslogd.zig) uses the bound socket identity for cleanup so an earlier owner cannot remove a replacement. Closing an ordinary socket alone leaves its pathname intact.
 
 [Log streams](../../kernel/fs/vfs/log_stream.zig) retain the path node separately from the open instance. The [VFS](../../kernel/fs/vfs/vnode.zig) checks for byte access before accepting positional transfers or mappings. This keeps `/proc/kmsg` a regular file in directory listings while preserving its shared stream semantics. The [system call interface](../userspace/files.md#system-logs) documents copyout, clear marks and readiness.
 
-The [file receiver](../../userspace/apps/syslog_file.zig) opens only regular files for append, rejects a final symlink and checks the current file identity before renaming archives. The archive chain moves from the highest index down to zero. Each FAT32 rename uses normal journal protection. The entire sequence is not a single transaction. Use one service per output file, and send `SIGHUP` after an external rename.
+The [file receiver](../../userspace/services/syslog_file.zig) opens only regular files for append, rejects a final symlink and checks the current file identity before renaming archives. The archive chain moves from the highest index down to zero. Each FAT32 rename uses normal journal protection. The entire sequence is not a single transaction. Use one service per output file, and send `SIGHUP` after an external rename.
 
 ## File notifications
 

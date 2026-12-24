@@ -8,6 +8,8 @@ const events = @import("events.zig");
 const local = @import("local.zig");
 const command = @import("command.zig");
 
+/// Reserved normal exit of the console shell started with --init.
+pub const poweroff_status = 100;
 /// Abstract socket reserved by init before it forks the shell.
 pub const endpoint = "cater.init";
 /// Response bytes refer to the caller's buffer. Pending is only valid for wait.

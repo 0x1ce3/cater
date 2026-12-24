@@ -79,7 +79,7 @@ A [local address](https://man7.org/linux/man-pages/man7/ip.7.html) and a port fo
 
 ## IPv4 stream sockets
 
-The [POSIX SDK](../../userspace/sdk/posix.zig) supports blocking and nonblocking IPv4 TCP clients and [servers](#tcp-listeners). The syscall numbers follow the [Linux generic syscall table](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/unistd.h). See [httpget](../../userspace/apps/httpget.zig) for a complete caller.
+The [POSIX SDK](../../userspace/sdk/posix.zig) supports blocking and nonblocking IPv4 TCP clients and [servers](#tcp-listeners). The syscall numbers follow the [Linux generic syscall table](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/unistd.h). See [httpget](../../userspace/apps/network/httpget.zig) for a complete caller.
 
 1. Call [`socket`](https://man7.org/linux/man-pages/man2/socket.2.html) with `AF_INET`, `SOCK_STREAM` and protocol `0` or `IPPROTO_TCP`. Add `SOCK_CLOEXEC` to close this descriptor on a successful `execve`. Add `SOCK_NONBLOCK` to enable [nonblocking I/O](files.md#descriptor-flags-and-readiness).
 2. Build the peer with `SockAddrIn.init(address, port)` and pass its address to [`connect`](https://man7.org/linux/man-pages/man2/connect.2.html). Both constructor inputs use host byte order. The 16-byte [IPv4 address structure](https://man7.org/linux/man-pages/man7/ip.7.html) contains a native-endian family, a big-endian port and address, and eight padding bytes. The raw syscall copies 16 to 128 bytes and decodes the first 16.
@@ -104,7 +104,7 @@ For `sendmmsg` and `recvmmsg`, up to 64 entries share one retained socket. The r
 
 ## TCP listeners
 
-The [echo server](../../userspace/apps/echod.zig) demonstrates the complete passive open path. The syscall numbers follow the [Linux generic table](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/unistd.h). The SDK uses the same `SockAddrIn` representation for active and passive opens.
+The [echo server](../../userspace/services/echod.zig) demonstrates the complete passive open path. The syscall numbers follow the [Linux generic table](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/unistd.h). The SDK uses the same `SockAddrIn` representation for active and passive opens.
 
 1. Open `socket(AF_INET, SOCK_STREAM, 0)`. Use `bind` to select a local IPv4 address or `INADDR_ANY`. Port zero requests an ephemeral port. A nonlocal address returns `EADDRNOTAVAIL` and a conflicting binding returns `EADDRINUSE`. TCP and UDP have separate port spaces. A client can also bind before `connect`.
 2. Call `listen(fd, backlog)`. An unbound socket gets an ephemeral port automatically. Cater supports eight explicit TCP bindings and clamps the queue limit to 1–16. A new limit leaves existing children queued. Use `getsockname` to discover the port.
@@ -176,7 +176,7 @@ For group traffic `IP_PKTINFO` supplies the receiving unicast address in `ipi_sp
 
 ### Connected UDP
 
-The [`udp` client](../../userspace/apps/udp.zig) uses `connect` and `sendmsg`, followed by `read` or `recvmsg`. See the [two-way demo](../guides/networking.md#udp-client-and-server) for host and guest commands.
+The [`udp` client](../../userspace/apps/network/udp.zig) uses `connect` and `sendmsg`, followed by `read` or `recvmsg`. See the [two-way demo](../guides/networking.md#udp-client-and-server) for host and guest commands.
 
 1. Use [`connect`](https://man7.org/linux/man-pages/man2/connect.2.html) with a valid IPv4 destination and nonzero port. This operation selects a peer without sending a handshake. A wildcard binding reports the selected source address while connected. `getpeername` returns the selected peer.
 2. `write`, `writev`, or a send without a destination uses the selected peer. An explicit `sendto` or `sendmsg` destination overrides it for that packet alone. Only incoming datagrams matching both peer address and port enter the receive queue. A valid empty packet is readable and consumes one receive operation.

@@ -27,6 +27,11 @@ pub fn register(b: *std.Build, guest_mod: *std.Build.Module, abi_mod: *std.Build
                 .optimize = .debug,
             }),
         });
+        if (std.mem.eql(u8, path, "userspace/host_tests.zig")) {
+            const sdk = b.createModule(.{ .root_source_file = b.path("userspace/sdk/cater.zig") });
+            sdk.addImport("cater_abi", abi_mod);
+            t.root_module.addImport("cater", sdk);
+        }
         if (std.mem.eql(u8, path, "kernel/host_tests.zig")) {
             deps.addLwext4(b, t.root_module, &.{}, ext4);
             deps.addFatFs(b, t.root_module, &.{});

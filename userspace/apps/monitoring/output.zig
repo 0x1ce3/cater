@@ -6,7 +6,7 @@ const cater = @import("cater");
 const api = cater.posix;
 const stats = cater.abi.native.monitor;
 const p = cater.abi.posix;
-const args = @import("monitor_args.zig");
+const args = @import("args.zig");
 
 /// Format one bounded row and complete any short writes.
 pub fn print(comptime fmt: []const u8, values: anytype) !void {

@@ -2,7 +2,7 @@
 //! the kernel, so malformed input cannot install one side of a limit.
 
 const std = @import("std");
-const decimal = @import("signal_arg.zig").decimal;
+const decimal = @import("cater").command.number.decimal;
 
 /// Missing halves preserve the caller's previous value.
 pub const Pair = struct {

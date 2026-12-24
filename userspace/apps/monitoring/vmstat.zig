@@ -3,9 +3,9 @@
 
 const std = @import("std");
 const cater = @import("cater");
-const out = @import("monitor_output.zig");
-const args = @import("monitor_args.zig");
-const decimal = @import("decimal.zig").decimal;
+const out = @import("output.zig");
+const args = @import("args.zig");
+const decimal = cater.command.number.decimal;
 
 const usage = "usage: vmstat [delay [count]]\n" ++
     "Show memory, task and CPU statistics. Delay accepts seconds or ms. Defaults to one report since boot.\n";

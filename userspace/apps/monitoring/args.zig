@@ -3,7 +3,7 @@
 
 const std = @import("std");
 const mem = std.mem;
-const number = @import("decimal.zig");
+const number = @import("cater").command.number;
 
 /// Sampling defaults. Unset count means continuous only on a foreground tty.
 pub const Options = struct {

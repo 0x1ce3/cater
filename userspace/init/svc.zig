@@ -5,7 +5,7 @@ const std = @import("std");
 const cater = @import("cater");
 const api = cater.posix;
 const io = cater.io;
-const policy = @import("service_policy.zig");
+const policy = @import("policy.zig");
 
 const usage =
     \\usage: svc status [NAME] | start NAME | stop NAME | restart NAME
@@ -41,7 +41,7 @@ fn run(args: []const [:0]const u8) !void {
     switch (action) {
         .apply => {
             if (args.len != 3) return error.Usage;
-            arg = try @import("service_io.zig").read(args[2].ptr, &data);
+            arg = try @import("config.zig").read(args[2].ptr, &data);
             var staged: policy.Plan = .{};
             var line: usize = 0;
             staged.parse(arg, &line) catch |err| {

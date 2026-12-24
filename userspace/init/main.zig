@@ -7,8 +7,7 @@ const cater = @import("cater");
 const api = cater.posix;
 const p = cater.abi.posix;
 const local = cater.local;
-const Manager = @import("service_manager.zig").Manager;
-const policy = @import("service_policy.zig");
+const Manager = @import("manager.zig").Manager;
 
 fn nowMs() u64 {
     var ts: p.Timespec = .{};
@@ -59,7 +58,7 @@ fn reap(manager: *Manager, shell: *u32, initial: *const p.tty.Termios) bool {
         const code: u8 = @intCast(if (sig != 0) 128 + sig else (status >> 8) & 255);
         if (child == shell.*) {
             shell.* = 0;
-            if (code == policy.poweroff_status) return true;
+            if (code == cater.service.poweroff_status) return true;
             reclaim(initial, code);
         } else manager.exited(@intCast(child), code, nowMs());
     }

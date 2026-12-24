@@ -3,8 +3,8 @@
 
 const std = @import("std");
 const cater = @import("cater");
-const args = @import("monitor_args.zig");
-const out = @import("monitor_output.zig");
+const args = @import("args.zig");
+const out = @import("output.zig");
 const native = cater.abi.native;
 const usage = "usage: irqstat [-i irq] [-d delay] [-n count]\n" ++
     "Display external IRQ claims, their target and devices. Delay accepts seconds or ms.\n";

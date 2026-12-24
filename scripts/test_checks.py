@@ -177,7 +177,7 @@ class Checks(unittest.TestCase):
     def test_scope(self):
         self.assertEqual(scope(["README.md", "docs/guide.md"], False), "docs")
         self.assertEqual(scope(["scripts/check_docs.py"], False), "host")
-        for path in ["build.zig", "userspace/apps/init.zig", "kernel/main.zig", ".github/workflows/ci.yml", "unknown"]:
+        for path in ["build.zig", "userspace/init/main.zig", "kernel/main.zig", ".github/workflows/ci.yml", "unknown"]:
             self.assertEqual(scope(["README.md", path], False), "integration")
         self.assertEqual(scope([], True), "full")
 

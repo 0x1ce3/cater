@@ -4,7 +4,7 @@
 
 const std = @import("std");
 const mem = std.mem;
-const digits = @import("decimal.zig");
+const digits = @import("cater").command.number;
 const unit = std.time.us_per_s;
 const Args = []const [:0]const u8;
 const default_output = "/tmp/typescript";

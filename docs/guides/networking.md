@@ -178,7 +178,7 @@ Use `httpget -6 http://example.com/` for a name or `httpget http://[2001:db8::7]
 
 ### TCP transfers
 
-Run `zig build tcp-echo` in a host terminal to start a concurrent echo server on `127.0.0.1:53538`. Boot Cater with `zig build run` in another terminal. In the guest, use [`tcp`](../../userspace/apps/tcp.zig) to send a pipe or file, then measure four simultaneous streams.
+Run `zig build tcp-echo` in a host terminal to start a concurrent echo server on `127.0.0.1:53538`. Boot Cater with `zig build run` in another terminal. In the guest, use [`tcp`](../../userspace/apps/network/tcp.zig) to send a pipe or file, then measure four simultaneous streams.
 
 ```sh
 echo Cater | tcp 10.0.2.2 53538 -

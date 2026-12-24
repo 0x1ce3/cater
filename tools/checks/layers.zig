@@ -107,8 +107,8 @@ test "production sources respect kernel layering and userspace isolation" {
 }
 
 test "reject upward imports and CPU switches but ignore comments and strings" {
-    try testing.expectError(error.TestImport, checkFile("userspace/apps/cat.zig",
-        \\const runner = @import("../tests/support.zig");
+    try testing.expectError(error.TestImport, checkFile("userspace/apps/files/cat.zig",
+        \\const runner = @import("../../tests/support.zig");
     ));
     try checkFile("kernel/tests/io.zig",
         \\const vfs = @import("../fs/vfs/mod.zig");

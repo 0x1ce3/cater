@@ -8,7 +8,7 @@ const api = cater.posix;
 const p = cater.abi.posix;
 const io = cater.io;
 const options = @import("recording.zig");
-const relay = @import("terminal_relay.zig");
+const relay = @import("relay.zig");
 const Transcript = @import("transcript.zig").Transcript;
 
 const usage = "usage: script [-aqef] [-t timing] [-c command] [output] [-- program args...]\n" ++

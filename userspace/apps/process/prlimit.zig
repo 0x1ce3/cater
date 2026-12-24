@@ -7,7 +7,7 @@ const api = cater.posix;
 const io = cater.io;
 const p = cater.abi.posix;
 const syntax = @import("limit_args.zig");
-const decimal = @import("signal_arg.zig").decimal;
+const decimal = cater.command.number.decimal;
 const eql = std.mem.eql;
 
 const usage =

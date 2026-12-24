@@ -150,7 +150,7 @@ The shared cache holds at most 64 pages per file and writes modified bytes back 
 
 ## Descriptor flags and readiness
 
-The [SDK](../../userspace/sdk/posix.zig) exposes [`fcntl`](https://man7.org/linux/man-pages/man2/fcntl.2.html), [`ppoll`](https://man7.org/linux/man-pages/man2/poll.2.html) and a millisecond `poll` wrapper. The kernel uses the [generic Linux syscall numbers](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/unistd.h). [`echod`](../../userspace/apps/echod.zig) shows how a single process can serve multiple clients.
+The [SDK](../../userspace/sdk/posix.zig) exposes [`fcntl`](https://man7.org/linux/man-pages/man2/fcntl.2.html), [`ppoll`](https://man7.org/linux/man-pages/man2/poll.2.html) and a millisecond `poll` wrapper. The kernel uses the [generic Linux syscall numbers](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/unistd.h). [`echod`](../../userspace/services/echod.zig) shows how a single process can serve multiple clients.
 
 | Operation | Scope and effect |
 | --- | --- |
@@ -169,7 +169,7 @@ Each `PollFd` occupies eight bytes. Set `fd` and `events` before calling `ppoll(
 
 A null timeout waits indefinitely. A zero `Timespec` takes one snapshot. Positive timeouts use the monotonic clock and round up to microseconds. The SDK's `poll` accepts a negative millisecond count for an indefinite wait. Up to 64 entries are allowed. An optional eight-byte signal mask replaces the blocked set for the wait. On interruption the signal frame restores the original mask when the handler returns. The kernel [subscribes before sampling](../architecture/concurrency-and-smp.md#io-waits-and-deadlines) and rescans on a matching event or deadline. Each scan reacquires the current file for each descriptor. No driver lock or descriptor reference spans the sleep. A readiness result can become stale if an alias consumes the data first.
 
-Use `cater.native.ioStats(&stats)` around a call to measure the current thread. The 40-byte `IoStats` record has five cumulative `u64` fields. `scans` counts descriptor passes. `sleeps` counts actual I/O parks, including transport waits. `notifications` and `timeouts` count the winning wakeups. `avoided_sleeps` counts a notification or deadline observed just before parking. Other scheduling, timer interrupts and ordinary blocking pipe reads do not contribute. The [mixed echo server](../../userspace/apps/muxd.zig) prints the sleep and wake totals at exit.
+Use `cater.native.ioStats(&stats)` around a call to measure the current thread. The 40-byte `IoStats` record has five cumulative `u64` fields. `scans` counts descriptor passes. `sleeps` counts actual I/O parks, including transport waits. `notifications` and `timeouts` count the winning wakeups. `avoided_sleeps` counts a notification or deadline observed just before parking. Other scheduling, timer interrupts and ordinary blocking pipe reads do not contribute. The [mixed echo server](../../userspace/services/muxd.zig) prints the sleep and wake totals at exit.
 
 The [`pselect6` syscall](https://man7.org/linux/man-pages/man2/select.2.html) accepts an exclusive upper bound and separate read, write and exception sets. The SDK's `pselect` and musl's `select` use the same [wait path](../../kernel/syscalls/linux/multiplex.zig) as `ppoll`. The kernel accepts bounds up to 1024 and copies only the necessary 64-bit words. Each selected fd below the bound must be open and below 64 or the call fails with `EBADF`. Empty sets work as timed waits. Readiness counts bits across all sets, so the same fd can count twice. Hangup wakes readers and errors wake both readers and writers. The exception set reports priority data.
 
@@ -214,4 +214,4 @@ The default delivers level-triggered events. `EPOLLET` reports new activity. Use
 | Regular files | Registration fails with `EPERM`. The SDK wait set uses `poll` for redirected regular files. |
 | Other flags | Exclusive wake and power management flags are unsupported. |
 
-The [echo servers](../../userspace/apps/echo_loop.zig) use `cater.events.WaitSet` with one slot per descriptor. Keep the same slot across waits. Call `remove` before closing or replacing an fd. The caller closes each watched file. Deinitializing the set closes only its own descriptor.
+The [echo servers](../../userspace/services/echo_loop.zig) use `cater.events.WaitSet` with one slot per descriptor. Keep the same slot across waits. Call `remove` before closing or replacing an fd. The caller closes each watched file. Deinitializing the set closes only its own descriptor.

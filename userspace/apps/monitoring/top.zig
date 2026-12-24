@@ -8,8 +8,8 @@ const api = cater.posix;
 const abi = cater.abi.native;
 const p = cater.abi.posix;
 const monitor = cater.monitor;
-const out = @import("monitor_output.zig");
-const args = @import("monitor_args.zig");
+const out = @import("output.zig");
+const args = @import("args.zig");
 
 const usage = "usage: top [-b1m] [-n count] [-d delay] [-p pid] [-l rows]\n" ++
     "Use -b for batch, -1 for per-CPU rows, -m to sort by RSS and -p 0 for self.\n" ++
