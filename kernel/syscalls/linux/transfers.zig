@@ -5,6 +5,7 @@
 const std = @import("std");
 const abi = @import("cater_abi").posix;
 const copy = @import("../../memory/usercopy.zig");
+const devfs = @import("../../fs/devfs.zig");
 const vfs = @import("../../fs/vfs/mod.zig");
 const pipe = vfs.pipe;
 const Socket = @import("../../net/socket/mod.zig").Socket;
@@ -71,7 +72,7 @@ const Request = struct {
                     const socket = Socket.fromFile(file) orelse return error.InvalidArgument;
                     if (socket.socketType() != abi.SOCK_STREAM) return error.InvalidArgument;
                 },
-                .char_dev => if (!vfs.devfs.isNullOrZero(file.vnode)) return error.InvalidArgument,
+                .char_dev => if (!devfs.isNullOrZero(file.vnode)) return error.InvalidArgument,
                 else => return error.InvalidArgument,
             }
         }

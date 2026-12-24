@@ -13,6 +13,7 @@ const mm_frame = @import("../../memory/frame.zig");
 const mm_as = @import("../../memory/address_space.zig");
 const mm_usercopy = @import("../../memory/usercopy.zig");
 const scheduler = @import("../../core/sched/scheduler.zig");
+const devfs = @import("../../fs/devfs.zig");
 const vfs = @import("../../fs/vfs/mod.zig");
 const entropy = @import("../../drivers/entropy/service.zig");
 const messages = @import("messages.zig");
@@ -233,14 +234,14 @@ fn sysIoctl(proc: *Process, raw: u64, request: u32, arg: u64) i64 {
     }
     if (@import("../../net/socket/mod.zig").Socket.fromFile(file) != null)
         return @import("interfaces.zig").ioctl(proc, request, arg);
-    if (vfs.devfs.isRtc(file.vnode)) {
+    if (devfs.isRtc(file.vnode)) {
         if (request != posix.RTC_RD_TIME) return negErrno(.ENOTTY);
         const ns = @import("../../drivers/system/clock.zig").sample() orelse return negErrno(.ENODEV);
         const record = posix.RtcTime.fromNs(ns);
         mm_usercopy.writeUserValue(posix.RtcTime, proc.image.space, arg, &record) catch |e| return mapError(e);
         return 0;
     }
-    const handle = vfs.devfs.terminalHandle(file.vnode) orelse return negErrno(.ENOTTY);
+    const handle = devfs.terminalHandle(file.vnode) orelse return negErrno(.ENOTTY);
     return @import("terminal.zig").ioctl(proc, handle, request, arg) catch |err| return mapError(err);
 }
 

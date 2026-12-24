@@ -1,99 +1,43 @@
-//! Layer 3 Virtual Filesystem (VFS) Executive facade.
-//!
-//! Coordinates mounting of the Limine USTAR Initrd (`tarfs` at `/`), writable
-//! volatile ext2 (`/tmp`), persistent data at `/data`, read-only media at `/media`, device tree
-//! (`devfs` at `/dev`) and process inspection at `/proc`, exposing unified `FileObject` open/stat/mkdir/unlink
-//! and anonymous `pipe` creation to `subsystems/proc` and `personalities/`.
+//! Layer 3 filesystem operations shared by processes and system calls.
+//! Mount lookup retains nodes. Only startup publishes the ready namespace.
 
 const std = @import("std");
 const mem = std.mem;
-const block = @import("../../drivers/block/device.zig");
-const fatfs = @import("../fat/vfs.zig");
-const extfs = @import("../ext/extfs.zig");
-const boot_info = @import("../../boot/boot_info.zig");
 const mm_slab = @import("../../memory/slab.zig");
-const log = @import("../../core/diagnostics/log.zig");
 const posix_abi = @import("cater_abi").posix;
 
+/// Node operations and lifetime.
 pub const vnode = @import("vnode.zig");
+/// Open file descriptions.
 pub const file_object = @import("file_object.zig");
+/// Mount table and path lookup.
 pub const mount_mod = @import("mount.zig");
-pub const tarfs = @import("../tarfs.zig");
-pub const devfs = @import("../devfs.zig");
+/// Anonymous pipe endpoints.
 pub const pipe = @import("pipe.zig");
 
+/// Retained filesystem node.
 pub const Vnode = vnode.Vnode;
+/// Filesystem error set.
 pub const VfsError = vnode.VfsError;
+/// Kind of a directory entry.
 pub const NodeKind = vnode.NodeKind;
+/// File metadata.
 pub const NodeStat = vnode.NodeStat;
+/// One directory entry.
 pub const DirEntry = vnode.DirEntry;
+/// One open file description.
 pub const FileObject = file_object.FileObject;
 
-var vfs_ready: bool = false;
+var vfs_ready = std.atomic.Value(bool).init(false);
 
-/// Mounts `/`, `/tmp`, `/dev` and `/proc` from `BootInfo.modules`.
-pub fn initFromBootInfo(info: *const boot_info.BootInfo) VfsError!void {
-    const gpa = mm_slab.allocator();
-
-    // Locate the USTAR Initrd boot module, if provided by Limine.
-    var initrd_bytes: []const u8 = &.{};
-    var initrd_path: []const u8 = "volatile ext2";
-    if (info.modules.len > 0) {
-        initrd_bytes = info.modules[0].bytes();
-        initrd_path = info.modules[0].path;
-    }
-
-    const root_node = if (initrd_bytes.len > 0)
-        try tarfs.mountFromBytes(gpa, initrd_bytes)
-    else
-        try extfs.temporary(gpa);
-    defer root_node.release();
-    try mount_mod.mount("/", root_node);
-
-    const tmp_root = try extfs.temporary(gpa);
-    defer tmp_root.release();
-    try mount_mod.mount("/tmp", tmp_root);
-
-    const dev_root = devfs.rootVnode();
-    defer dev_root.release();
-    try mount_mod.mount("/dev", dev_root);
-
-    const proc_root = try @import("../procfs/mod.zig").root();
-    defer proc_root.release();
-    try mount_mod.mount("/proc", proc_root);
-
-    vfs_ready = true;
-    log.info(.vfs, "Mounted VFS: / ({s}, {d} module bytes), /tmp (volatile ext2), /dev (devfs), /proc (procfs)", .{
-        initrd_path,
-        initrd_bytes.len,
-    });
-}
-
-/// Mounts the optional writable disk before any application starts.
-pub fn mountData(disk: block.Device) VfsError!void {
-    var family: @import("../ext/lwext4.zig").Family = undefined;
-    const ext = @import("../ext/lwext4.zig").present(disk) catch return error.IoError;
-    var fat_label: []const u8 = undefined;
-    const root = if (ext) try extfs.mount(mm_slab.allocator(), disk, &family) else try fatfs.mount(mm_slab.allocator(), disk, &fat_label);
-    defer root.release();
-    try mount_mod.mount("/data", root);
-    log.info(.vfs, "Mounted /data ({s})", .{if (ext) @tagName(family) else fat_label});
-}
-
-/// Probe read-only sources before starting PID 1. Skip unrelated boot disks.
-pub fn mountMedia(disk: block.Device) VfsError!bool {
-    const media = @import("../media/mod.zig");
-    const family = try media.detect(disk) orelse return false;
-    const root = try media.mount(mm_slab.allocator(), disk, family);
-    defer root.release();
-    try mount_mod.mount("/media", root);
-    log.info(.vfs, "Mounted /media ({s}, read-only)", .{@tagName(family)});
-    return true;
+/// Publish the essential mounts before the first process can look them up.
+pub fn publish() void {
+    vfs_ready.store(true, .release);
 }
 
 /// Returns true once the VFS root and core mounts are online.
 pub fn isReady() bool {
-    return vfs_ready;
+    return vfs_ready.load(.acquire);
 }
 
 /// Open relative to an optional directory. A null base selects the root.

@@ -40,5 +40,5 @@ Inspired by Zircon and seL4 capability tables, access control is attached to **h
 
 ## 4. Executive Subsystems & ABI Personalities (`kernel/`, `kernel/syscalls/`)
 
-- **`kernel/startup/services.zig`**: Defines the `ExecutiveSubsystem` descriptor and registry contract so Phase 2 in-kernel services (VFS, block/network stacks) plug in cleanly via well-typed `Channel` endpoints and `VmObject` buffers.
+- [Startup](../../kernel/startup/) wires device discovery, mounts and PID 1. Services expose their own interfaces.
 - **`kernel/syscalls/mod.zig`**: Defines the `SyscallPersonality` ABI dispatch interface separating syscall calling conventions (`cater_native` vs planned `posix_linux`) from Layer 2/3 kernel mechanisms.

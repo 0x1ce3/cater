@@ -18,21 +18,17 @@ const scheduler = @import("core/sched/scheduler.zig");
 const FbConsole = @import("drivers/video/fb_console.zig").FbConsole;
 const platform = @import("drivers/platform.zig");
 const serial = @import("drivers/serial/console.zig");
-const virtio_mmio = @import("drivers/bus/virtio_mmio.zig");
-const virtio_pci = @import("drivers/bus/virtio_pci.zig");
-const virtio_net = @import("drivers/net/virtio_net.zig");
-const ethernet = @import("drivers/net/device.zig");
-const virtio_blk = @import("drivers/block/virtio_blk.zig");
-const rng = @import("drivers/entropy/device.zig");
-const virtio_rng = @import("drivers/entropy/virtio_rng.zig");
 const interrupts = @import("drivers/irq/platform.zig");
 const power = @import("drivers/system/power.zig");
 const mm_frame = @import("memory/frame.zig");
 const mm_slab = @import("memory/slab.zig");
 const mm_kernel = @import("memory/kernel_space.zig");
-const subsystems = @import("startup/services.zig");
+const mounts = @import("startup/mounts.zig");
+const process = @import("process/process.zig");
+const entropy = @import("drivers/entropy/service.zig");
+const terminal = @import("tty/console.zig");
+const net = @import("net/mod.zig");
 const personalities = @import("syscalls/mod.zig");
-const ktest = @import("tests/mod.zig");
 
 // Ensure the Limine boot adapter and its request sections are linked into the kernel binary.
 comptime {
@@ -120,57 +116,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     const source = time.initWall(rtc_ns, if (build_options.clock == .uptime) null else info.boot_timestamp);
     log.info(.boot, "Wall clock source={s} epoch_us={d}", .{ @tagName(source), time.epochUs() });
 
-    var drives: virtio_blk.Drives = .{};
-    var nics: [@import("cater_abi").net_link.capacity]ethernet.Device = undefined;
-    var nic_count: usize = 0;
-    var entropy: ?rng.Device = null;
-    const allocator = mm_slab.allocator();
-    if (board.tree) |dt| {
-        var slots = virtio_mmio.Iterator{ .tree = dt, .domain = interrupts.routing() };
-        while (slots.next()) |regs| {
-            if (regs.id == 1 and nic_count < nics.len and interrupts.controller() != null) {
-                if (virtio_net.probe(.{ .mmio = regs }, regs.irq, allocator)) |dev| {
-                    nics[nic_count] = dev;
-                    nic_count += 1;
-                }
-            }
-            if (regs.id == 2) _ = drives.probe(.{ .mmio = regs }, allocator);
-            if (regs.id == 4 and entropy == null and interrupts.controller() != null)
-                entropy = virtio_rng.probe(.{ .mmio = regs }, regs.irq, allocator);
-        }
-    }
-    if (board.pciHost(allocator)) |host| {
-        var bus = host;
-        bus.prepare(build_options.pci_assignment) catch |err| log.warn(.pci, "PCI resource validation failed ({s})", .{@errorName(err)});
-        var messages = interrupts.messages(bus.msi_parent);
-        while (bus.next()) |ep| {
-            const id = virtio_pci.deviceId(ep) orelse continue;
-            if (id == 1 and (nic_count == nics.len or interrupts.controller() == null)) continue;
-            if (id == 4 and (entropy != null or interrupts.controller() == null)) continue;
-            defer messages.cancel();
-            const regs = virtio_pci.Registers.init(ep, &messages) catch |err| {
-                log.warn(.pci, "Skipping VirtIO device {x} ({s})", .{ ep.device, @errorName(err) });
-                continue;
-            };
-            if (id == 1) {
-                if (virtio_net.probe(.{ .pci = regs }, ep.irq, allocator)) |dev| {
-                    regs.describe(ep, dev.irq);
-                    messages.commit(dev.irq);
-                    nics[nic_count] = dev;
-                    nic_count += 1;
-                }
-            }
-            if (id == 2 and drives.probe(.{ .pci = regs }, allocator)) regs.describe(ep, null);
-            if (id == 4) {
-                entropy = virtio_rng.probe(.{ .pci = regs }, ep.irq, allocator);
-                if (entropy) |dev| {
-                    regs.describe(ep, dev.irq);
-                    messages.commit(dev.irq);
-                }
-            }
-        }
-        bus.publish();
-    }
+    var devices = @import("startup/devices.zig").discover(&board, mm_slab.allocator());
 
     // 7. Wire scheduler, IPI, timer, and panic stop hooks, then enable interrupts on BSP.
     // This frame remains on the BSP idle stack for the lifetime of the kernel.
@@ -191,7 +137,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
         .on_software_ipi = scheduler.onSoftwareIpi,
         .on_external_irq = handleExternalIrq,
         .on_syscall = personalities.handleUserSyscall,
-        .on_exception = subsystems.proc.process.handleTrapException,
+        .on_exception = process.handleTrapException,
         .on_user_trap = scheduler.enterKernel,
         .on_user_return = returnToUser,
         .on_irq_exit = scheduler.onIrqExit,
@@ -208,46 +154,35 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     log.info(.smp, "SMP cluster ready: {d}/{d} CPUs online", .{ online, percpu.totalCount() });
 
     // 9. Initialize Layer 3 Executive Subsystems and Layer 4 ABI Personalities.
-    if (entropy) |device| {
-        subsystems.entropy.start(device, interrupts.controller().?, @intCast(percpu.current().arch_id));
+    if (devices.entropy) |device| {
+        entropy.start(device, interrupts.controller().?, @intCast(percpu.current().arch_id));
     } else log.warn(.entropy, "No entropy device, omitting AT_RANDOM", .{});
-    subsystems.initAll(info);
-    _ = scheduler.spawn("child-reaper", subsystems.proc.process.reapDetached, 0, 0) catch @panic("failed to spawn child reaper");
-    if (drives.writable) |disk| {
-        subsystems.vfs.mountData(disk) catch |err| {
+    mounts.mountRoots(info) catch |err| {
+        log.fatal(.vfs, "Cannot mount the root namespace ({s})", .{@errorName(err)});
+        @panic("root filesystem initialization failed");
+    };
+    _ = scheduler.spawn("child-reaper", process.reapDetached, 0, 0) catch @panic("failed to spawn child reaper");
+    if (devices.drives.writable) |disk| {
+        mounts.mountData(disk) catch |err| {
             log.warn(.vfs, "Skipping /data ({s})", .{@errorName(err)});
         };
     }
-    for (drives.sources[0..drives.count]) |disk| {
-        const mounted = subsystems.vfs.mountMedia(disk) catch |err| {
+    for (devices.drives.sources[0..devices.drives.count]) |disk| {
+        const mounted = mounts.mountMedia(disk) catch |err| {
             log.warn(.vfs, "Skipping /media ({s})", .{@errorName(err)});
             continue;
         };
         if (mounted) break;
     }
-    subsystems.net.start(nics[0..nic_count], mm_slab.allocator(), interrupts.controller(), @intCast(percpu.current().arch_id)) catch |err| {
+    net.start(devices.nics[0..devices.nic_count], mm_slab.allocator(), interrupts.controller(), @intCast(percpu.current().arch_id)) catch |err| {
         log.warn(.net, "Network unavailable ({s})", .{@errorName(err)});
     };
     personalities.init();
 
     if (build_options.ktest) {
-        _ = scheduler.spawn("ktest-main", ktest.runAll, 0, 0) catch @panic("failed to spawn ktest thread");
+        _ = scheduler.spawn("ktest-main", @import("tests/mod.zig").runAll, 0, 0) catch @panic("failed to spawn ktest thread");
     } else {
-        const init_path = parseInitPath(info.cmdline);
-        const init_pid = subsystems.proc.process.spawnFromVfs(
-            null,
-            init_path,
-            &.{init_path},
-            &.{ "PATH=/bin", "TERM=ansi" },
-        ) catch |e| {
-            log.fatal(.boot, "Failed to spawn PID 1 '{s}': {s}", .{ init_path, @errorName(e) });
-            @panic("PID 1 spawn failed");
-        };
-        log.info(.boot, "Cater Kernel ready on {d} CPUs; spawned PID {d} ({s}) in U-mode", .{
-            online,
-            init_pid,
-            init_path,
-        });
+        @import("startup/userspace.zig").launch(info.cmdline, online);
     }
 
     // BSP transitions into its per-CPU idle loop.
@@ -257,17 +192,6 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
         }
         hal.Cpu.halt();
     }
-}
-
-fn parseInitPath(cmdline: []const u8) []const u8 {
-    var it = std.mem.tokenizeScalar(u8, cmdline, ' ');
-    while (it.next()) |tok| {
-        if (std.mem.startsWith(u8, tok, "init=")) {
-            const val = tok["init=".len..];
-            if (val.len > 0) return val;
-        }
-    }
-    return "/bin/init";
 }
 
 fn writeFramebuffer(context: *anyopaque, bytes: []const u8) void {
@@ -284,12 +208,12 @@ fn handleTick() void {
     // A single CPU advances shared timers after releasing its run queue.
     if (percpu.currentCpuId() == 0) {
         @import("fs/vfs/log_stream.zig").onTick();
-        subsystems.proc.process.timers.onTick();
+        process.timers.onTick();
     }
 }
 
 fn returnToUser(frame: *anyopaque) void {
-    subsystems.proc.process.signal.onUserReturn(frame);
+    process.signal.onUserReturn(frame);
     scheduler.resumeUser();
 }
 
@@ -315,11 +239,11 @@ fn handleExternalIrq() void {
             _ = percpu.current().external_count.fetchAdd(1, .monotonic);
             counted = true;
         }
-        const serial_irq = serial.handleIrq(irq_id, subsystems.terminal.receive);
+        const serial_irq = serial.handleIrq(irq_id, terminal.receive);
         // PCI INTx lines can be shared. Acknowledge all matching devices
         // before completing the interrupt at the controller.
-        const net_irq = subsystems.net.handleIrq(irq_id);
-        const entropy_irq = subsystems.entropy.handleIrq(irq_id);
+        const net_irq = net.handleIrq(irq_id);
+        const entropy_irq = entropy.handleIrq(irq_id);
         if (!serial_irq and !net_irq and !entropy_irq) log.debug(.irq, "Serviced external IRQ {d}", .{irq_id});
         ctrl.complete(hart_id, irq_id);
     }
