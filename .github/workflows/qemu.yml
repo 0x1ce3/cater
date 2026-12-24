@@ -58,7 +58,13 @@ jobs:
           if [[ "$GUEST" == x86_64 ]]; then firmware=ovmf; else firmware="qemu-efi-$GUEST"; fi
           "qemu-system-$GUEST" --version > versions.txt
           dpkg-query -W "$firmware" >> versions.txt
-      - name: Keep both boot reports for each platform
+      - name: Verify PID 1 supervision and persistent service configuration
+        if: inputs.full && matrix.group == 'base'
+        shell: bash
+        run: |
+          zig build -j1 -Darch="$GUEST" test-services 2>&1 | tee services.log
+          python3 -B scripts/platform_matrix.py --inspect-services "$GUEST" services.log > services.json
+      - name: Keep boot and service reports for each platform
         if: inputs.full && matrix.group == 'base'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -66,14 +72,11 @@ jobs:
           path: |
             qemu.log
             boots.json
+            services.log
+            services.json
             versions.txt
           retention-days: 7
           if-no-files-found: error
-
-      - name: Verify PID 1 supervision and persistent service configuration
-        if: inputs.full && matrix.group == 'base'
-        shell: bash
-        run: zig build -j1 -Darch="$GUEST" test-services 2>&1 | tee qemu.log
 
       - name: Verify FAT family recovery, external seeds and raw exports
         if: inputs.full && matrix.group == 'base'
@@ -207,6 +210,8 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: qemu-${{ matrix.arch }}-${{ matrix.group }}
-          path: qemu.log
+          path: |
+            qemu.log
+            services.log
           retention-days: 7
           if-no-files-found: ignore

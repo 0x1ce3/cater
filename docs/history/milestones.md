@@ -1,4 +1,4 @@
-# Milestones M1–M74
+# Milestones M1–M79
 
 ## Milestone map
 
@@ -14,7 +14,7 @@ flowchart TB
         pci["✓ M61–M64<br/>PCI resources and interrupts"]
         arm["✓ M69<br/>AArch64 on QEMU virt"]
         pc["✓ M70<br/>x86-64 on QEMU Q35"]
-        matrix["✓ M71<br/>Platform compatibility"]
+        matrix["✓ M71, M79<br/>Platform compatibility"]
         core --> user --> disk --> pci --> arm --> pc --> matrix
     end
     subgraph runtime["Linux and process services"]
@@ -23,8 +23,8 @@ flowchart TB
         local["✓ M36–M42<br/>Sockets, events and job control"]
         cpu["✓ M43–M48<br/>Timers, limits and scheduling"]
         monitor["✓ M49–M54<br/>Terminals, monitoring and clocks"]
-        services["✓ M72<br/>Service supervision"]
-        gnu["✓ M73<br/>GNU runtime and thread operations"]
+        services["✓ M72, M77<br/>Service supervision and dependencies"]
+        gnu["✓ M73, M78<br/>GNU runtime and thread operations"]
         linux --> local --> cpu --> monitor --> services --> gnu
     end
     subgraph io["Storage and networking"]
@@ -34,7 +34,7 @@ flowchart TB
         ipv6["✓ M55–M60<br/>IPv4, IPv6 and routing"]
         files["✓ M65–M67<br/>Transfers, locks and file watches"]
         logs["✓ M68<br/>System logs"]
-        ext["✓ M74<br/>Writable ext2 and Unix links"]
+        ext["✓ M74–M76<br/>Ext and FAT volumes, Unix links"]
         net --> fs --> ipv6 --> files --> logs --> ext
     end
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
@@ -175,3 +175,4 @@ flowchart TB
 - [x] **M76 — FAT volumes.** [FatFs](../guides/storage.md#choosing-a-fat-disk) formats the EFI partition and serves FAT12, FAT16, FAT32 and exFAT on data disks. [Verification](verification/m76.md) covers log replay, Linux interoperability and both source packages.
 - [x] **M77 — Service dependencies.** [Startup settings](../guides/services.md) control readiness, dependencies and automatic startup. [Verification](verification/m77.md) covers recovery, timeout, invalid edits and session checks.
 - [x] **M78 — Vector futex waits.** [Linux processes and threads](../userspace/processes.md#threads-and-futexes) support independent child TLS and waiting on multiple addresses. [Verification](verification/m78.md) covers requeue, shared pages, signals and timeouts.
+- [x] **M79 — QEMU and firmware comparisons.** [Archived evidence](verification/m79.md) covers two releases on three architectures, swapped firmware, service recovery and unchanged exchange disks.

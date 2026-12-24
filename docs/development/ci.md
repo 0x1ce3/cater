@@ -42,9 +42,12 @@ images on Arm and x86. They check raw exports with dosfstools or exfatprogs.
 Both hosts exercise the lean build and verify the source sets. Failed guest commands retain their serial log for seven days.
 The base job also [checks the captured output](../../scripts/platform_matrix.py)
 for both ordered suite sequences, resource records and the offline recovery
-reports. Full runs keep a separate `platform-<arch>` artifact for each guest for
-seven days, with the normal boot log, `boots.json` and the QEMU and firmware
-package versions. This uses the existing boots.
+reports. Full runs also check service readiness, failed dependencies,
+configuration changes and restart limits across two normal boots. The
+`platform-<arch>` artifact keeps `qemu.log`, `boots.json`, `services.log`,
+`services.json` and package versions for seven days. Use the
+[local comparison](testing.md#comparing-installations) for two releases
+and the firmware swap.
 To review a local run, redirect both streams to one file. For example,
 `zig build test-qemu -Darch=x86_64 -j1 > qemu.log 2>&1` captures both boots
 and the offline FAT checks. Look for the first and second boot completion

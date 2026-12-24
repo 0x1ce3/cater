@@ -73,7 +73,7 @@ or firmware change. Run from the checkout with no other local builds
 or guests active.
 
 ```sh
-python -B scripts/platform_matrix.py --profile older /opt/old/bin /opt/old/share/qemu --profile newer /opt/new/bin /opt/new/share/qemu
+python -B scripts/platform_matrix.py --compare --profile older /opt/old/bin /opt/old/share/qemu --profile newer /opt/new/bin /opt/new/share/qemu
 ```
 
 The script prints a fresh directory under `zig-out/platforms/`. Keep
@@ -88,7 +88,28 @@ file exchange. RISC-V, Arm and x86 each save a text record and a local
 executable. Each guest then reads all three records, runs its own copy
 and must get the wrong-format diagnostic for the two foreign images.
 All six boots include offline integrity checks. Each architecture also
-runs `test-msix` and `test-qemu`. The latter retains **both** boots in one
+runs `test-msix`, `test-services` and `test-qemu`. The latter retains **both** boots in one
 log, including the interrupted transaction, replay and final disk check.
 The script verifies the order and completeness of the archived reports
 in addition to the runner's checks on live guest output.
+
+With `--compare`, supply exactly two profiles. Each target must have
+distinct QEMU release numbers, executable hashes and firmware code
+hashes. Each guest reads the disk without changing a byte. The runner
+then boots each emulator with the other profile's firmware for
+`test-msix`. The two profiles take 48 boots in total. Omit `--compare`
+to test a single installation or use the same emulator twice.
+
+Copy the whole report directory to recheck the evidence offline.
+Replace `RUN` below with the directory printed by the runner.
+
+```sh
+python -B scripts/platform_matrix.py --verify zig-out/platforms/RUN/report.json
+```
+
+Verification checks log hashes, CPU and device records, suite counts,
+service setup and restore, and disk digests. It requires neither QEMU nor
+the original firmware. The hashes detect accidental changes. Keep a
+trusted copy of the report when sharing logs. A compiler input read
+failure before launch can be retried up to three times. The runner keeps
+those logs alongside the successful one and never retries a failed guest.
