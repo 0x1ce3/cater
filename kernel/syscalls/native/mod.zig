@@ -24,7 +24,6 @@ const fd_table_mod = @import("../../process/fd_table.zig");
 const power = @import("../../drivers/system/power.zig");
 const posix = @import("cater_abi").posix;
 const native = @import("cater_abi").native;
-const posix_personality = @import("../linux/mod.zig");
 
 const Process = proc_mod.Process;
 const Handle = ob_handle.Handle;
@@ -576,32 +575,15 @@ noinline fn sysProcessSpawn(proc: *Process, path_va: u64, argv_va: u64, envp_va:
     const path = mm_usercopy.copyStringFromUser(proc.image.space, path_va, &path_buf) catch |e|
         return mapNativeError(e);
 
-    var argv_list: std.ArrayList([]u8) = .empty;
-    defer {
-        for (argv_list.items) |s| gpa.free(s);
-        argv_list.deinit(gpa);
-    }
-    var envp_list: std.ArrayList([]u8) = .empty;
-    defer {
-        for (envp_list.items) |s| gpa.free(s);
-        envp_list.deinit(gpa);
-    }
-
-    posix_personality.copyUserStringArray(gpa, proc.image.space, argv_va, &argv_list) catch |e|
-        return mapNativeError(e);
-    posix_personality.copyUserStringArray(gpa, proc.image.space, envp_va, &envp_list) catch |e|
-        return mapNativeError(e);
-
-    var argv_slices: [32][]const u8 = undefined;
-    for (argv_list.items, 0..) |s, i| argv_slices[i] = s;
-    var envp_slices: [32][]const u8 = undefined;
-    for (envp_list.items, 0..) |s, i| envp_slices[i] = s;
+    var arguments: @import("../exec_args.zig").Arguments = .{};
+    defer arguments.deinit(gpa);
+    arguments.copy(gpa, proc.image.space, argv_va, envp_va) catch |e| return mapNativeError(e);
 
     const child = proc_mod.spawnFromVfs(
         .{ .parent = proc },
         path,
-        argv_slices[0..argv_list.items.len],
-        envp_slices[0..envp_list.items.len],
+        arguments.argv.items(),
+        arguments.envp.items(),
     ) catch |e| return mapNativeError(e);
     return @intCast(child);
 }

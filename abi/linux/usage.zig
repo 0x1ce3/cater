@@ -2,7 +2,7 @@
 //! Conversion is pure and every unimplemented resource counter is zero.
 
 const std = @import("std");
-const Timeval = @import("mod.zig").Timeval;
+const Timeval = @import("time.zig").Timeval;
 
 /// User clock ticks per second, independent of the scheduler tick rate.
 pub const user_hz: u64 = 100;

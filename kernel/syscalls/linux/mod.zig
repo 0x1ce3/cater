@@ -695,61 +695,20 @@ noinline fn sysExecve(
     var path_buf: [256]u8 = undefined;
     const path = mm_usercopy.copyStringFromUser(proc.image.space, path_va, &path_buf) catch |e| return mapError(e);
 
-    var argv_list: std.ArrayList([]u8) = .empty;
-    defer {
-        for (argv_list.items) |s| gpa.free(s);
-        argv_list.deinit(gpa);
-    }
-    var envp_list: std.ArrayList([]u8) = .empty;
-    defer {
-        for (envp_list.items) |s| gpa.free(s);
-        envp_list.deinit(gpa);
-    }
-
-    copyUserStringArray(gpa, proc.image.space, argv_va, &argv_list) catch |e| return mapError(e);
-    copyUserStringArray(gpa, proc.image.space, envp_va, &envp_list) catch |e| return mapError(e);
-
-    var argv_slices: [32][]const u8 = undefined;
-    for (argv_list.items, 0..) |s, i| argv_slices[i] = s;
-    var envp_slices: [32][]const u8 = undefined;
-    for (envp_list.items, 0..) |s, i| envp_slices[i] = s;
+    var arguments: @import("../exec_args.zig").Arguments = .{};
+    defer arguments.deinit(gpa);
+    arguments.copy(gpa, proc.image.space, argv_va, envp_va) catch |e| return mapError(e);
 
     proc_mod.execveFromVfs(
         proc,
         path,
-        argv_slices[0..argv_list.items.len],
-        envp_slices[0..envp_list.items.len],
+        arguments.argv.items(),
+        arguments.envp.items(),
         frame,
     ) catch |e| return mapError(e);
 
     // Return `null` so the dispatcher does not clobber `a0` in the brand-new TrapFrame.
     return null;
-}
-
-/// Copies a NULL-terminated array of user C-strings (up to 32 items) into kernel heap slices.
-pub fn copyUserStringArray(
-    allocator: mem.Allocator,
-    as: *mm_as.AddressSpace,
-    vec_va: u64,
-    out: *std.ArrayList([]u8),
-) !void {
-    if (vec_va == 0) return;
-    var tmp: [256]u8 = undefined;
-    // Fetch the terminator as well. Silently truncating an argument list can
-    // change the meaning of a command even if the executable itself is valid.
-    for (0..33) |i| {
-        const ptr_va = vec_va +| i * @sizeOf(u64);
-        const str_va = try mm_usercopy.readUserValue(u64, as, ptr_va);
-        if (str_va == 0) break;
-        if (i == 32) return error.TooManyArguments;
-        const s = mm_usercopy.copyStringFromUser(as, str_va, &tmp) catch |err| switch (err) {
-            error.NameTooLong => return error.TooManyArguments,
-            else => return err,
-        };
-        const duped = try allocator.dupe(u8, s);
-        errdefer allocator.free(duped);
-        try out.append(allocator, duped);
-    }
 }
 
 fn copyZ(dst: []u8, src: []const u8) void {

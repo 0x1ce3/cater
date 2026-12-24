@@ -324,22 +324,7 @@ pub const SCM_TIMESTAMPNS = SO_TIMESTAMPNS;
 pub const SO_RCVTIMEO: u32 = 20;
 
 /// Linux 64-bit timeval. Zero disables the receive deadline.
-pub const Timeval = extern struct {
-    tv_sec: i64 = 0,
-    tv_usec: i64 = 0,
-
-    /// Rejects non-normalized and overflowing intervals before conversion.
-    pub fn toMicros(self: Timeval) error{InvalidArgument}!u64 {
-        if (self.tv_sec < 0 or self.tv_usec < 0 or self.tv_usec >= 1_000_000) return error.InvalidArgument;
-        const sec = std.math.mul(u64, @intCast(self.tv_sec), 1_000_000) catch return error.InvalidArgument;
-        return std.math.add(u64, sec, @intCast(self.tv_usec)) catch return error.InvalidArgument;
-    }
-
-    /// Returns a normalized interval in seconds and microseconds.
-    pub fn fromMicros(us: u64) Timeval {
-        return .{ .tv_sec = @intCast(us / 1_000_000), .tv_usec = @intCast(us % 1_000_000) };
-    }
-};
+pub const Timeval = @import("time.zig").Timeval;
 
 /// Linux sockaddr_un. Abstract names may contain any byte.
 pub const SockAddrUn = extern struct {
@@ -1188,16 +1173,10 @@ pub const SigEvent = extern struct {
 };
 
 /// Linux itimerval with microsecond fractions.
-pub const ItimerVal = extern struct {
-    interval: Timeval = .{},
-    value: Timeval = .{},
-};
+pub const ItimerVal = @import("time.zig").ItimerVal;
 
 /// A relative interval and an initial expiration time for timerfd or timer_settime.
-pub const ItimerSpec = extern struct {
-    interval: Timespec = .{},
-    value: Timespec = .{},
-};
+pub const ItimerSpec = @import("time.zig").ItimerSpec;
 
 test "Linux signal and interval timer syscall layouts" {
     const t = std.testing;
@@ -1380,16 +1359,7 @@ pub const PollFd = extern struct {
 };
 
 /// POSIX `timespec` structure (`clock_gettime`, `nanosleep`).
-pub const Timespec = extern struct {
-    tv_sec: i64 = 0,
-    tv_nsec: i64 = 0,
-
-    /// Round positive fractions up to one clock unit and saturate long waits.
-    pub fn waitMicros(self: Timespec) error{InvalidArgument}!u64 {
-        if (self.tv_sec < 0 or self.tv_nsec < 0 or self.tv_nsec >= 1_000_000_000) return error.InvalidArgument;
-        return @as(u64, @intCast(self.tv_sec)) *| 1_000_000 +| @as(u64, @intCast(self.tv_nsec + 999)) / 1000;
-    }
-};
+pub const Timespec = @import("time.zig").Timespec;
 
 /// Linux 64-bit msghdr. Addresses are user virtual addresses. Explicit
 /// padding keeps the layout independent of the host compiler's ABI.
