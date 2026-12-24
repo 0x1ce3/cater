@@ -27,9 +27,8 @@ After shutdown, back up both files and leave only the intended volume at
 one of those two paths. The offline FAT checker applies the same rule
 when called without a path.
 
-The earlier `cater-data.img` is a separate format. Cater never selects,
-moves, converts or removes it automatically. Keep any copies of that disk
-outside the family paths. The cache cleaner leaves all persistent data alone.
+The cache cleaner preserves [local state](../development/local-state.md),
+including all persistent volumes.
 
 Try these commands in the shell.
 

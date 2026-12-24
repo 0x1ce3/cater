@@ -9,6 +9,7 @@ not guarantee matching firmware, memory layout or console wiring.
 
 ## Local board files
 
+Follow the [local state rules](../docs/development/local-state.md).
 Use the same `<vendor_model>` name as the board package. Keep the source
 tree small and give each board its own build destination.
 

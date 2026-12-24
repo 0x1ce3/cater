@@ -83,7 +83,9 @@ jobs:
               cmp "$file" "$profile/source/$file"
             done
             test ! -e "$profile/source/.cater"
-            test ! -e "$profile/source/cater-data.img"
+            for disk in "$profile/source"/cater-*.img; do
+              test ! -e "$disk"
+            done
           done
           test -f full/share/cater/ext4/lwext4/LICENSE
           for file in ff.c include/ff.h include/ffconf.h option/ffunicode.c; do

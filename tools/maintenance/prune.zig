@@ -223,7 +223,7 @@ test "keep two builds per output and ignore data disks, tools and nested paths" 
         const dir = try tmp.dir.createDirPathOpen(io, hash, .{});
         defer dir.close(io);
         for (archive_names) |name| try dir.writeFile(io, .{ .sub_path = name, .data = "boot" });
-        try dir.writeFile(io, .{ .sub_path = "cater-data.img", .data = "keep" });
+        try dir.writeFile(io, .{ .sub_path = "cater-fat32.img", .data = "keep" });
     }
     try tmp.dir.createDirPath(io, first ++ "/nested");
     try tmp.dir.writeFile(io, .{ .sub_path = first ++ "/nested/initrd.tar", .data = "keep" });
@@ -232,7 +232,7 @@ test "keep two builds per output and ignore data disks, tools and nested paths" 
     try t.expectEqual(8 * archive_names.len, preview.bytes);
     try t.expectEqual(preview, try prune(io, t.allocator, tmp.dir, null, .{}));
     try t.expectEqual(0, (try prune(io, t.allocator, tmp.dir, null, .{})).files);
-    for ([_][]const u8{ first ++ "/cater-data.img", first ++ "/nested/initrd.tar", "m16-qemu/initrd.tar" }) |path| {
+    for ([_][]const u8{ first ++ "/cater-fat32.img", first ++ "/nested/initrd.tar", "m16-qemu/initrd.tar" }) |path| {
         try t.expectEqual(4, (try tmp.dir.statFile(io, path, .{})).size);
     }
 }

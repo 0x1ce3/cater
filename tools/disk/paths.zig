@@ -18,7 +18,7 @@ fn stat(io: Io, dir: Io.Dir, path: []const u8) !?Io.Dir.Stat {
 }
 
 /// Prefer the new location for new volumes. Never pick between two existing
-/// disks, follow a file symlink, or use the old unversioned Cater image.
+/// disks or follow a file symlink.
 pub fn resolve(io: Io, dir: Io.Dir, family: []const u8) !Disk {
     inline for (.{ "fat12", "fat16", "fat32", "exfat", "ext2", "ext3", "ext4" }) |name| {
         if (std.mem.eql(u8, family, name)) {
@@ -29,30 +29,24 @@ pub fn resolve(io: Io, dir: Io.Dir, family: []const u8) !Disk {
             if (a != null and b != null) return error.ConflictingDataDisks;
             const selected = a orelse b orelse return .{ .path = current, .exists = false };
             if (selected.kind != .file) return error.InvalidDataDisk;
-            if (try stat(io, dir, "cater-data.img")) |legacy| {
-                if (selected.inode == legacy.inode and selected.size == legacy.size) return error.LegacyDiskAlias;
-            }
             return .{ .path = if (a != null) current else previous, .exists = true };
         }
     }
     return error.UnknownFilesystem;
 }
 
-test "all families use private names without selecting the unversioned disk" {
+test "resolve each family without creating files or directories" {
     const t = std.testing;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(t.io, .{ .sub_path = "cater-data.img", .data = "keep" });
     inline for (.{ "fat12", "fat16", "fat32", "exfat", "ext2", "ext3", "ext4" }) |name| {
         const disk = try resolve(t.io, tmp.dir, name);
         try t.expect(!disk.exists);
+        try t.expect(try stat(t.io, tmp.dir, "cater-" ++ name ++ ".img") == null);
         try t.expectEqualStrings(".cater/disks/" ++ name ++ ".img", disk.path);
     }
     try t.expectError(error.UnknownFilesystem, resolve(t.io, tmp.dir, "data"));
     try t.expect(try stat(t.io, tmp.dir, ".cater") == null);
-    const legacy = try tmp.dir.readFileAlloc(t.io, "cater-data.img", t.allocator, .limited(16));
-    defer t.allocator.free(legacy);
-    try t.expectEqualStrings("keep", legacy);
 }
 
 test "reuse a single previous family volume and refuse ambiguous disk choices" {
