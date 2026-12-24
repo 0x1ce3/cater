@@ -646,6 +646,12 @@ pub fn futexWait(word: *const u32, expected: u32, timeout: ?*const posix.Timespe
     return syscall6(posix.Sys.futex, @intFromPtr(word), posix.Futex.wait | posix.Futex.private, expected, @intFromPtr(timeout), 0, 0);
 }
 
+/// Return the index of a woken word or a negative errno. A supplied
+/// timeout is an absolute reading of CLOCK_MONOTONIC or CLOCK_REALTIME.
+pub fn futexWaitVector(list: []const posix.FutexWait, timeout: ?*const posix.Timespec, clock: u32) i64 {
+    return syscall6(posix.Sys.futex_waitv, @intFromPtr(list.ptr), list.len, 0, @intFromPtr(timeout), clock, 0);
+}
+
 /// Notify a bounded number of process-local waiters.
 pub fn futexWake(word: *const u32, count: u32) i64 {
     return syscall6(posix.Sys.futex, @intFromPtr(word), posix.Futex.wake | posix.Futex.private, count, 0, 0, 0);

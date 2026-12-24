@@ -464,6 +464,7 @@ fn publishLocked(proc: *Process, task: *Task) void {
 pub const ForkOptions = struct {
     borrow: bool = false,
     stack: u64 = 0,
+    tls: ?u64 = null,
     parent_tid: ?u64 = null,
     child_tid: ?u64 = null,
     clear_tid: u64 = 0,
@@ -556,7 +557,7 @@ pub fn cloneThread(proc: *Process, frame: *const hal.Trap.TrapFrame, args: [6]u6
         proc_table_lock.unlock(guard);
     }
     const tid = next_pid.fetchAdd(1, .monotonic);
-    const task = try Task.create(proc, tid, hal.Trap.cloneThreadFrame(frame, stack, tls));
+    const task = try Task.create(proc, tid, hal.Trap.cloneFrame(frame, stack, tls));
     errdefer task.discard();
     if (flags & Clone.child_cleartid != 0) task.clear_child_tid = args[4];
     if (flags & Clone.parent_settid != 0 and flags & Clone.child_settid != 0) {
@@ -626,6 +627,7 @@ pub fn spawnRawUmodeTest(name_label: []const u8, code_bytes: []const u8) ProcErr
 pub fn cloneProcess(parent: *Process, parent_frame: *const hal.Trap.TrapFrame, options: ForkOptions) !u32 {
     const stack = options.stack;
     if (stack != 0) try validateStack(parent, stack);
+    if (options.tls) |tls| if (tls >= mm_as.user_va_max) return error.InvalidArgument;
     const gpa = mm_slab.allocator();
     const image = if (options.borrow) parent.image.share() else try parent.image.fork();
     errdefer image.discard();
@@ -655,7 +657,7 @@ pub fn cloneProcess(parent: *Process, parent_frame: *const hal.Trap.TrapFrame, o
     child.fd_table.cloneFrom(&parent.fd_table);
     errdefer child.fd_table.closeAll();
 
-    const child_frame = if (stack == 0) hal.Trap.cloneForkFrame(parent_frame) else hal.Trap.cloneThreadFrame(parent_frame, stack, null);
+    const child_frame = hal.Trap.cloneFrame(parent_frame, if (stack == 0) null else stack, options.tls);
     const child_pid = child.pid;
     try start(child, child_frame, .{ .fork = options });
     // Publication can immediately race automatic or sibling reaping. The

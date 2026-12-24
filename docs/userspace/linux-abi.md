@@ -64,6 +64,7 @@ follow the order of the names. `renameat` is absent on RISC-V.
 | `waitid` | `95` | `247` | Inspect or consume [child transitions](processes.md#process-groups-and-child-waits) |
 | `set_tid_address` | `96` | `218` | Register the exit-clear address and return the Linux thread ID |
 | `futex` | `98` | `202` | Compare, wait, wake, update a second word and requeue aligned words |
+| `futex_waitv` | `449` | `449` | [Wait for one of up to 128 words](processes.md#threads-and-futexes) on private or shared mappings |
 | `set_robust_list` / `get_robust_list` | `99` / `100` | `273` / `274` | Register or inspect a thread's robust mutex list within its group |
 | `nanosleep` | `101` | `35` | Interruptible relative sleep |
 | `getitimer` / `setitimer` | `102` / `103` | `36` / `38` | Query and replace [interval timers](processes.md#interval-and-posix-timers) |

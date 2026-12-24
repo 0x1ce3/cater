@@ -34,51 +34,102 @@ const Entry = struct {
     node: std.DoublyLinkedList.Node = .{},
     key: Key,
     bits: u32,
-    deadline: u64,
-    woken: bool = false,
+    group: *Group,
+    index: u32,
 
     fn matches(self: *const Entry, key: Key, bits: u32, now: u64) bool {
-        return !self.woken and self.deadline > now and self.bits & bits != 0 and std.meta.eql(self.key, key);
+        return self.group.winner == null and self.group.deadline > now and
+            self.bits & bits != 0 and std.meta.eql(self.key, key);
     }
 };
 
 var lock = spinlock.IrqSpinLock.init(.object_handle);
 var active: std.DoublyLinkedList = .{};
 
-/// Register before testing the word. The one-shot notification persists
-/// across the gap between dropping the queue lock and parking on the CPU.
-pub fn wait(space: *mm.AddressSpace, address: u64, private: bool, expected: u32, bits: u32, deadline: u64) !void {
-    if (bits == 0) return error.InvalidArgument;
-    var entry: Entry = .{ .key = undefined, .bits = bits, .deadline = deadline };
-    var keys: [2]usize = undefined;
-    var waiter = io_wait.Waiter{ .keys = &keys };
-    waiter.watch(&entry);
-    defer waiter.cancel();
-    {
-        const word = try Word.lock(space, address, false);
+// A scalar wait and a vector share one completion and one scheduler key.
+// The queue lock serializes the winner with publication, moves and removal.
+const Group = struct {
+    entries: []Entry,
+    used: usize = 0,
+    deadline: u64,
+    winner: ?u32 = null,
+
+    fn arm(self: *Group, space: *mm.AddressSpace, item: abi.FutexWait, bits: u32) !bool {
+        const word = try Word.lock(space, item.address, false);
         defer word.unlock();
         const guard = lock.lock();
         defer lock.unlock(guard);
-        if (word.load() != expected) return error.WouldBlock;
-        if (time.uptimeUs() >= deadline) return error.TimedOut;
-        entry.key = Key.of(word, private);
+        if (self.winner != null) return false;
+        if (word.load() != item.value) return error.WouldBlock;
+        const entry = &self.entries[self.used];
+        entry.* = .{
+            .key = Key.of(word, item.flags & abi.Futex.private != 0),
+            .bits = bits,
+            .group = self,
+            .index = @intCast(self.used),
+        };
         entry.key.retain();
         active.append(&entry.node);
+        self.used += 1;
+        return true;
     }
 
-    const result = waiter.waitInterruptible(deadline);
-    const woken = blk: {
-        const guard = lock.lock();
-        defer lock.unlock(guard);
-        active.remove(&entry.node);
-        break :blk entry.woken;
-    };
-    entry.key.release();
-    if (woken) return;
-    try result;
-    // Another thread may consume an interrupting process signal before
-    // this task runs. Return a spurious wake rather than an early timeout.
-    if (time.uptimeUs() >= deadline) return error.TimedOut;
+    fn park(self: *Group, space: *mm.AddressSpace, items: []const abi.FutexWait, bits: u32) !void {
+        for (items) |item| if (!try self.arm(space, item, bits)) return;
+        // A wake racing the next address or waiter registration leaves
+        // the winner set. A consumed process signal can be spurious.
+        while (true) {
+            var keys: [2]usize = undefined;
+            var waiter = io_wait.Waiter{ .keys = &keys };
+            waiter.watch(self);
+            defer waiter.cancel();
+            const done = blk: {
+                const guard = lock.lock();
+                defer lock.unlock(guard);
+                break :blk self.winner != null;
+            };
+            if (done) return;
+            if (time.uptimeUs() >= self.deadline) return error.TimedOut;
+            try waiter.waitInterruptible(self.deadline);
+        }
+    }
+
+    fn waitForOne(self: *Group, space: *mm.AddressSpace, items: []const abi.FutexWait, bits: u32) !u32 {
+        const result = self.park(space, items, bits);
+        // A wake already counted by another CPU wins over a late fault,
+        // interrupt or timeout. Unlink the entire published prefix at once.
+        const registered = self.entries[0..self.used];
+        const winner = blk: {
+            const guard = lock.lock();
+            defer lock.unlock(guard);
+            for (registered) |*entry| active.remove(&entry.node);
+            break :blk self.winner;
+        };
+        for (registered) |*entry| entry.key.release();
+        if (winner) |index| return index;
+        try result;
+        unreachable;
+    }
+};
+
+/// A single address never needs a heap allocation.
+pub fn wait(space: *mm.AddressSpace, address: u64, private: bool, expected: u32, bits: u32, deadline: u64) !void {
+    if (bits == 0) return error.InvalidArgument;
+    var entry: [1]Entry = undefined;
+    var group = Group{ .entries = &entry, .deadline = deadline };
+    var item = abi.FutexWait{ .value = expected, .address = address };
+    if (private) item.flags |= abi.Futex.private;
+    _ = try group.waitForOne(space, &.{item}, bits);
+}
+
+/// Wait on a validated snapshot. Large vectors live off the kernel stack.
+pub fn waitVector(space: *mm.AddressSpace, items: []const abi.FutexWait, deadline: u64) !u32 {
+    if (items.len == 0 or items.len > abi.FutexWait.limit) return error.InvalidArgument;
+    const allocator = @import("../../mm/slab.zig").allocator();
+    const entries = try allocator.alloc(Entry, items.len);
+    defer allocator.free(entries);
+    var group = Group{ .entries = entries, .deadline = deadline };
+    return group.waitForOne(space, items, abi.Futex.any);
 }
 
 fn moveLocked(key: Key, bits: u32, count: u32, dest: ?Key, limit: u32) u32 {
@@ -91,9 +142,9 @@ fn moveLocked(key: Key, bits: u32, count: u32, dest: ?Key, limit: u32) u32 {
         const entry: *Entry = @fieldParentPtr("node", n);
         if (!entry.matches(key, bits, now)) continue;
         if (woken < count) {
-            entry.woken = true;
+            entry.group.winner = entry.index;
             woken += 1;
-            io_wait.notify(entry);
+            io_wait.notify(entry.group);
         } else {
             const next = dest.?;
             next.retain();
@@ -217,12 +268,18 @@ test "private futexes isolate address spaces and bitset wakes skip expired and c
     var tokens: [2]u8 = .{ 1, 2 };
     const a: Key = .{ .local = .{ .space = &tokens[0], .address = 4096 } };
     const b: Key = .{ .local = .{ .space = &tokens[1], .address = 4096 } };
-    var e: Entry = .{ .key = a, .deadline = 100, .bits = 5 };
+    var entries: [2]Entry = undefined;
+    var group = Group{ .entries = &entries, .deadline = 100 };
+    const e = &entries[0];
+    e.* = .{ .key = a, .group = &group, .index = 0, .bits = 5 };
+    entries[1] = .{ .key = b, .group = &group, .index = 1, .bits = 4 };
     try t.expect(e.matches(a, 4, 99));
     try t.expect(!e.matches(a, 2, 99));
     try t.expect(!e.matches(a, 1, 100));
     try t.expect(!e.matches(b, 1, 0));
     try t.expect(!e.matches(.{ .shared = mm.PhysAddr.fromInt(4096) }, 1, 0));
-    e.woken = true;
+    try t.expect(entries[1].matches(b, 4, 99));
+    group.winner = 1;
+    try t.expect(!entries[1].matches(b, 4, 99));
     try t.expect(!e.matches(a, 1, 99));
 }

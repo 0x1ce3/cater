@@ -87,7 +87,7 @@ zig build test-qemu -j1
 - [内核架构](docs/architecture/overview.md)和[多核同步](docs/architecture/concurrency-and-smp.md)
 - [Linux 系统调用](docs/userspace/linux-abi.md)和[原生接口](docs/userspace/native-abi.md)
 - [网络命令](docs/guides/networking.md)、[文件操作](docs/guides/io.md)和[持久化存储](docs/guides/storage.md)
-- [运行 GNU 程序和测试 glibc 线程](docs/guides/linux.md#gnu-programs)
+- [运行 GNU 程序，测试 glibc 线程和多地址 futex 等待](docs/guides/linux.md#gnu-programs)
 - [使用 `svc` 管理开机自启动、服务依赖和就绪通知](docs/guides/services.md)
 - [Shell 与终端会话](docs/guides/terminal.md)和[系统监控](docs/guides/monitoring.md)
 

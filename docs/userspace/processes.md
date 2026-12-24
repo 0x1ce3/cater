@@ -16,12 +16,29 @@ The signed comparison uses the old value. The kernel wakes the first
 queue and, on a match, the second under the same lock. Both addresses
 can refer to the same word. Unknown operations return `ENOSYS`.
 
+[Linux vector waits](https://docs.kernel.org/userspace-api/futex2.html)
+use `futex_waitv`. Supply one to 128 `FutexWait` records to
+[`cater.posix.futexWaitVector`](../../user/lib/posix.zig). Each record
+names a 32-bit aligned word, the expected value and `FUTEX_32` with
+an optional private flag. Different entries may use different sharing
+modes. Use zero for all reserved fields and syscall flags. The optional
+deadline is absolute on `CLOCK_MONOTONIC` or `CLOCK_REALTIME`.
+
+A successful return is the zero-based index of a woken entry. Requeue
+keeps its original index. A wake that reaches multiple words in the
+same group completes the group once. A mismatch, copy fault, timeout
+or interrupt removes every previously registered word. A completed wake
+takes precedence over a later registration error. Recheck shared state
+before acting on the result.
+
 The [clone3 record](https://man7.org/linux/man-pages/man2/clone.2.html)
 starts at 64 bytes. Shorter than version 0 returns `EINVAL`. Unknown
 trailing bytes must be zero and the maximum size is one page. The
 separate stack base and size convert to the top used by `clone`.
 Both process creation paths support parent and child TID stores, child
 clear-on-exit and clearing caught dispositions in a new process.
+With `CLONE_SETTLS` the HAL installs the child's TLS pointer even when
+the process inherits the original stack. The parent keeps its TLS base.
 A fork writes the child TID into the private image. Unsupported resources
 include PID descriptors, explicit namespace TIDs and cgroup placement.
 

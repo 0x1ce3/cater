@@ -77,19 +77,14 @@ pub fn initUserFrame(pc: u64, sp: u64, arg: u64) TrapFrame {
     return frame;
 }
 
-/// Return zero to the child, preserving the parent's stack and FS base.
-pub fn cloneForkFrame(parent: *const TrapFrame) TrapFrame {
-    var result = parent.*;
-    result.rax = 0;
-    return result;
-}
-
-/// Install a private stack and optionally replace the child's thread pointer.
-pub fn cloneThreadFrame(parent: *const TrapFrame, stack: u64, tls: ?u64) TrapFrame {
-    var result = cloneForkFrame(parent);
-    result.sp = stack;
-    result.fs = tls orelse parent.fs;
-    return result;
+/// Return zero to the child. Process and thread creation may replace
+/// the saved user stack and TLS independently of one another.
+pub fn cloneFrame(parent: *const TrapFrame, stack: ?u64, tls: ?u64) TrapFrame {
+    var child = parent.*;
+    child.rax = 0;
+    if (stack) |value| child.sp = value;
+    if (tls) |value| child.fs = value;
+    return child;
 }
 
 /// The kernel restores the validated FS base on the next user return.

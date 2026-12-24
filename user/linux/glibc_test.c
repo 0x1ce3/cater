@@ -3,7 +3,9 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <gnu/libc-version.h>
+#include <linux/sched.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <sched.h>
 #include <semaphore.h>
 #include <spawn.h>
@@ -11,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -134,7 +137,32 @@ static void threads(void) {
     puts("glibc threads passed");
 }
 
+void test_futex_vector(void);
+
+/* The child has a new TLS base. Do not run libc cleanup with this test
+ * record in place of NPTL's descriptor. FS:0 also points at the record. */
+__attribute__((noinline, noreturn)) static void check_tls(void *expected) {
+    syscall(SYS_exit_group, __builtin_thread_pointer() == expected ? 33 : 34);
+    __builtin_unreachable();
+}
+
+static void clone_tls(void) {
+    void *record __attribute__((aligned(16))) = &record;
+    struct clone_args args = {
+        .flags = CLONE_SETTLS,
+        .exit_signal = SIGCHLD,
+        .tls = (uintptr_t)&record,
+    };
+    long pid = syscall(SYS_clone3, &args, sizeof args);
+    if (!pid) check_tls(&record);
+    CHECK(pid > 0);
+    int status;
+    CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 33);
+    CHECK(local == 23);
+}
+
 static void processes(void) {
+    clone_tls();
     int status;
     local = 77;
     pid_t pid = fork();
@@ -167,6 +195,9 @@ int main(int argc, char **argv) {
         threads();
     } else if (argc == 2 && !strcmp(argv[1], "--processes")) {
         processes();
+    } else if (argc == 2 && !strcmp(argv[1], "--waitv")) {
+        test_futex_vector();
+        puts("glibc vector waits passed");
     } else return 2;
     return 0;
 }

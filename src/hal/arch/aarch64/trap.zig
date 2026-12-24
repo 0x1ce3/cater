@@ -77,18 +77,13 @@ pub fn initUserFrame(pc: u64, sp: u64, arg: u64) TrapFrame {
     return frame;
 }
 
-/// Resume the child after SVC with a zero return value.
-pub fn cloneForkFrame(parent: *const TrapFrame) TrapFrame {
+/// Return zero to the child. Process and thread creation may replace
+/// the saved user stack and TLS independently of one another.
+pub fn cloneFrame(parent: *const TrapFrame, stack: ?u64, tls: ?u64) TrapFrame {
     var child = parent.*;
     child.x[0] = 0;
-    return child;
-}
-
-/// Change only the child's stack and optional TLS binding.
-pub fn cloneThreadFrame(parent: *const TrapFrame, stack: u64, tls: ?u64) TrapFrame {
-    var child = cloneForkFrame(parent);
-    child.sp = stack;
-    child.tls = tls orelse parent.tls;
+    if (stack) |value| child.sp = value;
+    if (tls) |value| child.tls = value;
     return child;
 }
 

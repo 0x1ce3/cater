@@ -429,6 +429,7 @@ fn buildInitrd(
         "user/linux/ext_files.c",
         "user/linux/threads.c",
         "user/linux/futex.c",
+        "user/linux/futex_vector.c",
         "user/linux/lifecycle.c",
         "user/linux/udp_controls.c",
         "user/linux/local.c",
@@ -507,7 +508,7 @@ fn buildInitrd(
     });
     glibc.pie = true;
     glibc.each_lib_rpath = false;
-    glibc.root_module.addCSourceFile(.{ .file = b.path("user/linux/glibc_test.c"), .flags = warnings });
+    glibc.root_module.addCSourceFiles(.{ .files = &.{ "user/linux/glibc_test.c", "user/linux/futex_vector.c" }, .flags = warnings });
     run_mktar.addArg("--file");
     run_mktar.addPrefixedArtifactArg("bin/glibc-test=", glibc);
 
