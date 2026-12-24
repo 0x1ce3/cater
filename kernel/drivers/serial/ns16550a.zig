@@ -12,6 +12,8 @@ const serial = @import("serial.zig");
 const reg_rbr_thr: usize = 0; // Receiver Buffer (R) / Transmitter Holding (W)
 const reg_ier: usize = 1; // Interrupt Enable
 const reg_fcr: usize = 2; // FIFO Control
+const reg_iir: usize = 2; // Interrupt identification shares the FIFO control offset.
+const reg_dw_usr: usize = 0x1f; // Reading USR acknowledges DesignWare busy detection.
 const reg_lcr: usize = 3; // Line Control
 const reg_lsr: usize = 5; // Line Status
 
@@ -23,6 +25,7 @@ const lsr_tx_empty: u8 = 1 << 5;
 pub const Ns16550a = struct {
     phys_base: addr.PhysAddr = addr.PhysAddr.fromInt(0),
     virt_base: usize = 0,
+    designware: bool = false,
     io_port: ?u16 = null,
     mmio_size: u64 = 0,
     irq_num: ?u32 = null,
@@ -66,8 +69,13 @@ pub const Ns16550a = struct {
     pub fn activateMmio(self: *Ns16550a, virt: addr.VirtAddr) void {
         self.virt_base = @intCast(virt.value);
         self.initialized = true;
-        // Configure 8N1 mode and enable/reset FIFOs while leaving TX/RX interrupts masked until configured.
         self.writeReg(reg_ier, 0x00);
+        // The firmware console may still be transmitting. An LCR write while
+        // BUSY raises a level interrupt even with all IER sources masked.
+        if (self.designware) {
+            _ = self.readReg(reg_dw_usr);
+            return;
+        }
         self.writeReg(reg_lcr, 0x03);
         self.writeReg(reg_fcr, 0x07);
     }
@@ -98,6 +106,7 @@ pub const Ns16550a = struct {
     /// Reads one byte from the receiver FIFO if data is ready, or returns `null`.
     pub fn getByte(self: *const Ns16550a) ?u8 {
         if (!self.initialized) return null;
+        if (self.designware and self.readReg(reg_iir) & 0xf == 7) _ = self.readReg(reg_dw_usr);
         if ((self.readReg(reg_lsr) & lsr_data_ready) == 0) return null;
         return self.readReg(reg_rbr_thr);
     }
@@ -106,6 +115,10 @@ pub const Ns16550a = struct {
         if (Port != void) {
             if (self.io_port) |base| return Port.read(u8, base + @as(u16, @intCast(offset)));
         }
+        if (self.designware) {
+            const base: [*]const volatile u32 = @ptrFromInt(self.virt_base);
+            return @truncate(base[offset]);
+        }
         const ptr: *const volatile u8 = @ptrFromInt(self.virt_base + offset);
         return ptr.*;
     }
@@ -113,6 +126,11 @@ pub const Ns16550a = struct {
     inline fn writeReg(self: *const Ns16550a, offset: usize, val: u8) void {
         if (Port != void) {
             if (self.io_port) |base| return Port.write(u8, base + @as(u16, @intCast(offset)), val);
+        }
+        if (self.designware) {
+            const base: [*]volatile u32 = @ptrFromInt(self.virt_base);
+            base[offset] = val;
+            return;
         }
         const ptr: *volatile u8 = @ptrFromInt(self.virt_base + offset);
         ptr.* = val;
