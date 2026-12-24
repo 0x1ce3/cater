@@ -215,6 +215,13 @@ covers allocation failures, 105 guest boots and independent Linux checks.
 The 64 MiB volume shares memory with the rest of the system. Ext
 volumes support private snapshots. Full hosted acceptance is pending.
 
+## M82 in progress
+
+Cater is being organized as an operating system with a standalone ABI,
+a kernel, userspace, build definitions and host tools. The
+[M82 report](history/verification/m82.md) tracks the baseline, migration
+and acceptance checks. Shared ext mappings remain separate work.
+
 ## Open work
 
 - **Services.** Consider configurable startup deadlines and ongoing health checks.
@@ -225,7 +232,7 @@ volumes support private snapshots. Full hosted acceptance is pending.
 
 ### Proposed next milestone
 
-M82 should support shared mappings on ext volumes. Check coherence
+M83 should support shared mappings on ext volumes. Check coherence
 between descriptors and mappings, sparse files, truncation, last
 unlink and interrupted writeback across all three guests.
 
