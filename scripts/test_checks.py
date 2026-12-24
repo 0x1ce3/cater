@@ -8,7 +8,8 @@ from pathlib import Path
 from check_commits import validate
 from ci_scope import scope
 from check_docs import scan
-from platform_matrix import boot_records, firmware
+from platform_matrix import (ARCHES, boot_records, build_read_failure, compare_pair,
+                             digest, firmware, verify_case, verify_report)
 
 
 class Checks(unittest.TestCase):
@@ -27,6 +28,57 @@ class Checks(unittest.TestCase):
                 firmware(line, folder.parent)
             with self.assertRaises(ValueError):
                 firmware(line + line, folder)
+
+    def test_platform_pair(self):
+        def target(version, binary, code):
+            return {a: {"version": f"QEMU emulator version {version} (package)",
+                        "sha256": binary, "firmware": {"code": {"sha256": code}}} for a in ARCHES}
+
+        first = target("10.2.0", "x", "a")
+        other = target("11.2.0", "y", "b")
+        compare_pair({"first": first, "other": other})
+        for invalid in (target("10.2.0", "y", "b"), target("11.2.0", "x", "b"),
+                        target("11.2.0", "y", "a")):
+            with self.assertRaises(ValueError):
+                compare_pair({"first": first, "other": invalid})
+        other["x86_64"]["firmware"] = first["x86_64"]["firmware"]
+        with self.assertRaises(ValueError):
+            compare_pair({"first": first, "other": other})
+        with self.assertRaises(ValueError):
+            compare_pair({"first": first})
+
+    def test_compiler_retry_boundaries(self):
+        failed = 'x.zig:1:1: error: unable to load "foo.zig": Unexpected\n'
+        self.assertTrue(build_read_failure(failed + failed))
+        for line in ("[firmware] code=test", "[qemu_runner] timeout", "4/4 CPUs online",
+                     "x.zig:2:4: error: unknown symbol"):
+            self.assertFalse(build_read_failure(failed + line))
+        self.assertFalse(build_read_failure("ordinary compiler failure"))
+
+    def test_archived_exchange(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root).resolve()
+            code = {"code": {"file": "UEFI.fd"}, "vars": "generated", "bank_bytes": 100}
+            record = ("[firmware] code=C:\\Programs\\UEFI.fd vars=generated bank=100\n"
+                      "posix-linux-abi (aarch64)\n4/4 CPUs online\nIRQ controller GICv3\n"
+                      "PCIe ECAM at 0x4000\nPCI memory assigned=0\n"
+                      "VirtIO block device (MMIO)\nVirtIO Ethernet (MMIO)\n"
+                      "[qemu_runner] check boot completed in 15 ms\n"
+                      f"[fatcheck] clean files=6 dirs=1 sha256={'a' * 64} unchanged\n"
+                      "[exchange] aarch64 check passed\n")
+            path = folder / "old-aarch64-check.log"
+            path.write_text(record, encoding="utf-8")
+            case = {"log": path.name, "sha256": digest(path), "compile_retries": [],
+                    "disk_sha256": "a" * 64, "boots": boot_records(record, "aarch64", "check")}
+            verify_case(folder, "old", "aarch64", "check", case, code)
+            for wrong in ({"disk_sha256": "b" * 64}, {"log": "other.log"}, {"boots": []}):
+                with self.assertRaises(ValueError):
+                    verify_case(folder, "old", "aarch64", "check", {**case, **wrong}, code)
+            path.write_text(record + "changed", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                verify_case(folder, "old", "aarch64", "check", case, code)
+            with self.assertRaises(ValueError):
+                verify_report(folder, {"complete": False, "profiles": {}})
 
     def test_complete_boot_transcripts(self):
         def boot(phase):
@@ -50,6 +102,26 @@ class Checks(unittest.TestCase):
                 boot_records(invalid, "aarch64", "qemu")
         with self.assertRaises(ValueError):
             boot_records(log, "x86_64", "qemu")
+
+    def test_service_phases(self):
+        platform = ("posix-linux-abi (x86_64)\n4/4 CPUs online\nIRQ controller IOAPIC\n"
+                    "PCIe ECAM at 0x4000\nPCI memory assigned=0\n"
+                    "VirtIO block device (PCI)\nVirtIO Ethernet (PCI)\n")
+        setup = (platform + "svc: WrongSession\nlate failed pid=0 starts=1 last=124\n"
+                 "web blocked pid=0 starts=1\nsvc: line 2: DependencyCycle\n"
+                 "[qemu_runner] service setup boot completed in 10 ms\n"
+                 "[fatcheck] clean files=2 dirs=1\n")
+        restore = (platform + "starts=1 last=null auto never notify\nsvc: ConfigurationChanged\n"
+                   "dead failed pid=0 starts=5\nclient blocked pid=0 starts=0\n"
+                   "[qemu_runner] service restore boot completed in 11 ms\n"
+                   "[fatcheck] clean files=2 dirs=1\n[qemu_runner] PASS: service supervision\n")
+        log = setup + restore
+        self.assertEqual([b["ms"] for b in boot_records(log, "x86_64", "services")], [10, 11])
+        for bad in (restore, restore + setup, log.replace("WrongSession", "OK"),
+                    log.replace("files=2", "files=0", 1), log.replace("starts=5", "starts=3"),
+                    log.replace("ConfigurationChanged", ""), log.replace("PASS:", "FAIL:")):
+            with self.assertRaises(ValueError):
+                boot_records(bad, "x86_64", "services")
 
     def test_messages(self):
         self.assertIsNone(validate("fix(ke): protect the run queue", False))
