@@ -92,4 +92,4 @@ package are `cater`.
 - Describe the actual change. For nontrivial work add a blank line and explain motivation, constraints and compatibility implications. Use `(M<number>)` only at the end of numbered merge titles. For example, use `feat(log): support system logging and rotation (M68)`.
 - Merge once per verified milestone using `git merge --no-ff`. Keep all CI jobs available. Use the [CI selection rules](docs/development/ci.md) for ordinary changes. Request combined acceptance with a separate `CI: full` footer on major module merges. Check hosted results. Do not use skip directives.
 - Push only verified `main` to `origin` under the maintainer's authorization. Never force-push or publish work in progress.
-- After validation, remove obsolete generated files and temporary logs. Stop builds before `zig build prune`. Preserve `.cater/`, earlier per-family disks, `cater-data.img`, pinned packages, local tools, history and user files.
+- After validation, remove obsolete generated files and temporary logs. Stop builds before `zig build prune`. Preserve `.cater/`, earlier per-family disks, pinned packages, local tools, history and user files.

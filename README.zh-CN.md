@@ -61,7 +61,7 @@ cat /data/hello
 
 关机后 `/tmp` 中的文件会消失，`/data` 中的文件默认保存在宿主机的 `.cater/disks/fat32.img` 中，下次交互启动时仍可读取。请先停止 QEMU，再[离线检查数据盘](docs/guides/storage.md#checking-a-data-disk)。
 
-若项目根目录已有 `cater-<格式>.img`，启动器会就地复用。两处都有同格式磁盘时，启动器会停止并提示冲突。旧版 `cater-data.img` 原样保留。需要保存串口日志时，加上 `-Dserial-log=true`，日志写入 `.cater/logs/`。
+若项目根目录已有 `cater-<格式>.img`，启动器会就地复用。两处都有同格式磁盘时，启动器会停止并提示冲突。需要保存串口日志时，加上 `-Dserial-log=true`，日志写入 [`.cater/logs/`](docs/development/local-state.md)。
 
 ## 测试
 

@@ -224,7 +224,7 @@ failed while fetching pinned dependencies before guest startup.
 separates the public ABI, kernel, userspace, host tools and build code.
 Import checks cover files and directories at every depth. Production
 images omit the guest test suites and probes. New persistent volumes live
-in `.cater/disks/`. The unversioned `cater-data.img` remains untouched.
+in `.cater/disks/`.
 
 **Checks and limits.** The [M82 report](history/verification/m82.md)
 covers 440 host checks, nine boot images, all three platforms, both
@@ -259,6 +259,22 @@ are pending.
 **Next board milestone.** Discover the SD host from the device tree,
 read blocks without writing to the card and compare the boot volume with
 the host's file hashes. Recheck cold boot and serial input after probing.
+
+## Local state
+
+**Completed locally.** The [local state guide](development/local-state.md)
+defines paths and retention for disks, QEMU logs and physical board records.
+Disk lookup no longer checks for aliases of the retired unversioned image.
+Existing per-family disks at the repository root still work, and duplicate
+paths still block startup.
+
+**Checks and limits.** Formatting, host tests, the default build, documentation
+links and script tests passed. Hosted source package checks remain pending.
+This host-only change did not exercise guest boots or physical hardware.
+
+**Next storage milestone.** Test disk selection in an isolated checkout
+with new, existing and conflicting volumes. Compare file hashes before and
+after a rejected launch and verify persistence across architectures.
 
 ## Open work
 

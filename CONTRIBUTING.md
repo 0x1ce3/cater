@@ -48,7 +48,7 @@ QEMU is required for kernel changes. Select additional [test configurations](doc
 for affected devices and protocols. The test runner uses a temporary disk.
 Use `zig build run -Dprobes=true -j1` for interactive Linux probes. Service
 tests boot the standard archive. Preserve `.cater/`, all existing data images,
-installed tools and pinned dependencies. Never automate migration of `cater-data.img`.
+installed tools and pinned dependencies. Follow the [local state rules](docs/development/local-state.md).
 
 ## Commit messages
 

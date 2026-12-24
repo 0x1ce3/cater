@@ -74,8 +74,8 @@ Files under `/tmp` disappear at shutdown. Files under `/data` persist in
 [checking the disk](docs/guides/storage.md#checking-a-data-disk).
 
 The launcher reuses an existing `cater-<format>.img` in place and stops if
-both paths exist. It leaves `cater-data.img` untouched. Use `-Dserial-log=true`
-to save an interactive transcript in `.cater/logs/`.
+both paths exist. Use `-Dserial-log=true` to save an interactive transcript
+in [`.cater/logs/`](docs/development/local-state.md).
 
 ## Tests
 
