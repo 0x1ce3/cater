@@ -1,6 +1,8 @@
 //! Host entry point for layer 3 disk tools. Both codecs use the same
 //! sector interface and each caller owns a separate offline device.
 
+/// Persistent disk discovery for interactive runs and offline checks.
+pub const paths = @import("paths.zig");
 /// FatFs formatting and boot partition support.
 pub const images = @import("fat.zig");
 /// Read-only host snapshots of stopped disks.

@@ -48,7 +48,9 @@ pub fn register(b: *std.Build, qemu_runner_exe: *std.Build.Step.Compile, config:
     const DataFs = enum { fat12, fat16, fat32, exfat, ext2, ext3, ext4 };
     const data_fs = b.option(DataFs, "data-fs", "Interactive filesystem (fat12, fat16, fat32, exfat, ext2, ext3 or ext4)") orelse .fat32;
     const media = b.option([]const u8, "media", "Read-only ISO 9660 or NTFS volume for /media");
+    const serial_log = b.option(bool, "serial-log", "Save an interactive serial transcript under .cater/logs") orelse false;
     const run_qemu = b.addRunArtifact(qemu_runner_exe);
+    if (serial_log and !ktest) run_qemu.addArg("--serial-log");
     if (!ktest and data_fs != .fat32) run_qemu.addArg(b.fmt("--data-{s}", .{@tagName(data_fs)}));
     if (media) |path| run_qemu.addArgs(&.{ "--media-image", path });
     run_qemu.addArgs(irq_args);

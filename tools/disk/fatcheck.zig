@@ -9,7 +9,7 @@ const usage =
     \\       fatcheck --create fat12|fat16|fat32|exfat NEW
     \\       fatcheck --protect SOURCE NEW
     \\       fatcheck --export SOURCE NEW
-    \\Inspect a stopped FAT data disk (default cater-fat32.img).
+    \\Inspect a stopped FAT data disk (default .cater/disks/fat32.img or existing cater-fat32.img).
     \\Exit codes: 0 clean, 1 recovery pending, 2 corrupt, 3 usage or I/O error.
     \\
 ;
@@ -46,7 +46,7 @@ fn run(init: std.process.Init) !u8 {
             return 3;
         }
     }
-    const path = image orelse "cater-fat32.img";
+    const path = image orelse (try @import("disk_tools").paths.resolve(init.io, .cwd(), "fat32")).path;
     const result = disk.check(init.io, std.heap.page_allocator, path) catch |err| {
         std.debug.print("fatcheck: {s}: {s}\n", .{ path, @errorName(err) });
         return 3;

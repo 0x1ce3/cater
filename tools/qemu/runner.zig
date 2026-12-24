@@ -61,6 +61,7 @@ pub fn main(init: std.process.Init) !void {
     var ethernet = true;
     var executable: []const u8 = "qemu-system-" ++ machine;
     var headless: bool = false;
+    var serial_log = false;
     var expect_marker: []const u8 = "[KTEST] ALL TESTS PASSED";
     // The complete debug guest can spend over a minute booting firmware
     // and exercising the serial, storage and four-core workload suites.
@@ -174,6 +175,8 @@ pub fn main(init: std.process.Init) !void {
         } else if (mem.eql(u8, arg, "--test")) {
             test_mode = true;
             headless = true;
+        } else if (mem.eql(u8, arg, "--serial-log")) {
+            serial_log = true;
         } else if (mem.eql(u8, arg, "--headless")) {
             headless = true;
         } else {
@@ -205,11 +208,17 @@ pub fn main(init: std.process.Init) !void {
         return error.MissingMedia;
     }
     const choice = selected orelse Choice{ .fat = .fat32 };
-    const interactive_path = try std.fmt.allocPrint(arena, "cater-{s}.img", .{choice.name()});
+    const temporary = media_test or test_mode or private != null or links_test or mixed or services or (volume_test and save == null);
+    const persistent = !temporary and !volume_test and exchange == null;
+    if (serial_log and !persistent) return error.InvalidArguments;
+    const disk = if (persistent) @import("disk_tools").paths.resolve(io, .cwd(), choice.name()) catch |err| {
+        std.debug.print("qemu_runner: cannot select .cater/disks/{s}.img or cater-{s}.img ({s})\n", .{ choice.name(), choice.name(), @errorName(err) });
+        return err;
+    } else null;
     const media = if (media_path) |path| blk: {
         if (test_mode or mixed or links_test or private != null or exchange != null or
             services or volume_test) return error.InvalidArguments;
-        break :blk try @import("import_media.zig").inspect(io, Io.Dir.cwd(), path, vars_out_path, if (media_test) null else interactive_path, @import("profile").ntfs);
+        break :blk try @import("import_media.zig").inspect(io, Io.Dir.cwd(), path, vars_out_path, if (disk) |d| d.path else null, @import("profile").ntfs);
     } else null;
     const fw_code = @import("firmware.zig").prepare(io, arena, fw_dir, fw_code_override, fw_vars_override, vars_out_path) catch |err| {
         std.debug.print("qemu_runner: check the " ++ machine ++ " firmware pair (-Dfw-code and -Dfw-vars)\n", .{});
@@ -218,7 +227,6 @@ pub fn main(init: std.process.Init) !void {
 
     // Test boots share only their own scratch disk. Interactive data lives
     // outside the build cache so installing a new kernel preserves user files.
-    const temporary = media_test or test_mode or private != null or links_test or mixed or services or (volume_test and save == null);
     const data_path = if (save) |path| blk: {
         try choice.create(io, arena, path, seed);
         break :blk path;
@@ -235,8 +243,10 @@ pub fn main(init: std.process.Init) !void {
         try choice.create(io, arena, path, seed);
         break :blk path;
     } else blk: {
-        const path = interactive_path;
-        if (!fileExists(io, path)) try choice.create(io, arena, path, null) else try choice.verify(io, arena, path);
+        const selected_disk = disk.?;
+        const path = selected_disk.path;
+        if (selected_disk.exists) try choice.verify(io, arena, path) else try choice.create(io, arena, path, null);
+        std.debug.print("[qemu_runner] persistent /data: {s}\n", .{path});
         break :blk path;
     };
     defer if (temporary) Io.Dir.cwd().deleteFile(io, data_path) catch {};
@@ -286,8 +296,18 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (arch == .x86_64) try argv.append(arena, "-nodefaults");
-    if (headless) {
-        try argv.appendSlice(arena, &.{ "-display", "none", "-serial", "stdio" });
+    if (headless) try argv.appendSlice(arena, &.{ "-display", "none" });
+    if (serial_log) {
+        // Opt in to transcripts since the serial console may echo user input.
+        var nonce: u64 = undefined;
+        io.random(mem.asBytes(&nonce));
+        const path = try std.fmt.allocPrint(arena, ".cater/logs/" ++ machine ++ "-{x}.log", .{nonce});
+        try Io.Dir.cwd().createDirPath(io, ".cater/logs");
+        const log = try Io.Dir.cwd().createFile(io, path, .{ .exclusive = true });
+        log.close(io);
+        const backend = try std.fmt.allocPrint(arena, "stdio,id=console,logfile={s},logappend=on", .{path});
+        try argv.appendSlice(arena, &.{ "-chardev", backend, "-serial", "chardev:console" });
+        std.debug.print("[qemu_runner] serial transcript: {s}\n", .{path});
     } else {
         try argv.appendSlice(arena, &.{ "-serial", "stdio" });
     }
