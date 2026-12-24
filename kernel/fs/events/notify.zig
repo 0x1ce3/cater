@@ -9,7 +9,6 @@ const n = @import("cater_abi").inotify;
 const spin = @import("../../core/sync/spinlock.zig");
 const io_wait = @import("../../core/sync/io_wait.zig");
 const v = @import("../vfs/vnode.zig");
-const File = @import("../vfs/file_object.zig").FileObject;
 const state = @import("notify_state.zig");
 
 /// Maximum simultaneously open queues across all file tables.
@@ -149,7 +148,7 @@ pub const Instance = struct {
 
     /// Allocate before registration. Failure after registration goes
     /// through the same last-reference path as a normal close.
-    pub fn create(allocator: std.mem.Allocator, flags: u32) !*File {
+    pub fn createNode(allocator: std.mem.Allocator, flags: u32) !*v.Vnode {
         const self = try allocator.create(Instance);
         self.node = v.Vnode.init(.anonymous, 0o600, &ops);
         self.allocator = allocator;
@@ -162,18 +161,17 @@ pub const Instance = struct {
             slot.* = self;
             _ = active.fetchAdd(1, .release);
             registry.unlock(guard);
-            defer self.node.release();
-            return File.create(allocator, &self.node, p.O_RDONLY);
+            return &self.node;
         }
         registry.unlock(guard);
         allocator.destroy(self);
         return error.TooManyOpenFiles;
     }
 
-    /// Test a retained descriptor before accessing its queue.
-    pub fn fromFile(file: *File) ?*Instance {
-        if (file.vnode.ops != &ops) return null;
-        return @fieldParentPtr("node", file.vnode);
+    /// Test a retained node before accessing its queue.
+    pub fn fromNode(node: *v.Vnode) ?*Instance {
+        if (node.ops != &ops) return null;
+        return @fieldParentPtr("node", node);
     }
 
     /// Install a watch without pinning the watched inode.

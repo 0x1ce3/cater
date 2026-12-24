@@ -49,6 +49,7 @@ const pipe_vnode_ops = VnodeOps{
     .poll = pipePoll,
     .nonblocking = pipeNonblocking,
     .write = pipeWrite,
+    .offer = offer,
     .stat = pipeStat,
     .destroy = pipeDestroy,
 };

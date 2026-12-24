@@ -41,7 +41,7 @@ fn watch(proc: *Process, nr: u64, args: [6]u64) !i64 {
     const fd = common.castFd(args[0]) orelse return error.BadFd;
     const file = try proc.fd_table.getRetained(fd);
     defer file.release();
-    const client = notify.Instance.fromFile(file) orelse return error.InvalidArgument;
+    const client = notify.Instance.fromNode(file.vnode) orelse return error.InvalidArgument;
     if (nr == abi.Sys.inotify_rm_watch) {
         try client.remove(@bitCast(@as(u32, @truncate(args[1]))));
         return 0;
@@ -91,7 +91,11 @@ fn create(proc: *Process, nr: u64, initial: u64, flags: u64) !i64 {
     const fd = try proc.fd_table.reserveFd();
     errdefer proc.fd_table.finishReservation(fd, null, false);
     const file = switch (nr) {
-        abi.Sys.inotify_init1 => try notify.Instance.create(heap.allocator(), @intCast(flags)),
+        abi.Sys.inotify_init1 => blk: {
+            const node = try notify.Instance.createNode(heap.allocator(), @intCast(flags));
+            defer node.release();
+            break :blk try FileObject.create(heap.allocator(), node, abi.O_RDONLY);
+        },
         abi.Sys.epoll_create1 => try EventPoll.create(heap.allocator()),
         abi.Sys.eventfd2 => try EventFile.counter(heap.allocator(), @truncate(initial), @intCast(flags)),
         else => try EventFile.timer(heap.allocator(), @intCast(flags), initial == abi.CLOCK_REALTIME),
@@ -279,7 +283,7 @@ pub fn transfer(proc: *Process, file: *FileObject, writing: bool, vectors: []con
     for (vectors) |vec| size +|= vec.iov_len;
     var io = Transfer{ .proc = proc, .vectors = vectors };
     if (logs.Stream.from(file.vnode)) |stream| return logTransfer(&io, file, stream, writing, size) catch |err| mapError(err);
-    if (notify.Instance.fromFile(file)) |source| {
+    if (notify.Instance.fromNode(file.vnode)) |source| {
         if (writing) return neg(.EBADF);
         return io.notifications(source, size);
     }

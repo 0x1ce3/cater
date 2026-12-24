@@ -143,7 +143,7 @@ fn open(node: *Vnode, flags: u32) Error!*Vnode {
             .locks => locks.capacity,
             .descriptor_info => blk: {
                 const descriptor = path.descriptor orelse return error.NotFound;
-                break :blk if (notify.Instance.fromFile(descriptor.file) != null)
+                break :blk if (notify.Instance.fromNode(descriptor.file.vnode) != null)
                     2048 + 96 * notify.watches
                 else
                     2048;
@@ -229,7 +229,7 @@ fn render(path: *const Node, w: *Writer) (Error || Writer.Error)!void {
             var flags = desc.file.statusFlags();
             if (desc.cloexec) flags |= abi.O_CLOEXEC;
             try w.print("pos:\t{d}\nflags:\t0{o:0>7}\nino:\t{d}\n", .{ desc.file.cursorPosition(), flags, desc.file.vnode.ino });
-            if (notify.Instance.fromFile(desc.file)) |queue| try renderWatches(w, queue);
+            if (notify.Instance.fromNode(desc.file.vnode)) |queue| try renderWatches(w, queue);
             if (@import("../vfs/pipe.zig").snapshot(desc.file.vnode)) |info|
                 try w.print("pipe-bytes:\t{d}\npipe-size:\t{d}\n", .{ info.bytes, info.capacity });
         },
@@ -296,7 +296,7 @@ fn readlink(node: *Vnode, buf: []u8) Error![]const u8 {
                     return std.fmt.bufPrint(buf, "{s}:[{d}]", .{ label, target.ino }) catch error.NameTooLong;
                 },
                 .anonymous => {
-                    if (notify.Instance.fromFile(file) != null)
+                    if (notify.Instance.fromNode(file.vnode) != null)
                         return std.fmt.bufPrint(buf, "anon_inode:inotify", .{}) catch error.NameTooLong;
                     const name = if (EventFile.fromFile(file)) |event| event.label() else if (EventPoll.fromFile(file) != null)
                         "eventpoll"

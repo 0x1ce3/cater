@@ -37,8 +37,17 @@ pub const FileObject = struct {
     cursor_lock: Mutex = .{},
     offset: u64 = 0,
     dir_cursor: usize = 0,
-    /// Weak epoll links protected by the event poll registry lock.
+    /// Incoming links. A retained file outlives any snapshot in progress.
     observers: std.DoublyLinkedList = .{},
+
+    /// Weak observers share a rank-3 lock with final release. A callback
+    /// must unlink its own entry without retaining the closing file.
+    pub const Observer = struct {
+        node: std.DoublyLinkedList.Node = .{},
+        closedLocked: *const fn (*Observer) void,
+    };
+    /// Serialize weak reference promotion with final close.
+    pub var observer_lock = @import("../../core/sync/spinlock.zig").IrqSpinLock.init(.object_handle);
 
     const object_vtable = ob.ObjectVTable{
         .destroy = destroyFromHeader,
@@ -217,7 +226,7 @@ pub const FileObject = struct {
         const n = try read_fn(self.vnode, start, buf[0..@min(buf.len, count)]);
         if (n == 0) return 0;
         const written = if (dst.vnode.kind == .fifo)
-            try @import("pipe.zig").offer(dst.vnode, buf[0..n], false)
+            try (dst.vnode.ops.offer orelse return error.NotSupported)(dst.vnode, buf[0..n], false)
         else
             try dst.writeLocked(buf[0..n], .{ .position = op.output, .ceiling = op.ceiling });
         if (lock_src) self.offset += written;
@@ -288,7 +297,14 @@ pub const FileObject = struct {
     fn destroyFromHeader(hdr: *ob.ObjectHeader) void {
         const self: *FileObject = @fieldParentPtr("header", hdr);
         const alloc = self.allocator;
-        @import("../events/poll.zig").detach(self);
+        {
+            const guard = observer_lock.lock();
+            defer observer_lock.unlock(guard);
+            while (self.observers.first) |node| {
+                const link: *Observer = @fieldParentPtr("node", node);
+                link.closedLocked(link);
+            }
+        }
         if (self.vnode.kind == .file or self.vnode.kind == .directory)
             @import("../locks/advisory.zig").closeDescription(self.vnode.ino, self);
         const writable = self.flags & posix_abi.O_ACCMODE != posix_abi.O_RDONLY;

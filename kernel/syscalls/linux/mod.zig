@@ -221,7 +221,7 @@ fn sysIoctl(proc: *Process, raw: u64, request: u32, arg: u64) i64 {
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
     defer file.release();
     if (request == posix.tty.FIONREAD) {
-        if (@import("../../fs/events/notify.zig").Instance.fromFile(file)) |queue| {
+        if (@import("../../fs/events/notify.zig").Instance.fromNode(file.vnode)) |queue| {
             const available: i32 = @intCast(queue.available());
             mm_usercopy.writeUserValue(i32, proc.image.space, arg, &available) catch |e| return mapError(e);
             return 0;

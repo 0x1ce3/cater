@@ -85,6 +85,8 @@ pub const VnodeOps = struct {
     /// Stream writers use the same description-local status flags as reads.
     write_stream: ?*const fn (*Vnode, []const u8, bool) VfsError!usize = null,
     read: ?*const fn (node: *Vnode, offset: u64, buf: []u8) VfsError!usize = null,
+    /// Offer bytes without sleeping while the source description is locked.
+    offer: ?*const fn (*Vnode, []const u8, bool) VfsError!usize = null,
     write: ?*const fn (node: *Vnode, offset: u64, data: []const u8) VfsError!usize = null,
     /// Check the ceiling and commit the allowed prefix under the file lock.
     append: ?*const fn (node: *Vnode, data: []const u8, ceiling: u64) VfsError!Appended = null,

@@ -6,12 +6,11 @@
 const std = @import("std");
 const abi = @import("cater_abi").posix;
 const io_wait = @import("../../core/sync/io_wait.zig");
-const IrqSpinLock = @import("../../core/sync/spinlock.zig").IrqSpinLock;
 const FileObject = @import("../vfs/file_object.zig").FileObject;
 const vnode = @import("../vfs/vnode.zig");
 const Event = abi.EpollEvent;
 const limit = 64;
-var registry = IrqSpinLock.init(.object_handle);
+const registry = &FileObject.observer_lock;
 
 const Watch = struct {
     owner: *EventPoll,
@@ -19,7 +18,7 @@ const Watch = struct {
     file: *FileObject,
     fd: u32,
     scope: u64,
-    incoming: std.DoublyLinkedList.Node = .{},
+    incoming: FileObject.Observer = .{ .closedLocked = closedLocked },
     observer: io_wait.Observer = .{},
     token: u64,
     event: Event,
@@ -27,31 +26,25 @@ const Watch = struct {
     disabled: bool = false,
     copying: bool = false,
 
+    fn closedLocked(link: *FileObject.Observer) void {
+        const watch: *Watch = @fieldParentPtr("incoming", link);
+        const owner = watch.owner;
+        watch.removeLocked();
+        io_wait.notifyEvents(owner, 0);
+    }
+
     fn removeLocked(self: *Watch) void {
         const owner = self.owner;
         if (EventPoll.fromFile(self.file)) |child| {
             child.parents -= 1;
             owner.children -= 1;
         }
-        self.file.observers.remove(&self.incoming);
+        self.file.observers.remove(&self.incoming.node);
         owner.entries[self.slot] = null;
         self.observer.cancel();
         owner.allocator.destroy(self);
     }
 };
-
-/// Remove all incoming links before the last file release frees its vnode.
-/// A scanner retaining the file defers final release until after its copy.
-pub fn detach(file: *FileObject) void {
-    const guard = registry.lock();
-    defer registry.unlock(guard);
-    while (file.observers.first) |node| {
-        const watch: *Watch = @fieldParentPtr("incoming", node);
-        const owner = watch.owner;
-        watch.removeLocked();
-        io_wait.notifyEvents(owner, 0);
-    }
-}
 
 const Sample = struct {
     file: *FileObject,
@@ -133,7 +126,7 @@ pub const EventPoll = struct {
                 }
                 w.* = .{ .owner = self, .slot = slot, .fd = fd, .file = file, .scope = scope, .token = self.nextToken(), .event = event };
                 self.entries[slot] = w;
-                file.observers.append(&w.incoming);
+                file.observers.append(&w.incoming.node);
             }
         }
         io_wait.notify(self);
