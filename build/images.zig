@@ -13,6 +13,15 @@ pub const BuiltKernel = struct {
     disk_img: std.Build.LazyPath,
 };
 
+/// The launcher selects an explicit payload even when several steps run together.
+pub const Set = struct {
+    selected: BuiltKernel,
+    system: BuiltKernel,
+    verification: BuiltKernel,
+    selftest: BuiltKernel,
+    pci_assignment: BuiltKernel,
+};
+
 /// Build graph inputs shared by all boot modes.
 pub const Config = struct {
     mkimage: *std.Build.Step.Compile,

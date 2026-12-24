@@ -7,7 +7,7 @@ const images = @import("images.zig");
 const BootMode = @import("kernel.zig").BootMode;
 
 /// Keep command-line policy local to the launcher.
-pub fn register(b: *std.Build, qemu_runner_exe: *std.Build.Step.Compile, config: images.Config, normal_img: images.BuiltKernel, test_tar: std.Build.LazyPath, ktest: bool, verification: bool) void {
+pub fn register(b: *std.Build, qemu_runner_exe: *std.Build.Step.Compile, config: images.Config, guests: images.Set, ktest: bool) void {
     const arch = config.arch;
     const clock = config.clock;
     const smp_count = b.option(u32, "smp", "Number of QEMU virtual CPUs (default: 4)") orelse 4;
@@ -21,10 +21,10 @@ pub fn register(b: *std.Build, qemu_runner_exe: *std.Build.Step.Compile, config:
         .x86_64 => Mode.ioapic,
     };
     if ((irq == .gicv3) != (arch == .aarch64) or (irq == .ioapic) != (arch == .x86_64)) @panic("invalid interrupt controller for the selected CPU");
-    const guests = b.option(u8, "imsic-guests", "Guest interrupt files per hart for -Dirq=imsic (0 to 7)") orelse 0;
-    if (guests > 7 or (irq != .imsic and guests != 0)) @panic("invalid IMSIC guest file count");
+    const imsic_guests = b.option(u8, "imsic-guests", "Guest interrupt files per hart for -Dirq=imsic (0 to 7)") orelse 0;
+    if (imsic_guests > 7 or (irq != .imsic and imsic_guests != 0)) @panic("invalid IMSIC guest file count");
     const msix = b.option(bool, "msix", "Expose MSI-X on PCI network and entropy devices") orelse true;
-    const irq_options = [_][]const u8{ "--irq", @tagName(irq), "--imsic-guests", b.fmt("{d}", .{guests}), "--no-msix" };
+    const irq_options = [_][]const u8{ "--irq", @tagName(irq), "--imsic-guests", b.fmt("{d}", .{imsic_guests}), "--no-msix" };
     const irq_args = irq_options[0..if (msix) 4 else 5];
     const virtio_pci = b.option(bool, "virtio-pci", "Use modern PCI VirtIO devices instead of MMIO in QEMU") orelse (arch == .x86_64);
     if (arch == .x86_64 and !virtio_pci) @panic("Q35 requires PCI VirtIO");
@@ -55,7 +55,7 @@ pub fn register(b: *std.Build, qemu_runner_exe: *std.Build.Step.Compile, config:
     if (media) |path| run_qemu.addArgs(&.{ "--media-image", path });
     run_qemu.addArgs(irq_args);
     run_qemu.addArg("--image");
-    run_qemu.addFileArg(normal_img.disk_img);
+    run_qemu.addFileArg(guests.selected.disk_img);
     run_qemu.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}) });
     if (ktest) run_qemu.addArgs(&.{ "--test", "--clock", @tagName(clock) });
     if (udp_port) |port| run_qemu.addArgs(&.{ "--udp-port", b.fmt("{d}", .{port}) });
@@ -73,7 +73,7 @@ pub fn register(b: *std.Build, qemu_runner_exe: *std.Build.Step.Compile, config:
     // Only the dedicated PCI fixture image can reset firmware assignments.
     inline for (.{ BootMode.selftest, BootMode.pci_assignment }) |mode| {
         const assignment = mode == .pci_assignment;
-        const image = if (ktest and !assignment) normal_img else config.make(b, test_tar, mode);
+        const image = if (assignment) guests.pci_assignment else guests.selftest;
         const step = if (assignment)
             b.step("test-pci", "Restore PCI bus numbers, memory BARs and bridge windows across two test boots")
         else
@@ -93,7 +93,6 @@ pub fn register(b: *std.Build, qemu_runner_exe: *std.Build.Step.Compile, config:
         step.dependOn(&runner.step);
     }
 
-    const interactive = if (verification and !ktest) normal_img.disk_img else config.make(b, test_tar, .normal).disk_img;
     inline for (.{
         .{ "msix", "Check dedicated messages and shared PCI pins on four Ethernet links" },
         .{ "links", "Verify offline routing, two Ethernet adapters, Linux queries and concurrent traffic" },
@@ -121,7 +120,9 @@ pub fn register(b: *std.Build, qemu_runner_exe: *std.Build.Step.Compile, config:
             }
         } else runner.addArgs(irq_args);
         runner.addArg("--image");
-        runner.addFileArg(interactive);
+        // Exercise the shipped archive on two full PID 1 boots.
+        const production = comptime std.mem.eql(u8, fixture[0], "services");
+        runner.addFileArg(if (production) guests.system.disk_img else guests.verification.disk_img);
         runner.addArgs(&.{ "--smp", b.fmt("{d}", .{smp_count}) });
         if (qemu) |path| runner.addArgs(&.{ "--qemu", path });
         if (mixed or virtio_pci) runner.addArg("--virtio-pci");

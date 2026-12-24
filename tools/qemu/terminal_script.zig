@@ -328,6 +328,13 @@ const ext_restore = [_]Step{
 // Exercise the normal PID 1, which the self-test image replaces with utest.
 // Only the configuration and the log on /data can survive the second boot.
 const service_setup = [_]Step{
+    .{ .expect = "Welcome to Cater!" },
+    .{ .expect = prompt, .send = "cat /etc/os-release\n" },
+    .{ .expect = "\r\nID=cater\r\n" },
+    .{ .expect = prompt, .send = "getconf GNU_LIBC_VERSION\n" },
+    .{ .expect = "\r\nglibc 2.41\r\n" },
+    .{ .expect = prompt, .send = "/usr/bin/busybox sh -c 'for f in /bin/utest /bin/*-test /lib/libplugin.so /lib/libcounter.so; do test ! -e \"$f\" || exit 1; done; echo clean'\n" },
+    .{ .expect = "\r\nclean\r\n" },
     .{ .expect = prompt, .send = "svc status\n" },
     .{ .expect = "no services configured" },
     .{ .expect = prompt, .send = "echo 'web auto never requires=logs,gate /bin/busybox sleep 90' > /tmp/config\n" },

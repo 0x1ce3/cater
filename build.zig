@@ -31,7 +31,9 @@ pub fn build(b: *std.Build) void {
     const probes = b.option(bool, "probes", "Include validation programs with normal PID 1") orelse false;
     const verification = ktest or probes or std.mem.eql(u8, symbols orelse "", "utest");
     const test_tar = initrd.buildInitrd(b, host.mktar, user_target, abi_mod, arch, optimize, .verification, symbols) orelse return;
-    const initrd_tar = if (verification) test_tar else initrd.buildInitrd(b, host.mktar, user_target, abi_mod, arch, optimize, .system, symbols) orelse return;
+    const system_symbols = if (std.mem.eql(u8, symbols orelse "", "utest")) null else symbols;
+    const system_tar = initrd.buildInitrd(b, host.mktar, user_target, abi_mod, arch, optimize, .system, system_symbols) orelse return;
+    const initrd_tar = if (verification) test_tar else system_tar;
     const install_initrd = b.addInstallFile(initrd_tar, "img/initrd.tar");
     b.getInstallStep().dependOn(&install_initrd.step);
     b.step("initrd", "Install only the selected guest userland").dependOn(&install_initrd.step);
@@ -45,10 +47,20 @@ pub fn build(b: *std.Build) void {
         .clock = clock,
         .ext4 = ext4,
     };
-    const normal_img = config.make(b, initrd_tar, if (ktest) .selftest else .normal);
-    const install_img = b.addInstallFile(normal_img.disk_img, b.fmt("img/{s}", .{arch.image(b, false)}));
+    // Zig only builds images reachable from a requested step.
+    const system = config.make(b, system_tar, .normal);
+    const probes_img = config.make(b, test_tar, .normal);
+    const selftest = config.make(b, test_tar, .selftest);
+    const guests: images.Set = .{
+        .selected = if (ktest) selftest else if (verification) probes_img else system,
+        .system = system,
+        .verification = probes_img,
+        .selftest = selftest,
+        .pci_assignment = config.make(b, test_tar, .pci_assignment),
+    };
+    const install_img = b.addInstallFile(guests.selected.disk_img, b.fmt("img/{s}", .{arch.image(b, false)}));
     b.getInstallStep().dependOn(&install_img.step);
-    b.installArtifact(normal_img.kernel_exe);
+    b.installArtifact(guests.selected.kernel_exe);
 
-    @import("build/qemu.zig").register(b, host.runner, config, normal_img, test_tar, ktest, verification);
+    @import("build/qemu.zig").register(b, host.runner, config, guests, ktest);
 }
