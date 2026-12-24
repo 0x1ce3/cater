@@ -50,6 +50,9 @@ barrier, the seven lock ranks and cross-CPU lifetime rules.
   the memory manager. A thread must be off its CPU before its stack is freed.
 - **Files.** [Mount assembly](../../kernel/startup/mounts.zig) connects the
   root archive, temporary volume, devices, procfs and discovered disks.
+  It binds console and PTY operations to devfs and supplies typed snapshots
+  to procfs. [Process inspection](../../kernel/process/inspect.zig) pins task
+  resources and checks live identity. Procfs owns names and presentation.
   VFS operates on vnodes. [FileObject](../../kernel/fs/vfs/file_object.zig)
   owns cursor and final-close semantics. Weak observers synchronize with
   release at rank 3. Pipes implement the vnode offer operation. File events

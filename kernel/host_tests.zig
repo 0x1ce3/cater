@@ -83,7 +83,7 @@ comptime {
     _ = @import("fs/procfs/key.zig");
     _ = @import("fs/procfs/records.zig");
     _ = @import("fs/procfs/system.zig");
-    _ = @import("fs/procfs/network.zig");
+    _ = @import("fs/procfs/network.zig").Renderer(@import("net/status.zig").Row);
     _ = @import("fs/vfs/mount.zig");
     _ = @import("fs/vfs/vnode.zig");
     _ = @import("fs/media/reader.zig");

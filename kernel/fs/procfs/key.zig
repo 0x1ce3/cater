@@ -3,7 +3,6 @@
 
 const std = @import("std");
 const v = @import("../vfs/vnode.zig");
-const max_fds = @import("../../process/fd_table.zig").max_fds;
 
 /// A static name or the role of a numbered entry.
 pub const Kind = enum(u8) {
@@ -75,81 +74,92 @@ pub const Kind = enum(u8) {
 };
 
 /// One name in the shared PID namespace. TID zero selects process totals.
-pub const Key = struct {
-    kind: Kind = .root,
-    pid: u32 = 0,
-    tid: u32 = 0,
-    fd: u8 = 0,
+pub fn KeyFor(comptime max_fds: usize) type {
+    if (max_fds > 256) @compileError("procfs inode numbers reserve eight bits per descriptor");
+    return struct {
+        const Self = @This();
+        kind: Kind = .root,
+        pid: u32 = 0,
+        tid: u32 = 0,
+        fd: u8 = 0,
 
-    /// Separate process and leader views, including their children. The
-    /// high bit keeps these synthetic numbers apart from ordinary inodes.
-    pub fn inode(self: Key) u64 {
-        const owner = if (self.tid == 0) self.pid else self.tid;
-        return (@as(u64, 1) << 63) | (@as(u64, owner) << 17) |
-            (@as(u64, @intFromBool(self.tid != 0)) << 16) |
-            (@as(u64, self.fd) << 8) | @backingInt(self.kind);
-    }
+        /// Separate process and leader views, including their children. The
+        /// high bit keeps these synthetic numbers apart from ordinary inodes.
+        pub fn inode(self: Self) u64 {
+            const owner = if (self.tid == 0) self.pid else self.tid;
+            return (@as(u64, 1) << 63) | (@as(u64, owner) << 17) |
+                (@as(u64, @intFromBool(self.tid != 0)) << 16) |
+                (@as(u64, self.fd) << 8) | @backingInt(self.kind);
+        }
 
-    /// Preserve identity when descending to a static child.
-    pub fn child(self: Key, kind: Kind) Key {
-        return .{ .kind = kind, .pid = self.pid, .tid = self.tid };
-    }
+        /// Preserve identity when descending to a static child.
+        pub fn child(self: Self, kind: Kind) Self {
+            return .{ .kind = kind, .pid = self.pid, .tid = self.tid };
+        }
 
-    /// Reconstruct the canonical parent without retaining process objects.
-    pub fn parent(self: Key) ?Key {
-        const owner: Kind = if (self.tid == 0) .process else .thread;
-        return switch (self.kind) {
-            .root => null,
-            .process, .self_link, .thread_self, .system_stat, .meminfo, .uptime, .loadavg, .interrupts, .cpuinfo, .locks, .kmsg, .version => .{},
-            .thread => .{ .kind = .task, .pid = self.pid },
-            .net => if (self.pid == 0) .{} else self.child(owner),
-            .dev, .route, .arp, .if_inet6, .ipv6_route => self.child(.net),
-            .descriptor => self.child(.fd),
-            .descriptor_info => self.child(.fdinfo),
-            else => self.child(owner),
-        };
-    }
+        /// Reconstruct the canonical parent without retaining process objects.
+        pub fn parent(self: Self) ?Self {
+            const owner: Kind = if (self.tid == 0) .process else .thread;
+            return switch (self.kind) {
+                .root => null,
+                .process, .self_link, .thread_self, .system_stat, .meminfo, .uptime, .loadavg, .interrupts, .cpuinfo, .locks, .kmsg, .version => .{},
+                .thread => .{ .kind = .task, .pid = self.pid },
+                .net => if (self.pid == 0) .{} else self.child(owner),
+                .dev, .route, .arp, .if_inet6, .ipv6_route => self.child(.net),
+                .descriptor => self.child(.fd),
+                .descriptor_info => self.child(.fdinfo),
+                else => self.child(owner),
+            };
+        }
 
-    /// Build a dynamic child after validating the numeric component.
-    pub fn member(self: Key, number: u32) ?Key {
-        return switch (self.kind) {
-            .root => if (number != 0) .{ .kind = .process, .pid = number } else null,
-            .task => if (number != 0) .{ .kind = .thread, .pid = self.pid, .tid = number } else null,
-            .fd, .fdinfo => if (number < max_fds) .{
-                .kind = if (self.kind == .fd) .descriptor else .descriptor_info,
-                .pid = self.pid,
-                .tid = self.tid,
-                .fd = @intCast(number),
-            } else null,
-            else => null,
-        };
-    }
+        /// Build a dynamic child after validating the numeric component.
+        pub fn member(self: Self, number: u32) ?Self {
+            return switch (self.kind) {
+                .root => if (number != 0) .{ .kind = .process, .pid = number } else null,
+                .task => if (number != 0) .{ .kind = .thread, .pid = self.pid, .tid = number } else null,
+                .fd, .fdinfo => if (number < max_fds) .{
+                    .kind = if (self.kind == .fd) .descriptor else .descriptor_info,
+                    .pid = self.pid,
+                    .tid = self.tid,
+                    .fd = @intCast(number),
+                } else null,
+                else => null,
+            };
+        }
 
-    /// Accept canonical decimal names and descriptor zero.
-    pub fn lookup(self: Key, name: []const u8) ?Key {
-        for (self.kind.fixed()) |kind|
-            if (std.mem.eql(u8, name, kind.label())) return self.child(kind);
-        if (name.len == 0 or name.len > 10 or (name.len > 1 and name[0] == '0')) return null;
-        for (name) |c| if (!std.ascii.isDigit(c)) return null;
-        return self.member(std.fmt.parseInt(u32, name, 10) catch return null);
-    }
+        /// Accept canonical decimal names and descriptor zero.
+        pub fn lookup(self: Self, name: []const u8) ?Self {
+            for (self.kind.fixed()) |kind|
+                if (std.mem.eql(u8, name, kind.label())) return self.child(kind);
+            if (name.len == 0 or name.len > 10 or (name.len > 1 and name[0] == '0')) return null;
+            for (name) |c| if (!std.ascii.isDigit(c)) return null;
+            return self.member(std.fmt.parseInt(u32, name, 10) catch return null);
+        }
 
-    /// Encode one entry for getdents and reverse walks.
-    pub fn entry(self: Key) v.DirEntry {
-        var buf: [10]u8 = undefined;
-        const id: ?u32 = switch (self.kind) {
-            .process => self.pid,
-            .thread => self.tid,
-            .descriptor, .descriptor_info => self.fd,
-            else => null,
-        };
-        const name = if (id) |n| std.fmt.bufPrint(&buf, "{d}", .{n}) catch unreachable else self.kind.label();
-        return v.DirEntry.init(self.inode(), self.kind.typeOf(), name);
-    }
-};
+        /// Encode one entry for getdents and reverse walks.
+        pub fn entry(self: Self) v.DirEntry {
+            var buf: [10]u8 = undefined;
+            const id: ?u32 = switch (self.kind) {
+                .process => self.pid,
+                .thread => self.tid,
+                .descriptor, .descriptor_info => self.fd,
+                else => null,
+            };
+            const name = if (id) |n| std.fmt.bufPrint(&buf, "{d}", .{n}) catch unreachable else self.kind.label();
+            return v.DirEntry.init(self.inode(), self.kind.typeOf(), name);
+        }
+    };
+}
+test "descriptor keys follow the mounted table capacity" {
+    const dir = KeyFor(4){ .kind = .fdinfo, .pid = 1 };
+    try std.testing.expectEqual(3, dir.lookup("3").?.fd);
+    try std.testing.expect(dir.lookup("4") == null);
+}
 
 test "procfs components reject aliases, signs, overflow and invalid directories" {
     const t = std.testing;
+    const max_fds = 64;
+    const Key = KeyFor(max_fds);
     const root = Key{};
     try t.expectEqual(Kind.self_link, root.lookup("self").?.kind);
     try t.expectEqual(Kind.thread_self, root.lookup("thread-self").?.kind);
@@ -168,6 +178,8 @@ test "procfs components reject aliases, signs, overflow and invalid directories"
 
 test "procfs directory names round trip without inode collisions" {
     const t = std.testing;
+    const max_fds = 64;
+    const Key = KeyFor(max_fds);
     const root = Key{};
     const pid = root.lookup("1").?;
     const leader = pid.lookup("task").?.lookup("1").?;

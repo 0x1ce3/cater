@@ -58,7 +58,16 @@ pub fn mountRoots(info: *const boot_info.BootInfo) VfsError!void {
     defer dev_root.release();
     try mount_mod.mount("/dev", dev_root);
 
-    const proc_root = try @import("../fs/procfs/mod.zig").root();
+    const ProcFs = @import("../fs/procfs/mod.zig").FileSystem(
+        @import("../process/inspect.zig"),
+        @import("../net/status.zig"),
+        .{
+            .terminal_number = pty.deviceNumberLocked,
+            .read_system = @import("../process/monitor.zig").sample,
+            .read_links = @import("../net/mod.zig").snapshotLinks,
+        },
+    );
+    const proc_root = try ProcFs.root();
     defer proc_root.release();
     try mount_mod.mount("/proc", proc_root);
 

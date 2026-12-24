@@ -173,7 +173,7 @@ Private keys use the address space and user address, so a CoW fault cannot stran
 
 ### Process inspection
 
-[Procfs observations](../../kernel/fs/procfs/observe.zig) copy task and process IDs under the lifecycle lock and sort the bounded list after unlocking. A directory retains numbers only. Child lookup validates each identity again. File records own their bytes. These references let readers survive exit without pinning a process table slot.
+[Procfs observations](../../kernel/process/inspect.zig) copy task and process IDs under the lifecycle lock and sort the bounded list after unlocking. A directory retains numbers only. Child lookup validates each identity again. File records own their bytes. These references let readers survive exit without pinning a process table slot.
 
 CPU samples follow the existing lifecycle to run queue order. Memory queries retain the [image](../../kernel/process/image.zig) and drop the lifecycle lock before taking the VM lock. The executable vnode and argument bytes move together with a successful image replacement. A descriptor lookup pins the process first, drops the lifecycle lock and takes the fd table lock to retain the file and copy its close-on-exec bit together. Cursor reads can then use the file mutex. Formatting, path reconstruction and last-reference release happen outside the table locks.
 
