@@ -1,20 +1,28 @@
-# AGENTS.md — Cater Kernel Engineering Handbook
+# AGENTS.md — Cater Engineering Handbook
 
 This document defines the architectural invariants, coding rules, build/test gates, and Git workflow that all human contributors and AI coding agents **must** obey when working in the **Cater** repository.
 
 ## 1. Architectural Vision & Invariants
 
-Cater is a **64-bit, multi-architecture operating system kernel** written in **Zig 0.17.1**, initially targeting **RISC-V 64 (`riscv64`, S-mode)** on QEMU (`virt`) while preserving clean abstraction boundaries for `x86_64`, `aarch64`, and `loongarch64`.
+Cater is a **64-bit operating system** written in **Zig 0.17.1**. It boots
+RISC-V 64 and AArch64 on QEMU `virt` and x86-64 on `q35`. RISC-V is the
+default. Use **Cater Kernel**, **Cater SDK**, **Cater Native ABI** and
+**Linux ABI** for the individual components. The repository and Zig
+package are `cater`.
 
 ### Non-Negotiable Design Rules
 
 1. **Strict Layered Dependencies (Top-Down Only)**:
-   - **Layer 0 (`abi/`, `kernel/lib/`, `kernel/boot/`, `kernel/hal/`)**: Shared kernel/user ABI (`cater_abi`), pure freestanding utilities, boot protocol translation (`Limine` -> neutral `BootInfo`), and compile-time verified CPU/ISA HAL (`hal/arch/<arch>`).
+   - **Public ABI (`abi/`)** provides the `cater_abi` module to kernel and SDK code. Keep wire records independent of both implementations.
+   - **Layer 0 (`kernel/lib/`, `kernel/boot/`, `kernel/hal/`)**: Pure freestanding utilities, boot protocol translation (`Limine` -> neutral `BootInfo`), and compile-time verified CPU/ISA HAL (`hal/arch/<arch>`).
    - **Layer 1 (`kernel/core/`)**: Microkernel core (per-CPU context, synchronization, lock hierarchy, scheduler with `satp` switching and SMP `on_cpu` reaping barrier, monotonic time, structured logger, panic unwinder).
    - **Layer 2 (`kernel/memory/`, `kernel/objects/`, `kernel/ipc/`)**: 3-tier memory subsystem (Buddy PMM + `PageFrame` DB, Slab heap, VMAR/VMO, per-process CoW `AddressSpace`, permanent `SUM=0` HHDM `usercopy`), unified reference-counted `ObjectHeader`, capability `Rights` & generation-tagged `HandleTable`, and bidirectional `Channel` IPC.
    - **Layer 3 (`kernel/drivers/`, `kernel/fs/`, `kernel/net/`, `kernel/process/`, `kernel/tty/`)**: Runtime-discovered platform/peripheral drivers (via `libfdt` DTB, including NS16550A RX through PLIC, APLIC or APLIC-IMSIC) behind VTable interfaces, plus modular in-kernel executive subsystems (`kernel/fs/procfs/` process inspection, `kernel/fs/vfs/` VFS + `FileObject` and `kernel/process/` `Process`, `FdTable`, W^X ELF64 loader).
-   - **Layer 4 (`kernel/syscalls/`)**: Dual coexisting syscall ABI personalities (`posix` upstream Linux `riscv64` ABI `< 0xCA7E_0000` and `native` Cater Object/Handle/Channel ABI `>= 0xCA7E_0000`).
-   - **Userspace (`userspace/sdk/`, `userspace/apps/`, `userspace/tests/`)**: Standalone U-mode binaries cross-compiled into `initrd.tar`; strictly forbidden from importing internal kernel packages (use only local user modules, the Cater SDK, `std` and `cater_abi`).
+   - **Layer 4 (`kernel/syscalls/`)**: Dual coexisting syscall ABI personalities (`linux` target-specific Linux ABI `< 0xCA7E_0000` and `native` Cater Object/Handle/Channel ABI `>= 0xCA7E_0000`).
+   - **Startup** in `kernel/main.zig` and `kernel/startup/` assembles layers and injects devices, mounts and the initial terminal. Keep concrete policies out of lower layers.
+   - **Userspace (`userspace/`)**: Standalone U-mode binaries cross-compiled into `initrd.tar`; strictly forbidden from importing internal kernel packages (use only local user modules, the Cater SDK, `std` and `cater_abi`).
+   - **Host tools (`tools/`)** access disk formats through `disk_tools` and `disk_formats`. Never pull live mounts, scheduler state, VM or drivers into offline utilities.
+   - **Dependency checks** in `tools/checks/layers.zig` reject cycles and invalid layer or module imports, including inactive target alternatives. Keep the graph acyclic within each layer as well.
    - Lower layers **never** import higher layers directly; upward notifications use callbacks, VTables, or trap dispatch hooks.
 
 2. **Zero Architecture Leakage into Core Kernel**:
@@ -65,10 +73,12 @@ Cater is a **64-bit, multi-architecture operating system kernel** written in **Z
 
 ## 3. Source layout and testing
 
+- Register executable names and source paths in `tools/maintenance/artifacts.zig`. Put PID 1 and `svc` in `userspace/init/`, the shell in `userspace/shell/`, daemons in `userspace/services/` and other commands by function in `userspace/apps/`.
+- Keep default files in `config/rootfs/etc/`. System release, kernel release and package version belong to `os-release`, `kernel/core/identity.zig` and `build.zig.zon` respectively. Keep `zig build` and `zig build run` free of test executables and probe libraries. Use `-Dprobes=true` for manual validation and `test-qemu` for both self-test suites.
 - Keep directories shallow. Add a directory only for an independent responsibility with a clear dependency boundary. Prefer a cohesive file to arbitrary size limits.
 - Place small Zig tests next to the implementation. Use a sibling `*_test.zig` for large suites that can use existing APIs. Preserve private interfaces.
 - Keep kernel integration tests in `kernel/tests/`, guest suites in `userspace/tests/` and Linux probes in `userspace/probes/linux/`. Commands and the SDK may never import test support. Share helpers only across callers with the same lifetime and cleanup rules.
-- Register ABI tests under `abi/mod.zig` and host tests under `kernel/host_tests.zig`, `userspace/host_tests.zig` or `tools/host_tests.zig`. The layer scanner runs separately. Check guest suite ordering, negative cases, both boots and the host report after changing test dispatch.
+- Register ABI tests under `abi/mod.zig` and host tests under `kernel/host_tests.zig`, `userspace/host_tests.zig`, `userspace/sdk/host_tests.zig`, `tools/host_tests.zig` or `tools/disk/host_tests.zig`. The layer scanner runs separately. Check guest suite ordering, negative cases, both boots and the host report after changing test dispatch.
 - Follow the [test guide](docs/development/testing.md). Use `zig build -j1` on constrained hosts and pass `-j1` to each test command. Do not overlap local builds, QEMU sessions or pruning.
 - Keep both READMEs aligned. Put examples in [guides](docs/README.md#using-the-guest), contracts in the reference documents and detailed verification notes in [history](docs/history/).
 - Before merging, run `zig build fmt-check`, `zig build test` and `zig build`. Run `zig build test-qemu` for kernel or guest changes and the appropriate device fixtures. Check documentation with `python scripts/check_docs.py` and scripts with `python -B scripts/test_checks.py`.
@@ -82,4 +92,4 @@ Cater is a **64-bit, multi-architecture operating system kernel** written in **Z
 - Describe the actual change. For nontrivial work add a blank line and explain motivation, constraints and compatibility implications. Use `(M<number>)` only at the end of numbered merge titles. For example, use `feat(log): support system logging and rotation (M68)`.
 - Merge once per verified milestone using `git merge --no-ff`. Keep all CI jobs available. Use the [CI selection rules](docs/development/ci.md) for ordinary changes. Request combined acceptance with a separate `CI: full` footer on major module merges. Check hosted results. Do not use skip directives.
 - Push only verified `main` to `origin` under the maintainer's authorization. Never force-push or publish work in progress.
-- After validation, remove obsolete generated files and temporary logs. Stop builds before `zig build prune`. Preserve `cater-data.img`, pinned packages, local tools, history and user files.
+- After validation, remove obsolete generated files and temporary logs. Stop builds before `zig build prune`. Preserve `.cater/`, earlier per-family disks, `cater-data.img`, pinned packages, local tools, history and user files.
