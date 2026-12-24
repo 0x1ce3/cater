@@ -49,6 +49,14 @@ jobs:
           sudo apt-get "${apt_options[@]}" install -y "${packages[@]}" seabios e2fsprogs dosfstools exfatprogs genisoimage ntfs-3g
           "qemu-system-$GUEST" --version
 
+      - name: Check the system, verification and self-test images
+        if: matrix.group == 'base'
+        shell: bash
+        run: |
+          zig build -j1 -Darch="$GUEST" -p zig-out/check/system
+          zig build -j1 -Darch="$GUEST" -Dprobes=true -p zig-out/check/probes
+          zig build -j1 -Darch="$GUEST" -Dktest=true -p zig-out/check/selftest
+          python3 -B scripts/check_images.py "$GUEST" zig-out/check
       - name: Build kernel image and run four-CPU QEMU self-test
         if: matrix.group == 'base'
         shell: bash

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from check_commits import validate
+from check_images import LOADERS, TEST_FILES, check_files, system_files
 from media_fixtures import create as create_media
 from ci_scope import scope
 from check_docs import scan
@@ -16,6 +17,24 @@ from platform_matrix import (ARCHES, boot_records, build_read_failure, compare_p
 
 
 class Checks(unittest.TestCase):
+    def test_image_profiles(self):
+        root = Path(__file__).resolve().parents[1] / "config/rootfs"
+        for arch in LOADERS:
+            expected = system_files(arch)
+            self.assertTrue(expected.isdisjoint(TEST_FILES))
+            files = dict.fromkeys(expected, (0o755, bytes(32)))
+            for name in ("etc/hosts", "etc/motd", "etc/os-release"):
+                files[name] = (0o644, hashlib.sha256((root / name).read_bytes()).digest())
+            check_files(files, expected)
+            with self.assertRaisesRegex(ValueError, "extra"):
+                check_files(files | {"lib/libplugin.so": (0o644, bytes(32))}, expected)
+            with self.assertRaisesRegex(ValueError, "missing"):
+                check_files(files, expected | TEST_FILES)
+            with self.assertRaisesRegex(ValueError, "mode"):
+                check_files(files | {"bin/init": (0o644, bytes(32))}, expected)
+            with self.assertRaisesRegex(ValueError, "wrong config"):
+                check_files(files | {"etc/hosts": (0o644, bytes(32))}, expected)
+
     def test_media_inputs(self):
         with tempfile.TemporaryDirectory() as root, patch("media_fixtures.subprocess.run") as run:
             folder = Path(root) / "new media"
