@@ -6,6 +6,9 @@ const Arch = @import("targets.zig").Arch;
 
 const userspace = @import("userspace.zig");
 
+/// Only verification boots carry user suites and their C helpers.
+pub const Payload = enum { system, verification };
+
 /// Build a reproducible boot archive with the selected guest binaries.
 pub fn buildInitrd(
     b: *std.Build,
@@ -14,6 +17,8 @@ pub fn buildInitrd(
     abi_mod: *std.Build.Module,
     arch: Arch,
     optimize: std.lang.Optimize,
+    payload: Payload,
+    symbols: ?[]const u8,
 ) ?std.Build.LazyPath {
     const run_mktar = b.addRunArtifact(mktar_exe);
     run_mktar.addArgs(&.{
@@ -31,8 +36,8 @@ pub fn buildInitrd(
         "--inline", "etc/hosts=127.0.0.1 localhost\n",
     });
 
-    userspace.addApps(b, run_mktar, user_target, abi_mod, arch, optimize);
-    userspace.addProbes(b, run_mktar, user_target);
+    userspace.addApps(b, run_mktar, user_target, abi_mod, arch, optimize, payload == .verification, symbols);
+    if (payload == .verification) userspace.addProbes(b, run_mktar, user_target);
     const alpine = b.dependency("alpine", .{});
     run_mktar.addArg("--alpine");
     run_mktar.addFileArg(alpine.path(b.fmt("{s}/alpine-minirootfs-3.24.4-{s}.tar.gz", .{ @tagName(arch), @tagName(arch) })));

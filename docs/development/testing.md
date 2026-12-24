@@ -2,9 +2,16 @@
 
 Pass `-j1` to each build and test on memory-constrained hosts. Select the same `-Darch` for host tests, images and each device fixture. Keep QEMU tests sequential because they share firmware state and loopback ports. See the [coverage map](coverage.md) for expected results.
 
+The default image boots `/bin/init`. Use `zig build run -Dprobes=true`
+for the shell examples below that invoke `utest`, `musl-test`,
+`dynamic-test` or `glibc-test`. Device fixtures select that payload
+automatically. `test-qemu`, `test-pci` and `-Dktest=true` also enable
+kernel suites and require a successful handoff to `/bin/utest`.
+Selecting `-Duser-symbols=utest` implies the verification payload.
+
 | Command | Purpose |
 | :--- | :--- |
-| `zig build` | Compile the host `fatcheck` and `extcheck` tools, `cater.elf`, 65 U-mode programs (58 Cater apps, three Linux probes, getconf and three BusyBox builds), musl and GNU interpreters and six shared libraries, `initrd.tar`, and GPT+FAT32 UEFI disk image (`zig-out/img/cater-<arch>.img`). |
+| `zig build` | Compile the host `fatcheck` and `extcheck` tools, `cater.elf`, 61 U-mode programs (57 Cater apps, getconf and three BusyBox builds), musl and GNU interpreters and four runtime libraries, `initrd.tar`, and GPT+FAT32 UEFI disk image (`zig-out/img/cater-<arch>.img`). |
 | `zig build -Duser-symbols=timeout` | Retain debug information for a named Cater user program in the boot archive. |
 | `zig build fmt` | Format all Zig files in place (`build.zig`, `src/`, `tools/`, `user/`). |
 | `zig build fmt-check` | Verify zero formatting diffs (CI & pre-commit gate). |

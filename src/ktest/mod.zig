@@ -2,9 +2,7 @@
 //! Workers publish completion before the next suite can reuse resources.
 
 const log = @import("../ke/log.zig");
-const vfs = @import("../subsystems/vfs/mod.zig");
 const proc_mod = @import("../subsystems/proc/process.zig");
-const power = @import("../drivers/system/power.zig");
 
 /// Entry point spawned on CPU 0 as a schedulable kernel thread when `-Dktest=true`.
 pub fn runAll(_: usize) void {
@@ -20,15 +18,9 @@ pub fn runAll(_: usize) void {
     @import("userspace.zig").testDualSyscallPersonalities();
 
     log.info(.ktest, "=== All 8 Kernel Integration Suites Passed ===", .{});
-    if (vfs.exists("/bin/utest")) {
-        log.info(.ktest, "Handing off to PID 1 /bin/utest in hardware U-mode...", .{});
-        _ = proc_mod.spawnFromVfs(null, "/bin/utest", &.{"/bin/utest"}, &.{"PATH=/bin"}) catch |e| {
-            log.fatal(.ktest, "Failed to spawn /bin/utest: {s}", .{@errorName(e)});
-            @panic("ktest: failed to spawn /bin/utest");
-        };
-        return;
-    }
-
-    log.writeRaw("[KTEST] ALL TESTS PASSED\r\n");
-    power.passExit();
+    log.info(.ktest, "Handing off to PID 1 /bin/utest in hardware U-mode...", .{});
+    _ = proc_mod.spawnFromVfs(null, "/bin/utest", &.{"/bin/utest"}, &.{"PATH=/bin"}) catch |e| {
+        log.fatal(.ktest, "Failed to spawn /bin/utest: {s}", .{@errorName(e)});
+        @panic("ktest: failed to spawn /bin/utest");
+    };
 }

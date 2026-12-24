@@ -3,6 +3,7 @@
 const std = @import("std");
 const targets = @import("build/targets.zig");
 const Arch = targets.Arch;
+const initrd = @import("build/initrd.zig");
 const images = @import("build/images.zig");
 const Clock = @import("tools/suite_report.zig").Clock;
 
@@ -26,7 +27,11 @@ pub fn build(b: *std.Build) void {
     const host = @import("build/host.zig").register(b, guest_mod, ext4);
     @import("build/tests.zig").register(b, guest_mod, abi_mod, host.checker, host.disk, ext4);
     const user_target = targets.resolveUserTarget(b, arch);
-    const initrd_tar = @import("build/initrd.zig").buildInitrd(b, host.mktar, user_target, abi_mod, arch, optimize) orelse return;
+    const symbols = b.option([]const u8, "user-symbols", "Keep debug information for a named Cater app in the initrd");
+    const probes = b.option(bool, "probes", "Include validation programs with normal PID 1") orelse false;
+    const verification = ktest or probes or std.mem.eql(u8, symbols orelse "", "utest");
+    const test_tar = initrd.buildInitrd(b, host.mktar, user_target, abi_mod, arch, optimize, .verification, symbols) orelse return;
+    const initrd_tar = if (verification) test_tar else initrd.buildInitrd(b, host.mktar, user_target, abi_mod, arch, optimize, .system, symbols) orelse return;
     const install_initrd = b.addInstallFile(initrd_tar, "img/initrd.tar");
     b.getInstallStep().dependOn(&install_initrd.step);
     b.step("initrd", "Install only the selected guest userland").dependOn(&install_initrd.step);
@@ -45,5 +50,5 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_img.step);
     b.installArtifact(normal_img.kernel_exe);
 
-    @import("build/qemu.zig").register(b, host.runner, config, normal_img, initrd_tar, ktest);
+    @import("build/qemu.zig").register(b, host.runner, config, normal_img, test_tar, ktest, verification);
 }

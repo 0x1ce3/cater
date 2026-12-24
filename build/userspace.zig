@@ -14,6 +14,8 @@ pub fn addApps(
     abi_mod: *std.Build.Module,
     arch: Arch,
     optimize: std.lang.Optimize,
+    verification: bool,
+    symbols: ?[]const u8,
 ) void {
     const user_sdk_mod = b.createModule(.{
         .root_source_file = b.path("user/lib/cater.zig"),
@@ -31,9 +33,9 @@ pub fn addApps(
 
     // DWARF for every executable would fill the boot partition even when
     // the loadable segments fit easily. Leave one program intact on request.
-    const symbols = b.option([]const u8, "user-symbols", "Keep debug information for a named Cater app in the initrd");
     var matched = false;
     for (artifacts.user_apps) |app_name| {
+        if (!verification and std.mem.eql(u8, app_name, "utest")) continue;
         const keep_symbols = if (symbols) |name| std.mem.eql(u8, name, app_name) else false;
         matched = matched or keep_symbols;
         const app_mod = b.createModule(.{

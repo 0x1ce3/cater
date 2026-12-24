@@ -134,9 +134,7 @@ pub fn main(args: []const [:0]const u8, env: cater.command.Environment) u8 {
                     "Affinity:  taskset [-c] MASK command [args...], taskset -p [-ac] [MASK] TID\n" ++
                     "Timing:    time [-p|-v] command [args...]\n" ++
                     "Limits:    prlimit [-p PID] [--nofile], prlimit --cpu=soft:hard command [args...]\n" ++
-                    "Probes:    musl-test or dynamic-test --eventfd|--timerfd|--epoll|--epoll-wait|--pselect|--signalfd\n" ++
-                    "Linux:     musl-test [--signals|--entropy|--threads|--futex|--lifecycle], busybox sh -c 'command', busybox echo|cat|ls|cp [args]\n" ++
-                    "Dynamic:   dynamic-test [--threads|--futex|--lifecycle], /usr/bin/busybox sh -c 'command'\n" ++
+                    "Linux:     busybox sh -c 'command', /usr/bin/busybox, /usr/gnu/busybox\n" ++
                     "Usage:     cmd1 | cmd2, cmd > file, cmd >> file\n" ++
                     "Example:   echo hello > \"/data/my notes.txt\"\n",
             ),

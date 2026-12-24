@@ -7,7 +7,7 @@ const images = @import("images.zig");
 const BootMode = @import("kernel.zig").BootMode;
 
 /// Keep command-line policy local to the launcher.
-pub fn register(b: *std.Build, qemu_runner_exe: *std.Build.Step.Compile, config: images.Config, normal_img: images.BuiltKernel, initrd_tar: std.Build.LazyPath, ktest: bool) void {
+pub fn register(b: *std.Build, qemu_runner_exe: *std.Build.Step.Compile, config: images.Config, normal_img: images.BuiltKernel, test_tar: std.Build.LazyPath, ktest: bool, verification: bool) void {
     const arch = config.arch;
     const clock = config.clock;
     const smp_count = b.option(u32, "smp", "Number of QEMU virtual CPUs (default: 4)") orelse 4;
@@ -71,7 +71,7 @@ pub fn register(b: *std.Build, qemu_runner_exe: *std.Build.Step.Compile, config:
     // Only the dedicated PCI fixture image can reset firmware assignments.
     inline for (.{ BootMode.selftest, BootMode.pci_assignment }) |mode| {
         const assignment = mode == .pci_assignment;
-        const image = config.make(b, initrd_tar, mode);
+        const image = if (ktest and !assignment) normal_img else config.make(b, test_tar, mode);
         const step = if (assignment)
             b.step("test-pci", "Restore PCI bus numbers, memory BARs and bridge windows across two test boots")
         else
@@ -91,7 +91,7 @@ pub fn register(b: *std.Build, qemu_runner_exe: *std.Build.Step.Compile, config:
         step.dependOn(&runner.step);
     }
 
-    const interactive = if (ktest) config.make(b, initrd_tar, .normal).disk_img else normal_img.disk_img;
+    const interactive = if (verification and !ktest) normal_img.disk_img else config.make(b, test_tar, .normal).disk_img;
     inline for (.{
         .{ "msix", "Check dedicated messages and shared PCI pins on four Ethernet links" },
         .{ "links", "Verify offline routing, two Ethernet adapters, Linux queries and concurrent traffic" },
