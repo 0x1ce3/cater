@@ -12,11 +12,7 @@ const fd_table_mod = @import("../../process/fd_table.zig");
 const negErrno = posix.negErrno;
 
 /// Convert a Linux descriptor argument without truncating a negative or wide value.
-pub fn castFd(raw: u64) ?u32 {
-    const signed: i64 = @bitCast(raw);
-    if (signed < 0 or signed >= fd_table_mod.max_fds) return null;
-    return @intCast(signed);
-}
+pub const castFd = fd_table_mod.fromRaw;
 
 /// Linux ignores the base descriptor for absolute paths. Relative walks
 /// retain a vnode under the descriptor lock and drop the lock before I/O.

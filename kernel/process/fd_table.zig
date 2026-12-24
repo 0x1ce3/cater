@@ -17,6 +17,21 @@ const advisory = @import("../fs/locks/advisory.zig");
 /// Maximum open POSIX file descriptors per process.
 pub const max_fds: usize = 64;
 
+/// Decode a full-width register value before indexing the descriptor table.
+/// Lower resource limits apply only when allocating a new slot.
+pub fn fromRaw(raw: u64) ?u32 {
+    return if (raw < max_fds) @intCast(raw) else null;
+}
+
+test "descriptor arguments reject negative and wide aliases before narrowing" {
+    const t = std.testing;
+    try t.expectEqual(0, fromRaw(0).?);
+    try t.expectEqual(max_fds - 1, fromRaw(max_fds - 1).?);
+    try t.expect(fromRaw(max_fds) == null);
+    try t.expect(fromRaw(1 << 32) == null);
+    try t.expect(fromRaw(std.math.maxInt(u64)) == null);
+}
+
 /// Errors returned by `FdTable` operations.
 pub const FdError = error{
     BadFd,

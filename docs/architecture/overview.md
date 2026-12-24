@@ -64,7 +64,7 @@ barrier, the seven lock ranks and cross-CPU lifetime rules.
   transport-specific callbacks.
 - **System calls.** [Argument copying](../../kernel/syscalls/exec_args.zig)
   takes bounded snapshots of user strings. Both dispatchers keep their own
-  errors, numbering and return conventions.
+  errors, numbering and return conventions. The [file descriptor table](../../kernel/process/fd_table.zig) validates full-width register values before either interface narrows an index.
 
 ## 4. Host tools and checks
 
@@ -77,6 +77,10 @@ checks and cache maintenance each have a separate owner in [tools](../../tools/)
 Every `zig build test` runs an [uncached scanner](../../tools/checks/layers.zig)
 from the project root. It tokenizes Zig imports in the build, ABI, kernel,
 userspace and tools, normalizes relative paths and follows named modules.
-It checks layer direction, cycles across all target alternatives, the
+It checks file cycles across all target alternatives and also groups kernel
+files by owner to catch reverse dependencies through different files.
+Concrete filesystems such as procfs are separate from the general VFS.
+Neither syscall personality may import the other. The scanner checks
+layer direction, the
 offline disk dependency graph and the separation of applications and tests.
 See [test profiles](../development/testing.md) and the [roadmap](../roadmap.md).

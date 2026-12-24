@@ -56,6 +56,7 @@ comptime {
     _ = @import("memory/slab.zig");
     _ = @import("objects/handle.zig");
     _ = @import("drivers/entropy/service.zig");
+    _ = @import("process/fd_table.zig");
     _ = @import("process/elf_loader.zig");
     _ = @import("net/ipv4/mod.zig");
     _ = @import("net/netlink/rtnetlink.zig");

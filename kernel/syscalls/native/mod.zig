@@ -125,7 +125,7 @@ noinline fn localSockets(proc: *Process, address: u64, capacity: u64, after: u64
 }
 
 fn localUnlink(proc: *Process, raw: u64) i64 {
-    const fd = @import("../linux/common.zig").castFd(raw) orelse return negErrno(.EBADF);
+    const fd = fd_table_mod.fromRaw(raw) orelse return negErrno(.EBADF);
     const file = proc.fd_table.getRetained(fd) catch |err| return mapNativeError(err);
     defer file.release();
     const socket = @import("../../net/socket/mod.zig").Socket.fromFile(file) orelse return negErrno(.ENOTSOCK);
@@ -551,9 +551,8 @@ fn sysHandleDup(proc: *Process, handle_raw: u64, rights_mask_raw: u64) i64 {
 }
 
 fn sysFileAsVmo(proc: *Process, fd_raw: u64) i64 {
-    const signed: i64 = @bitCast(fd_raw);
-    if (signed < 0 or signed >= fd_table_mod.max_fds) return negErrno(.EBADF);
-    const file = proc.fd_table.getRetained(@intCast(signed)) catch |e| return mapNativeError(e);
+    const fd = fd_table_mod.fromRaw(fd_raw) orelse return negErrno(.EBADF);
+    const file = proc.fd_table.getRetained(fd) catch |e| return mapNativeError(e);
     defer file.release();
 
     const vmo = file.asVmo() catch |e| return mapNativeError(e);
