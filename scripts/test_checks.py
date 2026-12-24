@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+from subprocess import CompletedProcess
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +10,7 @@ from unittest.mock import patch
 
 from check_commits import validate
 from check_images import LOADERS, TEST_FILES, check_files, system_files
+from fetch_dependencies import fetch, retryable
 from media_fixtures import create as create_media
 from ci_scope import scope
 from check_docs import scan
@@ -17,6 +19,34 @@ from platform_matrix import (ARCHES, boot_records, build_read_failure, compare_p
 
 
 class Checks(unittest.TestCase):
+    def test_fetch_diagnostics(self):
+        errors = ("./build.zig.zon:16:20: error: unable to discover remote git server capabilities: ProtocolError\n"
+                  "    .url = ...\n"
+                  r".\build.zig.zon:20:20: error: unable to unpack git files: ReadFailed")
+        self.assertTrue(retryable(errors))
+        self.assertFalse(retryable(errors + "\n./build.zig.zon:28:20: error: hash mismatch"))
+        self.assertFalse(retryable("kernel/main.zig:1:1: error: unable to unpack git files: ReadFailed"))
+        self.assertFalse(retryable("no diagnostics"))
+
+    @patch("fetch_dependencies.print")
+    @patch("fetch_dependencies.time.sleep")
+    @patch("fetch_dependencies.subprocess.run")
+    def test_fetch_retries(self, run, sleep, _print):
+        failure = CompletedProcess([], 1, "./build.zig.zon:20:20: error: unable to unpack git files: ReadFailed")
+        run.side_effect = [failure, CompletedProcess([], 0, "")]
+        self.assertEqual(fetch(), 0)
+        self.assertEqual(run.call_count, 2)
+        self.assertIn("--fetch=needed", run.call_args.args[0])
+        sleep.assert_called_once_with(5)
+        run.reset_mock(side_effect=True)
+        run.return_value = failure
+        self.assertEqual(fetch(), 1)
+        self.assertEqual(run.call_count, 4)
+        run.reset_mock()
+        run.return_value = CompletedProcess([], 2, "error: hash mismatch")
+        self.assertEqual(fetch(), 2)
+        self.assertEqual(run.call_count, 1)
+
     def test_image_profiles(self):
         root = Path(__file__).resolve().parents[1] / "config/rootfs"
         for arch in LOADERS:

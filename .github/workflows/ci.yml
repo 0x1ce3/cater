@@ -62,6 +62,8 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: 0.17.1
+      - name: Fetch pinned build dependencies
+        run: python -B scripts/fetch_dependencies.py
       - name: Check formatting
         if: runner.os == 'Linux'
         run: zig build fmt-check -j1

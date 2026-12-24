@@ -30,6 +30,8 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: 0.17.1
+      - name: Fetch pinned build dependencies
+        run: python -B scripts/fetch_dependencies.py
       - name: Install the target emulator and EDK2 firmware
         run: |
           # The required packages are in Ubuntu. Third-party feeds on the hosted

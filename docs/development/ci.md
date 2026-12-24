@@ -19,6 +19,12 @@ The repository check validates incoming commits and omits the synthetic PR
 merge. The stable **CI result** job checks that all selected jobs succeeded.
 Use it for branch protection.
 
+Before building, host and guest jobs [fetch pinned packages](../../scripts/fetch_dependencies.py)
+with `zig build --fetch=needed`. A Git transport failure during discovery
+or unpacking can trigger up to three retries after 5, 15 and 40 seconds.
+Hash mismatches, other diagnostics, compilation errors and test failures
+stop their step immediately.
+
 ## Guest regression
 
 The [QEMU workflow](../../.github/workflows/qemu.yml) runs at most two

@@ -213,7 +213,9 @@ on ext data disks persist across restarts.
 **Checks and limits.** The [M81 report](history/verification/m81.md)
 covers allocation failures, 105 guest boots and independent Linux checks.
 The 64 MiB volume shares memory with the rest of the system. Ext
-volumes support private snapshots. Full hosted acceptance is pending.
+volumes support private snapshots. Four jobs in the
+[hosted run](https://github.com/0x1ce3/cater/actions/runs/51511640717)
+failed while fetching pinned dependencies before guest startup.
 
 ## M82 in progress
 
