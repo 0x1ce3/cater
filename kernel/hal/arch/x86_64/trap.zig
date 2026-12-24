@@ -7,8 +7,6 @@ const cpu = @import("cpu.zig");
 const apic = @import("apic.zig");
 const types = @import("../../trap.zig");
 
-/// Linux signal frames and interrupted system calls.
-pub const Signal = @import("signal.zig");
 /// Install the current CPU's IDT, TSS and system call entry.
 pub const init = cpu.init;
 

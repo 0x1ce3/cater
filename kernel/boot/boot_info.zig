@@ -44,17 +44,8 @@ pub const FramebufferInfo = struct {
     blue_mask_shift: u8,
 };
 
-/// Architecture-neutral descriptor for a discoverable logical CPU.
-pub const BootCpuDescriptor = struct {
-    /// Logical Cater CPU index (`0` is always the bootstrap processor).
-    cpu_id: u32,
-    /// Hardware architecture CPU ID (RISC-V hartid, x86 LAPIC ID, ARM MPIDR).
-    arch_id: u64,
-    /// True if this descriptor identifies the bootstrap processor.
-    is_bsp: bool,
-    /// Opaque handle passed back to the boot/SMP adapter to wake this AP.
-    mp_token: ?*anyopaque,
-};
+/// CPU identities and the boot adapter's secondary launch callback.
+pub const BootCpuDescriptor = @import("../hal/cpu.zig").CpuDescriptor;
 
 /// Bootloader-loaded auxiliary module (such as the USTAR Initrd image).
 pub const BootModule = struct {

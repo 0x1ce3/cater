@@ -13,7 +13,6 @@ const accounting = @import("usage.zig");
 const children = @import("child_wait.zig");
 const signals = @import("signals.zig");
 const Process = proc.Process;
-const Signal = hal.Trap.Signal;
 const bit = abi.signalBit;
 const lock = proc.lifecycleLock;
 

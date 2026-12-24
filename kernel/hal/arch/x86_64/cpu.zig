@@ -3,7 +3,6 @@
 //! Local interrupts remain masked through setup and while switching stacks.
 
 const std = @import("std");
-const apic = @import("apic.zig");
 
 const gs_base = 0xc0000101;
 const kernel_gs = 0xc0000102;
@@ -212,12 +211,3 @@ pub const ioBarrier = memoryBarrier;
 pub fn syncInstructionCache() void {
     asm volatile ("xor %%eax, %%eax\n cpuid" ::: .{ .rax = true, .rbx = true, .rcx = true, .rdx = true, .memory = true });
 }
-
-/// Every remote return through IRET serializes instruction fetch.
-pub fn syncSharedInstructions() void {
-    syncInstructionCache();
-    apic.shootdown();
-}
-
-/// Join the local APIC domain only after installing vectors and stacks.
-pub const enableCoreInterruptSources = apic.enable;

@@ -17,7 +17,7 @@ const Plic = @import("plic.zig").Plic(Registers);
 const Aplic = @import("aplic.zig").Aplic(Registers, hal.InterruptFile);
 
 /// The BSP resolves all device tree resources before enabling sources.
-pub const Probe = @import("discovery.zig").Probe;
+pub const Probe = @import("probe.zig").Probe;
 
 const Registers = struct {
     base: addr.VirtAddr,

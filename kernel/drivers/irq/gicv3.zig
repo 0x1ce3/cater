@@ -7,7 +7,7 @@ const hal = @import("../../hal/hal.zig");
 const percpu = @import("../../core/percpu.zig");
 const kernel = @import("../../memory/kernel_space.zig");
 const fdt = @import("../bus/fdt.zig");
-const Probe = @import("discovery.zig").Probe;
+const Probe = @import("probe.zig").Probe;
 
 const its = @import("its.zig");
 const rd_stride = 0x20000;

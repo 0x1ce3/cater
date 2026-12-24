@@ -10,7 +10,7 @@ const mm = @import("../memory/address_space.zig");
 const proc = @import("process.zig");
 const signals = @import("signals.zig");
 const Process = proc.Process;
-const Signal = hal.Trap.Signal;
+const Signal = hal.Signal;
 const bit = abi.signalBit;
 const lock = proc.lifecycleLock;
 

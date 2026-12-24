@@ -41,13 +41,13 @@ pub const Port = if (@hasDecl(arch_impl, "Port")) arch_impl.Port else void;
 pub const LocalApic = if (@hasDecl(arch_impl, "LocalApic")) arch_impl.LocalApic else void;
 
 /// Stack extent a signal handler must preserve below the interrupted SP.
-pub const signal_red_zone = if (@hasDecl(Trap.Signal, "red_zone")) Trap.Signal.red_zone else 0;
+pub const signal_red_zone = if (@hasDecl(Signal, "red_zone")) Signal.red_zone else 0;
 /// User address of the frame when the signal restorer enters the kernel.
-pub const signalFrameAddress = if (@hasDecl(Trap.Signal, "framePointer")) Trap.Signal.framePointer else Trap.Signal.stackPointer;
+pub const signalFrameAddress = if (@hasDecl(Signal, "framePointer")) Signal.framePointer else Signal.stackPointer;
 
 /// Finalize self-relative ABI fields once the frame has a known user address.
-pub fn prepareSignalFrame(frame: *Trap.Signal.Frame, address: u64, restorer: u64) void {
-    if (@hasDecl(Trap.Signal, "prepare")) Trap.Signal.prepare(frame, address, restorer);
+pub fn prepareSignalFrame(frame: *Signal.Frame, address: u64, restorer: u64) void {
+    if (@hasDecl(Signal, "prepare")) Signal.prepare(frame, address, restorer);
 }
 
 /// Target name exported by uname and the processor inventory.
@@ -61,6 +61,8 @@ pub const PerCpu = arch_impl.PerCpu;
 
 /// Trap vector installation and architecture-neutral hook registration.
 pub const Trap = arch_impl.Trap;
+/// Architecture-specific Linux signal frame operations.
+pub const Signal = arch_impl.Signal;
 
 /// Hardware page table management and TLB invalidation.
 pub const Mmu = arch_impl.Mmu;
@@ -150,15 +152,15 @@ fn verifyArchContract(comptime Impl: type) void {
             expectFn(Impl.Trap.setThreadPointer, &.{ *TF, u64 }, void);
             expectFn(Impl.Trap.threadPointer, &.{*const TF}, u64);
         }
-        const Signal = Impl.Trap.Signal;
+        const SignalImpl = Impl.Signal;
         const abi = @import("cater_abi").posix;
-        expectFn(Signal.stackPointer, &.{*const TF}, u64);
-        if (@hasDecl(Signal, "framePointer")) expectFn(Signal.framePointer, &.{*const TF}, u64);
-        if (@hasDecl(Signal, "prepare")) expectFn(Signal.prepare, &.{ *Signal.Frame, u64, u64 }, void);
-        expectFn(Signal.restart, &.{ *TF, u64 }, void);
-        expectFn(Signal.save, &.{ *const TF, *Signal.Frame, abi.SigInfo, u64, abi.SigStack }, void);
-        expectFn(Signal.enter, &.{ *TF, u64, u64, u64, u32 }, void);
-        expectFn(Signal.restore, &.{ *TF, *const Signal.Frame, u64, u64 }, bool);
+        expectFn(SignalImpl.stackPointer, &.{*const TF}, u64);
+        if (@hasDecl(SignalImpl, "framePointer")) expectFn(SignalImpl.framePointer, &.{*const TF}, u64);
+        if (@hasDecl(SignalImpl, "prepare")) expectFn(SignalImpl.prepare, &.{ *SignalImpl.Frame, u64, u64 }, void);
+        expectFn(SignalImpl.restart, &.{ *TF, u64 }, void);
+        expectFn(SignalImpl.save, &.{ *const TF, *SignalImpl.Frame, abi.SigInfo, u64, abi.SigStack }, void);
+        expectFn(SignalImpl.enter, &.{ *TF, u64, u64, u64, u32 }, void);
+        expectFn(SignalImpl.restore, &.{ *TF, *const SignalImpl.Frame, u64, u64 }, bool);
     }
 
     // Shared kernel mappings can outlive the address space of their creator.

@@ -272,7 +272,7 @@ pub fn loadIntoAddressSpace(
         entry_pc = loader.entry;
     }
     try target_as.mapSegmentZeroed(signal_trampoline, page_size, .{ .read = true, .write = false, .execute = true }, false, budget);
-    try target_as.writeInitialImageBytes(signal_trampoline, hal.Trap.Signal.trampoline);
+    try target_as.writeInitialImageBytes(signal_trampoline, hal.Signal.trampoline);
     hal.Cpu.syncInstructionCache();
 
     const brk_base = program.end;

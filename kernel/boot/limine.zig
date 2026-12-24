@@ -308,25 +308,30 @@ var boot_info_storage: boot_info.BootInfo = undefined;
 
 extern fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn;
 
-/// Wakes a secondary CPU described by `desc` using Limine's atomic `goto_address` handoff.
-pub fn wakeSecondaryCpu(
-    desc: boot_info.BootCpuDescriptor,
-    comptime entry: *const fn (usize) callconv(.c) noreturn,
-    arg: u64,
-) bool {
-    const raw = desc.mp_token orelse return false;
-    const mp_info: *LimineMpInfo = @ptrCast(@alignCast(raw));
-    const Adapter = struct {
-        fn start(info: *LimineMpInfo) callconv(.c) noreturn {
-            entry(info.extra_argument);
-        }
-    };
-    mp_info.extra_argument = arg;
-    // Release store guarantees `extra_argument` is visible before the AP jumps.
+// The BSP fills exactly one permanent slot per AP. Limine observes the
+// release store before entering the trampoline on the secondary stack.
+const Launch = struct {
+    info: *LimineMpInfo,
+    entry: boot_info.BootCpuDescriptor.Entry,
+    argument: usize,
+};
+var launches: [max_cpus]Launch = undefined;
+
+fn enterSecondary(info: *LimineMpInfo) callconv(.c) noreturn {
+    const launch: *const Launch = @ptrFromInt(info.extra_argument);
+    launch.entry(launch.argument);
+}
+
+fn wakeSecondaryCpu(cpu: u32, entry: boot_info.BootCpuDescriptor.Entry, argument: usize) bool {
+    if (cpu == 0 or cpu >= boot_info_storage.cpu_descriptors.len) return false;
+    const launch = &launches[cpu];
+    launch.entry = entry;
+    launch.argument = argument;
+    launch.info.extra_argument = @intFromPtr(launch);
     @atomicStore(
         ?*const fn (*LimineMpInfo) callconv(.c) noreturn,
-        &mp_info.goto_address,
-        Adapter.start,
+        &launch.info.goto_address,
+        enterSecondary,
         .release,
     );
     return true;
@@ -473,7 +478,6 @@ export fn limineBootEntry() callconv(.c) noreturn {
                     .cpu_id = 0,
                     .arch_id = c.arch_id,
                     .is_bsp = true,
-                    .mp_token = @ptrCast(c),
                 };
                 cpu_count = 1;
                 break;
@@ -484,7 +488,6 @@ export fn limineBootEntry() callconv(.c) noreturn {
                 .cpu_id = 0,
                 .arch_id = bsp_id,
                 .is_bsp = true,
-                .mp_token = null,
             };
             cpu_count = 1;
         }
@@ -493,11 +496,12 @@ export fn limineBootEntry() callconv(.c) noreturn {
             const c = mp_resp.cpus[i];
             if (c.arch_id == bsp_id) continue;
             if (cpu_count >= max_cpus) break;
+            launches[cpu_count].info = c;
             cpu_storage[cpu_count] = .{
                 .cpu_id = @intCast(cpu_count),
                 .arch_id = c.arch_id,
                 .is_bsp = false,
-                .mp_token = @ptrCast(c),
+                .start = wakeSecondaryCpu,
             };
             cpu_count += 1;
         }
@@ -506,7 +510,6 @@ export fn limineBootEntry() callconv(.c) noreturn {
             .cpu_id = 0,
             .arch_id = bsp_id,
             .is_bsp = true,
-            .mp_token = null,
         };
         cpu_count = 1;
     }

@@ -39,7 +39,7 @@ pub const Board = struct {
             board.tree = dt;
             log.info(.fdt, "Validated DTB at phys=0x{x:0>16} ({d} bytes)", .{ phys.value, dt.total_size });
             if (dt.readTimebaseFrequency()) |hz| board.frequency = hz;
-            board.probe = interrupts.Probe.discover(dt);
+            board.probe = @import("irq/discovery.zig").discover(dt);
             discoverFinisher(dt);
         }
         return board;

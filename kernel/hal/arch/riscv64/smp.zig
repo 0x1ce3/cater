@@ -1,6 +1,6 @@
 //! RISC-V 64 SMP secondary hart launch and Inter-Processor Interrupt support.
 //!
-//! Coordinates waking secondary harts through `boot/limine.zig` onto Cater's
+//! Coordinates waking secondary harts through the CPU descriptor onto Cater's
 //! own W^X kernel page table and dedicated guard-paged idle stacks, binds `tp`
 //! (`x4`), installs `stvec`, and dispatches SBI IPIs (`sPI`).
 
@@ -9,7 +9,6 @@ const sbi = @import("sbi.zig");
 const trap = @import("trap.zig");
 const mmu = @import("mmu.zig");
 const cpu_types = @import("../../cpu.zig");
-const limine = @import("../../../boot/limine.zig");
 
 /// Static launch block consumed by `ap_entry.S` before entering Zig on a secondary hart.
 const ApLaunchBlock = extern struct {
@@ -59,7 +58,7 @@ pub fn startSecondaryCpu(
     // Ensure the launch block is globally visible before releasing `goto_address`.
     asm volatile ("fence rw, rw" ::: .{ .memory = true });
 
-    return limine.wakeSecondaryCpu(desc, riscvApEntry, @intFromPtr(slot));
+    return desc.wake(riscvApEntry, @intFromPtr(slot));
 }
 
 /// C-ABI Zig entry invoked by `ap_entry.S` after switching `satp`, `sp`, and `tp`.

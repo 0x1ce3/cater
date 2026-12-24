@@ -4,10 +4,7 @@
 
 const std = @import("std");
 const types = @import("../../trap.zig");
-const Cpu = @import("mod.zig").Cpu;
-
-/// Linux signal frame import and export.
-pub const Signal = @import("signal.zig");
+const Cpu = @import("cpu.zig");
 
 /// Assembly layout shared with the exception vectors and first EL0 entry.
 pub const TrapFrame = extern struct {

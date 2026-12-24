@@ -4,7 +4,7 @@
 
 const std = @import("std");
 const VirtAddr = @import("../../mmu.zig").VirtAddr;
-const Cpu = @import("mod.zig").Cpu;
+const Cpu = @import("cpu.zig");
 
 /// Consume the single external source delivered by the current IDT gate.
 pub const takeSource = Cpu.takeSource;

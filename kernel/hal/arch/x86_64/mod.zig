@@ -9,8 +9,39 @@ const cpu = @import("../../cpu.zig");
 pub const elf_machine: u16 = 62;
 /// Ring-three test programs copied only by the test kernel.
 pub const TestImages = @import("test_images.zig");
-/// Privileged CPU operations and IF management.
-pub const Cpu = @import("cpu.zig");
+const local = @import("cpu.zig");
+
+/// Compose CPU-local operations with cross-CPU APIC synchronization.
+pub const Cpu = struct {
+    /// Wait for a wakeup with interrupts enabled.
+    pub const halt = local.halt;
+    /// Hint to the CPU during a busy wait.
+    pub const pause = local.pause;
+    /// Inspect IF without changing the mask.
+    pub const irqEnabled = local.irqEnabled;
+    /// Enable maskable interrupts on this CPU.
+    pub const enableIrq = local.enableIrq;
+    /// Mask interrupts before changing the current thread.
+    pub const disableIrq = local.disableIrq;
+    /// Save IF for a nested critical section.
+    pub const saveAndDisableIrq = local.saveAndDisableIrq;
+    /// Reopen interrupts only when the outer caller permitted them.
+    pub const restoreIrq = local.restoreIrq;
+    /// Order shared memory reads and writes.
+    pub const memoryBarrier = local.memoryBarrier;
+    /// Serialize coherent DMA submissions and device access.
+    pub const ioBarrier = local.ioBarrier;
+    /// A serializing instruction orders code publication and local fetch.
+    pub const syncInstructionCache = local.syncInstructionCache;
+    /// Every remote return through IRET serializes instruction fetch.
+    pub fn syncSharedInstructions() void {
+        syncInstructionCache();
+        LocalApic.shootdown();
+    }
+
+    /// Join the local APIC domain only after installing vectors and stacks.
+    pub const enableCoreInterruptSources = LocalApic.enable;
+};
 /// Long-mode hardware exception and SYSCALL entry points.
 pub const Trap = @import("trap.zig");
 /// Four-level translation descriptors and synchronous TLB invalidation.
@@ -53,9 +84,9 @@ pub const Port = struct {
 /// GS-based kernel CPU binding independent of the user's FS thread pointer.
 pub const PerCpu = struct {
     /// Fetch the CPU binding.
-    pub const getPointer = Cpu.getPointer;
+    pub const getPointer = local.getPointer;
     /// Establish the local CPU slot before enabling traps.
-    pub const setPointer = Cpu.setPointer;
+    pub const setPointer = local.setPointer;
 };
 
 extern fn pcSwitchContext(prev: *usize, next: usize) callconv(.c) void;
@@ -103,7 +134,7 @@ pub const Smp = struct {
     /// Release one firmware CPU with a private launch context.
     pub fn startSecondaryCpu(desc: cpu.CpuDescriptor, ctx: *const cpu.SecondaryBootContext) bool {
         if (desc.is_bsp or desc.arch_id != ctx.arch_id) return false;
-        return @import("../../../boot/limine.zig").wakeSecondaryCpu(desc, secondary, @intFromPtr(ctx));
+        return desc.wake(secondary, @intFromPtr(ctx));
     }
 
     fn secondary(arg: usize) callconv(.c) noreturn {
@@ -130,3 +161,6 @@ pub const Power = struct {
         while (true) Cpu.halt();
     }
 };
+
+/// Linux user context, handler setup and signal return.
+pub const Signal = @import("signal.zig");

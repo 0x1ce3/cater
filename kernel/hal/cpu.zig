@@ -3,8 +3,6 @@
 //! Declares shared data contracts used by `kernel/hal/hal.zig` to verify every
 //! target architecture implementation at compile time.
 
-const boot_info = @import("../boot/boot_info.zig");
-
 /// Descriptor passed to newly awakened secondary CPUs during SMP bring-up.
 pub const SecondaryBootContext = struct {
     /// Logical Cater CPU index (`1..N-1`).
@@ -29,5 +27,43 @@ pub const Caller = extern struct {
     return_address: usize,
 };
 
-/// Alias for `BootCpuDescriptor` used by SMP bring-up interfaces.
-pub const CpuDescriptor = boot_info.BootCpuDescriptor;
+/// Architecture-neutral descriptor for a discoverable logical CPU.
+pub const CpuDescriptor = struct {
+    /// Logical Cater CPU index (`0` is always the bootstrap processor).
+    cpu_id: u32,
+    /// Hardware architecture CPU ID (RISC-V hartid, x86 LAPIC ID, ARM MPIDR).
+    arch_id: u64,
+    /// True if this descriptor identifies the bootstrap processor.
+    is_bsp: bool,
+    /// One-shot launch prepared by the active boot protocol, if supported.
+    start: ?*const fn (u32, Entry, usize) bool = null,
+
+    /// Architecture trampoline receiving an immutable launch context.
+    pub const Entry = *const fn (usize) callconv(.c) noreturn;
+
+    /// Only the bootstrap CPU may issue this call, once per secondary.
+    pub fn wake(self: CpuDescriptor, entry: Entry, argument: usize) bool {
+        if (self.is_bsp) return false;
+        const launch = self.start orelse return false;
+        return launch(self.cpu_id, entry, argument);
+    }
+};
+
+test "only an available secondary dispatches through the boot adapter" {
+    const testing = @import("std").testing;
+    const Adapter = struct {
+        fn enter(_: usize) callconv(.c) noreturn {
+            unreachable;
+        }
+
+        fn start(cpu: u32, entry: CpuDescriptor.Entry, arg: usize) bool {
+            return cpu == 2 and entry == &enter and arg == 17;
+        }
+    };
+    var cpu: CpuDescriptor = .{ .cpu_id = 2, .arch_id = 42, .is_bsp = false };
+    try testing.expect(!cpu.wake(Adapter.enter, 17));
+    cpu.start = Adapter.start;
+    try testing.expect(cpu.wake(Adapter.enter, 17));
+    cpu.is_bsp = true;
+    try testing.expect(!cpu.wake(Adapter.enter, 17));
+}
