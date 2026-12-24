@@ -80,7 +80,8 @@ zig build test-qemu -j1
 
 The host tests run without QEMU. The guest test boots twice on a temporary
 disk and verifies the kernel, user programs and recovery after an interrupted
-write. Run one QEMU test at a time on a given host.
+write. Run one QEMU test at a time on a given host. The platform runner
+can swap firmware between two QEMU releases and verify the saved logs offline.
 
 [All test commands](docs/development/testing.md) · [Compare QEMU and firmware versions](docs/development/testing.md#comparing-installations) · [Continuous integration](docs/development/ci.md)
 

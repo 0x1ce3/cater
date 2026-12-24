@@ -32,6 +32,7 @@ for reproducible examples.
 | M76 | FatFs for the EFI partition and four writable data formats, shared disk recovery and raw exports |
 | M77 | Persistent service controls, dependency ordering, readiness notifications and bounded waits |
 | M78 | Linux vector futex waits, clone TLS and shared glibc and musl synchronization tests |
+| M79 | Crossed emulator and firmware tests, service evidence and offline report verification |
 
 ## Repository maintenance
 
@@ -177,6 +178,18 @@ covers process TLS, signals, shared memory, deadlines and partial
 registration errors in all three guests. Vector waits support 32-bit
 words. Full hosted acceptance is pending.
 
+## M79 completed locally
+
+**Platform comparison.** The [profile runner](development/testing.md#comparing-installations)
+checks distinct emulator releases and firmware contents, switches
+firmware for interrupt tests and preserves the service logs for offline
+verification. Hosted runs check the normal and service transcripts.
+
+**Checks and limits.** The [M79 report](history/verification/m79.md)
+covers four QEMU and EDK2 combinations on each guest. The crossed
+pairs exercise interrupts. The complete suites use matching packages.
+Hosted acceptance of the artifact changes is pending.
+
 ## Open work
 
 - **Services.** Consider configurable startup deadlines and ongoing health checks.
@@ -187,9 +200,10 @@ words. Full hosted acceptance is pending.
 
 ### Proposed next milestone
 
-M79 should compare two QEMU releases and two firmware revisions for
-each supported guest. Check both firmware pairings, retained logs,
-service recovery and shared-disk integrity. Verify reports offline.
+M80 should mount independent read-only ISO 9660 and NTFS images.
+Use upstream libraries and check directory enumeration, cross-sector
+reads, copying to a writable data disk and unchanged source digests
+on all three guests. Keep GPL components out of the lean build.
 
 ## Verification
 
@@ -228,3 +242,4 @@ Historical test totals describe the version that was tested.
 | [M76](history/verification/m76.md) | FatFs boot and data volumes, recovery and Linux checks |
 | [M77](history/verification/m77.md) | Persistent service settings, startup ordering and readiness |
 | [M78](history/verification/m78.md) | Linux vector waits, shared wakeups and process TLS |
+| [M79](history/verification/m79.md) | Crossed QEMU and EDK2 installations and offline reports |
