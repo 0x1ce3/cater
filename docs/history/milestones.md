@@ -1,4 +1,4 @@
-# Milestones M1–M80
+# Milestones M1–M81
 
 ## Milestone map
 
@@ -36,10 +36,11 @@ flowchart TB
         logs["✓ M68<br/>System logs"]
         ext["✓ M74–M76<br/>Ext and FAT volumes, Unix links"]
         media["✓ M80<br/>Read-only ISO and NTFS imports"]
-        net --> fs --> ipv6 --> files --> logs --> ext --> media
+        temporary["✓ M81<br/>Volatile ext2 and sparse files"]
+        net --> fs --> ipv6 --> files --> logs --> ext --> media --> temporary
     end
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
-    class core,user,disk,pci,arm,pc,matrix,linux,local,cpu,monitor,services,gnu,net,fs,ipv6,files,logs,ext,media complete
+    class core,user,disk,pci,arm,pc,matrix,linux,local,cpu,monitor,services,gnu,net,fs,ipv6,files,logs,ext,media,temporary complete
 ```
 
 ## Completed milestones
@@ -178,3 +179,4 @@ flowchart TB
 - [x] **M78 — Vector futex waits.** [Linux processes and threads](../userspace/processes.md#threads-and-futexes) support independent child TLS and waiting on multiple addresses. [Verification](verification/m78.md) covers requeue, shared pages, signals and timeouts.
 - [x] **M79 — QEMU and firmware comparisons.** [Archived evidence](verification/m79.md) covers two releases on three architectures, swapped firmware, service recovery and unchanged exchange disks.
 - [x] **M80 — Import media.** [ISO 9660 and NTFS](../guides/storage.md#importing-read-only-media) work alongside a writable volume. [Verification](verification/m80.md) covers both profiles, independent images, copies and source hashes.
+- [x] **M81 — Temporary storage.** [Volatile ext2](../subsystems/filesystem.md#temporary-volumes) shares the upstream driver with persistent disks. [Verification](verification/m81.md) covers allocation failures, open sparse files, sockets and reboot behavior.

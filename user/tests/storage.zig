@@ -276,10 +276,19 @@ fn checkBases(comptime root: [:0]const u8) void {
     // Failed delivery cannot consume records, even through a duplicate.
     var buf: [256]u8 = undefined;
     const copy: i32 = @intCast(api.dup(child));
-    assert(copy >= 0 and api.getdents64(copy, buf[0..24]) == neg(.EINVAL), "suite32: short buffer");
+    const temporary = comptime mem.eql(u8, root, "/tmp");
+    const expected: []const []const u8 = if (temporary) &.{ ".", "..", name } else &.{name};
+    const short = if (temporary) 23 else 24;
+    assert(copy >= 0 and api.getdents64(copy, buf[0..short]) == neg(.EINVAL), "suite32: short buffer");
     assert(api.syscall3(posix.Sys.getdents64, @intCast(child), 0, buf.len) == neg(.EFAULT), "suite32: failed usercopy");
     const n = api.getdents64(copy, &buf);
-    assert(n > 0 and api.getdents64(child, &buf) == 0 and api.lseek(child, 0, posix.SEEK_CUR) == 1, "suite32: shared cursor");
+    assert(n > 0, "suite32: directory records");
+    var records: []const u8 = buf[0..@intCast(n)];
+    for (expected) |component| {
+        const entry = (posix.Dirent.next(&records) catch unreachable) orelse unreachable;
+        assert(mem.eql(u8, component, entry.name), "suite32: directory entry order");
+    }
+    assert(records.len == 0 and api.getdents64(child, &buf) == 0 and api.lseek(child, 0, posix.SEEK_CUR) == expected.len, "suite32: shared cursor");
     assert(api.lseek(copy, 0, posix.SEEK_SET) == 0 and api.getdents64(child, &buf) == n, "suite32: rewind directory");
     assert(api.close(copy) == 0, "suite32: close duplicate");
 

@@ -118,7 +118,7 @@ fn suite37BusyBox() void {
     tool(&.{ "/bin/cmp", src, copy }, 0, "");
     tool(&.{ bb, "cp", motd, copy }, 0, "");
     tool(&.{ "/bin/cmp", copy, "/etc/motd" }, 0, "");
-    assert(api.unlink(src, 0) == 0 and api.unlink(copy, 0) == 0 and api.unlink(motd, 0) == 0 and api.unlink(dir, posix.AT_REMOVEDIR) == 0, "suite37: ramfs cleanup");
+    assert(api.unlink(src, 0) == 0 and api.unlink(copy, 0) == 0 and api.unlink(motd, 0) == 0 and api.unlink(dir, posix.AT_REMOVEDIR) == 0, "suite37: temporary directory cleanup");
     if (!first) assert(api.unlink(disk, 0) == 0, "suite37: disk cleanup");
     cater.io.writeAll(1, if (first) passed(37) ++ "BusyBox saved (8211 bytes)\n" else passed(37) ++ "BusyBox restored and cleaned (8211 bytes)\n");
 }

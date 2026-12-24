@@ -7,6 +7,9 @@ const block = @import("../../drivers/block/device.zig");
 const mem = std.mem;
 const journal = @import("block_journal.zig");
 const Page = journal.Page;
+const Memory = @import("ext_memory.zig").Memory;
+/// Private pages for an open file whose last directory entry is gone.
+pub const Detached = @import("ext_memory.zig").Pages;
 const Allocator = mem.Allocator;
 
 /// Transaction and formatter granularity, independent of imported block size.
@@ -16,7 +19,7 @@ pub const max_size: u64 = 128 * 1024 * 1024;
 /// Inode reserved by ext2 for the filesystem root.
 pub const root: u32 = 2;
 /// Supported on-disk directory types. Values follow ext2 file_type.
-pub const Kind = enum(u8) { file = 1, directory = 2, symlink = 7 };
+pub const Kind = enum(u8) { file = 1, directory = 2, socket = 6, symlink = 7 };
 /// Errors that may abort a staged operation.
 pub const Error = error{
     IoError,
@@ -71,7 +74,8 @@ const Record = extern struct {
 
 extern fn cater_ext_level() c_int;
 extern fn cater_ext_probe(*const [1024]u8, *Geometry) c_int;
-extern fn cater_ext_format(*Port, u64, *const [16]u8, c_int) c_int;
+extern fn cater_ext_format(*Port, u64, *const [16]u8, c_int, u32) c_int;
+extern fn cater_ext_memory_bitmap(*Session, *u32) c_int;
 extern fn cater_ext_open(*Port, u64, **Session) c_int;
 extern fn cater_ext_close(*Session) void;
 extern fn cater_ext_flush(*Session) c_int;
@@ -83,6 +87,7 @@ extern fn cater_ext_link(*Session, u32, [*:0]const u8, u32, *u32, u8, u32, u32, 
 extern fn cater_ext_symlink(*Session, u32, [*]const u8, u32) c_int;
 extern fn cater_ext_drop(*Session, u32, [*]const u8, u32, u32, u32, bool) c_int;
 extern fn cater_ext_read(*Session, u32, u64, [*]u8, usize, *usize) c_int;
+extern fn cater_ext_next_data(*Session, u32, *u32, u32) c_int;
 extern fn cater_ext_write(*Session, u32, u64, ?[*]const u8, usize, u32) c_int;
 extern fn cater_ext_maps(*Session, [*]u8, u32) c_int;
 
@@ -153,11 +158,15 @@ pub fn present(disk: block.Device) Error!bool {
 
 /// Format only a fresh, caller-owned device. Never invoked on mount.
 pub fn format(disk: block.Device, family: Family, uuid: [16]u8) Error!void {
+    return formatDevice(disk, family, uuid, 1024);
+}
+
+fn formatDevice(disk: block.Device, family: Family, uuid: [16]u8, inodes: u32) Error!void {
     const total = disk.sectors / sectors;
     const minimum: u32 = if (family == .ext2) 256 else 2048;
     if (total < minimum or total > max_blocks or disk.sectors % sectors != 0) return error.UnsupportedFormat;
     var port: Port = .{ .disk = disk };
-    try port.result(cater_ext_format(&port, disk.sectors, &uuid, @intCast(@backingInt(family))));
+    try port.result(cater_ext_format(&port, disk.sectors, &uuid, @intCast(@backingInt(family)), inodes));
     try disk.flush();
 }
 
@@ -210,10 +219,38 @@ pub const Volume = struct {
     cache: []?*Page,
     head: ?*Page = null,
     failed: bool = false,
+    memory: ?*Memory = null,
 
     /// Load and validate the volume geometry before any modification.
     pub fn mount(allocator: Allocator, disk: block.Device) Error!*Volume {
         return load(allocator, disk, true);
+    }
+
+    /// Construct a fresh, private ext2 volume backed by sparse RAM.
+    /// There is no journal or external medium to replay after a restart.
+    pub fn temporary(allocator: Allocator) Error!*Volume {
+        const memory = try Memory.create(allocator);
+        errdefer memory.destroy();
+        const disk = memory.device();
+        formatDevice(disk, .ext2, @splat(0), 4096) catch |err| {
+            if (memory.exhausted) return error.OutOfMemory;
+            return err;
+        };
+        const volume = try mount(allocator, disk);
+        errdefer {
+            volume.memory = null;
+            volume.deinit();
+        }
+        var bitmap: u32 = 0;
+        try volume.port.result(cater_ext_memory_bitmap(try volume.backend(), &bitmap));
+        try memory.seal(volume.blocks, bitmap);
+        volume.memory = memory;
+        // Recovery directories have no meaning on a volatile mount.
+        try volume.unlink(root, "lost+found", true, 0);
+        try volume.chmod(root, 0o777, 0);
+        try volume.commit();
+        volume.finish();
+        return volume;
     }
 
     /// Verify a pending transaction without clearing it or writing the device.
@@ -308,6 +345,7 @@ pub const Volume = struct {
     /// Release temporary blocks and the block index after the last use.
     pub fn deinit(self: *Volume) void {
         self.finish();
+        if (self.memory) |memory| memory.destroy();
         self.allocator.free(self.cache);
         self.allocator.destroy(self);
     }
@@ -319,7 +357,9 @@ pub const Volume = struct {
             const p = try self.allocator.create(Page);
             errdefer self.allocator.destroy(p);
             p.* = .{ .next = self.head, .index = n };
-            try transfer(self.disk, n, &p.data, false);
+            if (self.memory) |memory| {
+                memory.pages.read(@as(u64, n) * block_size, &p.data);
+            } else try transfer(self.disk, n, &p.data, false);
             self.head = p;
             self.cache[n] = p;
             break :blk p;
@@ -346,6 +386,7 @@ pub const Volume = struct {
     pub fn commit(self: *Volume) Error!void {
         if (self.failed) return error.IoError;
         if (self.session) |s| try self.port.result(cater_ext_flush(s));
+        if (self.memory) |memory| return memory.commit(self.head, self.cache[memory.bitmap]);
         const result = if (self.log.protected) self.log.commit(self.disk, self.head) else self.commitRaw();
         result catch |err| {
             if (err == error.IoError) self.failed = true;
@@ -393,6 +434,7 @@ pub const Volume = struct {
                 0o100000 => .file,
                 0o040000 => .directory,
                 0o120000 => .symlink,
+                0o140000 => .socket,
                 else => return error.UnsupportedFormat,
             },
             .mode = info.mode & 0o7777,
@@ -413,6 +455,38 @@ pub const Volume = struct {
         var n: usize = 0;
         try self.port.result(cater_ext_read(try self.backend(), ino, offset, dst.ptr, dst.len, &n));
         return n;
+    }
+
+    /// Snapshot an open file before starting a last-unlink or replacement
+    /// transaction. Call only with a clean session and the mount mutex held.
+    pub fn preserve(self: *Volume, ino: u32) Error!Detached {
+        var result: Detached = .{};
+        errdefer result.deinit(self.allocator);
+        defer self.finish();
+        const info = try self.stat(ino);
+        if (info.kind == .directory) return error.IsADirectory;
+        if (info.size > max_size) return error.FileTooLarge;
+        const end = (info.size + self.unit - 1) / self.unit;
+        var cursor: u32 = 0;
+        var copied: usize = 0;
+        while (cursor < end) {
+            // Fast symlinks store their bytes inside the inode itself.
+            if (info.kind == .file) {
+                try self.port.result(cater_ext_next_data(try self.backend(), ino, &cursor, end));
+                if (cursor == end) break;
+            }
+            const index = cursor * self.unit / block_size;
+            const offset = index * block_size;
+            const data = try result.add(self.allocator, index);
+            const n = @min(info.size - offset, block_size);
+            if (try self.read(ino, offset, data[0..n]) != n) return error.IoError;
+            cursor = (index + 1) * (block_size / self.unit);
+            // Read-only batches bound the transaction cache while the
+            // namespace remains stable across the entire copy.
+            copied += 1;
+            if (copied % 64 == 0) self.finish();
+        }
+        return result;
     }
 
     /// Stage a regular file write, allowing holes up to the VFS limit.

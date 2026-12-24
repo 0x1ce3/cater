@@ -58,6 +58,7 @@ int test_file_times(void) {
     CHECK(!futimens(dir, pair_b));
     const int fd = newfile(dir, "probe");
     const struct statx born = snapshot(fd);
+    CHECK(born.stx_blocks == 0);
     CHECK(S_ISREG(born.stx_mode) && born.stx_nlink == 1 && (born.stx_mask & STATX_BTIME));
     CHECK(SAME(born.stx_mtime, born.stx_btime) && SAME(born.stx_ctime, born.stx_btime));
     const struct statx parent = snapshot(dir);
@@ -68,7 +69,10 @@ int test_file_times(void) {
     CHECK(!fstatat(dir, "probe", &st, 0) && st.st_size == 3);
     CHECK(SAME(st.st_atim, pair_a[0]) && SAME(st.st_mtim, pair_a[1]));
     struct statx sx = snapshot(fd);
-    CHECK(sx.stx_ino == st.st_ino && sx.stx_size == 3 && sx.stx_blocks == 1);
+    /* Volatile ext2 allocates one 4 KiB block. Both Linux interfaces
+     * count the actual allocation in units of 512 bytes. */
+    CHECK(sx.stx_ino == st.st_ino && sx.stx_size == 3);
+    CHECK(st.st_blocks == 8 && sx.stx_blocks == 8);
     CHECK(SAME(sx.stx_atime, st.st_atim) && SAME(sx.stx_mtime, st.st_mtim));
     CHECK(SAME(sx.stx_ctime, st.st_ctim) && SAME(sx.stx_btime, born.stx_btime));
     CHECK(!syscall(SYS_statx, fd, NULL, AT_EMPTY_PATH, 0, &sx) && sx.stx_ino == st.st_ino);

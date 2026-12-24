@@ -333,6 +333,136 @@ test "ext2 redo yields exactly the old or new image at every write and flush, in
     }
 }
 
+test "a detached file keeps sparse pages and rolls back failed cross-page writes" {
+    var pages: ext.Detached = .{};
+    defer pages.deinit(t.allocator);
+    const pos = ext.block_size - 2;
+    try pages.write(t.allocator, pos, "ab");
+    try pages.write(t.allocator, ext.max_size - 2, "cd");
+    try t.expectEqual(16, pages.sectorsUsed());
+    var buf: [4]u8 = undefined;
+    for (0..3) |i| {
+        var failing = t.FailingAllocator.init(t.allocator, .{ .fail_index = i });
+        const data: [4096 + 3]u8 = @splat(42);
+        try t.expectError(error.OutOfMemory, pages.write(failing.allocator(), pos, &data));
+        try t.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+        try t.expectEqual(16, pages.sectorsUsed());
+        pages.read(pos, &buf);
+        try t.expectEqualStrings("ab\x00\x00", &buf);
+    }
+    try pages.write(t.allocator, pos, "data");
+    pages.read(pos, &buf);
+    try t.expectEqualStrings("data", &buf);
+    pages.shrink(t.allocator, ext.max_size, pos + 1);
+    try t.expectEqual(8, pages.sectorsUsed());
+    pages.read(pos, &buf);
+    try t.expectEqualStrings("d\x00\x00\x00", &buf);
+    pages.read(ext.max_size - 4, &buf);
+    try t.expectEqualStrings("\x00\x00\x00\x00", &buf);
+}
+
+fn resident(v: *ext.Volume) usize {
+    return v.memory.?.pages.blocks.count();
+}
+
+test "volatile ext2 starts empty, reclaims sparse payload and mapping blocks and resets at boot" {
+    const v = try ext.Volume.temporary(t.allocator);
+    defer v.deinit();
+    try t.expectEqual(ext.Family.ext2, v.family);
+    try t.expectEqual(4096, v.count);
+    try t.expectEqual(0o777, (try v.stat(root)).mode);
+    try t.expect(try v.entryAt(root, 0) == null);
+    try t.expect(!v.log.protected);
+    try t.expectError(error.IoError, v.disk.write(0, &@as(block.Sector, @splat(0))));
+
+    const sock = try v.create(root, "channel", .socket, 0o630, "", 1);
+    const file = try v.create(root, "file", .file, 0o600, "", 2);
+    try v.commit();
+    v.finish();
+    const base = resident(v);
+    try t.expect(base < 32);
+    const offset = ext.max_size - 1;
+    try v.write(file, offset, "Z", 3);
+    try v.commit();
+    v.finish();
+    try t.expectEqual(base + 3, resident(v));
+    var bytes: [4]u8 = undefined;
+    try t.expectEqual(4, try v.read(file, offset - 3, &bytes));
+    try t.expectEqualStrings("\x00\x00\x00Z", &bytes);
+    try v.truncate(file, 0, 4);
+    try v.commit();
+    v.finish();
+    try t.expectEqual(base, resident(v));
+
+    try t.expectEqual(ext.Kind.socket, (try v.stat(sock)).kind);
+    try t.expectEqual(0o630, (try v.stat(sock)).mode);
+    try v.unlink(root, "channel", false, 5);
+    try v.write(file, 0, "secret", 6);
+    try v.commit();
+    v.finish();
+    try t.expectEqual(base + 1, resident(v));
+    try v.unlink(root, "file", false, 7);
+    try v.commit();
+    v.finish();
+    try t.expectEqual(base, resident(v));
+    try v.audit();
+    _ = try v.create(root, "boot", .file, 0o600, "", 8);
+    try v.commit();
+    v.finish();
+
+    const other = try ext.Volume.temporary(t.allocator);
+    defer other.deinit();
+    try t.expectError(error.NotFound, other.lookup(root, "boot"));
+    try t.expectEqual(ext.Kind.file, (try v.lookup(root, "boot")).kind);
+}
+
+test "volatile publication rolls back partial reservations and can retry after memory pressure" {
+    const v = try ext.Volume.temporary(t.allocator);
+    defer v.deinit();
+    const id = try v.create(root, "saved", .file, 0o600, "", 1);
+    try v.write(id, 0, "old", 1);
+    try v.commit();
+    v.finish();
+    const base = resident(v);
+
+    try v.memory.?.pages.blocks.ensureUnusedCapacity(t.allocator, 4);
+    // Fault only the volatile store. lwext4 can still stage all data
+    // and metadata, exercising allocation failures during publication.
+    for (0..4) |i| {
+        try v.write(id, 0, "new", 2);
+        try v.write(id, 8192 * ext.block_size, "Z", 3);
+        try v.chmod(id, 0o755, 4);
+        var failing = t.FailingAllocator.init(t.allocator, .{ .fail_index = i });
+        {
+            v.memory.?.allocator = failing.allocator();
+            defer v.memory.?.allocator = t.allocator;
+            try t.expectError(error.OutOfMemory, v.commit());
+        }
+        v.finish();
+        try t.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+        try t.expectEqual(base, resident(v));
+        try t.expect(!v.failed);
+        try t.expectEqual(0o600, (try v.stat(id)).mode);
+        try t.expectEqual(3, (try v.stat(id)).size);
+        var bytes: [3]u8 = undefined;
+        try t.expectEqual(3, try v.read(id, 0, &bytes));
+        try t.expectEqualStrings("old", &bytes);
+        try v.audit();
+        v.finish();
+    }
+    try v.write(id, 8192 * ext.block_size, "Z", 5);
+    try v.commit();
+    v.finish();
+    try t.expectEqual(base + 3, resident(v));
+    try v.audit();
+}
+
+test "volatile mount releases its unpublished state if the formatter runs out of RAM" {
+    var failing = t.FailingAllocator.init(t.allocator, .{ .fail_index = 1 });
+    try t.expectError(error.OutOfMemory, ext.Volume.temporary(failing.allocator()));
+    try t.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+}
+
 test "ext2 checks redo payloads, addresses, header and identity before modifying home sectors" {
     var disk = try Disk.protected();
     defer disk.deinit();
@@ -448,6 +578,12 @@ test "lwext4 selects ext3 and ext4 explicitly and the lean build rejects extents
         const id = (try v.lookup(root, "another")).ino;
         var buf: [8]u8 = undefined;
         try t.expectEqual(8, try v.read(id, 1025 * ext.block_size - 4, &buf));
+        try t.expectEqualStrings("\x00\x00\x00\x00tail", &buf);
+        var preserved = try v.preserve(id);
+        defer preserved.deinit(t.allocator);
+        try t.expectEqual(16, preserved.sectorsUsed());
+        @memset(&buf, 1);
+        preserved.read(1025 * ext.block_size - 4, &buf);
         try t.expectEqualStrings("\x00\x00\x00\x00tail", &buf);
         try v.truncate(id, 2, 6);
         try v.commit();

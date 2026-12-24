@@ -1,5 +1,22 @@
 # Files and persistent storage
 
+## Temporary files
+
+Use `/tmp` for working files, including Unix socket paths. Both profiles
+create a new ext2 volume in RAM on each boot. Its 64 MiB capacity and
+4096 inodes include filesystem metadata and reserved inodes. Storage
+is allocated on demand. Free RAM can run out first. A long sparse file
+does not reserve the intervening bytes. To keep data across a restart,
+copy it to `/data` before shutting down.
+
+```sh
+echo hello > /tmp/note
+ln /tmp/note /tmp/alias
+rm /tmp/note
+cat /tmp/alias
+cp /tmp/alias /data/note
+```
+
 ## Saving files
 
 On the first `zig build run`, the launcher creates `cater-fat32.img` in the project root. Try these commands in the shell.

@@ -6,7 +6,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -76,6 +78,31 @@ static int create_tree(int root) {
     return 0;
 }
 
+/* Each boot receives a new temporary volume. The directory entry for
+ * a persistent socket survives its process and the guest restart. */
+static int check_socket(int restore) {
+    const struct sockaddr_un path = { .sun_family = AF_UNIX, .sun_path = "/data/control.sock" };
+    const struct sockaddr_un temporary = { .sun_family = AF_UNIX, .sun_path = "/tmp/control.sock" };
+    struct stat st;
+    CHECK(lstat(temporary.sun_path, &st) == -1 && errno == ENOENT);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    CHECK(fd >= 0);
+    if (restore) {
+        CHECK(bind(fd, (const struct sockaddr *)&path, sizeof(path)) == -1 && errno == EADDRINUSE);
+    } else {
+        CHECK(bind(fd, (const struct sockaddr *)&path, sizeof(path)) == 0);
+        CHECK(chmod(path.sun_path, 0660) == 0);
+    }
+    CHECK(close(fd) == 0);
+    CHECK(lstat(path.sun_path, &st) == 0 && S_ISSOCK(st.st_mode) && (st.st_mode & 0777) == 0660);
+    CHECK(st.st_size == 0 && st.st_nlink == 1);
+    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    CHECK(fd >= 0 && bind(fd, (const struct sockaddr *)&temporary, sizeof(temporary)) == 0);
+    CHECK(close(fd) == 0);
+    CHECK(lstat(temporary.sun_path, &st) == 0 && S_ISSOCK(st.st_mode));
+    return 0;
+}
+
 static int check_tmp(void) {
     int tmp = open("/tmp", O_RDONLY | O_DIRECTORY);
     CHECK(tmp >= 0);
@@ -105,7 +132,7 @@ static int check_tmp(void) {
 }
 
 int test_ext(int restore) {
-    if (check_tmp()) return 1;
+    if (check_tmp() || check_socket(restore)) return 1;
     struct stat text, st;
     char buf[sizeof(target)];
     int root = open("/data", O_RDONLY | O_DIRECTORY);

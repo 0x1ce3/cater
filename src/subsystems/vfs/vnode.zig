@@ -1,7 +1,7 @@
 //! Polymorphic Virtual Filesystem Node (`Vnode`) interface.
 //!
 //! Layer 3 Executive VFS core defining the filesystem-agnostic operations
-//! VTable implemented by `tarfs`, `ramfs`, `devfs`, and anonymous pipes and sockets.
+//! VTable implemented by archive, block and synthetic filesystems, pipes and sockets.
 //! All `Vnode` lifetimes are tracked with atomic reference counting.
 
 const std = @import("std");

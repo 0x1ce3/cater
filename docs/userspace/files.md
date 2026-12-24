@@ -110,8 +110,9 @@ fourth argument. See the [ext2 example](../guides/storage.md#using-ext2).
   access of already open descriptions intact. Group, other and special
   bits are stored. They confer no additional privileges.
 - Changing the mode of the link itself is unsupported. Directory enumeration
-  includes `.` and `..` on ext volumes. The SDK iterator skips both. For a sparse
+  includes `.` and `..` on ext volumes, including `/tmp`. The SDK iterator skips both. For a sparse
   file `st_blocks` counts allocated data and index blocks in 512-byte units.
+  After the last unlink it counts only the data pages retained in memory.
 
 ## Moving files
 

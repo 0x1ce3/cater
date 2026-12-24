@@ -1,7 +1,7 @@
 //! Layer 3 Virtual Filesystem (VFS) Executive facade.
 //!
 //! Coordinates mounting of the Limine USTAR Initrd (`tarfs` at `/`), writable
-//! heap filesystem (`ramfs` at `/tmp`), persistent disk data at `/data`, read-only media at `/media`, device tree
+//! volatile ext2 (`/tmp`), persistent data at `/data`, read-only media at `/media`, device tree
 //! (`devfs` at `/dev`) and process inspection at `/proc`, exposing unified `FileObject` open/stat/mkdir/unlink
 //! and anonymous `pipe` creation to `subsystems/proc` and `personalities/`.
 
@@ -9,6 +9,7 @@ const std = @import("std");
 const mem = std.mem;
 const block = @import("../../drivers/block/device.zig");
 const fatfs = @import("fat_vfs.zig");
+const extfs = @import("extfs.zig");
 const boot_info = @import("../../boot/boot_info.zig");
 const mm_slab = @import("../../mm/slab.zig");
 const log = @import("../../ke/log.zig");
@@ -18,7 +19,6 @@ pub const vnode = @import("vnode.zig");
 pub const file_object = @import("file_object.zig");
 pub const mount_mod = @import("mount.zig");
 pub const tarfs = @import("tarfs.zig");
-pub const ramfs = @import("ramfs.zig");
 pub const devfs = @import("devfs.zig");
 pub const pipe = @import("pipe.zig");
 
@@ -37,7 +37,7 @@ pub fn initFromBootInfo(info: *const boot_info.BootInfo) VfsError!void {
 
     // Locate the USTAR Initrd boot module, if provided by Limine.
     var initrd_bytes: []const u8 = &.{};
-    var initrd_path: []const u8 = "(none)";
+    var initrd_path: []const u8 = "volatile ext2";
     if (info.modules.len > 0) {
         initrd_bytes = info.modules[0].bytes();
         initrd_path = info.modules[0].path;
@@ -46,11 +46,11 @@ pub fn initFromBootInfo(info: *const boot_info.BootInfo) VfsError!void {
     const root_node = if (initrd_bytes.len > 0)
         try tarfs.mountFromBytes(gpa, initrd_bytes)
     else
-        try ramfs.createRoot(gpa);
+        try extfs.temporary(gpa);
     defer root_node.release();
     try mount_mod.mount("/", root_node);
 
-    const tmp_root = try ramfs.createRoot(gpa);
+    const tmp_root = try extfs.temporary(gpa);
     defer tmp_root.release();
     try mount_mod.mount("/tmp", tmp_root);
 
@@ -63,7 +63,7 @@ pub fn initFromBootInfo(info: *const boot_info.BootInfo) VfsError!void {
     try mount_mod.mount("/proc", proc_root);
 
     vfs_ready = true;
-    log.info(.vfs, "Mounted VFS: / (tarfs {s}, {d} bytes), /tmp (ramfs), /dev (devfs), /proc (procfs)", .{
+    log.info(.vfs, "Mounted VFS: / ({s}, {d} module bytes), /tmp (volatile ext2), /dev (devfs), /proc (procfs)", .{
         initrd_path,
         initrd_bytes.len,
     });
@@ -74,7 +74,7 @@ pub fn mountData(disk: block.Device) VfsError!void {
     var family: @import("lwext4.zig").Family = undefined;
     const ext = @import("lwext4.zig").present(disk) catch return error.IoError;
     var fat_label: []const u8 = undefined;
-    const root = if (ext) try @import("extfs.zig").mount(mm_slab.allocator(), disk, &family) else try fatfs.mount(mm_slab.allocator(), disk, &fat_label);
+    const root = if (ext) try extfs.mount(mm_slab.allocator(), disk, &family) else try fatfs.mount(mm_slab.allocator(), disk, &fat_label);
     defer root.release();
     try mount_mod.mount("/data", root);
     log.info(.vfs, "Mounted /data ({s})", .{if (ext) @tagName(family) else fat_label});

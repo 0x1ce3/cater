@@ -16,7 +16,7 @@ binaries in the same session.
 
 - **Processes** use isolated page tables, copy-on-write fork, preemptive scheduling, threads and CPU affinity.
 - **Two syscall interfaces** support native capabilities and IPC alongside a target-specific Linux ABI subset tested with musl, glibc and BusyBox.
-- **Storage** includes a read-only boot archive, temporary RAM storage and a persistent data disk. FatFs provides [FAT12, FAT16, FAT32 and exFAT](docs/guides/storage.md#choosing-a-fat-disk). New disks include a recovery log. Use [ext2, ext3 or ext4](docs/guides/storage.md#using-ext2) for Unix modes, hard links and symbolic links. Add an [ISO 9660 or NTFS image](docs/guides/storage.md#importing-read-only-media) at `/media` to copy files into the guest.
+- **Storage** includes a read-only boot archive, a [volatile ext2 volume](docs/guides/storage.md#temporary-files) and a persistent data disk. FatFs provides [FAT12, FAT16, FAT32 and exFAT](docs/guides/storage.md#choosing-a-fat-disk). New disks include a recovery log. Use [ext2, ext3 or ext4](docs/guides/storage.md#using-ext2) for Unix modes, hard links and symbolic links. Add an [ISO 9660 or NTFS image](docs/guides/storage.md#importing-read-only-media) at `/media` to copy files into the guest.
 - **Networking** covers IPv4 and IPv6, multiple Ethernet links, local sockets, UDP, TCP and DNS.
 - **Devices** are discovered at boot. VirtIO uses MMIO or PCI on `virt` and PCI on `q35`. Interrupts use PLIC, APLIC or IMSIC on RISC-V, GICv3 with ITS on Arm and local APIC with I/O APIC on x86-64.
 

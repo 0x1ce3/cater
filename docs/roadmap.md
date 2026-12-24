@@ -34,6 +34,7 @@ for reproducible examples.
 | M78 | Linux vector futex waits, clone TLS and shared glibc and musl synchronization tests |
 | M79 | Crossed emulator and firmware tests, service evidence and offline report verification |
 | M80 | Read-only ISO 9660 and NTFS imports alongside all seven writable formats |
+| M81 | Volatile ext2, sparse detached files and named sockets on ext volumes |
 
 ## Repository maintenance
 
@@ -200,21 +201,33 @@ with lib9660. The full build also reads NTFS through NTFS-3G.
 **Checks and limits.** The [M80 report](history/verification/m80.md)
 records unchanged source digests, 18 import boots and both source
 packages. Use one unpartitioned NTFS volume or primary ISO names with
-single extents. Full hosted acceptance is pending.
+single extents. [Full hosted acceptance](https://github.com/0x1ce3/cater/actions/runs/51503807955) passed.
+
+## M81 completed locally
+
+**Temporary storage.** [Volatile ext2](guides/storage.md#temporary-files)
+reuses the disk driver for `/tmp` and the fallback root. Open files
+survive replacement and last unlink in sparse memory. Socket paths
+on ext data disks persist across restarts.
+
+**Checks and limits.** The [M81 report](history/verification/m81.md)
+covers allocation failures, 105 guest boots and independent Linux checks.
+The 64 MiB volume shares memory with the rest of the system. Ext
+volumes support private snapshots. Full hosted acceptance is pending.
 
 ## Open work
 
 - **Services.** Consider configurable startup deadlines and ongoing health checks.
-- **Storage.** Unify temporary files with the upstream ext driver and evaluate more read-only formats.
+- **Storage.** Add shared ext file mappings and evaluate further upstream drivers.
 - **Userspace compatibility.** Track [Linux ABI gaps](userspace/overview.md#system-calls-used-by-the-fixtures), including priority-inheritance futexes and additional C runtimes.
 - **PCIe.** Add conventional MSI and hotplug while preserving INTx fallback.
 - **Platforms.** LoongArch64 remains a longer-term HAL target.
 
 ### Proposed next milestone
 
-M81 should replace the separate temporary filesystem with an ext2
-volume backed by sparse RAM. Verify reclamation, socket identity,
-open-file lifetime, timestamps, watches and both build profiles.
+M82 should support shared mappings on ext volumes. Check coherence
+between descriptors and mappings, sparse files, truncation, last
+unlink and interrupted writeback across all three guests.
 
 ## Verification
 
@@ -255,3 +268,4 @@ Historical test totals describe the version that was tested.
 | [M78](history/verification/m78.md) | Linux vector waits, shared wakeups and process TLS |
 | [M79](history/verification/m79.md) | Crossed QEMU and EDK2 installations and offline reports |
 | [M80](history/verification/m80.md) | Read-only optical and NTFS media, copies and source packages |
+| [M81](history/verification/m81.md) | Volatile storage, sparse file lifetime and socket identity |

@@ -31,7 +31,7 @@ Deadlocks are prevented by enforcing a total order across lock classes. Code hol
 
 The working directory slot uses a rank-3 lock. Readers take a vnode reference inside the lock and drop the lock before a path walk. Writers retain the replacement first and release the displaced reference after unlocking. A directory descriptor supplies its own reference. Fork inherits the working directory independently of descriptor and close-on-exec state.
 
-The FAT volume mutex and the RAM filesystem's rank-3 tree lock each protect their own parent links and child names. A nonempty directory cannot be removed. A walker retains the next directory under the filesystem lock before releasing its previous reference. Each successful move increments an atomic generation before unlocking. `getcwd` retries if the generation changes while it assembles the path.
+Each FAT or ext volume has a sleepable mutex protecting its namespace, including the private ext2 volume at `/tmp`. A nonempty directory cannot be removed. A walker retains the next directory under the filesystem lock before releasing its previous reference. Each successful move increments an atomic generation before unlocking. `getcwd` retries if the generation changes while it assembles the path.
 
 Each directory `FileObject` has a sleepable cursor mutex. `getdents64` holds it while gathering records and copying them to userspace, then advances the cursor on success. Directory seeks take the same mutex. Neither operation holds the descriptor table lock during filesystem access. Filesystem code never takes the cursor mutex.
 
@@ -71,7 +71,7 @@ The kernel sets an atomic change flag after publication. CPU 0 drains the flag o
 
 ### File notification delivery
 
-A rank-4 [registry](../../src/subsystems/vfs/notify.zig) serializes watch updates, ring claims and changes to the parent/component pair. A filesystem may hold its tree lock when publishing a committed directory change. An access or close can read the same pair under the registry lock alone. No queue retains the filesystem target. The last release detaches the queue under the registry lock. A pending wake batch holds numeric keys only. Notifications are sent after dropping the registry lock.
+A rank-4 [registry](../../src/subsystems/vfs/notify.zig) serializes watch updates, ring claims and changes to the parent/component pair. A filesystem may hold its mount mutex when publishing a committed directory change. An access or close can read the same pair under the registry lock alone. No queue retains the filesystem target. The last release detaches the queue under the registry lock. A pending wake batch holds numeric keys only. Notifications are sent after dropping the registry lock.
 
 A read subscribes before inspecting the head. It claims one complete event and copies the encoded bytes outside the registry. Success consumes exactly that record and faults release the claim without advancing the cursor. A producer never coalesces with an in-flight head. A second reader can proceed after the claim is released. Descriptor snapshots copy watch numbers, inode numbers, masks and queue length under the same lock and format them after unlocking.
 
@@ -108,7 +108,7 @@ The [descriptor table](../../src/subsystems/proc/fd_table.zig) pins all source f
 
 Peer links contain a boot-unique socket ID and a notification key. Lookups use the ID under the transport lock. The I/O wait code compares the key as an integer and never dereferences it. A blocked sender or connector subscribes to both endpoints before looking up the original peer again. A replacement at the same pathname cannot acquire an old connection.
 
-Path lookup, creation and unlink run outside the transport lock. Binding reserves the endpoint while ramfs creates a socket inode. The transport publishes the inode number as its lookup key. The optional native cleanup operation snapshots this number and the path under the transport lock, then ramfs compares the number and removes the directory entry under one tree lock. A renamed or replaced entry is left alone.
+Path lookup, creation and unlink run outside the transport lock. Binding reserves the endpoint while the ext driver creates a socket inode. The transport publishes the inode number as its lookup key. The optional native cleanup operation snapshots this number and the path under the transport lock, then the ext driver checks the VFS inode and removes the entry under the same mount mutex. A reused disk inode receives a fresh VFS number. A renamed or replaced entry is left alone.
 
 A retained open file description pins the endpoint. A reader reserves the head under the transport lock, then releases the lock before touching the descriptor table or user memory. Writers cannot coalesce into a reserved head. Reserved descriptor numbers stay invisible to lookups, duplication and fork. `finishMany` publishes the group under one table lock after all output copies succeed. On failure it releases every reservation and the head stays queued. `pipe2` and `socketpair` use the same publication rule.
 
