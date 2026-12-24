@@ -118,92 +118,24 @@ pub const Rights = struct {
 /// Flags controlling `channel_recv` blocking behavior.
 pub const CHANNEL_RECV_NONBLOCK: u64 = 1 << 0;
 
+const process_abi = @import("process.zig");
 /// Maximum number of process records in a single snapshot.
-pub const process_capacity = 64;
-
+pub const process_capacity = process_abi.process_capacity;
 /// Lifecycle states observable by the userspace process monitor.
-pub const ProcessState = enum(u8) { running, stopped, zombie };
-
+pub const ProcessState = process_abi.ProcessState;
 /// Maximum live tasks returned by one process query.
-pub const thread_capacity = 64;
-
+pub const thread_capacity = process_abi.thread_capacity;
 /// Scheduler states visible in a live task sample.
-pub const ThreadState = enum(u8) { ready, running, blocked, sleeping, waiting_io, exiting };
-
+pub const ThreadState = process_abi.ThreadState;
 /// Stable task identity, last assigned CPU, allowed mask and scheduling
 /// counters. A sleeping task can await migration to its new allowed set.
-pub const ThreadInfo = extern struct {
-    pid: u32,
-    tid: u32,
-    cpu: u32,
-    state: ThreadState,
-    policy: u8,
-    nice: i8,
-    reset_on_fork: u8,
-    allowed: u64,
-    migrations: u64,
-    user_us: u64,
-    system_us: u64,
-    voluntary: u64,
-    involuntary: u64,
-};
-
-test "one process fits in a page of fixed-size thread records" {
-    try std.testing.expectEqual(64, @sizeOf(ThreadInfo));
-    try std.testing.expectEqual(13, @offsetOf(ThreadInfo, "policy"));
-    try std.testing.expectEqual(14, @offsetOf(ThreadInfo, "nice"));
-    try std.testing.expectEqual(16, @offsetOf(ThreadInfo, "allowed"));
-    try std.testing.expectEqual(4096, thread_capacity * @sizeOf(ThreadInfo));
-}
-
+pub const ThreadInfo = process_abi.ThreadInfo;
 /// Process memory in bytes. Mapping totals describe one image, while the
 /// peak is the largest resident count across successful exec operations.
-pub const ProcessMemory = extern struct {
-    mapped: u64 = 0,
-    resident: u64 = 0,
-    data: u64 = 0,
-    stack: u64 = 0,
-    peak_resident: u64 = 0,
-};
-
-test "process memory is five 64-bit byte counts independent of process list layout" {
-    try std.testing.expectEqual(40, @sizeOf(ProcessMemory));
-    try std.testing.expectEqual(32, @offsetOf(ProcessMemory, "peak_resident"));
-    try std.testing.expectEqual(0, (ProcessMemory{}).mapped);
-}
-
+pub const ProcessMemory = process_abi.ProcessMemory;
 /// Fixed-size public process record. The name contains only the basename,
 /// with no pointers, arguments or residual bytes from earlier images.
-pub const ProcessInfo = extern struct {
-    pid: u32,
-    ppid: u32,
-    pgid: u32,
-    sid: u32,
-    threads: u16,
-    state: ProcessState,
-    name_len: u8,
-    name: [32]u8 = @splat(0),
-
-    /// Replace terminal controls in executable names before display.
-    pub fn displayName(self: *const ProcessInfo, buf: *[32]u8) []const u8 {
-        const n = @min(self.name_len, self.name.len);
-        for (buf[0..n], self.name[0..n]) |*out, byte|
-            out.* = if (std.ascii.isPrint(byte)) byte else '?';
-        return buf[0..n];
-    }
-};
-
-test "process snapshots have stable offsets and safe terminal names" {
-    const t = std.testing;
-    try t.expectEqual(52, @sizeOf(ProcessInfo));
-    try t.expectEqual(20, @offsetOf(ProcessInfo, "name"));
-    var info = ProcessInfo{ .pid = 2, .ppid = 1, .pgid = 2, .sid = 1, .threads = 1, .state = .running, .name_len = 4 };
-    @memcpy(info.name[0..4], "a\x1b\nb");
-    var name: [32]u8 = undefined;
-    try t.expectEqualStrings("a??b", info.displayName(&name));
-    info.name_len = 255;
-    try t.expectEqual(32, info.displayName(&name).len);
-}
+pub const ProcessInfo = process_abi.ProcessInfo;
 
 /// Per-thread readiness scans and actual event sleeps since thread creation.
 pub const IoStats = extern struct {
@@ -227,383 +159,77 @@ pub const SysInfo = extern struct {
     _pad: u32 = 0,
 };
 
+const hardware_abi = @import("hardware.zig");
 /// Boot controller delivering an enabled external interrupt.
-pub const IrqKind = enum(u8) {
-    plic,
-    aplic,
-    imsic,
-    gicv3,
-    ioapic,
-
-    /// Controller name shared by procfs and diagnostics.
-    pub fn name(self: IrqKind) []const u8 {
-        return switch (self) {
-            .plic => "PLIC",
-            .aplic => "APLIC",
-            .imsic => "APLIC-IMSIC",
-            .gicv3 => "GICv3",
-            .ioapic => "IOAPIC",
-        };
-    }
-};
-
+pub const IrqKind = hardware_abi.IrqKind;
 /// Maximum number of external sources at boot.
-pub const irq_capacity = 2 + @import("../net_link.zig").capacity;
-
+pub const irq_capacity = hardware_abi.irq_capacity;
 /// Validate a diagnostic selector before looking up the active source.
 /// The active route can cover a smaller range than the architecture.
-pub fn validIrqSelector(id: u32) bool {
-    if (id == 0) return false;
-    return switch (@import("guest").arch) {
-        .riscv64 => id <= 2047,
-        .x86_64 => id < 24 or (id >= 32 and id < 38),
-        .aarch64 => id <= 2047 or (id >= 8192 and id <= std.math.maxInt(u16)),
-    };
-}
-
+pub const validIrqSelector = hardware_abi.validIrqSelector;
 /// One active interrupt route. The delivery count is per hardware claim,
 /// including shared lines. The physical register addresses stay private.
-pub const IrqInfo = extern struct {
-    deliveries: u64,
-    hart: u64,
-    cpu: u32,
-    source: u32,
-    context: u16,
-    wired_limit: u16,
-    message_limit: u16,
-    kind: IrqKind,
-    owners: u8,
-
-    /// The serial input handler is attached.
-    pub const serial: u8 = 1;
-    /// The entropy queue is attached.
-    pub const entropy: u8 = 2;
-    /// First network interface. Higher bits identify later adapters.
-    pub const ethernet: u8 = 4;
-
-    /// A dedicated device message bypasses all wired gateways.
-    pub fn isMessage(self: IrqInfo) bool {
-        if (self.source > self.message_limit) return false;
-        return switch (self.kind) {
-            .imsic => self.source > self.wired_limit,
-            .ioapic => self.source >= 32,
-            .gicv3 => self.source >= 8192,
-            .plic, .aplic => false,
-        };
-    }
-
-    /// Number of adapters checked when the controller claims this line.
-    pub fn networkCount(self: IrqInfo) u8 {
-        return @popCount(self.owners / ethernet);
-    }
-
-    /// Number of independent devices attached to the interrupt.
-    pub fn clients(self: IrqInfo) u8 {
-        return @popCount(self.owners);
-    }
-
-    /// Emit the same device names for procfs and interrupt diagnostics.
-    pub fn writeClients(self: IrqInfo, writer: *std.Io.Writer) !void {
-        const names = [_][]const u8{ "uart", "virtio-rng", "eth0", "eth1", "eth2", "eth3" };
-        comptime std.debug.assert(names.len == irq_capacity);
-        var first = true;
-        for (names, 0..) |label, i| {
-            if (self.owners & (@as(u8, 1) << @intCast(i)) == 0) continue;
-            if (!first) try writer.writeByte(',');
-            try writer.writeAll(label);
-            first = false;
-        }
-    }
-};
-
+pub const IrqInfo = hardware_abi.IrqInfo;
 /// Firmware-discovered PCI function. IRQ zero means no routed INTx line.
 /// No physical address or configuration-space access crosses the ABI.
-pub const PciInfo = extern struct {
-    vendor: u16,
-    device: u16,
-    bus: u8,
-    slot: u8,
-    function: u8,
-    class_code: u8,
-    subclass: u8,
-    prog_if: u8,
-    revision: u8,
-    header_type: u8,
-    irq: u32,
-};
-
+pub const PciInfo = hardware_abi.PciInfo;
 /// Transport selected by the driver at boot. The legacy PciInfo IRQ
 /// remains the physical INTx route even when MSI-X is in use.
-pub const PciInterrupt = extern struct {
-    source: u32 = 0,
-    vectors: u16 = 0,
-    vector: u16 = unmapped,
-    queue: u16 = unmapped,
-    mode: Mode = .unbound,
-    fallback: Fallback = .none,
-
-    /// No queue or table slot is bound.
-    pub const unmapped = 0xffff;
-    /// Effective interrupt path of a function claimed by Cater.
-    pub const Mode = enum(u8) { unbound, polling, intx, msix };
-    /// Reason for routing a VirtIO interrupt over the wired pin.
-    pub const Fallback = enum(u8) {
-        none,
-        absent,
-        unavailable,
-        invalid,
-        rejected,
-
-        /// Stable diagnostic text shared by inventory readers.
-        pub fn name(self: Fallback) []const u8 {
-            return switch (self) {
-                .none => "none",
-                .absent => "no MSI-X capability",
-                .unavailable => "no IMSIC target",
-                .invalid => "unusable MSI-X table",
-                .rejected => "MSI-X setup refused",
-            };
-        }
-    };
-};
-
+pub const PciInterrupt = hardware_abi.PciInterrupt;
 /// Per-function memory resource summary. No physical or bus addresses
 /// escape the kernel. A paired BAR has a length in its low slot only.
-pub const PciResources = extern struct {
-    bars: [6]u64 = @splat(0),
-    memory_window: u64 = 0,
-    prefetch_window: u64 = 0,
-    rom: u64 = 0,
-    assigned: u8 = 0,
-    wide: u8 = 0,
-    prefetch: u8 = 0,
-    pending: u8 = 0,
-    secondary: u8 = 0,
-    subordinate: u8 = 0,
-    flags: u8 = 0,
-    _reserved: u8 = 0,
+pub const PciResources = hardware_abi.PciResources;
 
-    /// A complete measurement and validation succeeded.
-    pub const valid: u8 = 1;
-    /// The conventional memory forwarding aperture changed.
-    pub const memory_changed: u8 = 2;
-    /// The prefetchable forwarding aperture changed.
-    pub const prefetch_changed: u8 = 4;
-    /// The prefetchable aperture supports upper address registers.
-    pub const prefetch_wide: u8 = 8;
-    /// The kernel numbered this bridge during enumeration.
-    pub const bus_assigned: u8 = 16;
-};
-
+const network_abi = @import("network.zig");
 /// Primary interface snapshot. IPv4 addresses are numeric with the first
 /// octet in bits 31..24. The MAC octets are in Ethernet wire order.
-pub const NetInfo = extern struct {
-    address: u32 = 0,
-    gateway: u32 = 0,
-    mac: [6]u8 = @splat(0),
-    prefix_len: u8 = 0,
-    _pad: u8 = 0,
-    rx_frames: u64 = 0,
-    tx_frames: u64 = 0,
-    interrupts: u64 = 0,
-};
-
+pub const NetInfo = network_abi.NetInfo;
 /// Maximum simultaneous TCP opens, including handshakes and closing streams.
-pub const tcp_capacity = 16;
+pub const tcp_capacity = network_abi.tcp_capacity;
 /// Maximum bound UDP endpoints on the primary interface.
-pub const udp_capacity = 16;
-
+pub const udp_capacity = network_abi.udp_capacity;
 /// Maximum bound TCP listener sockets, independent of established flows.
-pub const listener_capacity = 8;
-
+pub const listener_capacity = network_abi.listener_capacity;
 /// One snapshot can hold every registered TCP and UDP endpoint.
-pub const endpoint_capacity = tcp_capacity + udp_capacity + listener_capacity;
-
+pub const endpoint_capacity = network_abi.endpoint_capacity;
 /// Observable transport states. A closing stream can still own buffered bytes.
-pub const EndpointState = enum(u8) {
-    resolving,
-    syn_sent,
-    established,
-    close_wait,
-    fin_wait_1,
-    fin_wait_2,
-    closing,
-    closed,
-    failed,
-    udp_bound,
-    listen,
-    syn_received,
-    udp_connected,
-};
-
+pub const EndpointState = network_abi.EndpointState;
 /// Pointer-free diagnostic record. Addresses and ports use host byte order.
 /// Byte counts exclude TCP control flags. UDP queues also count empty packets.
 /// LISTEN rows report ready, backlog and total pending in the queue fields.
-pub const EndpointInfo = extern struct {
-    local_address: u32,
-    remote_address: u32 = 0,
-    local_port: u16,
-    remote_port: u16 = 0,
-    rx_bytes: u16 = 0,
-    tx_bytes: u16 = 0,
-    peer_window: u16 = 0,
-    rx_packets: u16 = 0,
-    state: EndpointState,
-    retries: u8 = 0,
-    /// Saturating count of packets discarded by this UDP endpoint.
-    udp_drops: u16 = 0,
-};
-
+pub const EndpointInfo = network_abi.EndpointInfo;
 /// Maximum number of local socket rows copied under one transport lock.
-pub const local_page_size = 8;
-
+pub const local_page_size = network_abi.local_page_size;
 /// The state describes this endpoint. A queued child has not been accepted.
-pub const LocalState = enum(u8) {
-    idle,
-    bound,
-    listen,
-    pending,
-    connected,
-    disconnected,
-};
-
+pub const LocalState = network_abi.LocalState;
 /// Snapshot of a local endpoint. Only the bytes in name[0..name_len] are
 /// significant. An abstract name includes its initial zero. No record
 /// contains kernel pointers, descriptor numbers or message payload.
-pub const LocalSocketInfo = extern struct {
-    id: u64,
-    peer_id: u64 = 0,
-    peer_pid: i32 = 0,
-    bytes: u16 = 0,
-    files: u16 = 0,
-    kind: u8,
-    state: LocalState,
-    queued: u8,
-    capacity: u8,
-    shutdown: u8 = 0,
-    name_len: u8 = 0,
-    name: [108]u8 = @splat(0),
-    reserved: [6]u8 = @splat(0),
-
-    /// Format a pathname or an abstract name without writing terminal controls.
-    pub fn displayName(self: *const LocalSocketInfo, buf: *[432]u8) []const u8 {
-        if (self.name_len == 0) return "-";
-        const abstract = self.name[0] == 0;
-        var n: usize = @intFromBool(abstract);
-        if (abstract) buf[0] = '@';
-        const digits = "0123456789abcdef";
-        for (self.name[n..self.name_len]) |byte| {
-            if (byte >= 0x21 and byte <= 0x7e and byte != '\\' and byte != '@') {
-                buf[n] = byte;
-                n += 1;
-            } else {
-                buf[n..][0..4].* = .{ '\\', 'x', digits[byte >> 4], digits[byte & 15] };
-                n += 4;
-            }
-        }
-        return buf[0..n];
-    }
-};
-
-test "local socket display names escape terminal bytes, delimiters and embedded NUL" {
-    const t = std.testing;
-    var info = LocalSocketInfo{ .id = 3, .kind = 1, .state = .bound, .queued = 0, .capacity = 8 };
-    var buf: [432]u8 = undefined;
-    try t.expectEqualStrings("-", info.displayName(&buf));
-    const abstract = "\x00a\x00b\x1b\\";
-    @memcpy(info.name[0..abstract.len], abstract);
-    info.name_len = abstract.len;
-    try t.expectEqualStrings("@a\\x00b\\x1b\\x5c", info.displayName(&buf));
-    info.name = @splat('@');
-    info.name_len = 108;
-    try t.expectEqual(buf.len, info.displayName(&buf).len);
-    try t.expectEqualStrings("\\x40", buf[0..4]);
-}
-
+pub const LocalSocketInfo = network_abi.LocalSocketInfo;
 /// One transport snapshot. Counters exclude SYN, FIN and duplicate bytes.
 /// Windows and queue depths are measured in bytes. Zero SRTT means no sample.
-pub const TcpStats = extern struct {
-    endpoint: EndpointInfo,
-    acked: u64,
-    received: u64,
-    srtt_us: u32,
-    rto_us: u32,
-    cwnd: u16,
-    threshold: u16,
-    sparse: u16,
-    peak_flight: u16,
-    retransmits: u32,
-    reordered: u32,
-    probes: u32,
-    peer_mss: u16,
-    receive_window: u16,
-};
-
+pub const TcpStats = network_abi.TcpStats;
 /// Maximum unfragmented UDP payload on an Ethernet link with MTU 1500.
-pub const udp_max_payload = 1472;
-
+pub const udp_max_payload = network_abi.udp_max_payload;
 /// Default IPv4 source for the local 127/8 route, in host order.
-pub const loopback_address: u32 = 0x7f000001;
+pub const loopback_address = network_abi.loopback_address;
 /// Ethernet keeps its original packet-info index.
-pub const ethernet_index: i32 = @import("../net_link.zig").ethernet;
+pub const ethernet_index = network_abi.ethernet_index;
 /// Packet-info index of the software loopback interface.
-pub const loopback_index: i32 = @import("../net_link.zig").loopback;
-
+pub const loopback_index = network_abi.loopback_index;
 /// Cumulative local IPv4 traffic, counted once per packet without link padding.
-pub const LoopbackInfo = extern struct {
-    packets: u64 = 0,
-    bytes: u64 = 0,
-    icmp: u64 = 0,
-    udp: u64 = 0,
-    tcp: u64 = 0,
-    dropped: u64 = 0,
-};
-
+pub const LoopbackInfo = network_abi.LoopbackInfo;
 /// Maximum number of explicit group and interface pairs per UDP socket.
-pub const membership_capacity = 8;
-
+pub const membership_capacity = network_abi.membership_capacity;
 /// One IPv4 group in host order, paired with the ingress interface.
-pub const IpMembership = extern struct {
-    address: u32 = 0,
-    ifindex: i32 = 0,
-};
-
+pub const IpMembership = network_abi.IpMembership;
 /// One copied UDP binding and its group settings. A port of zero means
 /// the application has joined at least one group before binding.
-pub const GroupInfo = extern struct {
-    local_address: u32 = 0,
-    local_port: u16 = 0,
-    multicast_ttl: u8 = 1,
-    count: u8 = 0,
-    output_address: u32 = 0,
-    output_index: i32 = 0,
-    broadcast: u8 = 0,
-    reuse: u8 = 0,
-    loop: u8 = 1,
-    all: u8 = 1,
-    memberships: [membership_capacity]IpMembership = @splat(.{}),
-};
-
+pub const GroupInfo = network_abi.GroupInfo;
 /// IPv4 broadcast and multicast counters. Wire and local copies are distinct.
-pub const GroupStats = extern struct {
-    broadcast_tx: u64 = 0,
-    broadcast_rx: u64 = 0,
-    multicast_tx: u64 = 0,
-    multicast_rx: u64 = 0,
-    local: u64 = 0,
-    delivered: u64 = 0,
-    dropped: u64 = 0,
-    queries: u64 = 0,
-    reports: u64 = 0,
-    leaves: u64 = 0,
-};
-
+pub const GroupStats = network_abi.GroupStats;
 /// A zero lease indicates that DHCP has not supplied an address yet.
-pub const NetConfig = extern struct {
-    info: NetInfo = .{},
-    dns: u32 = 0,
-    lease_seconds: u32 = 0,
-};
+pub const NetConfig = network_abi.NetConfig;
 
 /// Descriptor passed to `Sys.channel_send`.
 pub const ChannelSendMsg = extern struct {
@@ -674,126 +300,26 @@ test "terminal snapshot uses a fixed layout and fits in one page" {
 }
 
 /// IPv6 address configuration states visible to diagnostic programs.
-pub const AddressState6 = enum(u8) { absent, tentative, preferred, deprecated, duplicate };
+pub const AddressState6 = network_abi.AddressState6;
 /// Neighbor cache states, including a short hold after resolution fails.
-pub const NeighborState6 = enum(u8) { empty, incomplete, reachable, stale, delay, probe, failed };
+pub const NeighborState6 = network_abi.NeighborState6;
 /// Maximum neighbors on one link.
-pub const neighbor_capacity = 16;
+pub const neighbor_capacity = network_abi.neighbor_capacity;
 /// IPv6 UDP sockets occupy their own bounded port table.
-pub const udp6_capacity = 16;
+pub const udp6_capacity = network_abi.udp6_capacity;
 /// Maximum IPv6 UDP payload on an Ethernet MTU of 1500.
-pub const udp6_max_payload = 1452;
-
-const Address6 = @import("../ipv6.zig").Address;
-
+pub const udp6_max_payload = network_abi.udp6_max_payload;
 /// IPv6 interface state. Deadlines are absolute uptime microseconds.
-pub const Ipv6Info = extern struct {
-    link: Address6 = .{},
-    global: Address6 = .{},
-    router: Address6 = .{},
-    prefix: Address6 = .{},
-    dns: Address6 = .{},
-    valid_until: u64 = 0,
-    preferred_until: u64 = 0,
-    router_until: u64 = 0,
-    dns_until: u64 = 0,
-    prefix_until: u64 = 0,
-    tx: u64 = 0,
-    rx: u64 = 0,
-    local: u64 = 0,
-    dropped: u64 = 0,
-    echo_requests: u64 = 0,
-    echo_replies: u64 = 0,
-    advertisements: u64 = 0,
-    solicitations: u64 = 0,
-    duplicates: u64 = 0,
-    mld_queries: u64 = 0,
-    mld_reports: u64 = 0,
-    mld_done: u64 = 0,
-    udp_tx: u64 = 0,
-    udp_rx: u64 = 0,
-    udp_drops: u64 = 0,
-    mtu: u16 = 1500,
-    link_state: AddressState6 = .absent,
-    global_state: AddressState6 = .absent,
-    prefix_len: u8 = 0,
-    hops: u8 = 64,
-    neighbor_count: u8 = 0,
-    reserved: u8 = 0,
-};
-
+pub const Ipv6Info = network_abi.Ipv6Info;
 /// One point-in-time link snapshot. MAC addresses and IPv6 addresses are
 /// byte arrays. IPv4 addresses and counters are in host order.
-pub const LinkInfo = extern struct {
-    index: u32 = 0,
-    irq: u32 = 0,
-    config: NetConfig = .{},
-    ipv6: Ipv6Info = .{},
-    flags: u32 = 0,
-    mtu: u32 = 1500,
-};
-
+pub const LinkInfo = network_abi.LinkInfo;
 /// A copied IPv6 cache entry, with no kernel pointers.
-pub const Neighbor6 = extern struct {
-    address: Address6 = .{},
-    deadline: u64 = 0,
-    mac: [6]u8 = @splat(0),
-    state: NeighborState6 = .empty,
-    attempts: u8 = 0,
-};
-
+pub const Neighbor6 = network_abi.Neighbor6;
 /// IPv6 datagram state in host order except the address octets.
-pub const Udp6Info = extern struct {
-    local: Address6 = .{},
-    peer: Address6 = .{},
-    scope: u32 = 0,
-    peer_scope: u32 = 0,
-    port: u16 = 0,
-    peer_port: u16 = 0,
-    queued: u8 = 0,
-    memberships: u8 = 0,
-    drops: u16 = 0,
-};
-
+pub const Udp6Info = network_abi.Udp6Info;
 /// IPv6 flows and listeners have a separate, fixed-size namespace.
-pub const tcp6_capacity = tcp_capacity + listener_capacity;
-
+pub const tcp6_capacity = network_abi.tcp6_capacity;
 /// Ordered IPv6 transport counters. LISTEN rows report ready, backlog
 /// and all pending children in rx_bytes, tx_bytes and pending respectively.
-pub const Tcp6Info = extern struct {
-    local: Address6 = .{},
-    peer: Address6 = .{},
-    acked: u64 = 0,
-    received: u64 = 0,
-    srtt_us: u32 = 0,
-    rto_us: u32 = 0,
-    retransmits: u32 = 0,
-    reordered: u32 = 0,
-    probes: u32 = 0,
-    port: u16 = 0,
-    peer_port: u16 = 0,
-    rx_bytes: u16 = 0,
-    tx_bytes: u16 = 0,
-    pending: u16 = 0,
-    peer_window: u16 = 0,
-    cwnd: u16 = 0,
-    peer_mss: u16 = 0,
-    receive_window: u16 = 0,
-    peak_flight: u16 = 0,
-    threshold: u16 = 0,
-    sparse: u16 = 0,
-    /// Active route or explicit listener binding. Zero is a wildcard.
-    ifindex: u16 = 0,
-    retries: u8 = 0,
-    state: EndpointState,
-};
-
-test "IPv6 diagnostic records contain no implicit padding" {
-    const t = @import("std").testing;
-    try t.expectEqual(248, @sizeOf(Ipv6Info));
-    try t.expectEqual(312, @sizeOf(LinkInfo));
-    try t.expectEqual(56, @offsetOf(LinkInfo, "ipv6"));
-    try t.expectEqual(32, @sizeOf(Neighbor6));
-    try t.expectEqual(48, @sizeOf(Udp6Info));
-    try t.expectEqual(96, @sizeOf(Tcp6Info));
-}
+pub const Tcp6Info = network_abi.Tcp6Info;

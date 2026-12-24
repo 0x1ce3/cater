@@ -3,7 +3,10 @@
 The [Linux ABI definitions](../../abi/linux/mod.zig) supply record layouts and
 call numbers through `cater_abi.posix`. The [Linux dispatcher](../../kernel/syscalls/linux/mod.zig)
 implements them. The [SDK wrappers](../../userspace/sdk/posix.zig) preserve the
-existing `cater.posix` interface.
+existing `cater.posix` interface. The ABI root re-exports
+[errors](../../abi/linux/errno.zig), [socket records](../../abi/linux/socket.zig),
+[futex operations](../../abi/linux/futex.zig), [time layouts](../../abi/linux/time.zig)
+and [file metadata](../../abi/linux/file_info.zig) under their established names.
 
 ## 5. Dual Coexisting Syscall Personalities (`abi/`, `kernel/syscalls/`)
 

@@ -44,9 +44,11 @@ pub const native = @import("native/mod.zig");
 
 test "ABI namespaces are disjoint and wire layouts match expected sizes" {
     _ = linux_call;
+    _ = posix.Futex;
     _ = posix.cmsg;
     _ = posix.usage;
     _ = posix.tty;
+    _ = native.ProcessInfo;
     _ = native.monitor;
     _ = calendar;
     _ = inotify;

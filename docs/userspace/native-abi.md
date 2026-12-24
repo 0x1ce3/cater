@@ -1,6 +1,8 @@
 # Cater Native ABI
 
-[Wire definitions](../../abi/native/mod.zig) live under `abi/native/`. The
+[Wire definitions](../../abi/native/mod.zig) retain their original names.
+[Process records](../../abi/native/process.zig), [device records](../../abi/native/hardware.zig)
+and [network records](../../abi/native/network.zig) own their layouts. The
 [Cater SDK](../../userspace/sdk/native.zig) exposes the wrappers as `cater.native`.
 Both dispatchers reuse [bounded argument copies](../../kernel/syscalls/exec_args.zig)
 for program launch.

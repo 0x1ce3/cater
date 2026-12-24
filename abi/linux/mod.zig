@@ -17,80 +17,11 @@ pub const GRND_RANDOM: u32 = 2;
 /// Permit early reads. Cater still requires device-provided bytes.
 pub const GRND_INSECURE: u32 = 4;
 
-/// Canonical POSIX error codes (returned negated in `a0` by syscall handlers).
-pub const Errno = enum(u16) {
-    EPERM = 1,
-    ENOENT = 2,
-    ESRCH = 3,
-    EINTR = 4,
-    EIO = 5,
-    /// A filesystem socket cannot be opened as a regular file.
-    ENXIO = 6,
-    /// An argument vector or an individual string exceeds the exec limit.
-    E2BIG = 7,
-    ENOEXEC = 8,
-    EBADF = 9,
-    ECHILD = 10,
-    EAGAIN = 11,
-    ENOMEM = 12,
-    EACCES = 13,
-    EFAULT = 14,
-    EBUSY = 16,
-    EEXIST = 17,
-    EXDEV = 18,
-    ENODEV = 19,
-    ENOTDIR = 20,
-    EISDIR = 21,
-    EINVAL = 22,
-    EMFILE = 24,
-    /// The descriptor does not support this terminal operation.
-    ENOTTY = 25,
-    EFBIG = 27,
-    ENOSPC = 28,
-    ESPIPE = 29,
-    EROFS = 30,
-    EPIPE = 32,
-    ERANGE = 34,
-    /// A blocking record lock would create a wait cycle.
-    EDEADLK = 35,
-    ENAMETOOLONG = 36,
-    /// No space remains for a lock or pending waiter.
-    ENOLCK = 37,
-    ENOSYS = 38,
-    ENOTEMPTY = 39,
-    /// A queued descriptor would create a reference cycle.
-    ELOOP = 40,
-    /// A request would wrap a 64-bit file position.
-    EOVERFLOW = 75,
-    ENOTSOCK = 88,
-    EDESTADDRREQ = 89,
-    EMSGSIZE = 90,
-    /// A local socket at a pathname has a different transport type.
-    EPROTOTYPE = 91,
-    ENOPROTOOPT = 92,
-    EPROTONOSUPPORT = 93,
-    ESOCKTNOSUPPORT = 94,
-    EOPNOTSUPP = 95,
-    EAFNOSUPPORT = 97,
-    EADDRINUSE = 98,
-    EADDRNOTAVAIL = 99,
-    ENETUNREACH = 101,
-    ECONNRESET = 104,
-    ENOBUFS = 105,
-    EISCONN = 106,
-    ENOTCONN = 107,
-    ETOOMANYREFS = 109,
-    ETIMEDOUT = 110,
-    ECONNREFUSED = 111,
-    EHOSTUNREACH = 113,
-    EALREADY = 114,
-    EINPROGRESS = 115,
-};
-
+const errno_abi = @import("errno.zig");
+/// Linux error numbers. Syscall handlers return their negated values.
+pub const Errno = errno_abi.Errno;
 /// Encodes an `Errno` as a negative Linux syscall return value.
-pub inline fn negErrno(e: Errno) i64 {
-    return -@as(i64, @backingInt(e));
-}
+pub const negErrno = errno_abi.negErrno;
 
 /// Sentinel directory fd passed to `*at` syscalls to resolve paths relative to cwd.
 pub const AT_FDCWD: i32 = -100;
@@ -148,16 +79,17 @@ pub const O_DIRECTORY: u32 = if (arch == .aarch64) 0o40000 else 0o200000;
 pub const O_NOFOLLOW: u32 = if (arch == .aarch64) 0o100000 else 0o400000;
 pub const O_CLOEXEC: u32 = 0o2000000;
 
+const socket_abi = @import("socket.zig");
 /// Local interprocess socket address family.
-pub const AF_UNIX: u16 = 1;
+pub const AF_UNIX = socket_abi.AF_UNIX;
 /// IPv4 socket address family.
-pub const AF_INET: u16 = 2;
+pub const AF_INET = socket_abi.AF_INET;
 /// Linux kernel messaging socket family.
-pub const AF_NETLINK: u16 = 16;
+pub const AF_NETLINK = socket_abi.AF_NETLINK;
 /// Read-only routing and interface queries.
 pub const NETLINK_ROUTE: u32 = 0;
 /// Remove a UDP default peer without binding a new port.
-pub const AF_UNSPEC: u16 = 0;
+pub const AF_UNSPEC = socket_abi.AF_UNSPEC;
 /// Reliable byte stream socket type.
 pub const SOCK_STREAM: u32 = 1;
 /// Message-oriented datagram socket type.
@@ -203,24 +135,11 @@ pub const IP_DROP_MEMBERSHIP: u32 = 36;
 pub const IP_MULTICAST_ALL: u32 = 49;
 
 /// Linux ip_mreq. Both IPv4 addresses are in network order.
-pub const IpMreq = extern struct {
-    imr_multiaddr: u32,
-    imr_interface: u32 = 0,
-};
-
+pub const IpMreq = socket_abi.IpMreq;
 /// Linux ip_mreqn. The interface index is in host order.
-pub const IpMreqn = extern struct {
-    imr_multiaddr: u32 = 0,
-    imr_address: u32 = 0,
-    imr_ifindex: i32 = 0,
-};
-
+pub const IpMreqn = socket_abi.IpMreqn;
 /// Linux in_pktinfo. Both IPv4 fields are in network byte order.
-pub const InPktInfo = extern struct {
-    ipi_ifindex: i32 = 0,
-    ipi_spec_dst: u32 = 0,
-    ipi_addr: u32 = 0,
-};
+pub const InPktInfo = socket_abi.InPktInfo;
 
 /// TCP protocol number.
 pub const IPPROTO_TCP: u32 = 6;
@@ -327,118 +246,13 @@ pub const SO_RCVTIMEO: u32 = 20;
 pub const Timeval = @import("time.zig").Timeval;
 
 /// Linux sockaddr_un. Abstract names may contain any byte.
-pub const SockAddrUn = extern struct {
-    sun_family: u16 = AF_UNIX,
-    sun_path: [108]u8 = @splat(0),
-};
-
+pub const SockAddrUn = socket_abi.SockAddrUn;
 /// A counted local address. The extra return byte permits the Linux
 /// terminator for a pathname occupying the entire sun_path on input.
-pub const LocalAddress = struct {
-    storage: [@sizeOf(SockAddrUn) + 1]u8 = std.mem.toBytes(AF_UNIX) ++ @as([109]u8, @splat(0)),
-    len: u32 = 2,
-
-    /// Preserve all bytes of an abstract name, including trailing zeroes.
-    pub fn abstract(name: []const u8) !LocalAddress {
-        if (name.len > 107) return error.NameTooLong;
-        var result = LocalAddress{ .len = @intCast(name.len + 3) };
-        @memcpy(result.storage[3..result.len], name);
-        return result;
-    }
-
-    /// Build a pathname address. Only the optional final NUL may be omitted.
-    pub fn pathname(path: []const u8) !LocalAddress {
-        if (path.len == 0 or std.mem.indexOfScalar(u8, path, 0) != null) return error.InvalidArgument;
-        if (path.len > 108) return error.NameTooLong;
-        var result = LocalAddress{ .len = @intCast(path.len + 3) };
-        @memcpy(result.storage[2..][0..path.len], path);
-        return result;
-    }
-
-    /// Decode a family-only, abstract or filesystem name without reading padding.
-    pub fn decode(wire: []const u8) !LocalAddress {
-        if (wire.len < 2 or wire.len > @sizeOf(SockAddrUn)) return error.InvalidArgument;
-        if (std.mem.bytesToValue(u16, wire[0..2]) != AF_UNIX) return error.AddressFamilyUnsupported;
-        if (wire.len == 2) return .{};
-        if (wire[2] == 0) return abstract(wire[3..]);
-        return pathname(std.mem.sliceTo(wire[2..], 0));
-    }
-
-    /// Slice for bind, connect and addressed datagram sends.
-    pub fn input(self: *const LocalAddress) []const u8 {
-        return self.storage[0..@min(self.len, @sizeOf(SockAddrUn))];
-    }
-
-    /// Return the exact address, including any appended pathname terminator.
-    pub fn bytes(self: *const LocalAddress) []const u8 {
-        return self.storage[0..self.len];
-    }
-
-    /// Return a filesystem path excluding NUL, or null for any other address.
-    pub fn pathName(self: *const LocalAddress) ?[]const u8 {
-        if (self.len <= 2 or self.storage[2] == 0) return null;
-        return self.storage[2 .. self.len - 1];
-    }
-};
-
-test "local addresses preserve embedded zeroes and distinguish unnamed sockets" {
-    const t = std.testing;
-    const unnamed = try LocalAddress.decode(std.mem.asBytes(&AF_UNIX));
-    const empty = try LocalAddress.abstract("");
-    try t.expectEqual(2, unnamed.len);
-    try t.expectEqual(3, empty.len);
-    const name = try LocalAddress.abstract("a\x00b\x00");
-    const copy = try LocalAddress.decode(name.input());
-    try t.expectEqualSlices(u8, "a\x00b\x00", copy.bytes()[3..]);
-    try t.expect(copy.pathName() == null);
-    try t.expectError(error.NameTooLong, LocalAddress.abstract(&@as([108]u8, @splat('x'))));
-    try t.expectError(error.AddressFamilyUnsupported, LocalAddress.decode(std.mem.asBytes(&AF_INET)));
-    try t.expectError(error.InvalidArgument, LocalAddress.decode(&.{0}));
-}
-
-test "local pathname lengths include one terminator even at the 108-byte boundary" {
-    const t = std.testing;
-    var padded = SockAddrUn{};
-    @memcpy(padded.sun_path[0..5], "abc\x00d");
-    const name = try LocalAddress.decode(std.mem.asBytes(&padded));
-    try t.expectEqual(6, name.len);
-    try t.expectEqualSlices(u8, "abc", name.pathName().?);
-    const full = try LocalAddress.pathname(&@as([108]u8, @splat('z')));
-    try t.expectEqual(110, full.input().len);
-    const returned = try LocalAddress.decode(full.input());
-    try t.expectEqual(111, returned.len);
-    try t.expectEqual(0, returned.bytes()[110]);
-    try t.expectEqualSlices(u8, &@as([108]u8, @splat('z')), returned.pathName().?);
-    try t.expectError(error.NameTooLong, LocalAddress.pathname(&@as([109]u8, @splat('z'))));
-    try t.expectError(error.InvalidArgument, LocalAddress.pathname("a\x00b"));
-}
-
+pub const LocalAddress = socket_abi.LocalAddress;
 /// Linux sockaddr_in. The family is native endian, the port and address
 /// are stored in wire order independently of host endianness.
-pub const SockAddrIn = extern struct {
-    sin_family: u16 = AF_INET,
-    sin_port: u16,
-    sin_addr: u32,
-    sin_zero: [8]u8 = @splat(0),
-
-    /// Encodes a numeric IPv4 address and port, both in host byte order.
-    pub fn init(address: u32, port: u16) SockAddrIn {
-        return .{
-            .sin_port = std.mem.nativeToBig(u16, port),
-            .sin_addr = std.mem.nativeToBig(u32, address),
-        };
-    }
-
-    /// Returns the IPv4 address with its first octet in bits 31 through 24.
-    pub fn addressValue(self: SockAddrIn) u32 {
-        return std.mem.bigToNative(u32, self.sin_addr);
-    }
-
-    /// Returns the destination port in host byte order.
-    pub fn portValue(self: SockAddrIn) u16 {
-        return std.mem.bigToNative(u16, self.sin_port);
-    }
-};
+pub const SockAddrIn = socket_abi.SockAddrIn;
 
 /// File seek origin constants (`lseek`).
 pub const SEEK_SET: u32 = 0;
@@ -470,121 +284,13 @@ pub const MS_SYNC: u32 = 4;
 /// `wait4` non-blocking flag.
 pub const WNOHANG: u32 = 1;
 
+const futex_abi = @import("futex.zig");
 /// Linux futex commands and modifiers supported by the kernel.
-pub const Futex = struct {
-    /// Compare and wait with an optional relative timeout.
-    pub const wait: u32 = 0;
-    /// Notify a bounded number of waiters.
-    pub const wake: u32 = 1;
-    /// Wake a prefix of a queue and transfer more waiters.
-    pub const requeue: u32 = 3;
-    /// Require a matching source value before requeueing.
-    pub const cmp_requeue: u32 = 4;
-    /// Update the second word and wake one or both queues atomically.
-    pub const wake_op: u32 = 5;
-    /// Subscribe to selected wake bits with an absolute deadline.
-    pub const wait_bitset: u32 = 9;
-    /// Notify only waiters with intersecting bits.
-    pub const wake_bitset: u32 = 10;
-    /// Use a process-local key even on a shared mapping.
-    pub const private: u32 = 128;
-    /// Select the realtime clock for an absolute wait.
-    pub const clock_realtime: u32 = 256;
-    /// A wake mask matching all waiters.
-    pub const any: u32 = 0xffff_ffff;
-
-    /// Linux FUTEX_WAKE_OP operands are signed twelve-bit literals.
-    pub const WakeOp = struct {
-        op: enum(u3) { set, add, bit_or, bit_clear, bit_xor },
-        cmp: enum(u4) { eq, ne, lt, le, gt, ge },
-        operand: u32,
-        value: i32,
-
-        /// Reject unassigned operation and comparison codes before a write.
-        pub fn decode(raw: u32) ?WakeOp {
-            const code: u3 = @truncate(raw >> 28);
-            const cmp: u4 = @truncate(raw >> 24);
-            if (code > 4 or cmp > 5) return null;
-            const arg: i12 = @bitCast(@as(u12, @truncate(raw >> 12)));
-            const val: i12 = @bitCast(@as(u12, @truncate(raw)));
-            return .{
-                .op = @fromBackingInt(@intCast(code)),
-                .cmp = @fromBackingInt(@intCast(cmp)),
-                .operand = if (raw >> 31 != 0) @as(u32, 1) << @as(u5, @truncate(raw >> 12)) else @bitCast(@as(i32, arg)),
-                .value = val,
-            };
-        }
-
-        /// Compute the replacement modulo one unsigned 32-bit word.
-        pub fn replacement(self: WakeOp, old: u32) u32 {
-            return switch (self.op) {
-                .set => self.operand,
-                .add => old +% self.operand,
-                .bit_or => old | self.operand,
-                .bit_clear => old & ~self.operand,
-                .bit_xor => old ^ self.operand,
-            };
-        }
-
-        /// Test the previous signed value before waking the second queue.
-        pub fn matches(self: WakeOp, before: u32) bool {
-            const v: i32 = @bitCast(before);
-            return switch (self.cmp) {
-                .eq => v == self.value,
-                .ne => v != self.value,
-                .lt => v < self.value,
-                .le => v <= self.value,
-                .gt => v > self.value,
-                .ge => v >= self.value,
-            };
-        }
-    };
-};
-
+pub const Futex = futex_abi.Futex;
 /// Linux futex_waitv supports at most 128 independent comparisons.
-pub const FutexWait = extern struct {
-    value: u64,
-    address: u64,
-    flags: u32 = word_size,
-    reserved: u32 = 0,
-
-    /// FUTEX_32 identifies a 32-bit word even on a 64-bit guest.
-    pub const word_size: u32 = 2;
-    /// Maximum descriptors in a single wait.
-    pub const limit = 128;
-
-    /// Keep reserved bits clear and reject upper bits in narrow operands.
-    pub fn valid(self: FutexWait) bool {
-        return self.reserved == 0 and self.flags & ~Futex.private == word_size and self.value <= std.math.maxInt(u32);
-    }
-};
-
-test "futex wait vector layout, flags and unsigned input range match Linux" {
-    const t = std.testing;
-    try t.expectEqual(449, Sys.futex_waitv);
-    try t.expectEqual(24, @sizeOf(FutexWait));
-    try t.expectEqual(8, @offsetOf(FutexWait, "address"));
-    try t.expectEqual(16, @offsetOf(FutexWait, "flags"));
-    var item = FutexWait{ .value = 0xffff_ffff, .address = 0x4000 };
-    try t.expect(item.valid());
-    item.flags |= Futex.private;
-    try t.expect(item.valid());
-    item.value += 1;
-    try t.expect(!item.valid());
-    item.value = 0;
-    item.reserved = 1;
-    try t.expect(!item.valid());
-    item.reserved = 0;
-    item.flags = 0;
-    try t.expect(!item.valid());
-}
-
+pub const FutexWait = futex_abi.FutexWait;
 /// Linux robust_list_head on a 64-bit user ABI.
-pub const RobustListHead = extern struct {
-    next: u64,
-    futex_offset: i64,
-    pending: u64,
-};
+pub const RobustListHead = futex_abi.RobustListHead;
 
 /// Linux clone3 version 2. The kernel zero-extends older structures.
 pub const CloneArgs = extern struct {
@@ -622,18 +328,6 @@ test "clone3 supplies the stack base, a separate signal and canonical TID order"
     request.stack_size = 0;
     request.flags |= SIGCHLD;
     try t.expect(request.normalize() == null);
-}
-
-test "futex wake operation sign extension, shift and previous value comparison" {
-    const t = std.testing;
-    const add = Futex.WakeOp.decode(0x12fff000).?;
-    try t.expectEqual(@as(u32, 0xffff_ffff), add.replacement(0));
-    try t.expect(add.matches(0xffff_ffff) and !add.matches(1));
-    const bit = Futex.WakeOp.decode(0xa001ffff).?;
-    try t.expectEqual(@as(u32, 0x8000_0001), bit.replacement(1));
-    try t.expect(bit.matches(0xffff_ffff));
-    try t.expect(Futex.WakeOp.decode(0x0600_0000) == null);
-    try t.expect(Futex.WakeOp.decode(0x7000_0000) == null);
 }
 
 /// Linux clone flags for processes and shared thread groups.
@@ -693,16 +387,21 @@ pub const CLD_CONTINUED: i32 = 6;
 /// Report a child resumed by SIGCONT.
 pub const WCONTINUED: u32 = 8;
 
+const file_info_abi = @import("file_info.zig");
 /// Directory entry type codes (`getdents64`).
-pub const DT_UNKNOWN: u8 = 0;
-pub const DT_FIFO: u8 = 1;
+pub const DT_UNKNOWN = file_info_abi.DT_UNKNOWN;
+/// Linux directory entry kind for a FIFO.
+pub const DT_FIFO = file_info_abi.DT_FIFO;
 /// Linux directory entry type for a socket.
-pub const DT_SOCK: u8 = 12;
-pub const DT_CHR: u8 = 2;
-pub const DT_DIR: u8 = 4;
-pub const DT_REG: u8 = 8;
+pub const DT_SOCK = file_info_abi.DT_SOCK;
+/// Linux directory entry kind for a character device.
+pub const DT_CHR = file_info_abi.DT_CHR;
+/// Linux directory entry kind for a directory.
+pub const DT_DIR = file_info_abi.DT_DIR;
+/// Linux directory entry kind for a regular file.
+pub const DT_REG = file_info_abi.DT_REG;
 /// Directory entry for a symbolic link.
-pub const DT_LNK: u8 = 10;
+pub const DT_LNK = file_info_abi.DT_LNK;
 
 /// File type mode bits (`Stat.st_mode`).
 pub const S_IFMT: u32 = 0o170000;
@@ -1363,45 +1062,11 @@ pub const Timespec = @import("time.zig").Timespec;
 
 /// Linux 64-bit msghdr. Addresses are user virtual addresses. Explicit
 /// padding keeps the layout independent of the host compiler's ABI.
-pub const MsgHdr = extern struct {
-    msg_name: u64 = 0,
-    msg_namelen: u32 = 0,
-    _pad0: u32 = 0,
-    msg_iov: u64 = 0,
-    msg_iovlen: u64 = 0,
-    msg_control: u64 = 0,
-    msg_controllen: u64 = 0,
-    msg_flags: u32 = 0,
-    _pad1: u32 = 0,
-
-    /// Borrow a vector table for a synchronous message operation.
-    pub fn init(iov: []const IoVec) MsgHdr {
-        return .{ .msg_iov = @intFromPtr(iov.ptr), .msg_iovlen = iov.len };
-    }
-};
-
+pub const MsgHdr = socket_abi.MsgHdr;
 /// Linux mmsghdr. Each completed message gets its own byte count.
-pub const MMsgHdr = extern struct {
-    msg_hdr: MsgHdr = .{},
-    msg_len: u32 = 0,
-    _pad: u32 = 0,
-};
-
+pub const MMsgHdr = socket_abi.MMsgHdr;
 /// POSIX scatter/gather I/O vector.
-pub const IoVec = extern struct {
-    iov_base: u64 = 0,
-    iov_len: u64 = 0,
-
-    /// Borrow a read-only range for writev or sendmsg.
-    pub fn input(bytes: []const u8) IoVec {
-        return .{ .iov_base = @intFromPtr(bytes.ptr), .iov_len = bytes.len };
-    }
-
-    /// Borrow a writable range for readv or recvmsg.
-    pub fn output(bytes: []u8) IoVec {
-        return input(bytes);
-    }
-};
+pub const IoVec = socket_abi.IoVec;
 
 /// Linux 64-bit sysinfo layout. Explicit padding avoids exposing kernel
 /// stack bytes when copying this record to musl's larger destination.
@@ -1443,155 +1108,15 @@ pub const UtsName = extern struct {
 };
 
 /// Per-target Linux fstat and newfstatat records. All reserved bytes are zero.
-pub const Stat = if (arch == .x86_64) extern struct {
-    st_dev: u64 = 0,
-    st_ino: u64 = 0,
-    st_nlink: u64 = 1,
-    st_mode: u32 = 0,
-    st_uid: u32 = 0,
-    st_gid: u32 = 0,
-    __pad0: u32 = 0,
-    st_rdev: u64 = 0,
-    st_size: i64 = 0,
-    st_blksize: i64 = 4096,
-    st_blocks: i64 = 0,
-    st_atime: i64 = 0,
-    st_atime_nsec: i64 = 0,
-    st_mtime: i64 = 0,
-    st_mtime_nsec: i64 = 0,
-    st_ctime: i64 = 0,
-    st_ctime_nsec: i64 = 0,
-    __unused: [3]i64 = @splat(0),
-} else extern struct {
-    st_dev: u64 = 0,
-    st_ino: u64 = 0,
-    st_mode: u32 = 0,
-    st_nlink: u32 = 1,
-    st_uid: u32 = 0,
-    st_gid: u32 = 0,
-    st_rdev: u64 = 0,
-    __pad1: u64 = 0,
-    st_size: i64 = 0,
-    st_blksize: i32 = 4096,
-    __pad2: i32 = 0,
-    st_blocks: i64 = 0,
-    st_atime: i64 = 0,
-    st_atime_nsec: i64 = 0,
-    st_mtime: i64 = 0,
-    st_mtime_nsec: i64 = 0,
-    st_ctime: i64 = 0,
-    st_ctime_nsec: i64 = 0,
-    __unused: [2]u32 = .{ 0, 0 },
-};
-
+pub const Stat = file_info_abi.Stat;
 /// Explicit Unix timestamp in the 64-bit Linux statx ABI.
-pub const StatxTimestamp = extern struct {
-    tv_sec: i64 = 0,
-    tv_nsec: u32 = 0,
-    reserved: i32 = 0,
-};
-
+pub const StatxTimestamp = file_info_abi.StatxTimestamp;
 /// Linux 256-byte extended metadata result. Unsupported extensions are zero.
-pub const Statx = extern struct {
-    stx_mask: u32 = 0,
-    stx_blksize: u32 = 0,
-    stx_attributes: u64 = 0,
-    stx_nlink: u32 = 0,
-    stx_uid: u32 = 0,
-    stx_gid: u32 = 0,
-    stx_mode: u16 = 0,
-    spare0: u16 = 0,
-    stx_ino: u64 = 0,
-    stx_size: u64 = 0,
-    stx_blocks: u64 = 0,
-    stx_attributes_mask: u64 = 0,
-    stx_atime: StatxTimestamp = .{},
-    stx_btime: StatxTimestamp = .{},
-    stx_ctime: StatxTimestamp = .{},
-    stx_mtime: StatxTimestamp = .{},
-    stx_rdev_major: u32 = 0,
-    stx_rdev_minor: u32 = 0,
-    stx_dev_major: u32 = 0,
-    stx_dev_minor: u32 = 0,
-    stx_mnt_id: u64 = 0,
-    reserved: [104]u8 = @splat(0),
-};
-
-test "Linux statx fields and timestamp offsets agree with the 64-bit UAPI" {
-    const t = std.testing;
-    try t.expectEqual(16, @sizeOf(StatxTimestamp));
-    try t.expectEqual(256, @sizeOf(Statx));
-    try t.expectEqual(28, @offsetOf(Statx, "stx_mode"));
-    try t.expectEqual(32, @offsetOf(Statx, "stx_ino"));
-    try t.expectEqual(64, @offsetOf(Statx, "stx_atime"));
-    try t.expectEqual(80, @offsetOf(Statx, "stx_btime"));
-    try t.expectEqual(96, @offsetOf(Statx, "stx_ctime"));
-    try t.expectEqual(112, @offsetOf(Statx, "stx_mtime"));
-    try t.expectEqual(144, @offsetOf(Statx, "stx_mnt_id"));
-}
-
+pub const Statx = file_info_abi.Statx;
 /// Fixed 19-byte header of Linux `linux_dirent64` followed by a NUL-terminated name.
-pub const Dirent64Header = extern struct {
-    d_ino: u64 align(1) = 0,
-    d_off: i64 align(1) = 0,
-    d_reclen: u16 align(1) = 0,
-    d_type: u8 align(1) = 0,
-};
-
+pub const Dirent64Header = file_info_abi.Dirent64Header;
 /// Checked view of a Linux getdents64 record. The caller owns the backing bytes.
-pub const Dirent = struct {
-    ino: u64,
-    kind: u8,
-    name: [:0]const u8,
-
-    /// Advances only after validating the entire record, including its name.
-    pub fn next(bytes: *[]const u8) error{InvalidRecord}!?Dirent {
-        const size = @sizeOf(Dirent64Header);
-        if (bytes.len == 0) return null;
-        if (bytes.len < size) return error.InvalidRecord;
-        const hdr = std.mem.bytesToValue(Dirent64Header, bytes.*[0..size]);
-        const len = hdr.d_reclen;
-        if (len < size + 2 or len % 8 != 0 or len > bytes.len) return error.InvalidRecord;
-        const raw = bytes.*[size..len];
-        const end = std.mem.indexOfScalar(u8, raw, 0) orelse return error.InvalidRecord;
-        if (end == 0 or std.mem.indexOfScalar(u8, raw[0..end], '/') != null) return error.InvalidRecord;
-        bytes.* = bytes.*[len..];
-        return .{ .ino = hdr.d_ino, .kind = hdr.d_type, .name = raw[0..end :0] };
-    }
-};
-
-test "unaligned directory records consume one name and reject malformed lengths and names" {
-    const t = std.testing;
-    var data: [49]u8 = @splat(0);
-    const hdr = Dirent64Header{ .d_reclen = 24, .d_ino = 42, .d_type = DT_DIR };
-    @memcpy(data[1..20], std.mem.asBytes(&hdr));
-    @memcpy(data[20..23], "bin");
-    @memcpy(data[25..], data[1..25]);
-    var bytes: []const u8 = data[1..];
-    const entry = (try Dirent.next(&bytes)).?;
-    try t.expectEqual(42, entry.ino);
-    try t.expectEqual(DT_DIR, entry.kind);
-    try t.expectEqualStrings("bin", entry.name);
-    try t.expectEqualStrings("bin", (try Dirent.next(&bytes)).?.name);
-    try t.expect(try Dirent.next(&bytes) == null);
-    for (1..24) |n| {
-        bytes = data[1..][0..n];
-        try t.expectError(error.InvalidRecord, Dirent.next(&bytes));
-        try t.expectEqual(n, bytes.len);
-    }
-    bytes = data[1..25];
-    for ([_]u16{ 0, 16, 21, 32 }) |len| {
-        var bad = hdr;
-        bad.d_reclen = len;
-        @memcpy(data[1..20], std.mem.asBytes(&bad));
-        try t.expectError(error.InvalidRecord, Dirent.next(&bytes));
-    }
-    @memcpy(data[1..20], std.mem.asBytes(&hdr));
-    for ([_]*const [5]u8{ "abcde", "a/b\x00\x00", "\x00xxxx" }) |raw| {
-        @memcpy(data[20..25], raw);
-        try t.expectError(error.InvalidRecord, Dirent.next(&bytes));
-    }
-}
+pub const Dirent = file_info_abi.Dirent;
 
 comptime {
     std.debug.assert(@sizeOf(Timeval) == 16);
@@ -1703,7 +1228,7 @@ test "Linux file mapping, durability and rename wire values" {
 }
 
 /// Linux IPv6 socket API (RFC 3493 and RFC 3542).
-pub const AF_INET6: u16 = 10;
+pub const AF_INET6 = socket_abi.AF_INET6;
 /// IPv6 option and ancillary data level.
 pub const IPPROTO_IPV6: u32 = 41;
 /// Per-socket unicast hop limit.
@@ -1742,47 +1267,11 @@ pub const IPV6_RECVORIGDSTADDR: u32 = 74;
 pub const IPV6_ORIGDSTADDR = IPV6_RECVORIGDSTADDR;
 
 /// Linux sockaddr_in6. The address, port and flow field are in wire order.
-pub const SockAddrIn6 = extern struct {
-    sin6_family: u16 = AF_INET6,
-    sin6_port: u16 = 0,
-    sin6_flowinfo: u32 = 0,
-    sin6_addr: @import("../ipv6.zig").Address = .{},
-    sin6_scope_id: u32 = 0,
-
-    /// Encode a host-order port and numeric scope.
-    pub fn init(address: @import("../ipv6.zig").Address, port: u16, scope: u32) SockAddrIn6 {
-        return .{ .sin6_addr = address, .sin6_port = std.mem.nativeToBig(u16, port), .sin6_scope_id = scope };
-    }
-
-    /// Read the port in host order.
-    pub fn portValue(self: SockAddrIn6) u16 {
-        return std.mem.bigToNative(u16, self.sin6_port);
-    }
-};
-
+pub const SockAddrIn6 = socket_abi.SockAddrIn6;
 /// Linux in6_pktinfo, used for both send and receive.
-pub const In6PktInfo = extern struct {
-    ipi6_addr: @import("../ipv6.zig").Address = .{},
-    ipi6_ifindex: u32 = 0,
-};
-
+pub const In6PktInfo = socket_abi.In6PktInfo;
 /// Linux ipv6_mreq. Zero selects the default interface.
-pub const Ipv6Mreq = extern struct {
-    ipv6mr_multiaddr: @import("../ipv6.zig").Address,
-    ipv6mr_interface: u32 = 0,
-};
-
-test "Linux IPv6 names and per-message packet information" {
-    const t = std.testing;
-    const address = SockAddrIn6.init(.loopback, 0xabcd, 2);
-    try t.expectEqual(28, @sizeOf(SockAddrIn6));
-    try t.expectEqual(8, @offsetOf(SockAddrIn6, "sin6_addr"));
-    try t.expectEqual(24, @offsetOf(SockAddrIn6, "sin6_scope_id"));
-    try t.expectEqualStrings("\xab\xcd", std.mem.asBytes(&address)[2..4]);
-    try t.expectEqual(0xabcd, address.portValue());
-    try t.expectEqual(20, @sizeOf(In6PktInfo));
-    try t.expectEqual(20, @sizeOf(Ipv6Mreq));
-}
+pub const Ipv6Mreq = socket_abi.Ipv6Mreq;
 
 test "Linux splice family and range copy use the generic syscall table" {
     const t = std.testing;
