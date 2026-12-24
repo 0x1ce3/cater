@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const deps = @import("dependencies.zig");
+const artifacts = @import("../tools/maintenance/artifacts.zig");
 
 /// Tools consumed by image, launch and test steps.
 pub const Tools = struct {
@@ -27,6 +28,20 @@ pub fn diskFormats(b: *std.Build, abi_mod: *std.Build.Module, optimize: std.lang
 /// Register host-only commands and their native libraries.
 pub fn register(b: *std.Build, guest_mod: *std.Build.Module, abi_mod: *std.Build.Module, ext4: bool) Tools {
     const host_target = b.graph.host;
+    const console = b.addExecutable(.{
+        .name = artifacts.console.name,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path(artifacts.console.source),
+            .target = host_target,
+            .optimize = .safe,
+        }),
+    });
+    const connect = b.addRunArtifact(console);
+    connect.addPassthruArgs();
+    connect.stdio = .inherit;
+    b.step("console", "Open a serial terminal (-- PORT [BAUD])").dependOn(&connect.step);
+    b.step("console-bin", "Install the standalone Cater serial terminal").dependOn(&b.addInstallArtifact(console, .{}).step);
+
     // The image builders and launcher share the filesystem libraries with the guest.
     const mkimage_exe = b.addExecutable(.{
         .name = "mkimage",
