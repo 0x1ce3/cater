@@ -25,7 +25,7 @@ Boot registers each mounted root and its containing directory. Descending throug
 | Mountpoint | Implementation | Characteristics |
 | :--- | :--- | :--- |
 | `/` | `tarfs` (`src/subsystems/vfs/tarfs.zig`) | Read-only USTAR archive backed by Limine `BootModule` (`/boot/initrd.tar`). Parsed via freestanding `std.tar.Iterator` over `std.Io.Reader.fixed` with **zero-copy** payload slices directly into HHDM memory (`fixed_reader.seek`). |
-| `/tmp` | `ramfs` (`src/subsystems/vfs/ramfs.zig`) | Writable heap-backed filesystem supporting `create`, `mkdir`, `write`, `truncate`, `readdir`, `rename`, `unlink` and `asVmo`. Rank-3 locks protect the tree and individual file contents. No blocking I/O occurs under these locks. |
+| `/tmp` | [Volatile ext2](#temporary-volumes) | A private, sparse memory device uses the same lwext4 driver as persistent ext volumes. The filesystem starts empty on each boot. |
 | `/dev` | `devfs` (`src/subsystems/vfs/devfs.zig`) | `/dev/null`, `/dev/zero`, `/dev/console`, `/dev/tty`, [pseudoterminals](drivers.md#pseudoterminal-lifetime), optional [random devices](drivers.md#8-virtio-entropy) and the optional [hardware clock](../userspace/processes.md#wall-clock-and-deadlines). |
 | `/proc` | [`procfs`](../../src/subsystems/procfs/mod.zig) | Read-only [process and thread records](../userspace/processes.md#process-inspection), live links and descriptor inspection. |
 | `/data` | [FatFs](../../src/subsystems/vfs/fat_vfs.zig) or [extfs](../../src/subsystems/vfs/extfs.zig) | The optional VirtIO disk holds FAT32 by default. Other choices are FAT12, FAT16, exFAT, ext2, ext3 and ext4. |
@@ -63,6 +63,26 @@ Directories with invalid names, duplicate entries or an ancestor cycle
 fail their scan. Files have mode 0444 and directories 0555. Private
 mappings use copied bytes. See the [guest guide](../guides/storage.md#importing-read-only-media).
 
+## Temporary volumes
+
+The [memory device](../../src/subsystems/vfs/ext_memory.zig) backs
+`/tmp` and the fallback root used when there is no initrd. Each instance
+owns a separate 64 MiB address space. A single 4 KiB ext2 block group
+holds 4096 inodes. The formatter writes directly into a private index,
+skipping untouched zero blocks. Before publishing the mount the adapter
+removes the recovery directory and sets the root mode to `0777`.
+
+Normal operations use the [ext mount mutex](../../src/subsystems/vfs/extfs.zig)
+and the same private transaction pages as persistent files. The memory
+device reserves any missing blocks before replacing live bytes.
+Allocation failure frees the reservations. A successful edit compares
+the allocation maps returned by lwext4 to release discarded data and
+indirect blocks. The device needs no persistent recovery log.
+
+Each socket endpoint binds to the stable VFS identity. Renaming or
+replacing its path cannot let stale cleanup delete a new occupant,
+even if the filesystem recycles the same disk inode.
+
 ## ext2
 
 The [lwext4 adapter](../../src/subsystems/vfs/lwext4.zig) serves ext2,
@@ -71,7 +91,7 @@ operates on inode numbers and per-operation caches. It never registers a
 global path prefix. A sleepable mount mutex serializes the vnode cache
 and each transaction. The [offline checker](../../src/ext_image.zig)
 uses the same code on host devices. The common ext signature selects
-this driver exclusively. Only host tools format new images. See the
+this driver exclusively. Only host tools format external images. See the
 [guest guide](../guides/storage.md#using-ext2) and the
 [distribution profiles](../../DISTRIBUTION.md).
 
@@ -79,7 +99,7 @@ this driver exclusively. Only host tools format new images. See the
 | --- | --- |
 | Layout | Clean unpartitioned ext volumes with 1, 2 or 4 KiB blocks, up to 1 GiB and 65536 inodes. The length must be a multiple of 4096 bytes. The formatter creates a 32 MiB volume with 1024 inodes. |
 | Features | Indirect pointers, indexed directories, and in full builds extents and supported metadata checksums. A stored checksum seed must match the current UUID. Reject active orphan cleanup, foreign journal recovery, multi-mount protection and unsupported incompatibility flags. |
-| Files | Regular files, directories and symbolic links. Files up to 128 MiB. Reads from holes return zero. Truncation clears a partial tail. No special device nodes or public extended attribute and ACL APIs. |
+| Files | Regular files, directories, socket inodes and symbolic links. Files up to 128 MiB. Reads from holes return zero. Truncation clears a partial tail. No special device nodes or public extended attribute and ACL APIs. |
 | Names | Case-sensitive, up to 128 bytes per component. Symbolic targets must fit in one filesystem block with room for a terminator. |
 | Metadata | One guest identity. Modes, link counts and second-resolution times persist. Access checks use owner bits. Reads leave access times unchanged. |
 
@@ -108,8 +128,10 @@ discard all staged data.
 Each linked inode owns one cached vnode. Hard links share that identity,
 so locks and mode changes apply to every alias. After removal, another
 name can identify the same inode. Before deleting the last name of an
-open regular file, the driver reserves space for the contents in RAM.
-Existing descriptions keep the old identity and release it without
+open regular file, the driver asks lwext4 for mapped blocks and copies
+occupied pages to sparse RAM. Truncation and writes on the detached
+inode preserve holes. Allocation failure leaves the name and data
+intact. Existing descriptions keep the old identity and release it without
 blocking on disk I/O. Open directories remain busy. The driver supports
 private mappings and native snapshots. Shared file mappings use the FatFs backend.
 
@@ -139,7 +161,7 @@ The [file receiver](../../user/apps/syslog_file.zig) opens only regular files fo
 
 ## File notifications
 
-RAM nodes, boot archive entries and FAT records own a [notification target](../../src/subsystems/vfs/notify_state.zig) with the parent inode and current component. Watches use inode numbers. They never retain a vnode or prevent FAT32 unlink. Long and short FAT names share a watch. A rename publishes the old and new parent names under one nonzero cookie and reports `IN_MOVE_SELF` to the subject. A replacement retires the displaced inode. RAM files may keep their descriptor after unlink, delaying `IN_DELETE_SELF` and `IN_IGNORED` until the final release.
+Ext inodes, boot archive entries and FAT records own a [notification target](../../src/subsystems/vfs/notify_state.zig) with the parent inode and current component. Watches use inode numbers. They never retain a vnode or prevent FAT32 unlink. Long and short FAT names share a watch. A rename publishes the old and new parent names under one nonzero cookie and reports `IN_MOVE_SELF` to the subject. A replacement retires the displaced inode. Ext files may keep their descriptor after unlink, delaying `IN_DELETE_SELF` and `IN_IGNORED` until the final release.
 
 The [registry](../../src/subsystems/vfs/notify.zig) accepts 32 queues, each with 64 watches and 128 regular records. Each queue reserves space for one overflow marker with watch number `-1`. Consecutive identical unread records may coalesce. The descriptor table limit and instance limit both return `EMFILE`. Exhausting the watch set returns `ENOSPC`. Inspect the `anon_inode:inotify` link, `inotify-bytes` and hexadecimal watch rows in `/proc/PID/fdinfo/N`. The [queue interface](../userspace/files.md#file-notifications) reports successful opens, final closes, data transfers, directory reads, truncation and explicit timestamp changes. A fresh creation does not truncate its already empty file again.
 
@@ -166,7 +188,7 @@ dedicated path. The default is `cater-fat32.img`. A new disk is published
 atomically, without replacing an existing path. Existing disks must match
 the requested family. Rebuilding and cleaning `zig-out` leaves them intact.
 
-The kernel probes enabled `virtio,mmio` nodes first, then PCI endpoints. It selects the first writable block device that supports flush. An absent device or failed volume check leaves the read-only initrd mountpoint in place. The kernel never formats media.
+The kernel probes enabled `virtio,mmio` nodes first, then PCI endpoints. It selects the first writable block device that supports flush. An absent device or failed volume check leaves the read-only initrd mountpoint in place. The kernel never formats attached media.
 
 ## Block I/O
 
@@ -207,7 +229,7 @@ and [shared mappings](../../src/subsystems/vfs/fat_vfs.zig).
 
 [File timestamps](../../src/subsystems/vfs/timestamps.zig) distinguish data modification, metadata change, access and optional birth. Filesystem owners serialize a complete pair of [requested times](../userspace/files.md#file-timestamps). Content changes update modification and change times. Moving a name changes the source record's change time and updates the affected parent directories. Reads use relative access time, updating after a change or after a day. The read-only archive keeps its deterministic zero times.
 
-- [Ramfs](../../src/subsystems/vfs/ramfs.zig) stores nanoseconds. The tree lock owns directory times and link changes. The per-node lock owns regular file times. A stat samples these locks separately and reports the later change time. An unlinked open file reports zero links.
+- [Volatile ext2](#temporary-volumes) retains nanosecond times and birth in the vnode cache. The mount mutex covers the entire record. A detached open file keeps its times and reports zero links.
 - [The FAT family](../../src/subsystems/vfs/fat_time.zig) uses UTC dates in 1980–2107 and clamps out-of-range values. It stores creation in hundredths of a second, modification in two-second units and access as a date. See the [Linux FAT time conversions](https://github.com/torvalds/linux/blob/master/fs/fat/misc.c). An omitted field keeps its original bytes. An absent or invalid birth date stays unavailable. The root has no short entry, so its times last until unmount. Change time is live in memory and starts from last write after a remount.
 - Entry dates share the journal transaction with their data or namespace change. Repeated reads within a day need no additional disk writes. A shared mapping updates modification time on dirty writeback. Setting explicit times first drains earlier mapped writes under the volume mutex. Comparing clean pages to disk leaves the timestamps intact.
 

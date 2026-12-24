@@ -29,7 +29,7 @@ Four foundational invariants govern every module in the tree:
 | Layer 3: Subsystems and drivers (src/subsystems, src/drivers)           |
 |   - proc: Process lifecycle, FdTable, W^X ELF64 loader, CoW fork/exec   |
 |   - procfs: Process records, task directories and descriptor links      |
-|   - vfs:  FileObject, tarfs, ramfs, devfs, FatFs, ext, pipe             |
+|   - vfs:  FileObject, tarfs, media, devfs, FatFs, ext, pipe             |
 |   - net:  Ethernet, ARP, IPv4, ICMP, DHCP, UDP and TCP sockets          |
 |   - drivers: FDT/ACPI, PLIC/AIA/GICv3/APIC, UART, Flanterm, VirtIO      |
 +-------------------------------------------------------------------------+
