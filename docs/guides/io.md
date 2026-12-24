@@ -1,5 +1,9 @@
 # File transfers, locks, logs and watches
 
+For examples that use `musl-test` or `dynamic-test`,
+boot with `zig build run -Dprobes=true -j1`. Keep any other options shown
+for the example. See [boot configurations](../getting-started.md#boot-configurations).
+
 ## File and pipe transfers
 
 Run these commands in the interactive shell. The first prints `Cater` once and writes two matching files. The third appends a second line to just one copy.

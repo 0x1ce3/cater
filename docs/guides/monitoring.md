@@ -1,5 +1,9 @@
 # Clocks and system monitoring
 
+For examples that use `dynamic-test`,
+boot with `zig build run -Dprobes=true -j1`. Keep any other options shown
+for the example. See [boot configurations](../getting-started.md#boot-configurations).
+
 ## Wall clock
 
 ```sh

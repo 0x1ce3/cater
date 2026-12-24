@@ -40,7 +40,7 @@ The boot CPU publishes [controller state](../../kernel/drivers/irq/platform.zig)
 
 ## 7. PCIe and VirtIO-PCI
 
-Use `zig build run -Dvirtio-pci=true` to attach both disks, the entropy source and the NIC as modern PCI devices. The `virt` machines default to MMIO. Q35 requires modern PCI. Both modes use the same kernel image and default interactive `cater-fat32.img`. Shut down the guest before switching modes.
+Use `zig build run -Dvirtio-pci=true` to attach both disks, the entropy source and the NIC as modern PCI devices. The `virt` machines default to MMIO. Q35 requires modern PCI. Both modes use the same kernel image and default interactive `.cater/disks/fat32.img`. Shut down the guest before switching modes.
 
 ## Enumeration and resource ownership
 

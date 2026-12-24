@@ -1,5 +1,9 @@
 # Linux programs and threads
 
+For examples that use `musl-test`, `dynamic-test` or `glibc-test`,
+boot with `zig build run -Dprobes=true -j1`. Keep any other options shown
+for the example. See [boot configurations](../getting-started.md#boot-configurations).
+
 ## Choosing a binary
 
 Run `busybox uname -m` in Cater to check the current machine. A data disk
@@ -27,7 +31,7 @@ Run `/bin/echo hello` to use the current guest's binary.
 
 ## Static Linux programs
 
-Run these commands in the Cater shell after `zig build run`. The first prints `musl-test passed`. The pipeline and the final read should both print `hello Cater`.
+Run these commands in the Cater shell after `zig build run -Dprobes=true -j1`. The first prints `musl-test passed`. The pipeline and the final read should both print `hello Cater`.
 
 ```sh
 musl-test
@@ -44,7 +48,7 @@ Run `musl-test --signals` to check signal handlers, process control and interrup
 busybox sh -c "trap 'echo caught' USR1; kill -USR1 $$; /bin/echo hello Cater | /bin/cat"
 ```
 
-The image includes a [musl C program](../../userspace/probes/linux/musl_test.c) and the target's pinned BusyBox 1.37.0 musl executable. Zig builds the probe and extracts BusyBox without Docker or a separate cross compiler. Plain `cp`, `cat` and `ls` still select the Cater tools. See [Linux compatibility](../userspace/overview.md#static-linux-programs) for the tested subset, dependency details and limitations.
+The verification image includes a [musl C program](../../userspace/probes/linux/musl_test.c) and the target's pinned BusyBox 1.37.0 musl executable. Zig builds the probe and extracts BusyBox without Docker or a separate cross compiler. Plain `cp`, `cat` and `ls` still select the Cater tools. See [Linux compatibility](../userspace/overview.md#static-linux-programs) for the tested subset, dependency details and limitations.
 
 ## GNU programs
 

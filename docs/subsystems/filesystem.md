@@ -184,7 +184,7 @@ The [launcher](../../tools/qemu/runner.zig) attaches the generated EFI
 image read-only. [FatFs](../../tools/disk/fat.zig) populates the FAT32
 partition within the GPT disk. Interactive data volumes are separate,
 unpartitioned files. Each [choice](../../tools/qemu/data_disk.zig) has a
-dedicated path. The default is `cater-fat32.img`. A new disk is published
+dedicated path. The default is `.cater/disks/fat32.img`. A new disk is published
 atomically, without replacing an existing path. Existing disks must match
 the requested family. Rebuilding and cleaning `zig-out` leaves them intact.
 

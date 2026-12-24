@@ -31,7 +31,13 @@ build outputs and run sequentially to avoid device and port conflicts.
 | Base | Normal, supervised services, FAT12, FAT16, FAT32, exFAT, ext2, ext3, ext4, lean ext2, ISO 9660, NTFS, safe, multicast and IPv6 on each target. A separate run switches `virt` to PCI and Q35 to PCI without MSI-X. |
 | Hardware | PCI assignment, mixed MSI-X and multi-link PCI with and without MSI-X on all targets. Both `virt` guests also exercise multi-link MMIO. RISC-V adds direct APLIC and IMSIC assignment. |
 
-The ordinary integration path runs only the normal step in the base group.
+The ordinary integration path checks the [three installed images](../../scripts/check_images.py)
+and runs the two-boot self-test in the base group. Every base group compares
+the EFI payloads against their installed kernels, menus and archives. The
+default kernel must omit the self-test entry point. Only the two validation
+archives may contain the four test executables and two test libraries.
+The service fixture boots the production archive and checks PID 1, the
+release file, GNU and musl programs and the absence of test programs.
 Each group has a 35-minute timeout. The guest watchdog still applies to
 each boot. Full self-tests allow 240 seconds per boot. Focused interactive
 fixtures allow 120 seconds. Full base jobs run `e2fsck -fn` on

@@ -1,5 +1,9 @@
 # Scheduling and process control
 
+For examples that use `musl-test` or `dynamic-test`,
+boot with `zig build run -Dprobes=true -j1`. Keep any other options shown
+for the example. See [boot configurations](../getting-started.md#boot-configurations).
+
 ## Scheduling and priority
 
 Use [`nice`](../../userspace/apps/process/nice.zig) to start a command at a lower CPU share, [`renice`](../../userspace/apps/process/renice.zig) to set an absolute value on a live thread, and [`chrt`](../../userspace/apps/process/chrt.zig) to inspect or select a policy. Try these on a four-hart guest.

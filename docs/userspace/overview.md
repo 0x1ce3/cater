@@ -1,5 +1,12 @@
 # User memory and ELF startup
 
+The [Cater SDK](../../userspace/sdk/cater.zig) exposes `cater.abi`,
+`cater.posix` and `cater.native`. The [entry module](../../userspace/sdk/entry.zig)
+links the selected program as `app`. [Program names](../../tools/maintenance/artifacts.zig)
+stay independent of source directories. Shell and service definitions use
+the same bounded grammar through `cater.command.parser`. The SDK never imports
+kernel code or command implementations.
+
 ## 1. U-Mode Virtual Memory Layout
 
 Except for a temporary shared image during `vfork`, each process has its own hardware page-table root (`hal.Mmu.createUserRoot`) with private user mappings. RISC-V and x86-64 copy the kernel's upper-half entries into each root. AArch64 keeps a separate permanent kernel root. All user mappings sit strictly inside `[0x0000_0000_0001_0000, 0x0000_0040_0000_0000)` (256 GiB, inside the user range on each target):
@@ -87,7 +94,11 @@ High Address (user_stack_top)
 
 ## Static Linux programs
 
-[Try the shell commands](../guides/linux.md#static-linux-programs) with the ordinary boot image. Two static Linux executables share the initrd with [two dynamic programs](#dynamic-linux-programs) and the [Cater programs](../../tools/maintenance/artifacts.zig). Both enter through their own Linux startup code and use the standard Linux syscall numbers.
+[Try the shell commands](../guides/linux.md#static-linux-programs) with `zig build run -Dprobes=true -j1`. The ordinary image includes static
+and [dynamic BusyBox](#dynamic-linux-programs), both loaders and `getconf`.
+Verification adds the Linux test programs and the two musl test libraries.
+Linux executables enter through their own startup code and use target-specific
+Linux syscall numbers.
 
 | Executable | Source and build | Exercised behavior |
 | --- | --- | --- |

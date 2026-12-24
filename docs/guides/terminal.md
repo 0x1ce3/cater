@@ -1,5 +1,9 @@
 # Sessions, terminals and shell jobs
 
+For examples that use `musl-test` or `dynamic-test`,
+boot with `zig build run -Dprobes=true -j1`. Keep any other options shown
+for the example. See [boot configurations](../getting-started.md#boot-configurations).
+
 ## Process groups and sessions
 
 Run these commands in the Cater shell to inspect related programs and limit a shell job.

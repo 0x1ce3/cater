@@ -20,7 +20,13 @@ Use `OVMF_VARS_4M.fd` or `edk2-i386-vars.fd` if supplied. When a package
 ships only the code image, the [runner](../tools/qemu/ovmf.zig) constructs an
 empty store in its own scratch file. A 2 MiB split OVMF image requires its
 own 128 KiB template. Each guest has separate EFI variables.
-Interactive runs share `cater-fat32.img` by default. Each [filesystem choice](guides/storage.md#choosing-a-fat-disk) uses its own image.
+Interactive runs share `.cater/disks/fat32.img` by default. Each [filesystem choice](guides/storage.md#choosing-a-fat-disk) uses its own image.
+
+Use `zig build run -j1 -Dserial-log=true` to keep a transcript under
+`.cater/logs/`. This is optional because echoed commands may appear in the
+log. The launcher creates directories as needed. Git ignores `.cater/`.
+Read the [disk selection rules](guides/storage.md#saving-files) before using
+an existing checkout with data from an earlier version.
 
 ## Quick start
 
@@ -32,7 +38,7 @@ zig build setup-hooks -j1
 zig build fmt-check -j1
 zig build test -j1
 
-# 3. Build kernel ELF, 65 U-mode programs, musl and GNU loaders, six shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
+# 3. Build the kernel, 61 programs, Linux runtimes, initrd and EFI disk
 zig build -j1
 
 # 4. Run 8 kernel and 279 userspace suites twice on 4 CPUs to check storage, networking and Linux programs
@@ -52,6 +58,30 @@ The disk images include the target name. The standalone kernel and
 several sets, use separate install prefixes, for example
 `zig build -Darch=aarch64 --prefix zig-out/aarch64 -j1`.
 Do not start another build while a guest is running.
+
+### Boot configurations
+
+| Host command | First guest process | Contents |
+| --- | --- | --- |
+| `zig build run -j1` | `/bin/init` | Commands, services, BusyBox, musl and GNU runtime |
+| `zig build run -j1 -Dprobes=true` | `/bin/init` | The same files plus `utest`, three Linux probes and their two private libraries |
+| `zig build test-qemu -j1` | `/bin/utest` after kernel tests | Verification payload with the kernel integration suites |
+
+Plain `zig build` installs the daily system. Use `-Dprobes=true` or
+`-Dktest=true` with `zig build` to install one of the other two images.
+The flags also select the contents of `zig build initrd`. An interactive
+probe session still uses the persistent disk. Automated tests use private
+disks. Check the [test guide](development/testing.md) for individual fixtures.
+
+### Versions
+
+Run `cat /etc/os-release` for the [Cater release](../config/rootfs/etc/os-release)
+and `busybox uname -r` for the [Cater Kernel release](../kernel/core/identity.zig).
+The [Zig package version](../build.zig.zon) tracks the source package.
+The installed `share/cater/<profile>/BUILD.txt` records this version, the
+Zig version and the rebuild command for the selected target and profile.
+
+### Firmware and tool selection
 
 > `tools/qemu/runner.zig` automatically searches standard Windows (`C:\Program Files\qemu\share\`) and Linux (`/usr/share/qemu-efi-riscv64/`, `/usr/share/AAVMF/`, `/usr/share/OVMF/`, `/usr/share/qemu/`) EDK2 paths. Override with `-Dfw-code=<path>` and `-Dfw-vars=<path>` if installed elsewhere.
 

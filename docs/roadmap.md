@@ -40,7 +40,7 @@ for reproducible examples.
 
 **Locally verified.** Guest tests have their own
 entry points in [kernel/tests](../kernel/tests/) and [userspace/tests](../userspace/tests/).
-Host tests use four roots. The build keeps the installed program names and
+Host tests use six unit-test roots plus a separate dependency scan. The build keeps the installed program names and
 the existing syscall numbers. Changes also cover command parsing, TCP stream
 ownership, test reports, documentation, commit checks and CI selection.
 
@@ -148,7 +148,7 @@ specific to FAT32. [Full hosted acceptance](https://github.com/0x1ce3/cater/acti
 the boot partition and provides FAT12, FAT16, FAT32 and exFAT data volumes.
 The FAT and ext adapters share a sector log. The host tools inspect disks
 and copy between raw and protected formats without overwriting the input.
-The default data file is now `cater-fat32.img`.
+M76 introduced `cater-fat32.img`. [New disks](guides/storage.md#saving-files) use `.cater/disks/`.
 
 **Checks and limits.** The [M76 report](history/verification/m76.md)
 covers interrupted writes, Linux interoperability and the two build

@@ -1,4 +1,9 @@
-# Native capability and network calls
+# Cater Native ABI
+
+[Wire definitions](../../abi/native/mod.zig) live under `abi/native/`. The
+[Cater SDK](../../userspace/sdk/native.zig) exposes the wrappers as `cater.native`.
+Both dispatchers reuse [bounded argument copies](../../kernel/syscalls/exec_args.zig)
+for program launch.
 
 ## Cater native capability personality
 

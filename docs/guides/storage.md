@@ -19,7 +19,19 @@ cp /tmp/alias /data/note
 
 ## Saving files
 
-On the first `zig build run`, the launcher creates `cater-fat32.img` in the project root. Try these commands in the shell.
+On a fresh checkout, `zig build run` creates `.cater/disks/fat32.img`.
+All architectures use the same disk for a given family. If the older
+`cater-<family>.img` exists in the project root, the launcher reuses it
+in place. If both paths exist, startup stops before writing either disk.
+After shutdown, back up both files and leave only the intended volume at
+one of those two paths. The offline FAT checker applies the same rule
+when called without a path.
+
+The earlier `cater-data.img` is a separate format. Cater never selects,
+moves, converts or removes it automatically. Keep any copies of that disk
+outside the family paths. The cache cleaner leaves all persistent data alone.
+
+Try these commands in the shell.
 
 ```sh
 mkdir "/data/Project Notes"
@@ -49,17 +61,16 @@ replacing it with another one.
 ### Choosing a FAT disk
 
 Select a format on the host. For example, `zig build run -j1 -Ddata-fs=exfat`
-boots with `cater-exfat.img`. Each format keeps its own files and service
+boots with `.cater/disks/exfat.img`. Each format keeps its own files and service
 configuration. Shut down QEMU before changing the image or booting another
-guest that uses it. The launcher leaves any earlier `cater-data.img` alone.
-There is no automatic conversion of the old recovery format.
+guest that uses it.
 
 | Option | Data file | Formatted capacity | Directory names |
 | --- | --- | ---: | --- |
-| `fat12` | `cater-fat12.img` | 1.40625 MiB | Long names and short aliases, fixed root |
-| `fat16` | `cater-fat16.img` | 16 MiB | Long names and short aliases, fixed root |
-| `fat32` | `cater-fat32.img` | 62.5 MiB | Long names and short aliases, growing root |
-| `exfat` | `cater-exfat.img` | 64 MiB | Unicode names, growing root |
+| `fat12` | `.cater/disks/fat12.img` | 1.40625 MiB | Long names and short aliases, fixed root |
+| `fat16` | `.cater/disks/fat16.img` | 16 MiB | Long names and short aliases, fixed root |
+| `fat32` | `.cater/disks/fat32.img` | 62.5 MiB | Long names and short aliases, growing root |
+| `exfat` | `.cater/disks/exfat.img` | 64 MiB | Unicode names, growing root |
 
 New images include 9232 additional sectors for recovery. For Unix permission
 bits and links, [choose an ext disk](#using-ext2). Automated tests use private
@@ -67,11 +78,11 @@ disks and keep the boot image read-only.
 
 ### Checking a data disk
 
-Shut down the guest and stop other writers first. Run on the host from the project root. The default input is `cater-fat32.img`. The checker accepts unpartitioned FAT data disks. The GPT/UEFI boot image has a different layout.
+Shut down the guest and stop other writers first. Run on the host from the project root. The default input is `.cater/disks/fat32.img`. The checker accepts unpartitioned FAT data disks. The GPT/UEFI boot image has a different layout.
 
 ```sh
 zig build fatcheck
-zig build fatcheck -- --json cater-fat32.img
+zig build fatcheck -- --json .cater/disks/fat32.img
 ```
 
 `zig build` also installs `zig-out/bin/fatcheck` (`fatcheck.exe` on Windows). Run the executable directly to preserve its exit code in scripts. The Zig build runner treats any nonzero exit as a failed step.
@@ -94,11 +105,11 @@ any verified pending writes. For example, on the host run
 
 ```sh
 zig build fatcheck -j1 -- --create fat16 blank.img
-zig build fatcheck -j1 -- --protect existing-exfat.img cater-exfat.img
+zig build fatcheck -j1 -- --protect existing-exfat.img .cater/disks/exfat.img
 zig build run -j1 -Ddata-fs=exfat
 # After poweroff
-zig build fatcheck -j1 -- --json cater-exfat.img
-zig build fatcheck -j1 -- --export cater-exfat.img exchange.img
+zig build fatcheck -j1 -- --json .cater/disks/exfat.img
+zig build fatcheck -j1 -- --export .cater/disks/exfat.img exchange.img
 fsck.exfat -n exchange.img
 ```
 
@@ -213,11 +224,11 @@ supports ISO only. See the [reader limits](../subsystems/filesystem.md#read-only
 
 Use `zig build run -j1 -Ddata-fs=ext2` for a separate persistent disk.
 Choose `ext3` or `ext4` the same way. The launcher creates the matching
-`cater-ext2.img`, `cater-ext3.img` or `cater-ext4.img` on first use and
+`.cater/disks/ext2.img`, `.cater/disks/ext3.img` or `.cater/disks/ext4.img` on first use and
 verifies the family and volume on subsequent starts. The default build
 supports all three. The [lean build](../../DISTRIBUTION.md#lean-build)
 accepts compatible ext2 and ext3 disks. The default `zig build run -j1` continues to use
-`cater-fat32.img`. Each disk has its own files and service configuration.
+`.cater/disks/fat32.img`. Each disk has its own files and service configuration.
 
 Try these commands in Cater with an unused directory name.
 
@@ -256,7 +267,7 @@ opens existing images read-only. Creation and test exports require
 a new destination name.
 
 ```sh
-zig build extcheck -j1 -- cater-ext2.img
+zig build extcheck -j1 -- .cater/disks/ext2.img
 zig build extcheck -j1 -- --create ext2 blank.img
 zig build test-ext2 -j1 -- --seed blank.img --save result.img
 e2fsck -fn result.img
@@ -282,11 +293,11 @@ Use the matching name in an empty working tree or save the copy under
 a new name for later use. Never overwrite a persistent image.
 
 ```sh
-zig build extcheck -j1 -- --protect linux.img cater-ext4.img
+zig build extcheck -j1 -- --protect linux.img .cater/disks/ext4.img
 zig build run -j1 -Ddata-fs=ext4
 # After poweroff
-zig build extcheck -j1 -- cater-ext4.img
-zig build extcheck -j1 -- --export cater-ext4.img linux-copy.img
+zig build extcheck -j1 -- .cater/disks/ext4.img
+zig build extcheck -j1 -- --export .cater/disks/ext4.img linux-copy.img
 e2fsck -fn linux-copy.img
 ```
 

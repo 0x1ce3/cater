@@ -1,4 +1,9 @@
-# Linux syscall reference
+# Linux ABI and syscall reference
+
+The [Linux ABI definitions](../../abi/linux/mod.zig) supply record layouts and
+call numbers through `cater_abi.posix`. The [Linux dispatcher](../../kernel/syscalls/linux/mod.zig)
+implements them. The [SDK wrappers](../../userspace/sdk/posix.zig) preserve the
+existing `cater.posix` interface.
 
 ## 5. Dual Coexisting Syscall Personalities (`abi/`, `kernel/syscalls/`)
 
