@@ -1,4 +1,4 @@
-//! Compose the EFI disk from an explicit kernel and initrd.
+//! Compose EFI disks and direct RISC-V kernels from explicit archives.
 //! Build graph only. All paths and steps belong to the current builder.
 
 const std = @import("std");
@@ -32,10 +32,17 @@ pub const Config = struct {
     clock: Clock,
     ext4: bool,
 
-    /// Pair a boot mode with a deterministic archive.
+    /// Provide one flat-image source for all boards using the SBI handoff.
+    pub fn installOpenSbi(self: Config, b: *std.Build, archive: std.Build.LazyPath) void {
+        const exe = kernel.compile(b, self.abi, self.guest, self.arch, self.optimize, .{ .opensbi = archive }, self.clock, self.ext4);
+        const step = b.step("opensbi", "Build the single-hart RISC-V kernel with embedded Cater programs");
+        step.dependOn(&b.addInstallArtifact(exe, .{}).step);
+    }
+
+    /// Pair an EFI boot mode with a deterministic archive.
     pub fn make(self: Config, b: *std.Build, initrd_tar: std.Build.LazyPath, mode: kernel.BootMode) BuiltKernel {
         const arch = self.arch;
-        const kernel_exe = kernel.compile(b, self.abi, self.guest, arch, self.optimize, mode, self.clock, self.ext4);
+        const kernel_exe = kernel.compile(b, self.abi, self.guest, arch, self.optimize, .{ .limine = mode }, self.clock, self.ext4);
         const limine_dep = b.dependency("limine", .{});
         const run_mkimage = b.addRunArtifact(self.mkimage);
         run_mkimage.addArg("--efi");

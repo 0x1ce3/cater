@@ -25,16 +25,17 @@ pub fn discover(tree: fdt.DeviceTree) ?Probe {
 fn parse(tree: fdt.DeviceTree, node: c_int, aia: bool) ?Probe {
     const handle = tree.single(node, "phandle") orelse return null;
     const count = tree.single(node, if (aia) "riscv,num-sources" else "riscv,ndev") orelse return null;
-    const cells: u8 = if (aia) 2 else 1;
+    const cells = tree.single(node, "#interrupt-cells") orelse return null;
+    // Some PLIC bindings include the level-high trigger cell after the ID.
     if (handle == 0 or handle == 0xffffffff or count == 0 or count > 1023 or
-        tree.single(node, "#address-cells") != 0 or tree.single(node, "#interrupt-cells") != cells or
+        tree.single(node, "#address-cells") != 0 or (cells != 2 and (aia or cells != 1)) or
         tree.getProperty(node, "interrupt-controller") == null) return null;
     const reg = tree.readSingleReg(node) catch return null;
     if (!reg.phys_base.isAligned(4096) or reg.size < 4096 or reg.size % 4096 != 0 or
         reg.phys_base.value > std.math.maxInt(u64) - reg.size) return null;
     var result: Probe = .{
         .kind = if (aia) .aplic else .plic,
-        .domain = .{ .phandle = handle, .cells = cells, .sources = @intCast(count) },
+        .domain = .{ .phandle = handle, .cells = @intCast(cells), .sources = @intCast(count) },
         .reg = reg,
     };
     var target = node;

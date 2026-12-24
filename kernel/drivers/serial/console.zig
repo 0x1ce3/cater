@@ -26,17 +26,21 @@ pub fn probeIsa() bool {
 
 /// Map the first supported UART. Polling output works without an IRQ route.
 pub fn activate(tree: fdt.DeviceTree, routing: domain.Routing) !?[]const u8 {
-    const legacy = tree.findFirstCompatible(&.{ "ns16550a", "ns16550" });
+    const dw = tree.consoleNode("snps,dw-apb-uart");
+    const legacy = dw orelse tree.findFirstCompatible(&.{ "ns16550a", "ns16550" });
     const node = legacy orelse tree.nextCompatible(null, "arm,pl011") orelse return null;
     const reg = try tree.readFirstReg(node);
+    if (dw != null and (tree.single(node, "reg-shift") != 2 or tree.single(node, "reg-io-width") != 4 or
+        reg.size < 128 or !reg.phys_base.isAligned(4))) return error.InvalidUart;
     if (reg.size < 8 or (legacy == null and (reg.size < 0x48 or !reg.phys_base.isAligned(4)))) return error.InvalidUart;
     const base = try kernel.mapMmio(reg.phys_base, reg.size);
     source = tree.readInterrupt(node, routing);
     if (legacy != null) {
         uart = .{ .ns = Ns16550a.discover(reg.phys_base, reg.size, source) };
+        uart.ns.designware = dw != null;
         uart.ns.activateMmio(base);
         device = uart.ns.asSerialDevice();
-        return "NS16550A";
+        return if (dw != null) "DW APB" else "NS16550A";
     }
     uart = .{ .pl = undefined };
     device = uart.pl.activate(base);

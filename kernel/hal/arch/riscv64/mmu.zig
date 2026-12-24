@@ -17,6 +17,14 @@ pub const VirtAddr = addr.VirtAddr;
 const PhysAddr = addr.PhysAddr;
 const PageFlags = mmu_types.PageFlags;
 
+// The boot hart publishes the vendor mode before creating any page tables.
+var extended_attributes = std.atomic.Value(bool).init(false);
+
+/// Match the T-Head MAEE mode detected by the direct Sv39 entry.
+pub fn initMemoryAttributes(enabled: bool) void {
+    extended_attributes.store(enabled, .release);
+}
+
 /// RISC-V Sv39/Sv48 Page Table Entry (PTE) bit flags.
 const PteBits = struct {
     const valid: u64 = 1 << 0;
@@ -106,6 +114,9 @@ const Descriptors = struct {
         if (flags.user) pte |= PteBits.user;
         if (flags.global) pte |= PteBits.global;
         if (flags.cow) pte |= PteBits.cow;
+        if (extended_attributes.load(.acquire)) {
+            pte |= if (flags.device) @as(u64, 9) << 60 else @as(u64, 7) << 60;
+        }
         return pte;
     }
 
@@ -118,6 +129,7 @@ const Descriptors = struct {
             .user = (pte & PteBits.user) != 0,
             .global = (pte & PteBits.global) != 0,
             .cow = (pte & PteBits.cow) != 0,
+            .device = (pte >> 63) != 0,
         };
     }
 };
@@ -146,4 +158,21 @@ pub fn flushRemote(hart_mask: usize, start: VirtAddr, size: usize) void {
     if (hart_mask != 0) {
         _ = sbi.remoteSfenceVma(hart_mask, 0, @intCast(start.value), size);
     }
+}
+
+test "T-Head memory types are confined to leaves and preserve the PPN" {
+    const t = std.testing;
+    const page = PhysAddr.fromInt(0x8123_4000);
+    try t.expectEqual(0, Descriptors.encode(page, .kernel_rw, 0) >> 60);
+    initMemoryAttributes(true);
+    defer initMemoryAttributes(false);
+    const normal = Descriptors.encode(page, .kernel_rw, 0);
+    const device = Descriptors.encode(page, .kernel_mmio, 0);
+    try t.expectEqual(7, normal >> 60);
+    try t.expectEqual(9, device >> 60);
+    try t.expectEqual(page, Descriptors.address(device));
+    try t.expectEqual(page, Descriptors.address(normal));
+    try t.expectEqual(0, Descriptors.branch(page, false) >> 60);
+    try t.expect(Descriptors.decode(device).device);
+    try t.expect(!Descriptors.decode(normal).device);
 }

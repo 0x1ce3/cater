@@ -47,6 +47,10 @@ pub fn build(b: *std.Build) void {
         .clock = clock,
         .ext4 = ext4,
     };
+    if (arch == .riscv64) {
+        const native_tar = initrd.buildInitrd(b, host.mktar, user_target, abi_mod, arch, optimize, .native, null) orelse return;
+        config.installOpenSbi(b, native_tar);
+    }
     // Zig only builds images reachable from a requested step.
     const system = config.make(b, system_tar, .normal);
     const probes_img = config.make(b, test_tar, .normal);

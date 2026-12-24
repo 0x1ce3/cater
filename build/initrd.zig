@@ -7,7 +7,7 @@ const Arch = @import("targets.zig").Arch;
 const userspace = @import("userspace.zig");
 
 /// Only verification boots carry user suites and their C helpers.
-pub const Payload = enum { system, verification };
+pub const Payload = enum { system, verification, native };
 
 /// Build a reproducible boot archive with the selected guest binaries.
 pub fn buildInitrd(
@@ -40,6 +40,12 @@ pub fn buildInitrd(
 
     userspace.addApps(b, run_mktar, user_target, abi_mod, arch, optimize, payload == .verification, symbols);
     if (payload == .verification) userspace.addProbes(b, run_mktar, user_target);
+    if (payload != .native) addLinuxRuntime(b, run_mktar, arch) orelse return null;
+    run_mktar.addArg("--out");
+    return run_mktar.addOutputFileArg("initrd.tar");
+}
+
+fn addLinuxRuntime(b: *std.Build, run_mktar: *std.Build.Step.Run, arch: Arch) ?void {
     const alpine = b.dependency("alpine", .{});
     run_mktar.addArg("--alpine");
     run_mktar.addFileArg(alpine.path(b.fmt("{s}/alpine-minirootfs-3.24.4-{s}.tar.gz", .{ @tagName(arch), @tagName(arch) })));
@@ -62,6 +68,5 @@ pub fn buildInitrd(
     run_mktar.addFileArg(busybox.path(b.fmt("latest-1/musl/{s}/rootfs.tar.gz", .{platform})));
     run_mktar.addArg("--glibc");
     run_mktar.addFileArg(busybox.path(b.fmt("latest-1/glibc/{s}/rootfs.tar.gz", .{platform})));
-    run_mktar.addArg("--out");
-    return run_mktar.addOutputFileArg("initrd.tar");
+    return {};
 }

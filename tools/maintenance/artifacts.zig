@@ -7,6 +7,9 @@ const Program = struct {
     test_only: bool = false,
 };
 
+/// Host-only serial terminal shared by physical targets.
+pub const console: Program = .{ .name = "cater-console", .source = "tools/console/main.zig" };
+
 /// Public executable names are independent of source directory layout.
 pub const programs = [_]Program{
     .{ .name = "init", .source = "userspace/init/main.zig" },

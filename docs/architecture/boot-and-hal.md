@@ -15,7 +15,14 @@ Bootloaders vary across architectures and deployment targets (UEFI + Limine on w
                                          [kernel/main.zig: kernelMain]
 ```
 
-No file outside `kernel/boot/limine.zig` may import Limine structures or magic numbers. Supporting a direct OpenSBI/U-Boot boot stub in the future only requires adding a new `kernel/boot/opensbi.zig` adapter that populates the exact same `boot.BootInfo` structure.
+Only `kernel/boot/limine.zig` may import Limine structures or magic numbers.
+The [direct RISC-V entry](../../kernel/hal/arch/riscv64/entry_sbi.S)
+accepts the boot hart in `a0` and a physical device tree in `a1`.
+It installs temporary Sv39 mappings and jumps into the higher half.
+The [SBI adapter](../../kernel/boot/opensbi.zig) then passes one boot CPU,
+the embedded initrd, the DTB and the contiguous memory map to the same
+`kernelMain`. The [board guides](../../boards/README.md) describe each
+firmware contract, address limits and serial checks.
 
 ### `BootInfo` Contract (`kernel/boot/boot_info.zig`)
 - `arch_bsp_id: u64`: Hardware identifier of the bootstrap processor (RISC-V `mhartid`, x86 APIC ID, ARM MPIDR).
@@ -56,7 +63,7 @@ Board hardware varies dynamically across QEMU configurations and real SoCs withi
 ### Boot targets
 
 The build passes a single guest selection to the kernel, ABI, SDK, Linux
-fixtures, archive packer and runner. Each image has its own Limine executable
+fixtures, archive packer and runner. Each EFI image has its own Limine executable
 and uses [the same higher-half layout](../../kernel/boot/kernel.ld). The
 [boot adapter](../../kernel/boot/limine.zig) owns the MP descriptor offsets and
 publishes the startup argument before the secondary entry point. The kernel

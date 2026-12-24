@@ -15,11 +15,17 @@ comptime {
 
 extern fn fdt_check_header(fdt: *const anyopaque) callconv(.c) c_int;
 extern fn fdt_path_offset(fdt: *const anyopaque, path: [*:0]const u8) callconv(.c) c_int;
+extern fn fdt_path_offset_namelen(fdt: *const anyopaque, path: [*]const u8, length: c_int) callconv(.c) c_int;
+extern fn fdt_node_check_compatible(fdt: *const anyopaque, node: c_int, compatible: [*:0]const u8) callconv(.c) c_int;
 extern fn fdt_node_offset_by_compatible(fdt: *const anyopaque, startoffset: c_int, compatible: [*:0]const u8) callconv(.c) c_int;
 extern fn fdt_parent_offset(fdt: *const anyopaque, nodeoffset: c_int) callconv(.c) c_int;
 extern fn fdt_getprop(fdt: *const anyopaque, nodeoffset: c_int, name: [*:0]const u8, lenp: ?*c_int) callconv(.c) ?[*]const u8;
 extern fn fdt_address_cells(fdt: *const anyopaque, nodeoffset: c_int) callconv(.c) c_int;
 extern fn fdt_size_cells(fdt: *const anyopaque, nodeoffset: c_int) callconv(.c) c_int;
+extern fn fdt_first_subnode(fdt: *const anyopaque, parent: c_int) callconv(.c) c_int;
+extern fn fdt_next_subnode(fdt: *const anyopaque, node: c_int) callconv(.c) c_int;
+extern fn fdt_num_mem_rsv(fdt: *const anyopaque) callconv(.c) c_int;
+extern fn fdt_get_mem_rsv(fdt: *const anyopaque, index: c_int, address: *u64, size: *u64) callconv(.c) c_int;
 
 /// Parsed MMIO register resource from a Device Tree `reg` property.
 pub const RegRange = struct {
@@ -38,6 +44,62 @@ pub const FdtError = error{
 pub const DeviceTree = struct {
     blob: *const anyopaque,
     total_size: u32,
+
+    /// Resolve a firmware path or alias without exposing libfdt pointers.
+    pub fn path(self: DeviceTree, name: [:0]const u8) ?c_int {
+        const node = fdt_path_offset(self.blob, name.ptr);
+        return if (node >= 0) node else null;
+    }
+
+    /// Resolve /chosen/stdout-path, including aliases and optional line settings.
+    pub fn consoleNode(self: DeviceTree, compatible: [:0]const u8) ?c_int {
+        const chosen = self.path("/chosen") orelse return null;
+        const prop = self.getProperty(chosen, "stdout-path") orelse return null;
+        const name = std.mem.sliceTo(std.mem.sliceTo(prop, 0), ':');
+        if (name.len == 0) return null;
+        const node = fdt_path_offset_namelen(self.blob, name.ptr, @intCast(name.len));
+        if (node < 0 or !self.enabled(node) or fdt_node_check_compatible(self.blob, node, compatible.ptr) != 0) return null;
+        return node;
+    }
+
+    /// Restrict early allocation to contiguous RAM before the first carveout.
+    /// Fixed firmware reservations can appear in either of the two FDT lists.
+    pub fn contiguousRamEnd(self: DeviceTree, start: addr.PhysAddr) FdtError!addr.PhysAddr {
+        const memory = self.path("/memory") orelse return error.NotFound;
+        const bank = try self.readSingleReg(memory);
+        if (bank.phys_base.value > start.value or bank.size > std.math.maxInt(u64) - bank.phys_base.value)
+            return error.InvalidProperty;
+        var end = bank.phys_base.add(bank.size);
+        const count = fdt_num_mem_rsv(self.blob);
+        if (count < 0) return error.InvalidProperty;
+        for (0..@intCast(count)) |i| {
+            var base: u64 = undefined;
+            var size: u64 = undefined;
+            if (fdt_get_mem_rsv(self.blob, @intCast(i), &base, &size) != 0) return error.InvalidProperty;
+            try restrictRam(start, &end, .fromInt(base), size);
+        }
+        if (self.path("/reserved-memory")) |root| {
+            var node = fdt_first_subnode(self.blob, root);
+            while (node >= 0) : (node = fdt_next_subnode(self.blob, node)) {
+                if (!self.enabled(node)) continue;
+                if (self.getProperty(node, "reg") != null) {
+                    const reg = try self.readSingleReg(node);
+                    try restrictRam(start, &end, reg.phys_base, reg.size);
+                } else if (self.getProperty(node, "alloc-ranges")) |bytes| {
+                    if (bytes.len != 16) return error.InvalidProperty;
+                    try restrictRam(start, &end, .fromInt(readBeCells(bytes[0..8], 2)), readBeCells(bytes[8..16], 2));
+                }
+            }
+            if (node != -1) return error.InvalidProperty;
+        }
+        return end;
+    }
+
+    fn restrictRam(start: addr.PhysAddr, end: *addr.PhysAddr, base: addr.PhysAddr, length: u64) FdtError!void {
+        if (length > std.math.maxInt(u64) - base.value) return error.InvalidProperty;
+        if (length == 0 or base.value + length <= start.value) return;
+        if (base.value < end.value) end.* = base;
+    }
 
     /// Validates an FDT header at physical address `dtb_phys` (accessed via HHDM).
     pub fn initFromPhys(dtb_phys: addr.PhysAddr) FdtError!DeviceTree {

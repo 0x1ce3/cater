@@ -2,6 +2,7 @@
 //! Tests own their fixtures and never start the guest.
 
 comptime {
+    _ = @import("console/main.zig");
     _ = @import("qemu/firmware.zig");
     _ = @import("qemu/group_link.zig");
     _ = @import("qemu/ipv6_link.zig");

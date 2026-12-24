@@ -19,6 +19,8 @@ Selecting `-Duser-symbols=utest` implies the verification payload.
 | `zig build test` | Run six host unit-test roots for ABI, kernel, commands, SDK, tools and disks, plus the uncached dependency graph check. Exercise the offline FAT checker on a malformed volume. See [host coverage](coverage.md). |
 | `zig build fatcheck -- --json .cater/disks/fat32.img` | Inspect an offline data disk without writing it. Stop QEMU first. Use [the installed executable](../guides/storage.md#checking-a-data-disk) for exact exit codes. |
 | `zig build initrd -Darch=aarch64 -j1` | Install the standalone guest archive for the selected target. |
+| `zig build opensbi -Doptimize=ReleaseSmall -Dext4=false -j1` | Build the direct RISC-V kernel with an embedded native archive. Follow the [board guide](../../boards/README.md) to package it. |
+| `zig build console -j1 -- PORT` | Open the [serial console](../../boards/README.md#serial-console) on Windows or Linux. Use `console-bin` to install the executable separately. |
 | `zig build test-qemu -Darch=aarch64 -j1` | Use the same suites, order and recovery checks with GICv3, PL011 and the Arm timer. Repeat with `-Doptimize=safe` and with `-Dvirtio-pci=true`. |
 | `zig build test-msix -Darch=aarch64 -j1` | Check two devices sharing one SPI and two independently delivered LPIs. Also run `test-pci`, `test-groups`, `test-ipv6` and `test-links` for this target. Repeat `test-links` over PCI with MSI-X enabled and disabled. |
 | `zig build test-qemu -Darch=x86_64 -j1` | Check four Q35 CPUs, ACPI, CMOS, the APIC timer, serial I/O and PCI devices. Repeat with `-Doptimize=safe` and with `-Dmsix=false`. |

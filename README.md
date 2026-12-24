@@ -10,6 +10,9 @@ Cater is a 64-bit operating system written in Zig. It boots on QEMU
 four CPUs. PID 1 supervises services and opens a serial shell where you can
 run native commands and selected Linux binaries in the same session.
 
+For physical hardware, see the [board guides](boards/README.md) for
+tested configurations, firmware requirements and current limitations.
+
 [Getting started](docs/getting-started.md) · [Documentation](docs/README.md) · [Roadmap](docs/roadmap.md) · [Contributing](CONTRIBUTING.md)
 
 ## Features
@@ -98,6 +101,7 @@ can swap firmware between two QEMU releases and verify the saved logs offline.
 | Path | Contents |
 | --- | --- |
 | [abi](abi/) | Cater Native ABI and Linux ABI definitions |
+| [boards](boards/README.md) | Board-specific image recipes, wiring and hardware checks |
 | [build](build/) and [config](config/) | Build steps, Limine menu and default root filesystem |
 | [kernel](kernel/) | Cater Kernel, startup, drivers and integration tests |
 | [userspace/sdk](userspace/sdk/) | Cater SDK and program entry point |

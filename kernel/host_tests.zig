@@ -12,7 +12,9 @@ fn allocationSource() std.mem.Allocator {
 comptime {
     @import("fs/runtime.zig").bind(allocationSource);
     _ = @import("boot/efi.zig");
+    _ = @import("boot/opensbi.zig");
     _ = @import("hal/cpu.zig");
+    _ = @import("hal/arch/riscv64/mmu.zig");
     _ = @import("hal/arch/aarch64/mmu.zig");
     _ = @import("hal/arch/aarch64/trap.zig");
     _ = @import("hal/arch/aarch64/signal.zig");
