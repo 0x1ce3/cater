@@ -6,7 +6,7 @@ const std = @import("std");
 const p = @import("cater_abi").posix;
 const fair = @import("../core/sched/fair.zig");
 const scheduler = @import("../core/sched/scheduler.zig");
-const proc = @import("process.zig");
+const proc = @import("table.zig");
 
 /// Convert a supported scheduler class to its public policy number.
 pub fn number(class: fair.Class) u32 {

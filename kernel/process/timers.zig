@@ -7,149 +7,53 @@ const abi = @import("cater_abi").posix;
 const time = @import("../core/time.zig");
 const io_wait = @import("../core/sync/io_wait.zig");
 const Timer = @import("../core/deadline.zig").Timer;
-const proc = @import("process.zig");
+const proc = @import("table.zig");
 const Process = proc.Process;
 const Event = @import("signals.zig").Event;
 const Clock = abi.usage.CpuClock;
 const Counters = @import("../core/sched/runtime.zig").Counters;
 const lock = proc.lifecycleLock;
 const legacy_signals = [_]u32{ abi.SIGALRM, abi.SIGVTALRM, abi.SIGPROF };
-const capacity = 16;
+const storage = @import("timer_table.zig");
+const Target = storage.Target;
+const Slot = storage.Slot;
+const capacity = storage.capacity;
+/// The bounded per-process timer storage.
+pub const Table = storage.Table;
+const accounting = @import("usage.zig");
+const signal = @import("signal_delivery.zig");
 
-// Only transitions under the lifecycle lock change this count. The tick
-// fast path avoids taking that lock while nobody needs notifications.
-var active_owners: std.atomic.Value(u32) = .init(0);
-
-const Target = struct {
-    sig: u32 = 0,
-    tid: u32 = 0,
-    value: u64 = 0,
-
-    fn init(event: abi.SigEvent) !Target {
-        if (event.notify == abi.SIGEV_NONE) return .{};
-        if (event.notify != abi.SIGEV_SIGNAL and event.notify != abi.SIGEV_THREAD_ID) return error.InvalidArgument;
-        if (event.signo < 1 or event.signo > abi.SIGRTMAX) return error.InvalidArgument;
-        const directed = event.notify == abi.SIGEV_THREAD_ID;
-        if (directed and event.tid <= 0) return error.InvalidArgument;
-        return .{
-            .sig = @intCast(event.signo),
-            .tid = if (directed) @intCast(event.tid) else 0,
-            .value = event.value,
-        };
+fn cancel(self: *Slot, owner: *Process) void {
+    if (self.target.sig != 0) {
+        const queue = if (self.target.tid == 0)
+            &owner.signals.queue
+        else if (owner.findTaskLocked(self.target.tid)) |task|
+            &task.signals.queue
+        else
+            null;
+        if (queue) |q| q.discardTimer(self.target.sig, self.id);
     }
-};
+    self.* = .{};
+}
 
-const Slot = struct {
-    id: u32 = 0,
-    creating: bool = false,
-    clock: ?Clock = null,
-    realtime: bool = false,
-    target: Target = .{},
-    schedule: Timer = .{},
-    overrun: u32 = 0,
-
-    fn cancel(self: *Slot, owner: *Process) void {
-        if (self.target.sig != 0) {
-            const queue = if (self.target.tid == 0)
-                &owner.signals.queue
-            else if (owner.findTaskLocked(self.target.tid)) |task|
-                &task.signals.queue
-            else
-                null;
-            if (queue) |q| q.discardTimer(self.target.sig, self.id);
-        }
-        self.* = .{};
+fn expire(self: *Slot, owner: *Process, now: u64) void {
+    const n = self.schedule.expired(now);
+    if (n == 0 or self.target.sig == 0) return;
+    const task = if (self.target.tid == 0) null else owner.findTaskLocked(self.target.tid) orelse {
+        self.schedule = .{};
+        return;
+    };
+    const queue = if (task) |t| &t.signals.queue else &owner.signals.queue;
+    switch (queue.mergeTimer(self.target.sig, self.id, n)) {
+        .held => return,
+        .merged => {},
+        .absent => {
+            const event = Event.timer(self.target.sig, self.id, self.target.value, n - 1);
+            signal.timerLocked(owner, task, event) catch return;
+        },
     }
-
-    fn expire(self: *Slot, owner: *Process, now: u64) void {
-        const n = self.schedule.expired(now);
-        if (n == 0 or self.target.sig == 0) return;
-        const task = if (self.target.tid == 0) null else owner.findTaskLocked(self.target.tid) orelse {
-            self.schedule = .{};
-            return;
-        };
-        const queue = if (task) |t| &t.signals.queue else &owner.signals.queue;
-        switch (queue.mergeTimer(self.target.sig, self.id, n)) {
-            .held => return,
-            .merged => {},
-            .absent => {
-                const event = Event.timer(self.target.sig, self.id, self.target.value, n - 1);
-                proc.signal.timerLocked(owner, task, event) catch return;
-            },
-        }
-        self.schedule.consume(n);
-    }
-};
-
-/// A process starts without armed timers. IDs advance independently of
-/// slot reuse so delayed syscalls cannot address a replacement by mistake.
-pub const Table = struct {
-    legacy: [3]Timer = @splat(.{}),
-    slots: [capacity]Slot = @splat(.{}),
-    sleepers: std.DoublyLinkedList = .{},
-    next_id: u32 = 1,
-    tracked: bool = false,
-    cpu_warning: ?u64 = null,
-
-    /// Include unpublished reservations while a creator copies the ID.
-    pub fn reservedCount(self: *const Table) usize {
-        var count: usize = 0;
-        for (&self.slots) |*slot| {
-            if (slot.id != 0) count += 1;
-        }
-        return count;
-    }
-
-    fn find(self: *Table, id: u32) ?*Slot {
-        if (id == 0) return null;
-        for (&self.slots) |*slot| if (slot.id == id) return slot;
-        return null;
-    }
-
-    fn lookup(self: *Table, id: u32) ?*Slot {
-        const slot = self.find(id) orelse return null;
-        return if (slot.creating) null else slot;
-    }
-
-    fn reserve(self: *Table) error{WouldBlock}!*Slot {
-        for (&self.slots) |*slot| {
-            if (slot.id != 0) continue;
-            while (true) {
-                const id = self.next_id;
-                self.next_id = if (id == std.math.maxInt(i32)) 1 else id + 1;
-                if (self.find(id) != null) continue;
-                slot.id = id;
-                return slot;
-            }
-        }
-        return error.WouldBlock;
-    }
-
-    fn armed(self: *const Table) bool {
-        if (self.cpu_warning != null or self.sleepers.first != null) return true;
-        for (&self.legacy) |*schedule| if (schedule.next_ns != null) return true;
-        for (&self.slots) |*slot| if (slot.target.sig != 0 and slot.schedule.next_ns != null) return true;
-        return false;
-    }
-
-    fn track(self: *Table) void {
-        const active = self.armed();
-        if (active == self.tracked) return;
-        self.tracked = active;
-        if (active) {
-            _ = active_owners.fetchAdd(1, .release);
-        } else {
-            const count = active_owners.fetchSub(1, .release);
-            std.debug.assert(count > 0);
-        }
-    }
-
-    /// Record the actual delivery, including a successful signalfd copy.
-    pub fn delivered(self: *Table, event: Event) void {
-        if (event.code != abi.SI_TIMER) return;
-        if (self.find(@truncate(event.sender))) |slot| slot.overrun = @truncate(event.sender >> 32);
-    }
-};
+    self.schedule.consume(n);
+}
 
 // Reuse a process sample across all of its timers on a single pass.
 const Sample = struct {
@@ -161,7 +65,7 @@ const Sample = struct {
     }
 
     fn process(self: *Sample, owner: *Process, user_only: bool) u64 {
-        if (self.cpu == null) self.cpu = proc.accounting.ownLocked(owner).cpu;
+        if (self.cpu == null) self.cpu = accounting.ownLocked(owner).cpu;
         const cpu = self.cpu.?;
         return (if (user_only) cpu.user_us else cpu.cpuUs()) *| 1000;
     }
@@ -169,7 +73,7 @@ const Sample = struct {
     fn read(self: *Sample, owner: *Process, source: ?Clock) ?u64 {
         const clock = source orelse return self.elapsed;
         if (!clock.thread and clock.id == owner.pid) return self.process(owner, clock.user_only);
-        const us = proc.accounting.cpuMicrosLocked(owner, clock) catch return null;
+        const us = accounting.cpuMicrosLocked(owner, clock) catch return null;
         return us *| 1000;
     }
 
@@ -185,7 +89,7 @@ fn serviceLegacy(owner: *Process, which: usize, now: u64) void {
     const count = schedule.expired(now);
     if (count == 0) return;
     schedule.consume(count);
-    proc.signal.timerLocked(owner, null, .{ .sig = legacy_signals[which], .code = 128 }) catch unreachable;
+    signal.timerLocked(owner, null, .{ .sig = legacy_signals[which], .code = 128 }) catch unreachable;
 }
 
 /// A finite budget uses the same tick and aggregate process sample as
@@ -211,12 +115,12 @@ fn serviceBudget(owner: *Process, sample: *Sample) void {
     if (owner.timers.cpu_warning == null) return;
     const seconds = sample.process(owner, false) / std.time.ns_per_s;
     const sig = budgetSignal(&owner.timers.cpu_warning, owner.limits.cpu.hard, seconds) orelse return;
-    proc.signal.timerLocked(owner, null, .{ .sig = sig, .code = 128 }) catch unreachable;
+    signal.timerLocked(owner, null, .{ .sig = sig, .code = 128 }) catch unreachable;
 }
 
 /// One CPU supplies the shared tick after dropping its scheduler lock.
 pub fn onTick() void {
-    if (active_owners.load(.acquire) == 0) return;
+    if (!storage.anyActive()) return;
     const guard = lock().lock();
     defer lock().unlock(guard);
     const wall = Sample.now();
@@ -240,7 +144,7 @@ pub fn onTick() void {
                 slot.schedule = .{};
                 continue;
             };
-            slot.expire(owner, now);
+            expire(slot, owner, now);
         }
         table.track();
     }
@@ -256,7 +160,7 @@ const CpuSleep = struct {
     // into a bad clock before the waiter gets scheduled.
     fn check(self: *CpuSleep, owner: *Process) u64 {
         if (self.state != .waiting) return 0;
-        const now = proc.accounting.cpuMicrosLocked(owner, self.clock) catch {
+        const now = accounting.cpuMicrosLocked(owner, self.clock) catch {
             self.state = .gone;
             return 0;
         };
@@ -281,7 +185,7 @@ pub fn sleepCpu(owner: *Process, raw: u32, absolute: bool, us: u64, remaining: *
         defer lock().unlock(guard);
         const clock = try bindClock(owner, raw) orelse return error.InvalidArgument;
         if (clock.thread and clock.id == proc.currentTask().tid) return error.InvalidArgument;
-        const now = try proc.accounting.cpuMicrosLocked(owner, clock);
+        const now = try accounting.cpuMicrosLocked(owner, clock);
         const deadline = if (absolute) us else now +| us;
         if (deadline <= now) return;
         wait = .{ .clock = clock, .deadline = deadline };
@@ -310,7 +214,7 @@ pub fn sleepCpu(owner: *Process, raw: u32, absolute: bool, us: u64, remaining: *
         }
         waiter.waitInterruptible(std.math.maxInt(u64)) catch {
             waiter.cancel();
-            interrupted = !proc.signal.resumeTimedWait(owner);
+            interrupted = !signal.resumeTimedWait(owner);
         };
     }
 }
@@ -330,7 +234,7 @@ pub fn threadExitLocked(owner: *Process, tid: u32) void {
 /// outstanding SI_TIMER notification belongs to the replacement program.
 pub fn execLocked(owner: *Process) void {
     for (&owner.timers.slots) |*slot| {
-        if (slot.id != 0) slot.cancel(owner);
+        if (slot.id != 0) cancel(slot, owner);
     }
     owner.timers.track();
 }
@@ -378,7 +282,7 @@ fn bindClock(owner: *Process, raw: u32) !?Clock {
     }
     var clock = try Clock.decode(raw);
     if (clock.id == 0) clock.id = if (clock.thread) proc.currentTask().tid else owner.pid;
-    _ = try proc.accounting.cpuMicrosLocked(owner, clock);
+    _ = try accounting.cpuMicrosLocked(owner, clock);
     return clock;
 }
 
@@ -391,7 +295,7 @@ pub fn create(owner: *Process, raw: u32, event: ?abi.SigEvent, context: anytype,
         const clock = try bindClock(owner, raw);
         const target = try Target.init(event orelse .{});
         if (target.tid != 0 and owner.findTaskLocked(target.tid) == null) return error.InvalidArgument;
-        try proc.resources.checkPendingLocked(owner);
+        try proc.checkPendingLocked(owner);
         const slot = try owner.timers.reserve();
         slot.creating = true;
         slot.clock = clock;
@@ -431,11 +335,11 @@ pub fn configure(owner: *Process, id: u32, update: ?abi.ItimerSpec, absolute: bo
     };
     const origin = if (slot.realtime) time.epochUs() *| 1000 else 0;
     const replacement = if (update) |spec| try Timer.armAt(spec, absolute, now, origin) else null;
-    slot.expire(owner, now);
+    expire(slot, owner, now);
     const old = slot.schedule.current(now);
     if (replacement) |next| {
         slot.schedule = next;
-        slot.expire(owner, now);
+        expire(slot, owner, now);
     }
     owner.timers.track();
     return old;
@@ -454,9 +358,9 @@ pub fn remove(owner: *Process, id: u32) !void {
     const guard = lock().lock();
     defer lock().unlock(guard);
     const slot = owner.timers.lookup(id) orelse return error.InvalidArgument;
-    slot.cancel(owner);
+    cancel(slot, owner);
     owner.timers.track();
-    proc.signal.refreshLocked(owner);
+    signal.refreshLocked(owner);
 }
 
 test "timer allocation hides reservations and avoids stale or wrapped IDs" {

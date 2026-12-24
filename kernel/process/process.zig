@@ -9,7 +9,6 @@
 const std = @import("std");
 const mem = std.mem;
 const hal = @import("../hal/hal.zig");
-const ob = @import("../objects/object.zig");
 const ob_handle = @import("../objects/handle.zig");
 const mm_as = @import("../memory/address_space.zig");
 const Image = @import("image.zig").Image;
@@ -17,36 +16,31 @@ const mm_slab = @import("../memory/slab.zig");
 const usercopy = @import("../memory/usercopy.zig");
 const mm_addr = @import("../memory/addr.zig");
 const log = @import("../core/diagnostics/log.zig");
-const spinlock = @import("../core/sync/spinlock.zig");
 const wait_queue = @import("../core/sync/wait_queue.zig");
 const scheduler = @import("../core/sched/scheduler.zig");
 const posix_abi = @import("cater_abi").posix;
 const native = @import("cater_abi").native;
 const Control = groups.Control;
 const vfs = @import("../fs/vfs/mod.zig");
-const fd_table_mod = @import("fd_table.zig");
 const elf_loader = @import("elf_loader.zig");
 const signals = @import("signals.zig");
 const futex = @import("futex.zig");
 /// Signal delivery shares the process lifecycle lock with fork and wait.
 pub const signal = @import("signal_delivery.zig");
 
-/// Linux execution context owned by a single kernel thread.
-pub const Task = @import("task.zig").Task;
-/// Per-process bound on runnable and blocked user threads.
-pub const max_tasks: usize = native.thread_capacity;
-/// Shared POSIX descriptor table.
-pub const FdTable = fd_table_mod.FdTable;
-
-/// Maximum simultaneously active + unreaped zombie processes.
-pub const max_processes: usize = native.process_capacity;
-
-/// Process execution lifecycle state.
-pub const ProcessState = enum(u8) {
-    running = 0,
-    zombie = 1,
-    detached = 2,
-};
+const state = @import("table.zig");
+/// One schedulable user thread.
+pub const Task = state.Task;
+/// A process and its shared resources.
+pub const Process = state.Process;
+/// Per-process task bound.
+pub const max_tasks = state.max_tasks;
+/// Shared descriptor table.
+pub const FdTable = state.FdTable;
+/// Maximum live and unreaped processes.
+pub const max_processes = state.max_processes;
+/// Lifecycle of a process table entry.
+pub const ProcessState = state.ProcessState;
 
 /// Linux process group and session membership.
 pub const groups = @import("groups.zig");
@@ -70,174 +64,21 @@ pub const ProcError = error{
     OutOfMemory,
 } || vfs.VfsError || elf_loader.ElfLoadError || mm_as.AddressSpaceError || ob_handle.HandleError;
 
-/// First-class Cater `Process` kernel object (`ob.ObjectType.process`).
-pub const Process = struct {
-    /// Unified intrusive kernel object header.
-    header: ob.ObjectHeader,
-    allocator: mem.Allocator,
-    pid: u32,
-    ppid: u32,
-    membership: groups.Membership = undefined,
-    started_us: u64 = 0,
-    executed: bool = false,
-    vfork_active: bool = false,
-    adopted: bool = false,
-    controlling_tty: ?*Control = null,
-    name_buf: [32]u8 = @splat(0),
-    name_len: u8 = 0,
-    state: ProcessState = .running,
-    /// Linux-encoded `wait4` exit/signal status (`(code & 0xFF) << 8` or `sig & 0x7F`).
-    wait_status: i32 = 0,
-    // Shared with signal producers under the process table lock.
-    signals: signals.State = .{},
-    timers: timers.Table = .{},
-    limits: resources.Limits = .{},
-    child_event: ?i32 = null,
-    // The lifecycle lock covers live membership and group transitions.
-    clone_mutex: @import("../core/sync/mutex.zig").Mutex = .{},
-    tasks: std.DoublyLinkedList = .{},
-    task_count: usize = 0,
-    creating_task: bool = false,
-    retired: usize = 0,
-    // Fold a departing thread into the process exactly when it leaves
-    // the list. Only a consuming final wait may update child_usage.
-    retired_usage: accounting.Usage = .{},
-    child_usage: accounting.Usage = .{},
-    last_task: ?*Task = null,
-    group_status: ?i32 = null,
-    exec_owner: ?*Task = null,
-    drained: wait_queue.WaitQueue = .{},
-    creation_mask: std.atomic.Value(u32) = .init(0o022),
-    image: *Image,
-    fd_table: FdTable,
-    handle_table: ob_handle.HandleTable,
-    cwd_lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.object_handle),
-    cwd: ?*vfs.Vnode = null,
-    /// Child transitions, caught signals and resumption share this queue.
-    child_exit_wq: wait_queue.WaitQueue = .{},
-
-    const object_vtable = ob.ObjectVTable{
-        .destroy = destroyFromHeader,
-    };
-
-    /// Borrow the calling thread's scratch page across a synchronous syscall.
-    pub fn ioBuffer(self: *Process) error{OutOfMemory}!*[4096]u8 {
-        const task = currentTask();
-        std.debug.assert(task.process == self);
-        return task.ioBuffer();
-    }
-
-    /// A group exit stops every member. Exec keeps only its initiating task.
-    pub fn leavingLocked(self: *const Process, task: *Task) bool {
-        return self.group_status != null or (self.exec_owner != null and self.exec_owner != task);
-    }
-
-    /// Find a live member while holding the lifecycle lock.
-    pub fn findTaskLocked(self: *Process, tid: u32) ?*Task {
-        var node = self.tasks.first;
-        while (node) |n| : (node = n.next) {
-            const task = Task.fromNode(n);
-            if (!task.exiting and task.tid == tid) return task;
-        }
-        return null;
-    }
-
-    /// Safely downcasts a generic `*ob.ObjectHeader` to `*Process`.
-    pub fn fromHeader(hdr: *ob.ObjectHeader) ?*Process {
-        return hdr.downcast(Process, .process);
-    }
-
-    /// Increments the atomic reference count on this `Process`.
-    pub fn retain(self: *Process) void {
-        self.header.retain();
-    }
-
-    /// Decrements the reference count and destroys the `Process` upon reaching zero.
-    pub fn release(self: *Process) void {
-        self.header.release();
-    }
-
-    /// Returns the process's short name slice.
-    pub fn name(self: *const Process) []const u8 {
-        return self.name_buf[0..self.name_len];
-    }
-
-    /// Pin the working directory for a walk. Null denotes the global root.
-    pub fn retainCwd(self: *Process) ?*vfs.Vnode {
-        const guard = self.cwd_lock.lock();
-        defer self.cwd_lock.unlock(guard);
-        if (self.cwd) |dir| dir.retain();
-        return self.cwd;
-    }
-
-    /// Borrow a directory and replace the process reference atomically.
-    pub fn setCwd(self: *Process, dir: ?*vfs.Vnode) void {
-        if (dir) |node| node.retain();
-        const guard = self.cwd_lock.lock();
-        const old = self.cwd;
-        self.cwd = dir;
-        self.cwd_lock.unlock(guard);
-        if (old) |node| node.release();
-    }
-
-    fn setName(self: *Process, label: []const u8) void {
-        const base = if (mem.lastIndexOfScalar(u8, label, '/')) |idx|
-            label[idx + 1 ..]
-        else
-            label;
-        const n = @min(base.len, self.name_buf.len);
-        @memcpy(self.name_buf[0..n], base[0..n]);
-        self.name_len = @intCast(n);
-    }
-
-    fn destroyFromHeader(hdr: *ob.ObjectHeader) void {
-        const self: *Process = @fieldParentPtr("header", hdr);
-        const alloc = self.allocator;
-        if (self.cwd) |dir| dir.release();
-        self.fd_table.closeAll();
-        self.handle_table.deinit();
-        std.debug.assert(self.retired == 0 and self.task_count == 0);
-        if (self.last_task) |last| last.destroyExited();
-        self.image.release();
-        alloc.destroy(self);
-    }
-};
-
-var proc_table_lock: spinlock.IrqSpinLock = spinlock.IrqSpinLock.init(.object_handle);
-var proc_table: [max_processes]?*Process = @splat(null);
+const proc_table_lock = state.lifecycleLock();
 var next_pid: std.atomic.Value(u32) = .init(1);
 // Only the lifecycle lock publishes IDs. Failed launches leave no trace.
 var last_published_tid: u32 = 0;
 var retired_tasks: std.DoublyLinkedList = .{};
 var reaper_wait: wait_queue.WaitQueue = .{};
 
-/// Serialize signal publication, parent changes and child state transitions.
-pub fn lifecycleLock() *spinlock.IrqSpinLock {
-    return &proc_table_lock;
-}
-
-/// Iterate over membership while the caller holds the lifecycle lock.
-pub fn tableLocked() []const ?*Process {
-    return &proc_table;
-}
-
-/// Borrow a process only until the caller releases the lifecycle lock.
-pub fn findLocked(pid: u32) ?*Process {
-    for (&proc_table) |slot| {
-        const p = slot orelse continue;
-        if (p.pid == pid and p.state != .detached) return p;
-    }
-    return null;
-}
-
-/// Thread IDs share the PID allocator, so tkill can search the live groups.
-pub fn findTaskLocked(tid: u32) ?*Task {
-    for (&proc_table) |slot| {
-        const p = slot orelse continue;
-        if (p.findTaskLocked(tid)) |task| return task;
-    }
-    return null;
-}
+/// Serialize changes to process membership and signals.
+pub const lifecycleLock = state.lifecycleLock;
+/// Borrow the process table under the lifecycle lock.
+pub const tableLocked = state.tableLocked;
+/// Find a process under the lifecycle lock.
+pub const findLocked = state.findLocked;
+/// Find a task under the lifecycle lock.
+pub const findTaskLocked = state.findTaskLocked;
 
 /// Capture one process list under the membership lock. The caller owns
 /// the destination in kernel memory and copies to userspace after release.
@@ -245,7 +86,7 @@ pub fn snapshot(records: []native.ProcessInfo) error{}!usize {
     const guard = proc_table_lock.lock();
     defer proc_table_lock.unlock(guard);
     var n: usize = 0;
-    for (&proc_table) |entry| {
+    for (state.slotsLocked()) |entry| {
         const p = entry orelse continue;
         if (n == records.len) break;
         if (p.state == .detached) continue;
@@ -328,34 +169,28 @@ pub fn reapDetached(_: usize) void {
             proc_table_lock.unlock(done);
             continue;
         }
-        for (&proc_table) |*slot| {
+        for (state.slotsLocked()) |*slot| {
             const child = slot.* orelse continue;
             if (child.state != .detached) continue;
             slot.* = null;
             proc_table_lock.unlock(guard);
             child.release();
             break;
-        } else reaper_wait.sleepLocked(&proc_table_lock, guard);
+        } else reaper_wait.sleepLocked(proc_table_lock, guard);
     }
 }
 
-/// Returns the `*Process` owning the currently executing thread, or `null` for kernel threads.
-pub fn current() ?*Process {
-    if (scheduler.currentThread().user_context == null) return null;
-    return currentTask().process;
-}
-
-/// Borrow the execution context while handling a U-mode operation.
-pub fn currentTask() *Task {
-    return @ptrCast(@alignCast(scheduler.currentThread().user_context.?));
-}
+/// Current process or null on a kernel thread.
+pub const current = state.current;
+/// Current task of a user thread.
+pub const currentTask = state.currentTask;
 
 /// Returns the number of live (running + zombie) processes in the global table.
 pub fn activeCount() u32 {
     const guard = proc_table_lock.lock();
     defer proc_table_lock.unlock(guard);
     var count: u32 = 0;
-    for (&proc_table) |slot| {
+    for (state.slotsLocked()) |slot| {
         if (slot != null) count += 1;
     }
     return count;
@@ -366,7 +201,7 @@ pub fn population() struct { count: u32, last_tid: u32 } {
     const guard = proc_table_lock.lock();
     defer proc_table_lock.unlock(guard);
     var count: u32 = 0;
-    for (&proc_table) |slot| {
+    for (state.slotsLocked()) |slot| {
         const owner = slot orelse continue;
         if (owner.state != .detached) count += 1;
     }
@@ -377,7 +212,7 @@ pub fn population() struct { count: u32, last_tid: u32 } {
 pub fn resetPidCounterIfEmpty() void {
     const guard = proc_table_lock.lock();
     defer proc_table_lock.unlock(guard);
-    for (&proc_table) |slot| {
+    for (state.slotsLocked()) |slot| {
         if (slot != null) return;
     }
     last_published_tid = 0;
@@ -423,7 +258,7 @@ pub fn spawnFromVfs(
     htab.setIrqHooks(hal.Cpu.saveAndDisableIrq, hal.Cpu.restoreIrq);
 
     proc.* = .{
-        .header = ob.ObjectHeader.init(.process, &Process.object_vtable),
+        .header = Process.newHeader(),
         .allocator = gpa,
         .pid = next_pid.fetchAdd(1, .monotonic),
         .ppid = if (parent) |p| p.pid else 0,
@@ -505,7 +340,7 @@ fn start(proc: *Process, frame: hal.Trap.TrapFrame, kind: Start) ProcError!void 
         defer proc_table_lock.unlock(guard);
         // Publish the initial task, inherited signal state and membership
         // in one transaction. Group sends must never see a partial process.
-        for (&proc_table) |*slot| {
+        for (state.slotsLocked()) |*slot| {
             if (slot.* != null) continue;
             if (kind == .fresh or kind == .initial) {
                 proc.membership = .initial(proc.pid);
@@ -605,7 +440,7 @@ pub fn spawnRawUmodeTest(name_label: []const u8, code_bytes: []const u8) ProcErr
     htab.setIrqHooks(hal.Cpu.saveAndDisableIrq, hal.Cpu.restoreIrq);
 
     proc.* = .{
-        .header = ob.ObjectHeader.init(.process, &Process.object_vtable),
+        .header = Process.newHeader(),
         .allocator = gpa,
         .pid = next_pid.fetchAdd(1, .monotonic),
         .ppid = 0,
@@ -649,7 +484,7 @@ pub fn cloneProcess(parent: *Process, parent_frame: *const hal.Trap.TrapFrame, o
     try child_htab.cloneFrom(&parent.handle_table);
 
     child.* = .{
-        .header = ob.ObjectHeader.init(.process, &Process.object_vtable),
+        .header = Process.newHeader(),
         .allocator = gpa,
         .pid = next_pid.fetchAdd(1, .monotonic),
         .ppid = parent.pid,
@@ -690,7 +525,7 @@ fn waitVfork(parent: *Process, child_pid: u32) void {
             proc_table_lock.unlock(guard);
             exitCurrentSignal(posix_abi.SIGKILL);
         }
-        parent.child_exit_wq.sleepLocked(&proc_table_lock, guard);
+        parent.child_exit_wq.sleepLocked(proc_table_lock, guard);
     }
 }
 
@@ -786,7 +621,7 @@ fn waitForSiblings(proc: *Process, survivors: usize) void {
             proc_table_lock.unlock(guard);
             return;
         }
-        proc.drained.sleepLocked(&proc_table_lock, guard);
+        proc.drained.sleepLocked(proc_table_lock, guard);
     }
 }
 
@@ -868,11 +703,11 @@ fn terminateCurrent(status: i32, group: bool) noreturn {
         // Reparent any living/zombie children to PID 1 (init) and wake init if any are zombies.
         var init_proc: ?*Process = null;
         var reparented_zombie = false;
-        for (&proc_table) |maybe_p| {
+        for (state.slotsLocked()) |maybe_p| {
             const p = maybe_p orelse continue;
             if (p.pid == 1 and p != proc) init_proc = p;
         }
-        for (&proc_table) |maybe_p| {
+        for (state.slotsLocked()) |maybe_p| {
             const p = maybe_p orelse continue;
             if (p.ppid == proc.pid) {
                 p.ppid = 1;
@@ -911,7 +746,7 @@ pub fn waitChild(parent: *Process, request: children.Request) ProcError!children
     const selector = request.selector.resolve(parent.membership.pgid);
     while (true) {
         var eligible = false;
-        for (&proc_table) |*slot| {
+        for (state.slotsLocked()) |*slot| {
             const child = slot.* orelse continue;
             if (child.ppid != parent.pid or child.state == .detached) continue;
             if (!selector.matches(child.pid, child.membership.pgid)) continue;
@@ -951,7 +786,7 @@ pub fn waitChild(parent: *Process, request: children.Request) ProcError!children
             proc_table_lock.unlock(guard);
             return error.Interrupted;
         }
-        parent.child_exit_wq.sleepLocked(&proc_table_lock, guard);
+        parent.child_exit_wq.sleepLocked(proc_table_lock, guard);
         guard = proc_table_lock.lock();
     }
 }
@@ -962,7 +797,7 @@ pub fn waitAndReapKernelChild(child: *Process) i32 {
         const guard = proc_table_lock.lock();
         if (child.state == .zombie) {
             const wstatus = child.wait_status;
-            for (&proc_table) |*slot| {
+            for (state.slotsLocked()) |*slot| {
                 if (slot.* == child) {
                     slot.* = null;
                     break;

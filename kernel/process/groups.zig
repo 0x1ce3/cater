@@ -4,52 +4,15 @@
 
 const std = @import("std");
 const abi = @import("cater_abi").posix;
-const proc = @import("process.zig");
+const proc = @import("table.zig");
 const Process = proc.Process;
 const lock = proc.lifecycleLock;
 
-/// Process-wide membership survives exec and the group leader's exit.
-pub const Membership = struct {
-    pgid: u32,
-    sid: u32,
-
-    /// A session leader is also the leader of its initial process group.
-    pub fn initial(pid: u32) Membership {
-        return .{ .pgid = pid, .sid = pid };
-    }
-};
-
-/// Process-visible terminal association. A console or PTY embeds this
-/// record for its entire lifetime. Both callbacks run under the lifecycle
-/// lock and must neither sleep nor acquire that lock recursively.
-pub const Control = struct {
-    session: u32 = 0,
-    foreground_group: u32 = 0,
-    releaseLocked: *const fn (*Control) void,
-    membershipChangedLocked: *const fn (*Control) void,
-
-    /// Link the session leader before it can become runnable.
-    pub fn attachLocked(self: *Control, leader: *Process) void {
-        std.debug.assert(leader.controlling_tty == null and self.session == 0);
-        self.session = leader.membership.sid;
-        self.foreground_group = leader.membership.pgid;
-        leader.controlling_tty = self;
-    }
-
-    /// Clear every borrowed association before a PTY slot may be reused.
-    pub fn clearLocked(self: *Control) u32 {
-        const fg = self.foreground_group;
-        if (self.session != 0) {
-            for (proc.tableLocked()) |entry| {
-                const target = entry orelse continue;
-                if (target.controlling_tty == self) target.controlling_tty = null;
-            }
-        }
-        self.session = 0;
-        self.foreground_group = 0;
-        return fg;
-    }
-};
+/// Process membership in a job and a session.
+pub const Membership = proc.Membership;
+/// Borrowed controlling-terminal association.
+pub const Control = proc.Control;
+const signal = @import("signal_delivery.zig");
 
 fn lookupLocked(caller: *Process, pid: i32) !*Process {
     if (pid < 0) return error.NoProcess;
@@ -117,18 +80,8 @@ pub fn createSession(caller: *Process) !u32 {
     return caller.pid;
 }
 
-/// A parent outside the group in the same session prevents orphaning.
-/// Reparenting to the system reaper cannot restore job control.
-pub fn orphanedLocked(pgid: u32) bool {
-    for (proc.tableLocked()) |entry| {
-        const member = entry orelse continue;
-        if (member.state != .running or member.membership.pgid != pgid or member.adopted) continue;
-        const parent = proc.findLocked(member.ppid) orelse continue;
-        if (parent.state == .running and parent.membership.sid == member.membership.sid and
-            parent.membership.pgid != pgid) return false;
-    }
-    return true;
-}
+/// Check the parent links of a group under the lifecycle lock.
+pub const orphanedLocked = proc.orphanedLocked;
 
 /// Only groups containing stopped jobs can require a hangup. Snapshot
 /// non-orphaned groups before the topology changes, then signal each newly
@@ -161,8 +114,8 @@ pub const StoppedGroups = struct {
                 if (p.state == .running and p.membership.pgid == pgid and p.signals.stopped) break;
             } else continue;
             if (!orphanedLocked(pgid)) continue;
-            proc.signal.groupLocked(pgid, abi.SIGHUP);
-            proc.signal.groupLocked(pgid, abi.SIGCONT);
+            signal.groupLocked(pgid, abi.SIGHUP);
+            signal.groupLocked(pgid, abi.SIGCONT);
         }
     }
 };

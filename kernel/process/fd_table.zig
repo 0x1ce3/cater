@@ -43,7 +43,7 @@ pub const FdTable = struct {
     slots: [max_fds]FdSlot = @splat(.{}),
     // A lower ceiling affects only future allocations. Existing entries
     // and in-flight reservations retain their numbers.
-    limit: @import("limits.zig").Setting = .capped(max_fds),
+    limit: @import("limit_state.zig").Setting = .capped(max_fds),
 
     /// Initializes an empty `FdTable`.
     pub fn init() FdTable {

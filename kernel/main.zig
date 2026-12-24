@@ -213,7 +213,7 @@ fn handleTick() void {
 }
 
 fn returnToUser(frame: *anyopaque) void {
-    process.signal.onUserReturn(frame);
+    @import("process/signal_return.zig").onUserReturn(frame);
     scheduler.resumeUser();
 }
 

@@ -7,38 +7,11 @@ const native = @import("cater_abi").native;
 const p = @import("cater_abi").posix;
 const scheduler = @import("../core/sched/scheduler.zig");
 const Counters = @import("../core/sched/runtime.zig").Counters;
-const proc = @import("process.zig");
+const proc = @import("table.zig");
 const Process = proc.Process;
 
-fn toLong(n: u64) i64 {
-    return @intCast(@min(n, std.math.maxInt(i64)));
-}
-
-/// Disjoint execution totals and the highest resident set of any one image.
-pub const Usage = struct {
-    cpu: Counters = .{},
-    peak_kib: u64 = 0,
-
-    /// Child usage includes its own collected descendants. A peak is not
-    /// additive, even for multiple children running at the same time.
-    pub fn add(self: *Usage, other: Usage) void {
-        self.cpu.add(other.cpu);
-        self.peak_kib = @max(self.peak_kib, other.peak_kib);
-    }
-
-    /// Marshal only measured fields. All other counters default to zero.
-    pub fn record(self: Usage) p.Rusage {
-        return .{
-            .ru_utime = .fromMicros(self.cpu.user_us),
-            .ru_stime = .fromMicros(self.cpu.system_us),
-            .ru_maxrss = toLong(self.peak_kib),
-            .ru_minflt = toLong(self.cpu.minor_faults),
-            .ru_majflt = toLong(self.cpu.major_faults),
-            .ru_nvcsw = toLong(self.cpu.voluntary),
-            .ru_nivcsw = toLong(self.cpu.involuntary),
-        };
-    }
-};
+/// Accumulated CPU counters and peak resident memory.
+pub const Usage = proc.Usage;
 
 /// Pin one image while looking up the PID. Drop the lifecycle lock
 /// before the lower-ranked VM lock and before a possible final release.

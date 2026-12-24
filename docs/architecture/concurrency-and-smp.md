@@ -116,7 +116,7 @@ Waiters subscribe before checking readiness. No spinlock spans a sleep. An accep
 
 ### Thread lifetime
 
-A process owns its live [tasks](../../kernel/process/task.zig). The lifecycle lock protects membership, exit status, exec ownership and the retired task count. Creation publishes the task before it becomes runnable. A failed clone discards its unpublished stack. Shared roots require [remote invalidation](memory-management.md#shared-address-spaces) before private frames can be recycled.
+A process owns its live [tasks](../../kernel/process/table.zig). The lifecycle lock protects membership, exit status, exec ownership and the retired task count. Creation publishes the task before it becomes runnable. A failed clone discards its unpublished stack. Shared roots require [remote invalidation](memory-management.md#shared-address-spaces) before private frames can be recycled.
 
 An exiting member stops accepting signals, processes its registered robust list and clears the join word. If other members remain, it transfers its task to the reaper with interrupts masked until the final switch. The reaper waits for `on_cpu` to clear before unmapping the kernel stack. It decrements the retired count only after releasing the task. The last member waits for that count to reach zero, releases shared resources and publishes one wait status. The parent or detached-child reaper waits for the final stack before freeing the address space. Exec uses the same drain with one surviving member.
 

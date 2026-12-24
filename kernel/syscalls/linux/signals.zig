@@ -11,6 +11,7 @@ const time = @import("../../core/time.zig");
 const copy = @import("../../memory/usercopy.zig");
 const proc = @import("../../process/process.zig");
 const signal = proc.signal;
+const frames = @import("../../process/signal_return.zig");
 const Process = proc.Process;
 const Event = @import("../../process/signals.zig").Event;
 
@@ -50,11 +51,11 @@ pub fn dispatch(p: *Process, tf: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i6
             return 0;
         },
         abi.Sys.sigaltstack => {
-            const old = signal.stackAt(p, tf);
+            const old = frames.stackAt(p, tf);
             const next = if (args[0] == 0) null else blk: {
                 if (old.flags == abi.SS_ONSTACK) return neg(.EPERM);
                 const stack = copy.readUserValue(abi.SigStack, space, args[0]) catch return neg(.EFAULT);
-                break :blk signal.validateStack(stack) catch |e| return neg(if (e == error.OutOfMemory) .ENOMEM else .EINVAL);
+                break :blk frames.validateStack(stack) catch |e| return neg(if (e == error.OutOfMemory) .ENOMEM else .EINVAL);
             };
             if (args[1] != 0) copy.writeUserValue(abi.SigStack, space, args[1], &old) catch return neg(.EFAULT);
             if (next) |stack| proc.currentTask().signals.stack = stack;
@@ -112,7 +113,7 @@ pub fn dispatch(p: *Process, tf: *hal.Trap.TrapFrame, nr: u64, args: [6]u64) ?i6
             return event.sig;
         },
         abi.Sys.rt_sigreturn => {
-            signal.restore(p, tf);
+            frames.restore(p, tf);
             return null;
         },
         else => return neg(.ENOSYS),
