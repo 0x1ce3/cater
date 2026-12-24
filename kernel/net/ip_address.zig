@@ -1,7 +1,36 @@
-//! Layer 3 IPv4 local-address policy. The network owner supplies a consistent
+//! Layer 3 IP address families and IPv4 local-address policy. The network owner supplies a consistent
 //! lease snapshot. These helpers hold no mutable state and use host byte order.
 
 const native = @import("cater_abi").native;
+
+const Address6 = @import("cater_abi").ipv6.Address;
+
+/// A transport-independent address. The tag keeps unrelated port spaces apart.
+pub const Ip = union(enum) {
+    v4: u32,
+    v6: Address6,
+
+    /// An exact match includes the address family.
+    pub fn eql(self: Ip, other: Ip) bool {
+        return switch (self) {
+            .v4 => |a| other == .v4 and a == other.v4,
+            .v6 => |a| other == .v6 and a.eql(other.v6),
+        };
+    }
+
+    /// Wildcard for a new unbound socket in the same family.
+    pub fn any(self: Ip) Ip {
+        return if (self == .v4) .{ .v4 = 0 } else .{ .v6 = .any };
+    }
+
+    /// A wildcard overlaps every binding in the same address family.
+    pub fn overlaps(self: Ip, other: Ip) bool {
+        return switch (self) {
+            .v4 => |a| other == .v4 and (a == 0 or other.v4 == 0 or a == other.v4),
+            .v6 => |a| other == .v6 and (a.isAny() or other.v6.isAny() or a.eql(other.v6)),
+        };
+    }
+};
 
 /// Unicast loopback aliases exclude the network and broadcast endpoints.
 pub fn loopback(ip: u32) bool {

@@ -76,11 +76,25 @@ pub const Socket = struct {
         return if (self.transport == .routing) &self.transport.routing else null;
     }
 
+    fn localFromFile(file: *FileObject) ?*local_transport.Endpoint {
+        const socket = fromFile(file) orelse return null;
+        return socket.localEndpoint();
+    }
+
     /// Initialize the endpoint in its permanent storage before publishing it.
-    pub fn createLocal(allocator: std.mem.Allocator, kind: u32, nonblock: bool) !*FileObject {
+    pub fn createLocal(allocator: std.mem.Allocator, kind: u32, nonblock: bool) error{OutOfMemory}!*FileObject {
         const file = try create(allocator, false, false);
         const socket = fromFile(file).?;
-        socket.local = .{ .owner = socket, .kind = kind };
+        socket.local = .{ .kind = kind, .owner = .{
+            .ino = socket.node.ino,
+            .allocator = allocator,
+            .pass_credentials = &socket.pass_credentials,
+            .send_timeout = &socket.send_timeout,
+            .receive_timeout = &socket.receive_timeout,
+            .nonblocking = &socket.nonblocking,
+            .create = createLocal,
+            .lookup = localFromFile,
+        } };
         socket.receive_timeout.store(0, .monotonic);
         socket.nonblocking.store(nonblock, .monotonic);
         socket.localEndpoint().?.register();

@@ -7,7 +7,7 @@ const links = @import("cater_abi").net_link;
 const Address6 = @import("cater_abi").ipv6.Address;
 const ip4 = @import("ip_address.zig");
 const groups = @import("ip_group.zig");
-const Ip = @import("tcp/table.zig").Ip;
+const Ip = ip4.Ip;
 const Config = @import("ipv6/autoconf.zig").Config;
 
 /// Route data borrowed from a single adapter during selection.

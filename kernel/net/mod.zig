@@ -14,365 +14,96 @@ const Mutex = @import("../core/sync/mutex.zig").Mutex;
 const IrqSpinLock = @import("../core/sync/spinlock.zig").IrqSpinLock;
 const WaitQueue = @import("../core/sync/wait_queue.zig").WaitQueue;
 const Stack = @import("ipv4/mod.zig").Stack;
-const Stack6 = @import("ipv6/mod.zig").Stack;
 const Address6 = @import("cater_abi").ipv6.Address;
-const tcp = @import("tcp/mod.zig");
 const streams = @import("tcp/table.zig");
-const TcpFlow = streams.Flow;
 /// A bound TCP socket. Only the interface mutex may mutate its queues.
 pub const TcpListener = streams.Listener;
-const udp = @import("udp/mod.zig");
 
 const links = @import("cater_abi").net_link;
 const routes = @import("route.zig");
 const status = @import("status.zig");
 
-// The boot CPU publishes this immutable inventory only after every worker
-// has a stable home. Protocol state and both families' shared tables are
-// serialized by one sleepable mutex. IRQ dispatch never takes that lock.
-const Network = struct {
-    lock: Mutex = .{},
-    interfaces: [links.capacity]*Interface = undefined,
-    count: usize = 0,
-    udp4: udp.Table = .{ .notify = io_wait.notify },
-    udp6: @import("udp/udp6.zig").Table = .{ .notify = io_wait.notify },
-    tcp4: streams.Table = .{ .allocate = Interface.incoming, .notify = io_wait.notify },
-    tcp6: streams.Table = .{ .allocate = Interface.incoming, .notify = io_wait.notify },
+const interfaces = @import("interface.zig");
+const Network = interfaces.Network;
+const first = interfaces.first;
+const lockRoute = interfaces.lockRoute;
+/// The immutable link identity and mutable protocol stacks.
+pub const Interface = interfaces.Interface;
+/// Match a link index against the published inventory.
+pub const present = interfaces.present;
+/// Default query timeout.
+pub const timeout_us = interfaces.timeout_us;
+/// Acquire the network mutex and borrow the default link.
+pub const lockInterface = interfaces.lockInterface;
+/// Resolve a route under the network mutex.
+pub const selectLocked = interfaces.selectLocked;
 
-    fn all(self: *const Network) []const *Interface {
-        return self.interfaces[0..self.count];
-    }
-
-    // A connected datagram retains the selected link, even on networks
-    // with identical addresses. The primary stack also serves loopback.
-    fn owner(self: *const Network, index: u32) *Interface {
-        return self.interfaces[links.slotForIndex(index) orelse 0];
-    }
-
-    fn hardware(self: *const Network, index: u32) ?*Interface {
-        const slot = links.slotForIndex(index) orelse return null;
-        if (slot >= self.count or self.interfaces[slot].device == null) return null;
-        return self.interfaces[slot];
-    }
-
-    fn select(self: *Network, fixed: u32, source: streams.Ip, target: streams.Ip) !*Interface {
-        var candidates: [links.capacity]routes.Link = undefined;
-        var count: usize = 0;
-        for (self.all()) |iface| {
-            if (iface.device == null) continue;
-            if (iface.failed) {
-                if (iface.index == fixed) return error.IoError;
-                continue;
+fn protocolTimer(arg: usize) void {
+    const self: *Interface = @ptrFromInt(arg);
+    var next_check = time.uptimeUs() + timeout_us;
+    while (true) {
+        self.lock.lock();
+        const now = time.uptimeUs();
+        const len = if (self.device != null) self.stack.tick(now, &self.tx) else 0;
+        if (!self.failed and len > 0) self.transmit(len) catch {
+            log.err(.net, "DHCP transmission failed", .{});
+        };
+        // Drain a bounded batch to keep query responses timely when
+        // several sockets have joined the same link at once.
+        if (!self.failed and self.device != null) {
+            for (0..8) |_| {
+                const size = self.stack6.tick(now, &self.tx);
+                if (size == 0) break;
+                self.transmit(size) catch break;
             }
-            candidates[count] = .{
-                .index = iface.index,
-                .address = iface.stack.address,
-                .mask = iface.stack.mask,
-                .gateway = iface.stack.gateway,
-                .ipv6 = &iface.stack6.config.info,
-            };
-            count += 1;
-        }
-        const id = try routes.select(candidates[0..count], fixed, source, target);
-        const iface = self.interfaces[links.slotForIndex(id).?];
-        if (iface.failed) return error.IoError;
-        return iface;
-    }
-};
-
-var registry = std.atomic.Value(?*Network).init(null);
-
-fn first() ?*Interface {
-    const network = registry.load(.acquire) orelse return null;
-    return network.interfaces[0];
-}
-
-/// Look up a real hardware link without borrowing configuration data.
-pub fn present(index: u32) bool {
-    const network = registry.load(.acquire) orelse return false;
-    return index == links.loopback or network.hardware(index) != null;
-}
-
-/// Borrow the owner for a datagram operation already holding the
-/// shared network mutex. A worker may only change routes under this lock.
-pub fn selectLocked(fixed: u32, source: streams.Ip, target: streams.Ip) !*Interface {
-    const network = registry.load(.acquire) orelse return error.NoDevice;
-    return network.select(fixed, source, target);
-}
-
-/// Compare assigned addresses, most-specific routes and default gateways
-/// under the same mutex that protects the eventual port allocation.
-pub fn lockRoute(fixed: u32, source: streams.Ip, target: streams.Ip) !*Interface {
-    const network = registry.load(.acquire) orelse return error.NoDevice;
-    network.lock.lock();
-    errdefer network.lock.unlock();
-    return network.select(fixed, source, target);
-}
-
-/// Default datagram and probe timeout in microseconds.
-pub const timeout_us = 1_000_000;
-
-/// One physical link, its local route and both protocol stacks.
-pub const Interface = struct {
-    index: u32,
-    device: ?net.Device,
-    allocator: std.mem.Allocator,
-    stack: Stack,
-    stack6: Stack6,
-    lock: *Mutex,
-    rx: net.Frame = undefined,
-    tx: net.Frame = undefined,
-    received: u64 = 0,
-    sent: u64 = 0,
-    received_bytes: u64 = 0,
-    sent_bytes: u64 = 0,
-    rx_multicast: u64 = 0,
-    failed: bool = false,
-
-    event_lock: IrqSpinLock = IrqSpinLock.init(.ipc_channel),
-    waiters: WaitQueue = .{},
-    pending: bool = false,
-    interrupts: std.atomic.Value(u64) = .init(0),
-
-    fn signal(self: *Interface) void {
-        const guard = self.event_lock.lock();
-        self.pending = true;
-        _ = self.waiters.wakeOne();
-        self.event_lock.unlock(guard);
-    }
-
-    fn waitForWork(self: *Interface) void {
-        while (true) {
-            const guard = self.event_lock.lock();
-            if (self.pending) {
-                self.pending = false;
-                self.event_lock.unlock(guard);
-                return;
+            for (0..8) |_| {
+                const size = self.stack.membershipFrame(now, &self.tx);
+                if (size == 0) break;
+                self.transmit(size) catch break;
             }
-            self.waiters.sleepLocked(&self.event_lock, guard);
         }
-    }
-
-    /// Subscribe under the predicate lock. No spinlock crosses the mutex
-    /// release or reacquisition, and a notification in between stays latched.
-    pub fn waitUntil(self: *Interface, key: *const anyopaque, deadline: u64) error{Interrupted}!void {
-        var keys: [2]usize = undefined;
-        var waiter = io_wait.Waiter{ .keys = &keys };
-        waiter.watch(key);
+        stream_api.serviceTcp(self, time.uptimeUs()) catch {
+            log.err(.net, "TCP transmission failed", .{});
+        };
+        // Keep servicing deferred frees after a device failure.
+        self.stack.ports.reap(self.allocator);
+        self.stack6.ports.reap(self.allocator);
+        const stop = self.failed and self.stack.connections.empty() and self.stack6.connections.empty() and self.stack.ports.empty() and self.stack6.ports.empty();
+        // A missed initial RX notification can leave a level-triggered
+        // device asserted through multiple DHCP retries. Re-arm it and
+        // request one ring drain without inflating the IRQ statistics.
+        const check_rx = self.device != null and !self.failed and self.stack.address == 0 and now >= next_check;
+        if (check_rx) {
+            self.device.?.acknowledge();
+            next_check = now + timeout_us;
+        }
         self.lock.unlock();
-        const result = waiter.waitInterruptible(deadline);
-        waiter.cancel();
+        if (check_rx) self.signal();
+        if (stop) return;
+        scheduler.sleepMs(50);
+    }
+}
+
+fn worker(arg: usize) void {
+    const self: *Interface = @ptrFromInt(arg);
+    // An AP may run this worker immediately after spawn. Do not start
+    // DHCP until the BSP has published the interface and enabled its IRQ.
+    self.waitForWork();
+    _ = scheduler.spawn("net-timer", protocolTimer, arg, 0) catch {
         self.lock.lock();
-        return result;
-    }
-
-    fn fail(self: *Interface) void {
-        if (!self.failed) {
-            self.failed = true;
-            self.stack.wakeAll();
-            self.stack6.wakeAll();
-        }
-    }
-
-    /// Dispatch host-local replies before handing a frame to Ethernet.
-    pub fn transmit(self: *Interface, len: usize) net.Error!void {
-        if (len == 0) return;
-        const ipv6 = len >= 14 and std.mem.readInt(u16, self.tx[12..14], .big) == 0x86dd;
-        if (ipv6) {
-            if (self.stack6.dispatchLocal(&self.tx, len, &self.rx, time.uptimeUs())) return;
-        } else if (self.stack.dispatchLocal(&self.tx, len, &self.rx, time.uptimeUs())) return;
-        const device = self.device orelse return error.IoError;
-        errdefer self.fail();
-        try device.send(self.tx[0..len]);
-        if (ipv6) self.stack6.config.info.tx +%= 1;
-        self.sent +%= 1;
-        self.sent_bytes +%= len;
-    }
-
-    fn drain(self: *Interface) net.Error!bool {
-        self.lock.lock();
-        defer self.lock.unlock();
-        if (self.failed) return error.IoError;
-        errdefer self.fail();
-        // Bound each pass so other CPUs can still query or use the interface.
-        for (0..16) |_| {
-            const n = try self.device.?.receive(&self.rx) orelse return false;
-            self.received +%= 1;
-            self.received_bytes +%= n;
-            if (n >= 6 and self.rx[0] & 1 != 0 and !std.mem.allEqual(u8, self.rx[0..6], 0xff))
-                self.rx_multicast +%= 1;
-            const len = if (n >= 14 and std.mem.readInt(u16, self.rx[12..14], .big) == 0x86dd)
-                self.stack6.receive(self.rx[0..n], time.uptimeUs(), &self.tx)
-            else
-                self.stack.receive(self.rx[0..n], time.uptimeUs(), &self.tx);
-            if (len > 0) try self.transmit(len);
-        }
-        return true;
-    }
-
-    /// Send a prepared segment under the interface mutex. The scratch frame belongs to this interface.
-    pub fn sendTcp(self: *Interface, flow: *const TcpFlow, size: usize) net.Error!void {
-        if (size == 0) return;
-        const len = switch (flow.target) {
-            .v4 => self.stack.wrapTcp(flow, size, &self.tx),
-            .v6 => self.stack6.wrapTcp(flow, size, &self.tx),
-        };
-        try self.transmit(len);
-    }
-
-    fn connections(self: *Interface, target: streams.Ip) *streams.Table {
-        return if (target == .v6) self.stack6.connections else self.stack.connections;
-    }
-
-    fn newStream(self: *Interface, target: streams.Ip, port: u16, local: u16) !*TcpStream {
-        const stream = try self.allocator.create(TcpStream);
-        stream.iface = self;
-        stream.flow = .{ .target = target, .source = target.any(), .client = .{ .port = port, .local = local, .buffers = &stream.buffers } };
-        stream.reading = false;
-        stream.error_reported = false;
-        stream.writing = false;
-        stream.retire_at = 0;
-        return stream;
-    }
-
-    fn incoming(table: *streams.Table, link: u32, target: streams.Ip, request: tcp.Opening) ?*TcpFlow {
-        _ = table;
-        const network = registry.load(.acquire) orelse return null;
-        const iface = network.interfaces[links.slotForIndex(link) orelse return null];
-        const stream = iface.newStream(target, request.remote, request.local) catch return null;
-        return &stream.flow;
-    }
-
-    // Final handle release can happen under a spinlock. Only this thread or
-    // a new connect, under the interface mutex, may retire the backing store.
-    fn serviceTcp(self: *Interface, now: u64) net.Error!void {
-        try self.serviceTable(self.stack.connections, now);
-        try self.serviceTable(self.stack6.connections, now);
-    }
-
-    fn serviceTable(self: *Interface, table: *streams.Table, now: u64) net.Error!void {
-        for (&table.flows) |*slot| {
-            const flow = slot.* orelse continue;
-            if (flow.link == self.index) try self.serviceFlow(flow, now);
-        }
-        for (&table.bindings) |*slot| {
-            const server = slot.* orelse continue;
-            if (server.dropped.load(.acquire) and server.pending == 0) {
-                slot.* = null;
-                self.allocator.destroy(server);
-            }
-        }
-    }
-
-    fn serviceFlow(self: *Interface, flow: *TcpFlow, now: u64) net.Error!void {
-        const client = &flow.client;
-        const stream: *TcpStream = @fieldParentPtr("flow", flow);
-        if (flow.listener) |server| {
-            // Pending children are owned exclusively by the interface.
-            // Only accept transfers ownership to a reference-counted file.
-            if (server.dropped.load(.acquire) or client.failed != null or self.failed) {
-                if (!self.failed and client.failed == null) try self.sendTcp(flow, client.abort(flow.segment(&self.tx)));
-                self.connections(flow.target).detach(flow, now);
-                self.allocator.destroy(stream);
-                return;
-            }
-        } else if (flow.dropped.load(.acquire)) {
-            // An active open can lose its last fd before neighbor resolution or SYN completes.
-            // No FIN is possible until the stream has entered ESTABLISHED.
-            if (!client.connected) {
-                self.connections(flow.target).detach(flow, now);
-                self.allocator.destroy(stream);
-                return;
-            }
-            if (!self.failed and client.failed == null and !client.complete()) {
-                if (stream.retire_at == 0) stream.retire_at = now + stream_timeout_us;
-                if (now >= stream.retire_at or client.buffered != 0 or client.sparse != 0) {
-                    try self.sendTcp(flow, client.abort(flow.segment(&self.tx)));
-                } else if (!client.sent_fin and !client.fin_pending) {
-                    try self.sendTcp(flow, client.shutdown(now, flow.segment(&self.tx)));
-                }
-            }
-            if (self.failed or client.failed != null or client.complete()) {
-                self.connections(flow.target).detach(flow, now);
-                self.allocator.destroy(stream);
-                return;
-            }
-        }
-        if (self.failed) return;
-        const len = switch (flow.target) {
-            .v4 => self.stack.tickTcp(flow, now, &self.tx),
-            .v6 => self.stack6.tickTcp(flow, now, &self.tx),
-        };
-        if (len != 0) try self.transmit(len);
-    }
-
-    fn protocolTimer(arg: usize) void {
-        const self: *Interface = @ptrFromInt(arg);
-        var next_check = time.uptimeUs() + timeout_us;
-        while (true) {
-            self.lock.lock();
-            const now = time.uptimeUs();
-            const len = if (self.device != null) self.stack.tick(now, &self.tx) else 0;
-            if (!self.failed and len > 0) self.transmit(len) catch {
-                log.err(.net, "DHCP transmission failed", .{});
-            };
-            // Drain a bounded batch to keep query responses timely when
-            // several sockets have joined the same link at once.
-            if (!self.failed and self.device != null) {
-                for (0..8) |_| {
-                    const size = self.stack6.tick(now, &self.tx);
-                    if (size == 0) break;
-                    self.transmit(size) catch break;
-                }
-                for (0..8) |_| {
-                    const size = self.stack.membershipFrame(now, &self.tx);
-                    if (size == 0) break;
-                    self.transmit(size) catch break;
-                }
-            }
-            self.serviceTcp(time.uptimeUs()) catch {
-                log.err(.net, "TCP transmission failed", .{});
-            };
-            // Keep servicing deferred frees after a device failure.
-            self.stack.ports.reap(self.allocator);
-            self.stack6.ports.reap(self.allocator);
-            const stop = self.failed and self.stack.connections.empty() and self.stack6.connections.empty() and self.stack.ports.empty() and self.stack6.ports.empty();
-            // A missed initial RX notification can leave a level-triggered
-            // device asserted through multiple DHCP retries. Re-arm it and
-            // request one ring drain without inflating the IRQ statistics.
-            const check_rx = self.device != null and !self.failed and self.stack.address == 0 and now >= next_check;
-            if (check_rx) {
-                self.device.?.acknowledge();
-                next_check = now + timeout_us;
-            }
-            self.lock.unlock();
-            if (check_rx) self.signal();
-            if (stop) return;
-            scheduler.sleepMs(50);
-        }
-    }
-
-    fn worker(arg: usize) void {
-        const self: *Interface = @ptrFromInt(arg);
-        // An AP may run this worker immediately after spawn. Do not start
-        // DHCP until the BSP has published the interface and enabled its IRQ.
-        self.waitForWork();
-        _ = scheduler.spawn("net-timer", protocolTimer, arg, 0) catch {
-            self.lock.lock();
-            self.fail();
-            self.lock.unlock();
-            log.err(.net, "Cannot start network timer", .{});
+        self.fail();
+        self.lock.unlock();
+        log.err(.net, "Cannot start network timer", .{});
+        return;
+    };
+    while (true) {
+        while (self.drain() catch {
+            log.err(.net, "Stopped processing packets after a device failure", .{});
             return;
-        };
-        while (true) {
-            while (self.drain() catch {
-                log.err(.net, "Stopped processing packets after a device failure", .{});
-                return;
-            }) scheduler.yield();
-            self.waitForWork();
-        }
+        }) scheduler.yield();
+        self.waitForWork();
     }
-};
+}
 
 fn byMac(_: void, a: net.Device, b: net.Device) bool {
     return std.mem.order(u8, &a.mac, &b.mac) == .lt;
@@ -395,9 +126,9 @@ fn prepare(network: *Network, device: ?net.Device, allocator: std.mem.Allocator)
     iface.stack6.config.start(mac, time.uptimeUs());
     const arg = @intFromPtr(iface);
     if (device != null) {
-        _ = try scheduler.spawn("net-rx", Interface.worker, arg, 0);
+        _ = try scheduler.spawn("net-rx", worker, arg, 0);
     } else {
-        _ = try scheduler.spawn("net-timer", Interface.protocolTimer, arg, 0);
+        _ = try scheduler.spawn("net-timer", protocolTimer, arg, 0);
     }
     network.interfaces[network.count] = iface;
     network.count += 1;
@@ -408,7 +139,7 @@ fn prepare(network: *Network, device: ?net.Device, allocator: std.mem.Allocator)
 pub fn start(devices: []net.Device, allocator: std.mem.Allocator, controller: ?@import("../drivers/irq/controller.zig").IrqController, hart_id: u32) !void {
     const network = try allocator.create(Network);
     errdefer allocator.destroy(network);
-    network.* = .{};
+    network.* = .{ .tcp4 = .{ .allocate = stream_api.incoming, .notify = io_wait.notify }, .tcp6 = .{ .allocate = stream_api.incoming, .notify = io_wait.notify } };
     std.sort.insertion(net.Device, devices, {}, byMac);
     for (devices) |device| {
         if (network.count == links.capacity) break;
@@ -417,7 +148,7 @@ pub fn start(devices: []net.Device, allocator: std.mem.Allocator, controller: ?@
         };
     }
     if (network.count == 0) try prepare(network, null, allocator);
-    registry.store(network, .release);
+    interfaces.publish(network);
     for (network.all(), 0..) |iface, slot| {
         const nic = iface.device orelse continue;
         controller.?.enableIrq(hart_id, nic.irq, 1, .{ .ethernet = @intCast(slot) });
@@ -429,7 +160,7 @@ pub fn start(devices: []net.Device, allocator: std.mem.Allocator, controller: ?@
 
 /// PCI INTx can be shared. Service all matching adapters before completion.
 pub fn handleIrq(irq: u32) bool {
-    const network = registry.load(.acquire) orelse return false;
+    const network = interfaces.inventory() orelse return false;
     var handled = false;
     for (network.all()) |iface| {
         const device = iface.device orelse continue;
@@ -454,7 +185,7 @@ pub fn snapshot() error{ NoDevice, IoError }!native.NetConfig {
 /// Preserve the numeric selector across discovery order changes. Reports
 /// failed adapters as down, so their counters remain available for diagnosis.
 pub fn linkInfo(index: u32) error{NoDevice}!native.LinkInfo {
-    const network = registry.load(.acquire) orelse return error.NoDevice;
+    const network = interfaces.inventory() orelse return error.NoDevice;
     network.lock.lock();
     defer network.lock.unlock();
     return linkInfoLocked(network, index);
@@ -474,7 +205,7 @@ pub fn snapshotTables(out: *status.Tables) void {
 
 fn captureLinks(out: *status.Snapshot, neighbors: ?*status.Neighbors) u64 {
     out.count = 0;
-    const network = registry.load(.acquire) orelse return 0;
+    const network = interfaces.inventory() orelse return 0;
     network.lock.lock();
     defer network.lock.unlock();
     const now = time.uptimeUs();
@@ -528,7 +259,7 @@ fn linkInfoLocked(network: *const Network, index: u32) error{NoDevice}!native.Li
 /// Copy addresses in packet-info index order, leaving holes for absent
 /// links. All entries observe the same generation of the DHCP leases.
 pub fn ipv4Addresses() error{NoDevice}![links.capacity + 1]u32 {
-    const network = registry.load(.acquire) orelse return error.NoDevice;
+    const network = interfaces.inventory() orelse return error.NoDevice;
     network.lock.lock();
     defer network.lock.unlock();
     var result: [links.capacity + 1]u32 = @splat(0);
@@ -541,7 +272,7 @@ pub fn ipv4Addresses() error{NoDevice}![links.capacity + 1]u32 {
 
 /// Read only the cache belonging to the requested physical device.
 pub fn linkNeighbors(index: u32, records: []native.Neighbor6) error{NoDevice}!usize {
-    const network = registry.load(.acquire) orelse return error.NoDevice;
+    const network = interfaces.inventory() orelse return error.NoDevice;
     const iface = network.hardware(index) orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
@@ -572,7 +303,7 @@ pub fn loopbackInfo() error{NoDevice}!native.LoopbackInfo {
     iface.lock.lock();
     defer iface.lock.unlock();
     var info: native.LoopbackInfo = .{};
-    for (registry.load(.acquire).?.all()) |link| {
+    for (interfaces.inventory().?.all()) |link| {
         inline for (@typeInfo(native.LoopbackInfo).@"struct".field_names) |name| @field(info, name) +%= @field(link.stack.loopback, name);
     }
     return info;
@@ -584,7 +315,7 @@ pub fn groupStats() error{NoDevice}!native.GroupStats {
     iface.lock.lock();
     defer iface.lock.unlock();
     var info: native.GroupStats = .{};
-    for (registry.load(.acquire).?.all()) |link| {
+    for (interfaces.inventory().?.all()) |link| {
         inline for (@typeInfo(native.GroupStats).@"struct".field_names) |name| @field(info, name) +%= @field(link.stack.group_stats, name);
     }
     return info;
@@ -623,7 +354,7 @@ pub fn endpoints(records: []native.EndpointInfo) error{NoDevice}!usize {
     const iface = first() orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
-    const network = registry.load(.acquire).?;
+    const network = interfaces.inventory().?;
     var count = iface.stack.tcpEndpoints(records);
     for (iface.stack.ports.slots) |slot| {
         const ep = slot orelse continue;
@@ -721,7 +452,7 @@ pub fn udp6Info(records: []native.Udp6Info) error{NoDevice}!usize {
     const iface = first() orelse return error.NoDevice;
     iface.lock.lock();
     defer iface.lock.unlock();
-    const network = registry.load(.acquire).?;
+    const network = interfaces.inventory().?;
     var count: usize = 0;
     for (iface.stack6.ports.slots) |slot| {
         const ep = slot orelse continue;
@@ -787,13 +518,6 @@ pub fn tcp6Info(records: []native.Tcp6Info) error{NoDevice}!usize {
     return iface.stack6.tcpInfo(records);
 }
 
-/// Lock the common transport tables even if the default adapter is down.
-pub fn lockInterface() !*Interface {
-    const iface = first() orelse return error.NoDevice;
-    iface.lock.lock();
-    return iface;
-}
-
 /// UDP over IPv4, with the same queue reservations as IPv6.
 pub const Datagram = @import("udp/datagram.zig").File(false);
 /// UDP over IPv6, including scoped multicast memberships.
@@ -812,7 +536,7 @@ pub fn tcpBind(local: streams.Address, backlog: ?usize) !*TcpListener {
     defer iface.lock.unlock();
     if (iface.failed) return error.IoError;
     const now = time.uptimeUs();
-    try iface.serviceTcp(now);
+    try stream_api.serviceTcp(iface, now);
     const binding = try iface.allocator.create(TcpListener);
     errdefer iface.allocator.destroy(binding);
     switch (local.ip) {
@@ -829,7 +553,7 @@ pub fn tcpBind(local: streams.Address, backlog: ?usize) !*TcpListener {
 // A failed adapter cannot invalidate a wildcard listener with another
 // live interface. Address-bound listeners must still own their source.
 fn listenerAvailable(binding: *const TcpListener) bool {
-    const network = registry.load(.acquire).?;
+    const network = interfaces.inventory().?;
     const local = binding.local;
     _ = network.select(local.device, local.ip, local.ip) catch return false;
     return true;
@@ -880,7 +604,7 @@ pub fn tcpAccept(binding: *TcpListener, wait_us: u64, dont_wait: bool) !*TcpStre
             const flow = binding.ready[0];
             if (flow.client.failed != null) {
                 const owner: *TcpStream = @fieldParentPtr("flow", flow);
-                try owner.iface.serviceFlow(flow, time.uptimeUs());
+                try stream_api.serviceFlow(owner.iface, flow, time.uptimeUs());
                 continue;
             }
             const stream: *TcpStream = @fieldParentPtr("flow", flow);
@@ -909,13 +633,13 @@ pub fn tcpConnectOn(target: streams.Ip, port: u16, binding: ?*TcpListener, dont_
     const iface = try lockRoute(device, if (binding) |b| b.local.ip else target.any(), target);
     defer iface.lock.unlock();
     if (target == .v4 and iface.stack.address == 0 and !iface.stack.isLocal(target.v4)) return error.WouldBlock;
-    try iface.serviceTcp(time.uptimeUs());
+    try stream_api.serviceTcp(iface, time.uptimeUs());
     const table = iface.connections(target);
     if (table.count() == native.tcp_capacity) return error.NoBufferSpace;
     if (binding) |bound| {
         if (bound.backlog != 0) return error.InvalidArgument;
     }
-    const stream = try iface.newStream(target, port, if (binding) |bound| bound.local.port else 0);
+    const stream = try stream_api.newStream(iface, target, port, if (binding) |bound| bound.local.port else 0);
     errdefer iface.allocator.destroy(stream);
     if (binding) |bound| stream.flow.source = bound.local.ip;
     const len = switch (target) {

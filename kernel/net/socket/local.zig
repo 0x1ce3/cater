@@ -9,7 +9,20 @@ const std = @import("std");
 const abi = @import("cater_abi").posix;
 const native = @import("cater_abi").native;
 const FileObject = @import("../../fs/vfs/file_object.zig").FileObject;
-const Socket = @import("mod.zig").Socket;
+/// Local transport access to retained socket descriptions. The adapter
+/// borrows status words from the enclosing socket and never owns a file.
+pub const Owner = struct {
+    ino: u64,
+    allocator: std.mem.Allocator,
+    pass_credentials: *std.atomic.Value(bool),
+    send_timeout: *std.atomic.Value(u64),
+    receive_timeout: *std.atomic.Value(u64),
+    nonblocking: *std.atomic.Value(bool),
+    create: *const fn (std.mem.Allocator, u32, bool) error{OutOfMemory}!*FileObject,
+    lookup: Lookup,
+};
+const Lookup = *const fn (*FileObject) ?*Endpoint;
+
 const io_wait = @import("../../core/sync/io_wait.zig");
 const time = @import("../../core/time.zig");
 const IrqSpinLock = @import("../../core/sync/spinlock.zig").IrqSpinLock;
@@ -124,8 +137,8 @@ const Queue = struct {
         return last.storage.len - last.end;
     }
 
-    fn append(self: *Queue, message: *Message, files: []const *FileObject) !void {
-        try checkAcyclic(self, files);
+    fn append(self: *Queue, message: *Message, files: []const *FileObject, lookup: Lookup) !void {
+        try checkAcyclic(self, files, lookup);
         for (files) |file| file.retain();
         @memcpy(message.files[0..files.len], files);
         message.count = files.len;
@@ -139,6 +152,7 @@ const Queue = struct {
 // it in the walk prevents sending the listener into its own accept queue.
 const Walk = struct {
     destination: *Queue,
+    lookup: Lookup,
     seen: [64]*Endpoint = undefined,
     used: usize = 0,
 
@@ -152,15 +166,14 @@ const Walk = struct {
 
     fn visit(self: *Walk, files: []const *FileObject) !void {
         for (files) |file| {
-            const socket = Socket.fromFile(file) orelse continue;
-            try self.add(socket.localEndpoint() orelse continue);
+            try self.add(self.lookup(file) orelse continue);
         }
     }
 };
 
-fn checkAcyclic(destination: *Queue, files: []const *FileObject) !void {
+fn checkAcyclic(destination: *Queue, files: []const *FileObject, lookup: Lookup) !void {
     if (files.len == 0) return;
-    var walk = Walk{ .destination = destination };
+    var walk = Walk{ .destination = destination, .lookup = lookup };
     try walk.visit(files);
     var index: usize = 0;
     while (index < walk.used) : (index += 1) {
@@ -190,7 +203,7 @@ const Link = struct {
     key: usize,
 
     fn capture(ep: *Endpoint) Link {
-        return .{ .id = ep.owner.node.ino, .key = @intFromPtr(ep) };
+        return .{ .id = ep.owner.ino, .key = @intFromPtr(ep) };
     }
 
     fn get(self: Link) ?*Endpoint {
@@ -235,7 +248,7 @@ pub fn snapshot(after: u64, records: []native.LocalSocketInfo) usize {
         else
             .idle;
         var row = native.LocalSocketInfo{
-            .id = ep.owner.node.ino,
+            .id = ep.owner.ino,
             .peer_id = if (ep.peer) |link| link.id else 0,
             .peer_pid = ep.credentials.pid,
             .kind = @intCast(ep.kind),
@@ -263,7 +276,7 @@ pub fn snapshot(after: u64, records: []native.LocalSocketInfo) usize {
 /// One endpoint per local file description. The socket owns the address
 /// storage, receive queue and any unaccepted child files. Peers are weak.
 pub const Endpoint = struct {
-    owner: *Socket,
+    owner: Owner,
     kind: u32,
     identity: names.Entry = .{},
     rx: Queue = .{},
@@ -284,7 +297,7 @@ pub const Endpoint = struct {
     pub fn register(self: *Endpoint) void {
         const guard = lock.lock();
         defer lock.unlock(guard);
-        registry.insert(&self.identity, self.owner.node.ino);
+        registry.insert(&self.identity, self.owner.ino);
     }
 
     fn attach(self: *Endpoint, other: *Endpoint, credentials: abi.Ucred) void {
@@ -411,7 +424,7 @@ pub const Endpoint = struct {
             return;
         }
         const target = try resolve(&(addr orelse return error.InvalidArgument), base, self.kind);
-        const child = try Socket.createLocal(self.owner.allocator, self.kind, false);
+        const child = try self.owner.create(self.owner.allocator, self.kind, false);
         errdefer child.release();
         const no_wait = self.owner.nonblocking.load(.monotonic);
         const limit = deadline(self.owner.send_timeout.load(.monotonic), no_wait);
@@ -441,11 +454,11 @@ pub const Endpoint = struct {
         const server = target.get() orelse return error.ConnectionRefused;
         if (server.backlog == 0 or server.rx.read_closed) return error.ConnectionRefused;
         if (server.pending_count >= server.backlog) return false;
-        const child = Socket.fromFile(file).?;
+        const endpoint = self.owner.lookup(file).?;
+        const child = endpoint.owner;
         child.pass_credentials.store(server.owner.pass_credentials.load(.monotonic), .monotonic);
         child.receive_timeout.store(server.owner.receive_timeout.load(.monotonic), .monotonic);
         child.send_timeout.store(server.owner.send_timeout.load(.monotonic), .monotonic);
-        const endpoint = child.localEndpoint().?;
         endpoint.identity.address = server.identity.address;
         self.attach(endpoint, server.listening_as);
         endpoint.attach(self, owner);
@@ -503,7 +516,7 @@ pub const Endpoint = struct {
     fn accepts(self: *Endpoint, sender: *Endpoint) bool {
         if (self.kind != abi.SOCK_DGRAM) return true;
         const link = self.peer orelse return true;
-        return link.id == sender.owner.node.ino;
+        return link.id == sender.owner.ino;
     }
 
     fn atEnd(self: *Endpoint) bool {
@@ -607,7 +620,7 @@ pub const Endpoint = struct {
             }
             if (tx.count < queue_depth) {
                 message.source = self.identity.address;
-                const result = tx.append(message, files);
+                const result = tx.append(message, files, self.owner.lookup);
                 lock.unlock(guard);
                 try result;
                 transferred = true;

@@ -6,35 +6,11 @@ const std = @import("std");
 const mem = std.mem;
 const native = @import("cater_abi").native;
 const device = @import("../../drivers/net/device.zig");
-const Address6 = @import("cater_abi").ipv6.Address;
 const tcp = @import("mod.zig");
 const tcp_capacity = native.tcp_capacity;
 
-/// An internal stream address. The tag keeps unrelated port spaces apart.
-pub const Ip = union(enum) {
-    v4: u32,
-    v6: Address6,
-
-    /// An exact match includes the address family.
-    pub fn eql(self: Ip, other: Ip) bool {
-        return switch (self) {
-            .v4 => |a| other == .v4 and a == other.v4,
-            .v6 => |a| other == .v6 and a.eql(other.v6),
-        };
-    }
-
-    /// Wildcard for a new unbound socket in the same family.
-    pub fn any(self: Ip) Ip {
-        return if (self == .v4) .{ .v4 = 0 } else .{ .v6 = .any };
-    }
-
-    fn overlaps(self: Ip, other: Ip) bool {
-        return switch (self) {
-            .v4 => |a| other == .v4 and (a == 0 or other.v4 == 0 or a == other.v4),
-            .v6 => |a| other == .v6 and (a.isAny() or other.v6.isAny() or a.eql(other.v6)),
-        };
-    }
-};
+/// Common address type used by route selection and both transports.
+pub const Ip = @import("../ip_address.zig").Ip;
 
 /// Ports stay in host order until the TCP header is serialized.
 pub const Address = struct {

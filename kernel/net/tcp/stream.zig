@@ -9,7 +9,10 @@ const tcp = @import("mod.zig");
 const streams = @import("table.zig");
 const TcpFlow = streams.Flow;
 const ObjectHeader = @import("../../objects/object.zig").ObjectHeader;
-const Interface = @import("../mod.zig").Interface;
+const interfaces = @import("../interface.zig");
+const Interface = interfaces.Interface;
+const net = @import("../../drivers/net/device.zig");
+const links = @import("cater_abi").net_link;
 
 /// Default TCP read timeout, also used for bounded transport waits.
 pub const stream_timeout_us = 8_000_000;
@@ -226,3 +229,89 @@ pub const TcpStream = struct {
         return count;
     }
 };
+
+/// Allocate stream backing storage before publication.
+pub fn newStream(self: *Interface, target: streams.Ip, port: u16, local: u16) !*TcpStream {
+    const stream = try self.allocator.create(TcpStream);
+    stream.iface = self;
+    stream.flow = .{ .target = target, .source = target.any(), .client = .{ .port = port, .local = local, .buffers = &stream.buffers } };
+    stream.reading = false;
+    stream.error_reported = false;
+    stream.writing = false;
+    stream.retire_at = 0;
+    return stream;
+}
+
+/// Allocate an inbound connection under the interface mutex.
+pub fn incoming(table: *streams.Table, link: u32, target: streams.Ip, request: tcp.Opening) ?*TcpFlow {
+    _ = table;
+    const network = interfaces.inventory() orelse return null;
+    const iface = network.interfaces[links.slotForIndex(link) orelse return null];
+    const stream = newStream(iface, target, request.remote, request.local) catch return null;
+    return &stream.flow;
+}
+
+// Final handle release can happen under a spinlock. Only this thread or
+// a new connect, under the interface mutex, may retire the backing store.
+/// Advance both transport tables under the interface mutex.
+pub fn serviceTcp(self: *Interface, now: u64) net.Error!void {
+    try serviceTable(self, self.stack.connections, now);
+    try serviceTable(self, self.stack6.connections, now);
+}
+
+fn serviceTable(self: *Interface, table: *streams.Table, now: u64) net.Error!void {
+    for (&table.flows) |*slot| {
+        const flow = slot.* orelse continue;
+        if (flow.link == self.index) try serviceFlow(self, flow, now);
+    }
+    for (&table.bindings) |*slot| {
+        const server = slot.* orelse continue;
+        if (server.dropped.load(.acquire) and server.pending == 0) {
+            slot.* = null;
+            self.allocator.destroy(server);
+        }
+    }
+}
+
+/// Advance a connection and reclaim detached storage when safe.
+pub fn serviceFlow(self: *Interface, flow: *TcpFlow, now: u64) net.Error!void {
+    const client = &flow.client;
+    const stream: *TcpStream = @fieldParentPtr("flow", flow);
+    if (flow.listener) |server| {
+        // Pending children are owned exclusively by the interface.
+        // Only accept transfers ownership to a reference-counted file.
+        if (server.dropped.load(.acquire) or client.failed != null or self.failed) {
+            if (!self.failed and client.failed == null) try self.sendTcp(flow, client.abort(flow.segment(&self.tx)));
+            self.connections(flow.target).detach(flow, now);
+            self.allocator.destroy(stream);
+            return;
+        }
+    } else if (flow.dropped.load(.acquire)) {
+        // An active open can lose its last fd before neighbor resolution or SYN completes.
+        // No FIN is possible until the stream has entered ESTABLISHED.
+        if (!client.connected) {
+            self.connections(flow.target).detach(flow, now);
+            self.allocator.destroy(stream);
+            return;
+        }
+        if (!self.failed and client.failed == null and !client.complete()) {
+            if (stream.retire_at == 0) stream.retire_at = now + stream_timeout_us;
+            if (now >= stream.retire_at or client.buffered != 0 or client.sparse != 0) {
+                try self.sendTcp(flow, client.abort(flow.segment(&self.tx)));
+            } else if (!client.sent_fin and !client.fin_pending) {
+                try self.sendTcp(flow, client.shutdown(now, flow.segment(&self.tx)));
+            }
+        }
+        if (self.failed or client.failed != null or client.complete()) {
+            self.connections(flow.target).detach(flow, now);
+            self.allocator.destroy(stream);
+            return;
+        }
+    }
+    if (self.failed) return;
+    const len = switch (flow.target) {
+        .v4 => self.stack.tickTcp(flow, now, &self.tx),
+        .v6 => self.stack6.tickTcp(flow, now, &self.tx),
+    };
+    if (len != 0) try self.transmit(len);
+}
