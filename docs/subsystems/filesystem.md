@@ -89,7 +89,7 @@ The [lwext4 adapter](../../kernel/fs/ext/lwext4.zig) serves ext2,
 ext3 and ext4. Its [private C bridge](../../kernel/fs/ext/lwext4_bridge.c)
 operates on inode numbers and per-operation caches. It never registers a
 global path prefix. A sleepable mount mutex serializes the vnode cache
-and each transaction. The [offline checker](../../kernel/ext_image.zig)
+and each transaction. The [offline checker](../../tools/disk/ext.zig)
 uses the same code on host devices. The common ext signature selects
 this driver exclusively. Only host tools format external images. See the
 [guest guide](../guides/storage.md#using-ext2) and the
@@ -169,9 +169,9 @@ There are no recursive watches, unmount events or notifications for memory-mappe
 
 ## 3. Deterministic USTAR Initrd Pipeline
 
-1. `build.zig` cross-compiles the standalone userspace applications in the [build manifest](../../tools/artifacts.zig) for the selected freestanding target using `userspace/linker.ld` and `userspace/sdk/crt0_<arch>.S`.
-2. The build also constructs the [Linux fixtures](../userspace/overview.md#dynamic-linux-programs). `tools/mktar.zig` packs `/bin`, `/usr/bin`, `/lib`, `/etc` and the mountpoint directories into `initrd.tar` with `std.tar.Writer` and `mtime = 0`. Only digest-checked programs and the interpreter are extracted from the pinned archives.
-3. `tools/mkimage.zig --initrd` places `initrd.tar` at `/boot/initrd.tar` inside the 64 MiB GPT+FAT32 UEFI image alongside `/boot/cater.elf`, `/limine.conf`, and the selected Limine application in `/EFI/BOOT`.
+1. `build.zig` cross-compiles the standalone userspace applications in the [build manifest](../../tools/maintenance/artifacts.zig) for the selected freestanding target using `userspace/linker.ld` and `userspace/sdk/crt0_<arch>.S`.
+2. The build also constructs the [Linux fixtures](../userspace/overview.md#dynamic-linux-programs). `tools/image/mktar.zig` packs `/bin`, `/usr/bin`, `/lib`, `/etc` and the mountpoint directories into `initrd.tar` with `std.tar.Writer` and `mtime = 0`. Only digest-checked programs and the interpreter are extracted from the pinned archives.
+3. `tools/image/mkimage.zig --initrd` places `initrd.tar` at `/boot/initrd.tar` inside the 64 MiB GPT+FAT32 UEFI image alongside `/boot/cater.elf`, `/limine.conf`, and the selected Limine application in `/EFI/BOOT`.
 4. Limine v11 loads `/boot/initrd.tar` via `LimineModuleRequest` (`kernel/boot/limine.zig`), exposing it cleanly through `BootInfo.modules`. `mm/kernel_space.zig` maps all boot modules in HHDM before `vfs.initFromBootInfo` mounts `tarfs`.
 
 ---
@@ -180,10 +180,10 @@ There are no recursive watches, unmount events or notifications for memory-mappe
 
 ## Disk lifecycle
 
-The [launcher](../../tools/qemu_runner.zig) attaches the generated EFI
-image read-only. [FatFs](../../kernel/fat_image.zig) populates the FAT32
+The [launcher](../../tools/qemu/runner.zig) attaches the generated EFI
+image read-only. [FatFs](../../tools/disk/fat.zig) populates the FAT32
 partition within the GPT disk. Interactive data volumes are separate,
-unpartitioned files. Each [choice](../../tools/data_disk.zig) has a
+unpartitioned files. Each [choice](../../tools/qemu/data_disk.zig) has a
 dedicated path. The default is `cater-fat32.img`. A new disk is published
 atomically, without replacing an existing path. Existing disks must match
 the requested family. Rebuilding and cleaning `zig-out` leaves them intact.
@@ -261,7 +261,7 @@ atomic 512-byte writes, working flushes and an exclusive writer.
 ## Offline integrity checks
 
 [fatcheck](../guides/storage.md#checking-a-data-disk) reads a stopped disk
-into a [private snapshot](../../tools/inspect_disk.zig) and checks a second
+into a [private snapshot](../../tools/disk/inspect.zig) and checks a second
 read against its SHA-256. A mismatch produces `ImageChanged`. Matching
 reads cannot exclude a concurrent writer. No inspection operation applies
 a pending log or repairs the source.
@@ -283,13 +283,13 @@ host tools on a [raw export](../guides/storage.md#importing-and-exporting-fat-im
 
 ## Verification
 
-The [host suite](../../kernel/fs/fat/volume_test.zig) interrupts
+The [host suite](../../tools/disk/volume_test.zig) interrupts
 ten FAT32 operations at each sector write and flush and interrupts replay
 again. The test compares bytes, parent links, names and free space after
 remount. It also checks interrupted growth on all four formats, including
 the exFAT boot sector's usage percentage.
 
-The [QEMU runner](../../tools/qemu_runner.zig) interrupts a private log
+The [QEMU runner](../../tools/qemu/runner.zig) interrupts a private log
 commit after three home-sector writes. It blanks the first FAT sector and
 the root sector while retaining their committed images. The next boot must
 report replay and restore the saved data. The full self-test requires

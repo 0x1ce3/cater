@@ -18,6 +18,7 @@ pub const host_tests = [_][]const u8{
     "kernel/host_tests.zig",
     "userspace/host_tests.zig",
     "tools/host_tests.zig",
+    "tools/disk/host_tests.zig",
     // Only the source scanner needs an uncached repository walk.
-    "tools/layers.zig",
+    "tools/checks/layers.zig",
 };

@@ -5,7 +5,7 @@ const std = @import("std");
 const Arch = @import("targets.zig").Arch;
 const deps = @import("dependencies.zig");
 
-const Clock = @import("../tools/suite_report.zig").Clock;
+const Clock = @import("../tools/qemu/suite_report.zig").Clock;
 /// Select kernel test hooks independently of the userspace payload.
 pub const BootMode = enum { normal, selftest, pci_assignment };
 

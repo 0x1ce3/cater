@@ -17,7 +17,7 @@ Select one row and install those packages. The AArch64 launcher uses
 image. RISC-V uses 32 MiB banks. The x86-64 launcher uses `q35`, `-cpu max`,
 ACPI and PCI VirtIO. Prefer a split 4 MiB OVMF image with a 528 KiB variable store.
 Use `OVMF_VARS_4M.fd` or `edk2-i386-vars.fd` if supplied. When a package
-ships only the code image, the [runner](../tools/ovmf.zig) constructs an
+ships only the code image, the [runner](../tools/qemu/ovmf.zig) constructs an
 empty store in its own scratch file. A 2 MiB split OVMF image requires its
 own 128 KiB template. Each guest has separate EFI variables.
 Interactive runs share `cater-fat32.img` by default. Each [filesystem choice](guides/storage.md#choosing-a-fat-disk) uses its own image.
@@ -53,7 +53,7 @@ several sets, use separate install prefixes, for example
 `zig build -Darch=aarch64 --prefix zig-out/aarch64 -j1`.
 Do not start another build while a guest is running.
 
-> `tools/qemu_runner.zig` automatically searches standard Windows (`C:\Program Files\qemu\share\`) and Linux (`/usr/share/qemu-efi-riscv64/`, `/usr/share/AAVMF/`, `/usr/share/OVMF/`, `/usr/share/qemu/`) EDK2 paths. Override with `-Dfw-code=<path>` and `-Dfw-vars=<path>` if installed elsewhere.
+> `tools/qemu/runner.zig` automatically searches standard Windows (`C:\Program Files\qemu\share\`) and Linux (`/usr/share/qemu-efi-riscv64/`, `/usr/share/AAVMF/`, `/usr/share/OVMF/`, `/usr/share/qemu/`) EDK2 paths. Override with `-Dfw-code=<path>` and `-Dfw-vars=<path>` if installed elsewhere.
 
 To use another QEMU executable without changing your system installation,
 run `zig build test-qemu -j1 -Dqemu=/path/to/qemu-system-riscv64`.

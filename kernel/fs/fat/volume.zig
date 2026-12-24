@@ -10,8 +10,8 @@ const audit = @import("audit.zig");
 const names = @import("vfat.zig");
 const dates = @import("time.zig");
 const fields = @import("../vfs/timestamps.zig");
-const vnode = @import("../vfs/vnode.zig");
-const Error = vnode.VfsError;
+const fs_records = @import("../records.zig");
+const Error = fs_records.VfsError;
 const mem = std.mem;
 const Allocator = mem.Allocator;
 
@@ -77,7 +77,7 @@ pub const Directory = struct {
         try self.records.ensureUnusedCapacity(allocator, 1);
         const r = try allocator.create(Record);
         errdefer allocator.destroy(r);
-        r.* = .{ .parent = self, .name = try allocator.dupe(u8, name), .ino = vnode.allocIno() };
+        r.* = .{ .parent = self, .name = try allocator.dupe(u8, name), .ino = fs_records.allocIno() };
         return r;
     }
 };

@@ -8,9 +8,9 @@
 
 const std = @import("std");
 const Io = std.Io;
-const peers = @import("qemu_peers.zig");
+const peers = @import("peers.zig");
 const Choice = @import("data_disk.zig").Choice;
-const inspect_disk = @import("inspect_disk.zig");
+const inspect_disk = @import("disk_tools").inspect;
 const mem = std.mem;
 const IrqOptions = @import("irq_mode.zig").Options;
 const IrqMode = @import("irq_mode.zig").Mode;

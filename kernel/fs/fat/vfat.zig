@@ -3,11 +3,11 @@
 
 const std = @import("std");
 const mem = std.mem;
-const vnode = @import("../vfs/vnode.zig");
-const Error = vnode.VfsError;
+const records = @import("../records.zig");
+const Error = records.VfsError;
 
 /// The VFS returns each component in one DirEntry.
-pub const max_bytes = @sizeOf(@FieldType(vnode.DirEntry, "name_buf"));
+pub const max_bytes = @sizeOf(@FieldType(records.DirEntry, "name_buf"));
 /// One on-disk directory slot, either an alias or part of a long name.
 pub const Entry = [32]u8;
 /// Padded uppercase base and extension used to identify a short entry.

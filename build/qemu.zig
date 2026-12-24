@@ -14,7 +14,7 @@ pub fn register(b: *std.Build, qemu_runner_exe: *std.Build.Step.Compile, config:
     const qemu = b.option([]const u8, "qemu", "Override the QEMU executable used for run and test-qemu");
     const udp_port = b.option(u16, "udp-port", "Forward a host loopback UDP port to guest port 2223");
     const echo_port = b.option(u16, "echo-port", "Forward a host loopback TCP port to guest port 2222");
-    const Mode = @import("../tools/irq_mode.zig").Mode;
+    const Mode = @import("../tools/qemu/irq_mode.zig").Mode;
     const irq = b.option(Mode, "irq", "Interrupt controller (plic, aplic, imsic, gicv3 or ioapic)") orelse switch (arch) {
         .riscv64 => Mode.plic,
         .aarch64 => Mode.gicv3,

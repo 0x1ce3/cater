@@ -13,6 +13,17 @@ pub const Tools = struct {
     disk: *std.Build.Module,
 };
 
+/// Expose just the codecs and the block contract to offline tools.
+pub fn diskFormats(b: *std.Build, abi_mod: *std.Build.Module, optimize: std.lang.Optimize) *std.Build.Module {
+    const formats = b.createModule(.{
+        .root_source_file = b.path("kernel/disk_formats.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+    });
+    formats.addImport("cater_abi", abi_mod);
+    return formats;
+}
+
 /// Register host-only commands and their native libraries.
 pub fn register(b: *std.Build, guest_mod: *std.Build.Module, abi_mod: *std.Build.Module, ext4: bool) Tools {
     const host_target = b.graph.host;
@@ -20,7 +31,7 @@ pub fn register(b: *std.Build, guest_mod: *std.Build.Module, abi_mod: *std.Build
     const mkimage_exe = b.addExecutable(.{
         .name = "mkimage",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/mkimage.zig"),
+            .root_source_file = b.path("tools/image/mkimage.zig"),
             .target = host_target,
             .optimize = .safe,
         }),
@@ -29,7 +40,7 @@ pub fn register(b: *std.Build, guest_mod: *std.Build.Module, abi_mod: *std.Build
     const mktar_exe = b.addExecutable(.{
         .name = "mktar",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/mktar.zig"),
+            .root_source_file = b.path("tools/image/mktar.zig"),
             .target = host_target,
             .optimize = .safe,
         }),
@@ -37,12 +48,13 @@ pub fn register(b: *std.Build, guest_mod: *std.Build.Module, abi_mod: *std.Build
 
     mktar_exe.root_module.addImport("guest", guest_mod);
 
+    const formats = diskFormats(b, abi_mod, .safe);
     const ext_image = b.createModule(.{
-        .root_source_file = b.path("kernel/ext_image.zig"),
+        .root_source_file = b.path("tools/disk/ext.zig"),
         .target = host_target,
         .optimize = .safe,
     });
-    ext_image.addImport("cater_abi", abi_mod);
+    ext_image.addImport("disk_formats", formats);
     deps.addLwext4(b, ext_image, &.{}, ext4);
     const ext_check = b.addExecutable(.{ .name = "extcheck", .root_module = ext_image });
     b.installArtifact(ext_check);
@@ -52,17 +64,17 @@ pub fn register(b: *std.Build, guest_mod: *std.Build.Module, abi_mod: *std.Build
     b.step("extcheck", "Inspect an ext volume or use --create [ext2|ext3|ext4] NEW, --protect SOURCE NEW or --export SOURCE NEW").dependOn(&ext_run.step);
 
     const disk_tools = b.createModule(.{
-        .root_source_file = b.path("kernel/disk_tools.zig"),
+        .root_source_file = b.path("tools/disk/mod.zig"),
         .target = host_target,
         .optimize = .safe,
     });
-    disk_tools.addImport("cater_abi", abi_mod);
+    disk_tools.addImport("disk_formats", formats);
     deps.addFatFs(b, disk_tools, &.{});
     mkimage_exe.root_module.addImport("disk_tools", disk_tools);
     const checker = b.addExecutable(.{
         .name = "fatcheck",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/fatcheck.zig"),
+            .root_source_file = b.path("tools/disk/fatcheck.zig"),
             .target = host_target,
             .optimize = .safe,
         }),
@@ -77,7 +89,7 @@ pub fn register(b: *std.Build, guest_mod: *std.Build.Module, abi_mod: *std.Build
     const prune = b.addRunArtifact(b.addExecutable(.{
         .name = "prune",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/prune.zig"),
+            .root_source_file = b.path("tools/maintenance/prune.zig"),
             .target = host_target,
             .optimize = .safe,
         }),
@@ -89,7 +101,7 @@ pub fn register(b: *std.Build, guest_mod: *std.Build.Module, abi_mod: *std.Build
     const qemu_runner_exe = b.addExecutable(.{
         .name = "qemu-runner",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/qemu_runner.zig"),
+            .root_source_file = b.path("tools/qemu/runner.zig"),
             .target = host_target,
             .optimize = .safe,
         }),

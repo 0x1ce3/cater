@@ -26,7 +26,7 @@ The [shell](../../userspace/apps/shell_jobs.zig) blocks its control signals and 
 
 musl resolves the device name through [readlinkat](https://man7.org/linux/man-pages/man2/readlink.2.html) on [`/proc/self/fd/N`](processes.md#process-inspection). The result is truncated to the output size without a trailing NUL. A retained vnode follows renames.
 
-Suites 76–79 run both [Linux terminal probes](../../userspace/probes/linux/terminal.c), both BusyBox builds and a real [serial dialogue](../../tools/terminal_script.zig). The host waits for each shell character echo before sending the next character. Silent and binary inputs use a separate 20 ms spacing. Each guest must acknowledge the expected sequence, restore the parent group and settings, and leave no waitable child. Try the [interactive examples](../guides/terminal.md#terminal-and-shell-jobs).
+Suites 76–79 run both [Linux terminal probes](../../userspace/probes/linux/terminal.c), both BusyBox builds and a real [serial dialogue](../../tools/qemu/terminal_script.zig). The host waits for each shell character echo before sending the next character. Silent and binary inputs use a separate 20 ms spacing. Each guest must acknowledge the expected sequence, restore the parent group and settings, and leave no waitable child. Try the [interactive examples](../guides/terminal.md#terminal-and-shell-jobs).
 
 ## Pseudoterminals
 
@@ -59,4 +59,4 @@ Pipe input disables initial echo. At EOF the relay sends two enabled EOF charact
 
 [`scriptreplay`](../../userspace/apps/scriptreplay.zig) checks all timing lines and cumulative lengths before playback. `--check` reports block count, bytes and original duration. Keep both files unchanged until replay finishes. The [divisor and delay cap](https://man7.org/linux/man-pages/man1/scriptreplay.1.html) apply to each interval. The player accumulates absolute monotonic deadlines and copies data in blocks of at most 4096 bytes. It accepts classic output-only timings up to 80 bytes per line. Multi-stream logs and terminal emulation remain outside this format.
 
-[Suites 126–133](../../userspace/tests/recording.zig) include [scripted serial input](../../tools/terminal_script.zig), a recording carried across two boots and [musl tests](../../userspace/probes/linux/recording.c) for resize, silent input, suspend and resume, binary streams, shutdown and file limits. See [shell examples](../guides/terminal.md#recording-a-terminal-session).
+[Suites 126–133](../../userspace/tests/recording.zig) include [scripted serial input](../../tools/qemu/terminal_script.zig), a recording carried across two boots and [musl tests](../../userspace/probes/linux/recording.c) for resize, silent input, suspend and resume, binary streams, shutdown and file limits. See [shell examples](../guides/terminal.md#recording-a-terminal-session).

@@ -2,50 +2,53 @@
 //! size. No ambient mount, mutable allocator binding or task-local state.
 
 const std = @import("std");
-const builtin = @import("builtin");
 const header = 16;
 
-fn allocator() std.mem.Allocator {
-    if (builtin.os.tag == .freestanding) return @import("../memory/slab.zig").allocator();
-    if (builtin.is_test) return std.testing.allocator;
-    return std.heap.smp_allocator;
-}
+/// Bind the C allocation callbacks once per executable. The slab is
+/// available only in the kernel. Test allocators still check for leaks.
+pub fn bind(comptime allocator: fn () std.mem.Allocator) void {
+    const C = struct {
+        fn cater_fs_malloc(size: usize) callconv(.c) ?[*]u8 {
+            const n = std.math.add(usize, header, size) catch return null;
+            const raw = allocator().alignedAlloc(u8, .@"16", n) catch return null;
+            std.mem.writeInt(usize, raw[0..8], n, .little);
+            return raw.ptr + header;
+        }
 
-export fn cater_fs_malloc(size: usize) ?[*]u8 {
-    const n = std.math.add(usize, header, size) catch return null;
-    const raw = allocator().alignedAlloc(u8, .@"16", n) catch return null;
-    std.mem.writeInt(usize, raw[0..8], n, .little);
-    return raw.ptr + header;
-}
+        fn allocation(ptr: [*]u8) []align(header) u8 {
+            const raw: [*]align(header) u8 = @alignCast(ptr - header);
+            return raw[0..std.mem.readInt(usize, raw[0..8], .little)];
+        }
 
-fn allocation(ptr: [*]u8) []align(header) u8 {
-    const raw: [*]align(header) u8 = @alignCast(ptr - header);
-    return raw[0..std.mem.readInt(usize, raw[0..8], .little)];
-}
+        fn cater_fs_free(memory: ?[*]u8) callconv(.c) void {
+            if (memory) |ptr| allocator().free(allocation(ptr));
+        }
 
-export fn cater_fs_free(memory: ?[*]u8) void {
-    if (memory) |ptr| allocator().free(allocation(ptr));
-}
+        fn cater_fs_calloc(count: usize, size: usize) callconv(.c) ?[*]u8 {
+            const n = std.math.mul(usize, count, size) catch return null;
+            const ptr = cater_fs_malloc(n) orelse return null;
+            @memset(ptr[0..n], 0);
+            return ptr;
+        }
 
-export fn cater_fs_calloc(count: usize, size: usize) ?[*]u8 {
-    const n = std.math.mul(usize, count, size) catch return null;
-    const ptr = cater_fs_malloc(n) orelse return null;
-    @memset(ptr[0..n], 0);
-    return ptr;
-}
-
-export fn cater_fs_realloc(memory: ?[*]u8, size: usize) ?[*]u8 {
-    if (size == 0) {
-        cater_fs_free(memory);
-        return null;
-    }
-    const next = cater_fs_malloc(size) orelse return null;
-    if (memory) |ptr| {
-        const n = @min(size, allocation(ptr).len - header);
-        @memcpy(next[0..n], ptr[0..n]);
-        cater_fs_free(ptr);
-    }
-    return next;
+        fn cater_fs_realloc(memory: ?[*]u8, size: usize) callconv(.c) ?[*]u8 {
+            if (size == 0) {
+                cater_fs_free(memory);
+                return null;
+            }
+            const next = cater_fs_malloc(size) orelse return null;
+            if (memory) |ptr| {
+                const n = @min(size, allocation(ptr).len - header);
+                @memcpy(next[0..n], ptr[0..n]);
+                cater_fs_free(ptr);
+            }
+            return next;
+        }
+    };
+    @export(&C.cater_fs_malloc, .{ .name = "cater_fs_malloc" });
+    @export(&C.cater_fs_free, .{ .name = "cater_fs_free" });
+    @export(&C.cater_fs_calloc, .{ .name = "cater_fs_calloc" });
+    @export(&C.cater_fs_realloc, .{ .name = "cater_fs_realloc" });
 }
 
 const Sort = struct {

@@ -37,6 +37,7 @@ const ktest = @import("tests/mod.zig");
 // Ensure the Limine boot adapter and its request sections are linked into the kernel binary.
 comptime {
     _ = @import("boot/limine.zig");
+    @import("fs/runtime.zig").bind(mm_slab.allocator);
 }
 
 /// Zig 0.17.1 root panic hook routed through Cater's emergency unwinder.

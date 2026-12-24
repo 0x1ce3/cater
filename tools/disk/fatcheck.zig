@@ -3,7 +3,7 @@
 
 const std = @import("std");
 const images = @import("disk_tools").images;
-const disk = @import("inspect_disk.zig");
+const disk = @import("disk_tools").inspect;
 const usage =
     \\Usage: fatcheck [--json] [image]
     \\       fatcheck --create fat12|fat16|fat32|exfat NEW

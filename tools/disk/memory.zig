@@ -3,7 +3,7 @@
 //! One host task owns the buffer from initialization through publication.
 
 const std = @import("std");
-const block = @import("device.zig");
+const block = @import("disk_formats").block;
 const Sector = block.Sector;
 const Buffer = @This();
 

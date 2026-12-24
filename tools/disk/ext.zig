@@ -3,16 +3,16 @@
 
 const std = @import("std");
 const Io = std.Io;
-const block = @import("drivers/block/device.zig");
-const ext = @import("fs/ext/lwext4.zig");
-const journal = @import("fs/block_journal.zig");
+const block = @import("disk_formats").block;
+const ext = @import("disk_formats").ext;
+const journal = @import("disk_formats").journal;
 /// Supported filesystem options for private fixtures.
 pub const Family = ext.Family;
 
 const tail_bytes = journal.tail_sectors * @sizeOf(block.Sector);
 const image_size = 32 * 1024 * 1024;
 
-const Host = @import("drivers/block/file.zig");
+const Host = @import("file.zig");
 
 /// Format a fresh volume or copy a verified external image for a guest
 /// test. Atomic publication rejects every existing file, including a link.
@@ -43,7 +43,7 @@ fn publish(io: Io, allocator: std.mem.Allocator, path: []const u8, seed: ?[]cons
         io.random(&uuid);
         uuid[6] = (uuid[6] & 0x0f) | 0x40;
         uuid[8] = (uuid[8] & 0x3f) | 0x80;
-        var image = try @import("drivers/block/memory.zig").init(allocator, image_size);
+        var image = try @import("memory.zig").init(allocator, image_size);
         defer image.deinit();
         try ext.format(image.device(), family.?, uuid);
         _ = try ext.Volume.inspect(allocator, image.device());

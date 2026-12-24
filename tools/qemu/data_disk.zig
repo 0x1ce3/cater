@@ -7,7 +7,7 @@ const Io = std.Io;
 const tools = @import("disk_tools");
 const fat = tools.images;
 const ext = tools.ext;
-const inspect = @import("inspect_disk.zig");
+const inspect = @import("disk_tools").inspect;
 
 /// Never silently open an existing volume as a different filesystem.
 pub const Choice = union(enum) {

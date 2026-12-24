@@ -1,4 +1,4 @@
-//! Pure-Zig deterministic USTAR Initrd archive builder (`tools/mktar.zig`).
+//! Pure-Zig deterministic USTAR Initrd archive builder (`tools/image/mktar.zig`).
 //!
 //! Packs directories, host files (such as cross-compiled U-mode ELF binaries),
 //! and inline text assets into a reproducible POSIX USTAR `.tar` archive using

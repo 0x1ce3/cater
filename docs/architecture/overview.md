@@ -63,7 +63,7 @@ Cater separates kernel mechanisms, services and system call interfaces.
 
 [Kernel startup](../../kernel/main.zig) supplies the scheduler with a [read-only service table](../../kernel/core/sched/resources.zig) containing the allocator, kernel root, guarded stack operations and secondary CPU initialization. The VMAR holds the stack VMO until the owning thread is off its CPU. The logger receives a device callback. The HAL reports unexpected interrupts through a trap hook and passes fatal register dumps to the emergency panic handler.
 
-The [host layer test](../../tools/layers.zig) scans Zig source tokens on every `zig build test`. It checks relative imports against this graph, keeps user modules separate and rejects direct `builtin.cpu.arch` switches in architecture-independent kernel code. The test runs with the repository root as its working directory. Kernel startup and host test roots assemble multiple layers.
+The [host layer test](../../tools/checks/layers.zig) scans Zig source tokens on every `zig build test`. It checks relative imports against this graph, keeps user modules separate and rejects direct `builtin.cpu.arch` switches in architecture-independent kernel code. The test runs with the repository root as its working directory. Kernel startup and host test roots assemble multiple layers.
 
 ## 4. Roadmap
 

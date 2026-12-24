@@ -134,7 +134,7 @@ Wait for `239.1.2.3 on lo` in `netstat -g` before sending. The listener prints `
 
 Select `eth0` or a local IPv4 address to change the multicast interface. A multicast TTL of zero keeps the packet local. `--no-loop` disables local delivery of outgoing multicast. To receive broadcasts, listen on `0.0.0.0`. Sending to `255.255.255.255` or the current subnet broadcast requires `udp --send --broadcast` and a DHCP lease. Each socket can join eight groups and queue four datagrams. See the [socket options](../userspace/sockets.md#broadcast-and-multicast) and [packet delivery rules](../subsystems/networking.md#ipv4-group-delivery).
 
-Run `zig build test-groups` on the host to check Ethernet delivery. This boots a temporary guest, assigns `192.0.2.42/24` and exchanges broadcasts, multicast packets and IGMP queries with an [isolated peer](../../tools/group_link.zig). The test sends no traffic to the physical LAN.
+Run `zig build test-groups` on the host to check Ethernet delivery. This boots a temporary guest, assigns `192.0.2.42/24` and exchanges broadcasts, multicast packets and IGMP queries with an [isolated peer](../../tools/qemu/group_link.zig). The test sends no traffic to the physical LAN.
 
 ### IPv6 addresses and datagrams
 

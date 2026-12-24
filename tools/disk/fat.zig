@@ -4,13 +4,13 @@
 const std = @import("std");
 const Io = std.Io;
 const mem = std.mem;
-const Buffer = @import("drivers/block/memory.zig");
-const Driver = @import("fs/fat/fatfs.zig");
-const Volume = @import("fs/fat/volume.zig").Volume;
-const Storage = @import("fs/fat/storage.zig");
-const journal = @import("fs/block_journal.zig");
-const audit = @import("fs/fat/audit.zig");
-const Host = @import("drivers/block/file.zig");
+const Buffer = @import("memory.zig");
+const Driver = @import("disk_formats").fatfs;
+const Volume = @import("disk_formats").volume.Volume;
+const Storage = @import("disk_formats").storage;
+const journal = @import("disk_formats").journal;
+const audit = @import("disk_formats").audit;
+const Host = @import("file.zig");
 
 /// Disk choices available to the launcher and offline utilities.
 pub const Family = Driver.Family;
@@ -33,7 +33,7 @@ fn install(fs: *Driver, name: []const u8, bytes: ?[]const u8) !void {
 
 /// Populate a caller-owned zeroed GPT partition with the boot payloads.
 pub fn formatEfi(part: []u8, efi_name: []const u8, efi: []const u8, conf: []const u8, kernel: []const u8, initrd: ?[]const u8) !void {
-    try @import("fs/fat/vfat.zig").validate(efi_name);
+    try @import("disk_formats").names.validate(efi_name);
     var buffer = Buffer.borrow(part);
     var fs: Driver = undefined;
     try fs.format(buffer.device(), .fat32);
@@ -176,7 +176,7 @@ pub fn inspectSnapshot(allocator: mem.Allocator, bytes: []u8) !audit.Report {
     };
     var it = v.dirs.first;
     while (it) |n| : (it = n.next) {
-        const dir: *@import("fs/fat/volume.zig").Directory = @fieldParentPtr("node", n);
+        const dir: *@import("disk_formats").volume.Directory = @fieldParentPtr("node", n);
         report.directories += 1;
         for (dir.records.items) |r| {
             if (r.subdir == null) {

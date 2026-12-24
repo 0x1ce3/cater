@@ -170,7 +170,7 @@ class Checks(unittest.TestCase):
         self.assertEqual(ids, set(range(1, count + 1)))
         # Actual order, per-boot alternatives and title prefixes stay independently
         # checked by the host against the guest transcript.
-        report = (guest.parents[1] / "tools" / "suite_report.zig").read_text(encoding="utf-8")
+        report = (guest.parents[1] / "tools" / "qemu" / "suite_report.zig").read_text(encoding="utf-8")
         titles = report.split("pub fn mismatch(", 1)[1].split("return check(output", 1)[0]
         self.assertEqual(len(re.findall(r'(?m)^\s*(?:if \(.+\) )?".*",\s*$', titles)), count)
 

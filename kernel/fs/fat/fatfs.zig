@@ -4,14 +4,10 @@
 
 const std = @import("std");
 const block = @import("../../drivers/block/device.zig");
-const Error = @import("../vfs/vnode.zig").VfsError;
+const Error = @import("../records.zig").VfsError;
 const Storage = @import("storage.zig");
 const Session = opaque {};
 const Driver = @This();
-
-comptime {
-    _ = @import("../runtime.zig");
-}
 
 /// FatFs detects the actual type from its boot record and cluster count.
 pub const Family = enum(u8) {

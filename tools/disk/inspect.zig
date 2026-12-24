@@ -2,7 +2,7 @@
 //! inspect a bounded snapshot and re-read its contents to detect changes.
 
 const std = @import("std");
-const audit = @import("disk_tools").fat;
+const audit = @import("disk_formats").audit;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
 // Match the driver's one-GiB home area and optional recovery log.
@@ -26,7 +26,7 @@ pub fn check(io: std.Io, alloc: std.mem.Allocator, path: []const u8) !Result {
     if (try file.readPositionalAll(io, bytes, 0) != size) return error.ImageChanged;
     var digest: [32]u8 = undefined;
     Sha256.hash(bytes, &digest, .{});
-    const report = try @import("disk_tools").images.inspectSnapshot(alloc, bytes);
+    const report = try @import("fat.zig").inspectSnapshot(alloc, bytes);
 
     var verify = Sha256.init(.{});
     var pos: usize = 0;

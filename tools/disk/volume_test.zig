@@ -4,10 +4,10 @@
 const std = @import("std");
 const mem = std.mem;
 const testing = std.testing;
-const block = @import("../../drivers/block/device.zig");
-const fat = @import("volume.zig");
+const block = @import("disk_formats").block;
+const fat = @import("disk_formats").volume;
 const Volume = fat.Volume;
-const audit = @import("audit.zig");
+const audit = @import("disk_formats").audit;
 const Sector = block.Sector;
 
 const fat_start = 32;
@@ -55,7 +55,7 @@ const Disk = struct {
         disk.setLink(1, 0x0fff_ffff);
         for (2..9) |c| disk.setLink(c, @intCast(c + 1));
         disk.setLink(9, 0x0fff_ffff);
-        try @import("storage.zig").protect(disk.device());
+        try @import("disk_formats").storage.protect(disk.device());
         disk.writes = 0;
         return disk;
     }
@@ -392,8 +392,8 @@ test "FAT32 moves live files and subtrees without cycles or stale directory link
     try testing.expect((try mounted.lookup(dir, "empty")).parent == dir);
 }
 
-const Stamp = @import("../vfs/timestamps.zig").Stamp;
-const dates = @import("time.zig");
+const Stamp = @import("disk_formats").timestamps.Stamp;
+const dates = @import("disk_formats").dates;
 
 fn leapDay2000() Stamp {
     return .{ .sec = 951_782_401, .nsec = 349_000_000 };
@@ -842,8 +842,8 @@ test "offline and mount reject duplicate redo destinations and out-of-range page
     try testing.expectEqual(0, disk.writes);
 }
 
-fn sampleDisk(kind: @import("fatfs.zig").Family) !@import("../../drivers/block/memory.zig") {
-    const Buffer = @import("../../drivers/block/memory.zig");
+fn sampleDisk(kind: @import("disk_formats").fatfs.Family) !@import("memory.zig") {
+    const Buffer = @import("memory.zig");
     const sectors: usize = switch (kind) {
         .fat12 => 2880,
         .fat16 => 8192,
@@ -854,15 +854,15 @@ fn sampleDisk(kind: @import("fatfs.zig").Family) !@import("../../drivers/block/m
     errdefer buffer.deinit();
     var data = buffer.device();
     data.sectors = sectors;
-    var fs: @import("fatfs.zig") = undefined;
+    var fs: @import("disk_formats").fatfs = undefined;
     try fs.format(data, kind);
     defer fs.deinit();
-    try @import("storage.zig").protect(buffer.device());
+    try @import("disk_formats").storage.protect(buffer.device());
     return buffer;
 }
 
 test "all FatFs families share Unicode case folding, long names, gaps and time preservation on remount" {
-    for (std.enums.values(@import("fatfs.zig").Family)) |kind| {
+    for (std.enums.values(@import("disk_formats").fatfs.Family)) |kind| {
         var buffer = try sampleDisk(kind);
         defer buffer.deinit();
         const disk = buffer.device();
@@ -903,7 +903,7 @@ test "all FatFs families share Unicode case folding, long names, gaps and time p
 }
 
 test "FatFs checks ownership of shared clusters and allocation tables before publication" {
-    for ([_]@import("fatfs.zig").Family{ .fat12, .fat16, .exfat }) |kind| {
+    for ([_]@import("disk_formats").fatfs.Family{ .fat12, .fat16, .exfat }) |kind| {
         var buffer = try sampleDisk(kind);
         defer buffer.deinit();
         const disk = buffer.device();
@@ -951,8 +951,8 @@ const Cut = struct {
 };
 
 test "FatFs validates committed growth and replays it once across all four families" {
-    const images = @import("../../fat_image.zig");
-    for (std.enums.values(@import("fatfs.zig").Family)) |kind| {
+    const images = @import("fat.zig");
+    for (std.enums.values(@import("disk_formats").fatfs.Family)) |kind| {
         var buffer = try sampleDisk(kind);
         defer buffer.deinit();
         var cut: Cut = .{ .disk = buffer.device() };

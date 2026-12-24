@@ -5,7 +5,7 @@ const std = @import("std");
 const Arch = @import("targets.zig").Arch;
 
 const kernel = @import("kernel.zig");
-const Clock = @import("../tools/suite_report.zig").Clock;
+const Clock = @import("../tools/qemu/suite_report.zig").Clock;
 
 /// Outputs of one image build.
 pub const BuiltKernel = struct {

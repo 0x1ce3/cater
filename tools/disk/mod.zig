@@ -2,19 +2,21 @@
 //! sector interface and each caller owns a separate offline device.
 
 /// FatFs formatting and boot partition support.
-pub const images = @import("fat_image.zig");
+pub const images = @import("fat.zig");
+/// Read-only host snapshots of stopped disks.
+pub const inspect = @import("inspect.zig");
 /// FAT32 integrity and replay inspection.
-pub const fat = @import("fs/fat/audit.zig");
+pub const fat = @import("disk_formats").audit;
 /// ext formatting and allocation checks.
-pub const ext = @import("ext_image.zig");
+pub const ext = @import("ext.zig");
 
 comptime {
-    _ = @import("fs/fat/fatfs.zig");
+    _ = @import("disk_formats").fatfs;
 }
 
 const std = @import("std");
-const block = @import("drivers/block/device.zig");
-const codec = @import("fs/ext/lwext4.zig");
+const block = @import("disk_formats").block;
+const codec = @import("disk_formats").ext;
 
 // Only the private two-boot fixture can select this adapter. A real
 // commit publishes its redo header, writes part of the first home block,
@@ -48,7 +50,7 @@ const Interrupted = struct {
 pub fn interruptExt(io: std.Io, allocator: std.mem.Allocator, path: []const u8) !void {
     const file = try std.Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write });
     defer file.close(io);
-    var host: @import("drivers/block/file.zig") = .{ .file = file, .io = io, .readonly = false };
+    var host: @import("file.zig") = .{ .file = file, .io = io, .readonly = false };
     const disk = host.device(try file.length(io));
     const before = try codec.Volume.inspect(allocator, disk);
     if (!before.protected or before.pending != 0) return error.WrongDisk;
@@ -75,9 +77,9 @@ pub fn interruptExt(io: std.Io, allocator: std.mem.Allocator, path: []const u8) 
 pub fn interruptFat(io: std.Io, allocator: std.mem.Allocator, path: []const u8) !void {
     const file = try std.Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write });
     defer file.close(io);
-    var host: @import("drivers/block/file.zig") = .{ .file = file, .io = io, .readonly = false };
+    var host: @import("file.zig") = .{ .file = file, .io = io, .readonly = false };
     const disk = host.device(try file.length(io));
-    const Storage = @import("fs/fat/storage.zig");
+    const Storage = @import("disk_formats").storage;
     var state: Interrupted = .{ .disk = disk, .first_log_sector = 0 };
     var stage = try Storage.open(allocator, .{
         .context = &state,
@@ -87,7 +89,7 @@ pub fn interruptFat(io: std.Io, allocator: std.mem.Allocator, path: []const u8) 
     defer stage.deinit();
     if (stage.tail == null or stage.recovery != .clean) return error.WrongDisk;
     state.first_log_sector = stage.sectors;
-    var driver: @import("fs/fat/fatfs.zig") = undefined;
+    var driver: @import("disk_formats").fatfs = undefined;
     try driver.mount(&stage);
     defer driver.deinit();
     const locations = driver.metadata();

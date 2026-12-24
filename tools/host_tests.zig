@@ -2,15 +2,15 @@
 //! Tests own their fixtures and never start the guest.
 
 comptime {
-    _ = @import("firmware.zig");
-    _ = @import("group_link.zig");
-    _ = @import("ipv6_link.zig");
-    _ = @import("import_media.zig");
-    _ = @import("irq_mode.zig");
-    _ = @import("mkimage.zig");
-    _ = @import("mktar.zig");
-    _ = @import("ovmf.zig");
-    _ = @import("prune.zig");
-    _ = @import("suite_report.zig");
-    _ = @import("terminal_script.zig");
+    _ = @import("qemu/firmware.zig");
+    _ = @import("qemu/group_link.zig");
+    _ = @import("qemu/ipv6_link.zig");
+    _ = @import("qemu/import_media.zig");
+    _ = @import("qemu/irq_mode.zig");
+    _ = @import("image/mkimage.zig");
+    _ = @import("image/mktar.zig");
+    _ = @import("qemu/ovmf.zig");
+    _ = @import("maintenance/prune.zig");
+    _ = @import("qemu/suite_report.zig");
+    _ = @import("qemu/terminal_script.zig");
 }

@@ -3,10 +3,10 @@
 
 const std = @import("std");
 const t = std.testing;
-const block = @import("../../drivers/block/device.zig");
-const ext = @import("lwext4.zig");
+const block = @import("disk_formats").block;
+const ext = @import("disk_formats").ext;
 const root = ext.root;
-const journal = @import("../block_journal.zig");
+const journal = @import("disk_formats").journal;
 const home_sectors = 256 * 8;
 
 const Disk = struct {
@@ -550,7 +550,7 @@ test "ext2 preserves boundary data while shrinking across double indirect tables
 
 test "lwext4 selects ext3 and ext4 explicitly and the lean build rejects extents" {
     for ([_]ext.Family{ .ext3, .ext4 }) |family| {
-        var disk = try @import("../../drivers/block/memory.zig").init(t.allocator, 12 * 1024 * 1024);
+        var disk = try @import("memory.zig").init(t.allocator, 12 * 1024 * 1024);
         defer disk.deinit();
         if (family == .ext4 and !ext.hasExt4()) {
             try t.expectError(error.UnsupportedFormat, ext.format(disk.device(), family, @splat(2)));

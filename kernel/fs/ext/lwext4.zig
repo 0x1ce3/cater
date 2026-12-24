@@ -43,10 +43,6 @@ const first_inode = 11;
 const max_blocks = 262144;
 const max_inodes = 65536;
 
-comptime {
-    _ = @import("../runtime.zig");
-}
-
 const Session = opaque {};
 const Geometry = extern struct {
     bytes: u64,

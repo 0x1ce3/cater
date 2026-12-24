@@ -8,72 +8,13 @@ const std = @import("std");
 const mem = std.mem;
 const mm_vmo = @import("../../memory/vmo.zig");
 
-/// Unified errors returned by VFS node and mount operations.
-pub const VfsError = error{
-    Interrupted,
-    IoError,
-    CrossDevice,
-    LinkLoop,
-    NoSpace,
-    FileSizeLimit,
-    FileTooLarge,
-    Busy,
-    NotFound,
-    AlreadyExists,
-    NotADirectory,
-    IsADirectory,
-    NotEmpty,
-    ReadOnlyFs,
-    InvalidPath,
-    NameTooLong,
-    InvalidSeek,
-    BrokenPipe,
-    NotConnected,
-    DestinationRequired,
-    ConnectionReset,
-    TimedOut,
-    WouldBlock,
-    NotSupported,
-    SocketPath,
-    NoTerminal,
-    OutOfMemory,
-    PermissionDenied,
-};
-
-/// Classification of a VFS node.
-pub const NodeKind = enum(u8) {
-    file = 1,
-    directory = 2,
-    char_dev = 3,
-    fifo = 4,
-    socket = 5,
-    /// Anonymous event counter, timer or readiness set.
-    anonymous = 6,
-    /// A link to a retained target exposed by its owning filesystem.
-    symlink = 7,
-};
-
-/// Single directory entry returned by `VnodeOps.readdir`.
-pub const DirEntry = struct {
-    ino: u64,
-    kind: NodeKind,
-    name_buf: [128]u8 = @splat(0),
-    name_len: u8 = 0,
-
-    /// Returns the entry's filename slice.
-    pub fn name(self: *const DirEntry) []const u8 {
-        return self.name_buf[0..self.name_len];
-    }
-
-    /// Initializes a `DirEntry` from `ino`, `kind`, and `entry_name`.
-    pub fn init(ino: u64, kind: NodeKind, entry_name: []const u8) DirEntry {
-        var entry = DirEntry{ .ino = ino, .kind = kind };
-        const n = @min(entry_name.len, entry.name_buf.len);
-        @memcpy(entry.name_buf[0..n], entry_name[0..n]);
-        entry.name_len = @intCast(n);
-        return entry;
-    }
-};
+const records = @import("../records.zig");
+/// Errors shared by file operations and volume implementations.
+pub const VfsError = records.VfsError;
+/// Classification of a directory entry or live node.
+pub const NodeKind = records.NodeKind;
+/// Value returned by directory iteration.
+pub const DirEntry = records.DirEntry;
 
 /// Sample the fixed Unix clock under the owning filesystem lock.
 pub fn now() @import("timestamps.zig").Stamp {
@@ -201,12 +142,8 @@ pub const FilePages = struct {
 /// visible. A concurrent getcwd retries if two parent snapshots disagree.
 pub var move_generation: std.atomic.Value(u64) = .init(0);
 
-var next_ino: std.atomic.Value(u64) = .init(1);
-
-/// Allocates a globally unique synthetic inode number.
-pub fn allocIno() u64 {
-    return next_ino.fetchAdd(1, .monotonic);
-}
+/// Allocate an identity from the same sequence as volume nodes.
+pub const allocIno = records.allocIno;
 
 /// Reference-counted base header embedded inside every filesystem node implementation.
 pub const Vnode = struct {

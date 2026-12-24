@@ -5,7 +5,7 @@ const targets = @import("build/targets.zig");
 const Arch = targets.Arch;
 const initrd = @import("build/initrd.zig");
 const images = @import("build/images.zig");
-const Clock = @import("tools/suite_report.zig").Clock;
+const Clock = @import("tools/qemu/suite_report.zig").Clock;
 
 /// Register the kernel, userland, host tools and verification steps.
 pub fn build(b: *std.Build) void {

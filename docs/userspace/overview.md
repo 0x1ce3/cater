@@ -87,14 +87,14 @@ High Address (user_stack_top)
 
 ## Static Linux programs
 
-[Try the shell commands](../guides/linux.md#static-linux-programs) with the ordinary boot image. Two static Linux executables share the initrd with [two dynamic programs](#dynamic-linux-programs) and the [Cater programs](../../tools/artifacts.zig). Both enter through their own Linux startup code and use the standard Linux syscall numbers.
+[Try the shell commands](../guides/linux.md#static-linux-programs) with the ordinary boot image. Two static Linux executables share the initrd with [two dynamic programs](#dynamic-linux-programs) and the [Cater programs](../../tools/maintenance/artifacts.zig). Both enter through their own Linux startup code and use the standard Linux syscall numbers.
 
 | Executable | Source and build | Exercised behavior |
 | --- | --- | --- |
 | `/bin/musl-test` | Zig 0.17.1 cross-compiles [a C program](../../userspace/probes/linux/musl_test.c) for the selected `<arch>-linux-musl` target and links it statically with musl's CRT. | `ET_EXEC`, argument and environment vectors, `getauxval`, initialized and zeroed TLS, heap, anonymous mappings, errno, signal masks, rounding modes, fork, exec and wait. |
 | `/bin/busybox` | [BusyBox 1.37.0 musl](https://github.com/docker-library/busybox/tree/6cfd37926f21c6aab62861d803f1523a686a5490/latest-1/musl) for RISC-V 64, the [Arm64 build](https://github.com/docker-library/busybox/tree/fe3cdfb17e118bd901c26be42e44f4d59762dcef/latest-1/musl/arm64v8) or the [x86-64 build](https://github.com/docker-library/busybox/tree/8767d2837db77ae4e6a3444c3e4bf5c7f240b753/latest-1/musl/amd64). The [build manifest](../../build.zig.zon) pins the Docker Library Git tree. | Self-relocating static `ET_DYN`, `echo`, `cat`, `ls -1`, `cp` and noninteractive `sh -c` using pipes, tarfs, volatile ext2 and FAT32. |
 
-[The initrd packer](../../tools/mktar.zig) reads only the executable backing the hard-linked applets in `latest-1/musl/<platform>/rootfs.tar.gz`. It checks the file's SHA-256 before installing it as `bin/busybox`. The repository stores the dependency pin and no prebuilt executables. BusyBox is GPL-2.0-only. The [upstream source](https://busybox.net/downloads/busybox-1.37.0.tar.bz2) and [pinned build recipe](https://github.com/docker-library/busybox/blob/6cfd37926f21c6aab62861d803f1523a686a5490/latest-1/musl/Dockerfile.builder) describe this separate program.
+[The initrd packer](../../tools/image/mktar.zig) reads only the executable backing the hard-linked applets in `latest-1/musl/<platform>/rootfs.tar.gz`. It checks the file's SHA-256 before installing it as `bin/busybox`. The repository stores the dependency pin and no prebuilt executables. BusyBox is GPL-2.0-only. The [upstream source](https://busybox.net/downloads/busybox-1.37.0.tar.bz2) and [pinned build recipe](https://github.com/docker-library/busybox/blob/6cfd37926f21c6aab62861d803f1523a686a5490/latest-1/musl/Dockerfile.builder) describe this separate program.
 
 ### Startup contract
 
@@ -143,7 +143,7 @@ Use [the shell checks](../guides/hardware.md#entropy) for the normal case. The s
 
 The same [pinned Docker Library trees](../../build.zig.zon) used for
 static BusyBox carry GNU layers in `latest-1/glibc/<platform>`. The
-[packer](../../tools/mktar.zig) streams each layer once and checks
+[packer](../../tools/image/mktar.zig) streams each layer once and checks
 regular file names, sizes and target-specific SHA-256 values. Applet
 links are skipped. The build uses Zig's GNU 2.36 symbol baseline and
 the guest runs the packaged 2.41 runtime.

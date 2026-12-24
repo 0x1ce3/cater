@@ -16,8 +16,6 @@ fn layer(path: []const u8) !Layer {
     if (mem.eql(u8, tree, "abi")) return .base;
     if (!mem.eql(u8, tree, "kernel")) return error.UnknownTree;
     const name = fields.next() orelse return error.UnknownTree;
-    // Offline disk tools share layer 3 decoders with the mounted filesystems.
-    if (mem.eql(u8, name, "disk_tools.zig") or mem.eql(u8, name, "fat_image.zig") or mem.eql(u8, name, "ext_image.zig")) return .executive;
     if (mem.endsWith(u8, name, ".zig") or mem.eql(u8, name, "tests") or mem.eql(u8, name, "startup")) return .root;
     const groups = [_][]const []const u8{
         &.{ "lib", "hal", "boot" },

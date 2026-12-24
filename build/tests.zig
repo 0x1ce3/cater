@@ -4,7 +4,7 @@
 const std = @import("std");
 const deps = @import("dependencies.zig");
 
-const artifacts = @import("../tools/artifacts.zig");
+const artifacts = @import("../tools/maintenance/artifacts.zig");
 
 /// Register checks without booting the guest.
 pub fn register(b: *std.Build, guest_mod: *std.Build.Module, abi_mod: *std.Build.Module, checker: *std.Build.Step.Compile, disk_tools: *std.Build.Module, ext4: bool) void {
@@ -32,11 +32,16 @@ pub fn register(b: *std.Build, guest_mod: *std.Build.Module, abi_mod: *std.Build
             deps.addFatFs(b, t.root_module, &.{});
             deps.addMedia(b, t.root_module, &.{}, ext4);
         }
+        if (std.mem.eql(u8, path, "tools/disk/host_tests.zig")) {
+            t.root_module.addImport("disk_formats", @import("host.zig").diskFormats(b, abi_mod, .debug));
+            deps.addFatFs(b, t.root_module, &.{});
+            deps.addLwext4(b, t.root_module, &.{}, ext4);
+        }
         if (std.mem.eql(u8, path, "tools/host_tests.zig")) t.root_module.addImport("disk_tools", disk_tools);
         t.root_module.addImport("guest", guest_mod);
         if (std.mem.startsWith(u8, path, "userspace/") or std.mem.startsWith(u8, path, "kernel/")) t.root_module.addImport("cater_abi", abi_mod);
         const tests = b.addRunArtifact(t);
-        if (std.mem.eql(u8, path, "tools/layers.zig")) {
+        if (std.mem.eql(u8, path, "tools/checks/layers.zig")) {
             // The import check reads source trees outside its build graph.
             tests.setCwd(b.path("."));
             tests.has_side_effects = true;

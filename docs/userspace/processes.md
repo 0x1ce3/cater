@@ -187,7 +187,7 @@ The [read-only system records](../../kernel/fs/procfs/system.zig) use the same [
 
 [`top`](../../userspace/apps/top.zig) uses process clock deltas relative to elapsed time. Its `live` state covers sleeping and runnable processes. A multithreaded process can exceed 100% while each CPU row sums to 100% over a nonempty interval. Reports match previous measurements by PID or CPU ID. [`vmstat`](../../userspace/apps/vmstat.zig) uses the measured interval for interrupt and switch rates, including time spent printing. Its first row covers time since boot. Memory reported by [`free`](../../userspace/apps/free.zig) includes cached and slab memory within used bytes.
 
-Suites 142–149 exercise [Linux readers](../../userspace/probes/linux/monitor.c), four pinned workers, load decay inputs, allocation pressure, file-cache reuse and eviction, task churn, [native copy boundaries](../../userspace/tests/monitor.zig) and both BusyBox builds. The [serial host test](../../tools/terminal_script.zig) changes the live `top` display and exits before the session recorder starts.
+Suites 142–149 exercise [Linux readers](../../userspace/probes/linux/monitor.c), four pinned workers, load decay inputs, allocation pressure, file-cache reuse and eviction, task churn, [native copy boundaries](../../userspace/tests/monitor.zig) and both BusyBox builds. The [serial host test](../../tools/qemu/terminal_script.zig) changes the live `top` display and exits before the session recorder starts.
 
 ## Process inspection
 

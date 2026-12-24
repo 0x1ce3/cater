@@ -3,7 +3,14 @@
 //! Keeps module root at `kernel/` so relative cross-package imports remain within
 //! the module boundary.
 
+const std = @import("std");
+
+fn allocationSource() std.mem.Allocator {
+    return std.testing.allocator;
+}
+
 comptime {
+    @import("fs/runtime.zig").bind(allocationSource);
     _ = @import("boot/efi.zig");
     _ = @import("hal/arch/aarch64/mmu.zig");
     _ = @import("hal/arch/aarch64/trap.zig");
@@ -15,7 +22,6 @@ comptime {
     _ = @import("syscalls/linux/select_sets.zig");
     _ = @import("net/socket/local_index.zig");
     _ = @import("fs/events/state.zig");
-    _ = @import("fs/ext/lwext4_test.zig");
     _ = @import("fs/vfs/timestamps.zig");
     _ = @import("fs/vfs/pipe_buffer.zig");
     _ = @import("fs/locks/state.zig");
@@ -80,5 +86,7 @@ comptime {
     _ = @import("fs/vfs/vnode.zig");
     _ = @import("fs/media/reader.zig");
     _ = @import("fs/fat/fatfs.zig");
-    _ = @import("fs/fat/volume_test.zig");
+    _ = @import("fs/fat/volume.zig");
+    _ = @import("fs/fat/time.zig");
+    _ = @import("fs/ext/lwext4.zig");
 }

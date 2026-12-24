@@ -4,7 +4,7 @@
 const std = @import("std");
 const Arch = @import("targets.zig").Arch;
 
-const artifacts = @import("../tools/artifacts.zig");
+const artifacts = @import("../tools/maintenance/artifacts.zig");
 
 /// Cross-compile applications against one SDK and ABI instance.
 pub fn addApps(

@@ -2,7 +2,7 @@
 //! file and ensures exclusive access through the last device operation.
 
 const Io = @import("std").Io;
-const block = @import("device.zig");
+const block = @import("disk_formats").block;
 const Host = @This();
 
 file: Io.File,

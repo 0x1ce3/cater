@@ -22,9 +22,9 @@ live in a sibling `*_test.zig`. Cross-module checks belong in [kernel
 tests](kernel/tests/) or [guest tests](userspace/tests/). Linux C probes share
 [user/linux](userspace/probes/linux/). Keep runtime dependencies out of the test tree.
 
-The [host test manifest](tools/artifacts.zig) has four roots. Add imports to
+The [host test manifest](tools/maintenance/artifacts.zig) has four roots. Add imports to
 the appropriate root for new modules. Check both guest execution order and
-the independent [host report checks](tools/suite_report.zig) when extending
+the independent [host report checks](tools/qemu/suite_report.zig) when extending
 the guest suites. Run tests sequentially on local machines.
 
 ```sh
