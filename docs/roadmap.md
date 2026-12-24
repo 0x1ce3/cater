@@ -31,6 +31,7 @@ for reproducible examples.
 | M75 | lwext4, interrupted write recovery, temporary Unix links and two build profiles |
 | M76 | FatFs for the EFI partition and four writable data formats, shared disk recovery and raw exports |
 | M77 | Persistent service controls, dependency ordering, readiness notifications and bounded waits |
+| M78 | Linux vector futex waits, clone TLS and shared glibc and musl synchronization tests |
 
 ## Repository maintenance
 
@@ -150,7 +151,7 @@ The default data file is now `cater-fat32.img`.
 covers interrupted writes, Linux interoperability and the two build
 profiles. Writable FAT data disks require the recovery area. Unix links
 and mode bits require ext or temporary storage.
-[Full hosted acceptance](https://github.com/0x1ce3/cater/actions/runs/51381438569) is pending.
+[Full hosted acceptance](https://github.com/0x1ce3/cater/actions/runs/51381438569) passed.
 
 ## M77 completed locally
 
@@ -162,7 +163,19 @@ enable or disable an entry, acknowledge startup and wait for readiness.
 **Checks and limits.** The [M77 report](history/verification/m77.md)
 covers two ordinary boots and two self-test boots per target. Services
 must stay in the foreground. A readiness acknowledgement covers startup
-only. Full hosted acceptance is pending.
+only. [Full hosted acceptance](https://github.com/0x1ce3/cater/actions/runs/51381765234) passed.
+
+## M78 completed locally
+
+**Linux synchronization.** [Process creation](userspace/processes.md#threads-and-futexes)
+can supply a child TLS base independently of the stack. A Linux caller
+can wait on up to 128 futex words. One completion covers the whole
+vector and preserves the original index across requeue.
+
+**Checks and limits.** The [M78 report](history/verification/m78.md)
+covers process TLS, signals, shared memory, deadlines and partial
+registration errors in all three guests. Vector waits support 32-bit
+words. Full hosted acceptance is pending.
 
 ## Open work
 
@@ -174,9 +187,9 @@ only. Full hosted acceptance is pending.
 
 ### Proposed next milestone
 
-M78 should add Linux vector waits and process TLS setup. Check NPTL,
-shared and private futex queues, interruption, cleanup and error codes
-with GNU and musl programs on all three architectures.
+M79 should compare two QEMU releases and two firmware revisions for
+each supported guest. Check both firmware pairings, retained logs,
+service recovery and shared-disk integrity. Verify reports offline.
 
 ## Verification
 
@@ -214,3 +227,4 @@ Historical test totals describe the version that was tested.
 | [M75](history/verification/m75.md) | Library-backed ext volumes, log replay and build profiles |
 | [M76](history/verification/m76.md) | FatFs boot and data volumes, recovery and Linux checks |
 | [M77](history/verification/m77.md) | Persistent service settings, startup ordering and readiness |
+| [M78](history/verification/m78.md) | Linux vector waits, shared wakeups and process TLS |

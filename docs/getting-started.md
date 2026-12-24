@@ -35,7 +35,7 @@ zig build test -j1
 # 3. Build kernel ELF, 65 U-mode programs, musl and GNU loaders, six shared libraries, initrd.tar & 64 MiB GPT/FAT32 UEFI image
 zig build -j1
 
-# 4. Run 8 kernel and 278 userspace suites twice on 4 CPUs to check storage, networking and Linux programs
+# 4. Run 8 kernel and 279 userspace suites twice on 4 CPUs to check storage, networking and Linux programs
 zig build test-qemu -j1
 
 # 5. Launch interactive QEMU booting PID 1 /bin/init -> interactive /bin/sh

@@ -157,7 +157,7 @@ the guest runs the packaged 2.41 runtime.
 
 The kernel accepts [Linux mmap hints](https://man7.org/linux/man-pages/man2/mmap.2.html)
 `MAP_DENYWRITE`, `MAP_EXECUTABLE` and `MAP_STACK` without changing page
-permissions. The loader still enforces W^X. [Suites 273–278](../../user/tests/glibc.zig)
+permissions. The loader still enforces W^X. [Suites 273–279](../../user/tests/glibc.zig)
 exercise the [commands](../guides/linux.md#gnu-programs), process creation
 and thread synchronization. The archive does not provide a full GNU
 distribution, locale database, additional NSS backends or arbitrary

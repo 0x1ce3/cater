@@ -100,7 +100,7 @@ write. Run one QEMU test at a time on a given host.
 - [Kernel architecture](docs/architecture/overview.md) and [SMP synchronization](docs/architecture/concurrency-and-smp.md)
 - [Linux syscall reference](docs/userspace/linux-abi.md) and [native calls](docs/userspace/native-abi.md)
 - [Networking](docs/guides/networking.md), [file operations](docs/guides/io.md) and [persistent storage](docs/guides/storage.md)
-- [Run GNU programs and test glibc threads](docs/guides/linux.md#gnu-programs)
+- [Run GNU programs and test glibc threads and futex waits](docs/guides/linux.md#gnu-programs)
 - [Configure startup, service dependencies and readiness with `svc`](docs/guides/services.md)
 - [Shell and terminal sessions](docs/guides/terminal.md) and [system monitoring](docs/guides/monitoring.md)
 

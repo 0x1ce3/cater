@@ -55,13 +55,17 @@ getconf GNU_LIBC_VERSION
 glibc-test
 glibc-test --threads
 glibc-test --processes
+glibc-test --waitv
 /usr/gnu/busybox sh -c "printf 'one\\ntwo\\n' | /usr/gnu/busybox wc -l"
 ```
 
-Expect `glibc 2.41`, three pass messages and the line count `2`.
+Expect `glibc 2.41`, four pass messages and the line count `2`.
 The [C probe](../../user/linux/glibc_test.c) checks TLS, mutex owner
 death, condition variables, barriers, a semaphore timeout, reader-writer
-locks, fork isolation and spawning an executable. The absolute BusyBox
+locks, fork isolation, child TLS and spawning an executable. The
+[vector wait probe](../../user/linux/futex_vector.c) covers requeue,
+signal interruption, single completion and a shared word across fork.
+The absolute BusyBox
 path selects the GNU build. The default `busybox` command still uses
 the static musl binary. See the [installed runtime](../userspace/overview.md#gnu-runtime)
 for library and syscall limits.
