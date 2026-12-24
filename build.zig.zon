@@ -59,6 +59,7 @@
         "build.zig",
         "build.zig.zon",
         "build",
+        "boards",
         "config",
         "abi",
         "kernel",

@@ -18,6 +18,13 @@ from platform_matrix import (ARCHES, boot_records, build_read_failure, compare_p
                              digest, firmware, verify_case, verify_report)
 
 
+def load_tests(loader, tests, pattern):
+    """Include the host checks shipped with every physical board port."""
+    root = Path(__file__).resolve().parents[1]
+    tests.addTests(loader.discover(str(root / "boards"), top_level_dir=str(root)))
+    return tests
+
+
 class Checks(unittest.TestCase):
     def test_fetch_diagnostics(self):
         errors = ("./build.zig.zon:16:20: error: unable to discover remote git server capabilities: ProtocolError\n"
