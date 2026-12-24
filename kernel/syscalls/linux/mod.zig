@@ -241,7 +241,11 @@ fn sysIoctl(proc: *Process, raw: u64, request: u32, arg: u64) i64 {
         mm_usercopy.writeUserValue(posix.RtcTime, proc.image.space, arg, &record) catch |e| return mapError(e);
         return 0;
     }
-    const handle = devfs.terminalHandle(file.vnode) orelse return negErrno(.ENOTTY);
+    const pty = @import("../../tty/pty.zig");
+    const handle: pty.Handle = if (devfs.isConsole(file.vnode))
+        .{ .term = @import("../../tty/console.zig").device() }
+    else
+        pty.handle(file.vnode) orelse return negErrno(.ENOTTY);
     return @import("terminal.zig").ioctl(proc, handle, request, arg) catch |err| return mapError(err);
 }
 

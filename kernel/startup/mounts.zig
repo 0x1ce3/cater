@@ -12,6 +12,16 @@ const mm_slab = @import("../memory/slab.zig");
 const log = @import("../core/diagnostics/log.zig");
 const tarfs = @import("../fs/tarfs.zig");
 const devfs = @import("../fs/devfs.zig");
+const console = @import("../tty/console.zig");
+const pty = @import("../tty/pty.zig");
+
+fn pollConsole(waiter: ?*@import("../core/sched/io_wait.zig").Waiter) u16 {
+    return console.device().poll(waiter);
+}
+
+fn readConsole(bytes: []u8, nonblocking: bool) VfsError!usize {
+    return console.device().read(bytes, nonblocking);
+}
 
 /// Mounts `/`, `/tmp`, `/dev` and `/proc` from `BootInfo.modules`.
 pub fn mountRoots(info: *const boot_info.BootInfo) VfsError!void {
@@ -36,7 +46,15 @@ pub fn mountRoots(info: *const boot_info.BootInfo) VfsError!void {
     defer tmp_root.release();
     try mount_mod.mount("/tmp", tmp_root);
 
-    const dev_root = devfs.rootVnode();
+    const dev_root = devfs.rootVnode(&.{
+        .open_alias = pty.openAlias,
+        .open_master = pty.openMaster,
+        .lookup = pty.lookup,
+        .readdir = pty.readdir,
+        .read = readConsole,
+        .poll = pollConsole,
+        .write = console.write,
+    });
     defer dev_root.release();
     try mount_mod.mount("/dev", dev_root);
 
