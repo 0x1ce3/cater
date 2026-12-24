@@ -383,7 +383,7 @@ pub fn main(init: std.process.Init) !void {
     if (services or volume_test) {
         for ([_]bool{ false, true }) |restored| {
             const Script = @import("terminal_script.zig").Script;
-            var script = if (services) Script.servicesTest(restored) else if (choice == .ext) Script.extTest(restored) else Script.fatTest(restored);
+            var script = if (services) Script.servicesTest(restored, rng) else if (choice == .ext) Script.extTest(restored) else Script.fatTest(restored);
             const phase = try std.fmt.allocPrint(arena, "{s} {s}", .{ if (services) "service" else choice.name(), if (restored) @as([]const u8, "restore") else "setup" });
             const result = try captureBoot(io, arena, argv.items, timeout_sec, phase, &script);
             if (!result.term.success() or script.missing() != null or

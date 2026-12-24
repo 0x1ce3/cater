@@ -44,6 +44,7 @@ default kernel must omit the self-test entry point. Only the two validation
 archives may contain the four test executables and two test libraries.
 The service fixture boots the production archive and checks PID 1, the
 release file, GNU and musl programs and the absence of test programs.
+CI uses the default VirtIO entropy device for GNU startup.
 Each group has a 35-minute timeout. The guest watchdog still applies to
 each boot. Full self-tests allow 240 seconds per boot. Focused interactive
 fixtures allow 120 seconds. Full base jobs run `e2fsck -fn` on

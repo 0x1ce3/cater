@@ -327,12 +327,24 @@ const ext_restore = [_]Step{
 
 // Exercise the normal PID 1, which the self-test image replaces with utest.
 // Only the configuration and the log on /data can survive the second boot.
-const service_setup = [_]Step{
+const service_boot = [_]Step{
     .{ .expect = "Welcome to Cater!" },
     .{ .expect = prompt, .send = "cat /etc/os-release\n" },
     .{ .expect = "\r\nID=cater\r\n" },
+};
+
+// The bundled GNU loader requires AT_RANDOM. The absence configuration
+// still exercises both service boots and the shipped musl shell.
+const service_gnu = [_]Step{
     .{ .expect = prompt, .send = "getconf GNU_LIBC_VERSION\n" },
     .{ .expect = "\r\nglibc 2.41\r\n" },
+};
+const service_no_entropy = [_]Step{
+    .{ .expect = prompt, .send = "/usr/bin/busybox sh -c 'test ! -e /dev/random && test ! -e /dev/urandom && echo absent'\n" },
+    .{ .expect = "\r\nabsent\r\n" },
+};
+
+const service_setup = [_]Step{
     .{ .expect = prompt, .send = "/usr/bin/busybox sh -c 'for f in /bin/utest /bin/*-test /lib/libplugin.so /lib/libcounter.so; do test ! -e \"$f\" || exit 1; done; echo clean'\n" },
     .{ .expect = "\r\nclean\r\n" },
     .{ .expect = prompt, .send = "svc status\n" },
@@ -544,8 +556,11 @@ pub const Script = struct {
     }
 
     /// Check the live PID 1 and a persistent configuration across two normal boots.
-    pub fn servicesTest(restored: bool) Script {
-        return .{ .plan = if (restored) &service_restore else &service_setup };
+    pub fn servicesTest(restored: bool, rng: bool) Script {
+        if (restored) return .{ .plan = &service_restore };
+        const normal = comptime service_boot ++ service_gnu ++ service_setup;
+        const no_entropy = comptime service_boot ++ service_no_entropy ++ service_setup;
+        return .{ .plan = if (rng) &normal else &no_entropy };
     }
 
     /// Verify routing and interface enumeration with no Ethernet device.
@@ -613,6 +628,18 @@ pub const Script = struct {
         return if (self.index < self.plan.len) self.plan[self.index].expect else null;
     }
 };
+
+test "service checks select the startup probe for the configured entropy source" {
+    const t = std.testing;
+    for ([_]bool{ true, false }) |rng| {
+        const setup = Script.servicesTest(false, rng).plan;
+        const probe = setup[service_boot.len];
+        try t.expectEqual(rng, std.mem.indexOf(u8, probe.send, "getconf") != null);
+        try t.expectEqual(!rng, std.mem.indexOf(u8, probe.send, "/dev/urandom") != null);
+        try t.expectEqualDeep(service_setup[0..], setup[setup.len - service_setup.len ..]);
+        try t.expectEqualDeep(service_restore[0..], Script.servicesTest(true, rng).plan);
+    }
+}
 
 test "serial dialogue preserves prefixes and never sends a command twice" {
     const t = std.testing;

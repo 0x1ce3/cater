@@ -148,9 +148,16 @@ The [VirtIO entropy driver](../subsystems/drivers.md#8-virtio-entropy) supplies 
 - `/dev/random` and `/dev/urandom` share the hardware. Both support `read`, `ppoll` and `O_NONBLOCK`. Each open has independent status flags. Writable opens fail with `EACCES`. A failed transfer reports `EIO` and `POLLERR`. A wait without progress times out after three seconds. A signal can interrupt the wait.
 - With no device, nonempty requests return `ENODEV`. Device nodes and `AT_RANDOM` are absent. Failure of an already attached source during startup fails the exec with `EIO`.
 
-Use [the shell checks](../guides/hardware.md#entropy) for the normal case. The second test boot limits QEMU to 127 bytes every 10 ms. The runner requires the matching device and guest markers. Run `zig build test-qemu -Dvirtio-rng=false` to exercise the absent-device path.
+Use [the shell checks](../guides/hardware.md#entropy) for the normal case. The second test boot limits QEMU to 127 bytes every 10 ms. The runner requires the matching device and guest markers. Run `zig build test-services -Dvirtio-rng=false` to exercise service startup without the device.
 
 ## GNU runtime
+
+The bundled glibc loader requires `AT_RANDOM` at startup. With
+`-Dvirtio-rng=false` the kernel deliberately omits this entry. The loader
+can fault before the program reaches `main`. Use the default entropy
+device for GNU commands and for the complete self-test and PCI suites.
+The service test uses the musl shell to check missing device nodes
+when the entropy device is disabled.
 
 The same [pinned Docker Library trees](../../build.zig.zon) used for
 static BusyBox carry GNU layers in `latest-1/glibc/<platform>`. The
