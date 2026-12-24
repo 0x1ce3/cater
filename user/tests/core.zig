@@ -96,23 +96,42 @@ pub fn checkVfsAndMmapFile() void {
     assert(cater.posix.munmap(mapped_va, 4096) == 0, "suite3: file munmap failed");
     assert(cater.posix.close(motd_fd) == 0, "suite3: close motd failed");
 
-    // 2. Create, write, lseek, read, fstat, getdents64, unlink in `/tmp` (ramfs).
+    // 2. Create, write, lseek, read, fstat, getdents64, unlink in `/tmp` (volatile ext2).
     const tmp_fd: i32 = @intCast(cater.posix.open(
         "/tmp/utest.txt",
         posix.O_RDWR | posix.O_CREAT | posix.O_TRUNC,
         0o644,
     ));
     assert(tmp_fd >= 0, "suite3: open /tmp/utest.txt failed");
-    const msg = "cater-ramfs-umode-check";
-    assert(cater.posix.write(tmp_fd, msg) == msg.len, "suite3: ramfs write failed");
-    assert(cater.posix.lseek(tmp_fd, 0, posix.SEEK_SET) == 0, "suite3: ramfs lseek failed");
+    const msg = "temporary-file-check";
+    assert(cater.posix.write(tmp_fd, msg) == msg.len, "suite3: volatile ext2 write failed");
+    assert(cater.posix.lseek(tmp_fd, 0, posix.SEEK_SET) == 0, "suite3: volatile ext2 lseek failed");
     var read_back: [msg.len]u8 = undefined;
-    assert(cater.posix.read(tmp_fd, &read_back) == msg.len, "suite3: ramfs read failed");
-    assert(mem.eql(u8, &read_back, msg), "suite3: ramfs payload mismatch");
+    assert(cater.posix.read(tmp_fd, &read_back) == msg.len, "suite3: volatile ext2 read failed");
+    assert(mem.eql(u8, &read_back, msg), "suite3: volatile ext2 payload mismatch");
 
     var st: posix.Stat = .{};
     assert(cater.posix.fstat(tmp_fd, &st) == 0 and st.st_size == msg.len, "suite3: fstat size mismatch");
-    assert(cater.posix.close(tmp_fd) == 0, "suite3: close tmp_fd failed");
+    // One distant byte must not reserve all intervening RAM. The block
+    // count includes both ext2 indirect mapping blocks and the two payloads.
+    const edge = 64 * 1024 * 1024 - 1;
+    assert(cater.posix.lseek(tmp_fd, edge, posix.SEEK_SET) == edge and cater.posix.write(tmp_fd, "!") == 1, "suite3: sparse write");
+    assert(cater.posix.fstat(tmp_fd, &st) == 0 and st.st_size == edge + 1 and st.st_blocks == 32, "suite3: sparse allocation");
+    var tail: [3]u8 = undefined;
+    assert(cater.posix.lseek(tmp_fd, edge - 2, posix.SEEK_SET) == edge - 2 and cater.posix.read(tmp_fd, &tail) == tail.len, "suite3: sparse read");
+    assert(mem.eql(u8, &tail, "\x00\x00!"), "suite3: sparse hole contents");
+
+    // Replacement detaches the old inode while a new file occupies its path.
+    const api = cater.posix;
+    const other: i32 = @intCast(api.open("/tmp/replace.txt", posix.O_CREAT | posix.O_EXCL | posix.O_RDWR, 0o600));
+    assert(other >= 0 and api.write(other, "new") == 3, "suite3: create replacement");
+    assert(api.rename("/tmp/replace.txt", "/tmp/utest.txt") == 0, "suite3: replace sparse file");
+    assert(api.fstat(tmp_fd, &st) == 0 and st.st_nlink == 0 and st.st_blocks == 16, "suite3: detached sparse blocks");
+    assert(api.pread(tmp_fd, &tail, edge - 2) == 3 and mem.eql(u8, &tail, "\x00\x00!"), "suite3: preserved sparse data");
+    assert(api.ftruncate(tmp_fd, 1) == 0 and api.ftruncate(tmp_fd, edge + 1) == 0, "suite3: detached resize");
+    assert(api.pread(tmp_fd, &tail, 0) == 3 and mem.eql(u8, &tail, "t\x00\x00"), "suite3: cleared partial block");
+    assert(api.pread(tmp_fd, &tail, edge - 2) == 3 and mem.allEqual(u8, &tail, 0), "suite3: released tail");
+    assert(api.write(tmp_fd, "x") == 1 and api.close(tmp_fd) == 0, "suite3: detached write");
 
     // Verify `/tmp` directory listing contains `utest.txt`.
     const dir_fd: i32 = @intCast(cater.posix.open("/tmp", posix.O_RDONLY | posix.O_DIRECTORY, 0));
@@ -121,7 +140,10 @@ pub fn checkVfsAndMmapFile() void {
     const dn = cater.posix.getdents64(dir_fd, &dbuf);
     assert(dn > 0 and mem.indexOf(u8, dbuf[0..@intCast(dn)], "utest.txt") != null, "suite3: getdents64 missing utest.txt");
     assert(cater.posix.close(dir_fd) == 0, "suite3: close /tmp dir failed");
-    assert(cater.posix.unlink("/tmp/utest.txt", 0) == 0, "suite3: unlink /tmp/utest.txt failed");
+    assert(api.ftruncate(other, edge + 1) == 0 and api.unlink("/tmp/utest.txt", 0) == 0, "suite3: unlink sparse file");
+    assert(api.fstat(other, &st) == 0 and st.st_nlink == 0 and st.st_blocks == 8, "suite3: unlinked allocation");
+    assert(api.pread(other, &tail, 0) == 3 and mem.eql(u8, &tail, "new"), "suite3: isolated replacement");
+    assert(api.close(other) == 0, "suite3: release replacement");
 
     // 3. `/dev/zero`, `/dev/null`, and `pipe2`.
     const zfd: i32 = @intCast(cater.posix.open("/dev/zero", posix.O_RDONLY, 0));
@@ -142,7 +164,7 @@ pub fn checkVfsAndMmapFile() void {
     assert(cater.posix.read(pfds[0], &pbuf) == 0, "suite3: pipe EOF expected");
     _ = cater.posix.close(pfds[0]);
 
-    cater.io.writeAll(1, passed(3) ++ "VFS (tarfs, file mmap, ramfs, devfs & pipe2)\n");
+    cater.io.writeAll(1, passed(3) ++ "VFS (tarfs, file mmap, volatile ext2, devfs & pipe2)\n");
 }
 
 /// Exercise CoW fork and wait4.

@@ -178,7 +178,13 @@ fn testSocketInodes() !void {
     if (metadata.kind != .socket or metadata.mode != 0o750 or metadata.ino != ino) return error.MovedSocket;
     if (try vfs.createSocket(null, first, 0o700) == ino) return error.ReusedSocket;
     try vfs.unlink(null, first, false);
-    try vfs.unlink(null, second, false);
+    try vfs.unlinkSocket(null, second, ino);
+    // ext2 can immediately reuse the freed inode. Cleanup by a stale
+    // endpoint must still leave the replacement at this pathname intact.
+    const replacement = try vfs.createSocket(null, second, 0o600);
+    if (replacement == ino) return error.ReusedSocket;
+    if (vfs.unlinkSocket(null, second, ino) != error.NotFound) return error.StaleSocket;
+    try vfs.unlinkSocket(null, second, replacement);
 }
 
 const EventFile = @import("../subsystems/vfs/event_file.zig").EventFile;
@@ -308,20 +314,20 @@ pub fn testVfsAndPipes() void {
     motd_vmo.release();
     motd_file.release();
 
-    // 2. Verify writable ramfs at `/tmp`: create, write, seek, read, readdir, unlink.
+    // 2. Verify writable volatile ext2 at `/tmp`: create, write, seek, read, readdir, unlink.
     const tmp_file = vfs.open(null, "/tmp/vfs_test.txt", posix_abi.O_RDWR | posix_abi.O_CREAT | posix_abi.O_TRUNC, 0o644) catch
         @panic("ktest[6]: create /tmp/vfs_test.txt failed");
-    const tmp_msg = "ramfs-persistent-data-check";
-    const written = tmp_file.write(tmp_msg) catch @panic("ktest[6]: ramfs write failed");
-    if (written != tmp_msg.len) @panic("ktest[6]: short ramfs write");
-    _ = tmp_file.seek(0, posix_abi.SEEK_SET) catch @panic("ktest[6]: ramfs seek failed");
+    const tmp_msg = "volatile-ext2-data-check";
+    const written = tmp_file.write(tmp_msg) catch @panic("ktest[6]: volatile ext2 write failed");
+    if (written != tmp_msg.len) @panic("ktest[6]: short volatile ext2 write");
+    _ = tmp_file.seek(0, posix_abi.SEEK_SET) catch @panic("ktest[6]: volatile ext2 seek failed");
     var tmp_read: [tmp_msg.len]u8 = undefined;
-    const nread = tmp_file.read(&tmp_read) catch @panic("ktest[6]: ramfs read failed");
-    if (nread != tmp_msg.len or !std.mem.eql(u8, &tmp_read, tmp_msg)) @panic("ktest[6]: ramfs readback mismatch");
+    const nread = tmp_file.read(&tmp_read) catch @panic("ktest[6]: volatile ext2 read failed");
+    if (nread != tmp_msg.len or !std.mem.eql(u8, &tmp_read, tmp_msg)) @panic("ktest[6]: volatile ext2 readback mismatch");
     tmp_file.release();
 
-    vfs.unlink(null, "/tmp/vfs_test.txt", false) catch @panic("ktest[6]: ramfs unlink failed");
-    if (vfs.exists("/tmp/vfs_test.txt")) @panic("ktest[6]: unlinked ramfs file still exists");
+    vfs.unlink(null, "/tmp/vfs_test.txt", false) catch @panic("ktest[6]: volatile ext2 unlink failed");
+    if (vfs.exists("/tmp/vfs_test.txt")) @panic("ktest[6]: unlinked volatile ext2 file still exists");
 
     // 3. Verify devfs `/dev/zero` and `/dev/null`.
     const zero_f = vfs.open(null, "/dev/zero", posix_abi.O_RDONLY, 0) catch @panic("ktest[6]: open /dev/zero failed");
@@ -360,5 +366,5 @@ pub fn testVfsAndPipes() void {
         @panic("ktest[6]: pipe stream content mismatch");
     }
 
-    log.info(.ktest, "[PASS 6/8] VFS (tarfs initrd, ramfs, devfs, FileObject VMO & cross-CPU pipe)", .{});
+    log.info(.ktest, "[PASS 6/8] VFS (tarfs initrd, volatile ext2, devfs, FileObject VMO & cross-CPU pipe)", .{});
 }
