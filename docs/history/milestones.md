@@ -180,3 +180,4 @@ flowchart TB
 - [x] **M79 — QEMU and firmware comparisons.** [Archived evidence](verification/m79.md) covers two releases on three architectures, swapped firmware, service recovery and unchanged exchange disks.
 - [x] **M80 — Import media.** [ISO 9660 and NTFS](../guides/storage.md#importing-read-only-media) work alongside a writable volume. [Verification](verification/m80.md) covers both profiles, independent images, copies and source hashes.
 - [x] **M81 — Temporary storage.** [Volatile ext2](../subsystems/filesystem.md#temporary-volumes) shares the upstream driver with persistent disks. [Verification](verification/m81.md) covers allocation failures, open sparse files, sockets and reboot behavior.
+- [x] **M82 — Cater engineering layout.** [Components](../architecture/overview.md) have explicit import boundaries. [Verification](verification/m82.md) covers normal and validation images, data compatibility and source rebuilds on both profiles.
