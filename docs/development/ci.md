@@ -11,7 +11,7 @@ message selects the same checks.
 | Documentation, Markdown and license only | Links, fragments, commit messages and script tests |
 | Maintenance scripts, layer scanner or cache cleaner only | Repository checks and Ubuntu and Windows host tests |
 | Other changes, including unknown paths | Host checks, formatting on Ubuntu and the normal two-boot test |
-| Full acceptance | Both host platforms, all three target ABIs and all 58 guest configurations |
+| Full acceptance | Both host platforms, all three target ABIs and all 64 guest configurations |
 
 The selector compares the previous push tip with the new tip, or the PR base
 with GitHub's test merge. It treats a move as a deletion and an addition.
@@ -22,13 +22,13 @@ Use it for branch protection.
 ## Guest regression
 
 The [QEMU workflow](../../.github/workflows/qemu.yml) runs at most two
-groups concurrently on separate machines. Full runs cover 21 RISC-V, 19 AArch64 and
-18 x86-64 configurations. Within a group the steps reuse
+groups concurrently on separate machines. Full runs cover 23 RISC-V, 21 AArch64 and
+20 x86-64 configurations. Within a group the steps reuse
 build outputs and run sequentially to avoid device and port conflicts.
 
 | Group | Configurations |
 | --- | --- |
-| Base | Normal, supervised services, FAT12, FAT16, FAT32, exFAT, ext2, ext3, ext4, lean ext2, safe, multicast and IPv6 on each target. A separate run switches `virt` to PCI and Q35 to PCI without MSI-X. |
+| Base | Normal, supervised services, FAT12, FAT16, FAT32, exFAT, ext2, ext3, ext4, lean ext2, ISO 9660, NTFS, safe, multicast and IPv6 on each target. A separate run switches `virt` to PCI and Q35 to PCI without MSI-X. |
 | Hardware | PCI assignment, mixed MSI-X and multi-link PCI with and without MSI-X on all targets. Both `virt` guests also exercise multi-link MMIO. RISC-V adds direct APLIC and IMSIC assignment. |
 
 The ordinary integration path runs only the normal step in the base group.
@@ -39,7 +39,9 @@ each ext family image after its two boots. RISC-V imports 4 KiB images.
 x86-64 imports 1 KiB ext3 and ext4 images. AArch64 uses the Cater
 formatter. FAT fixtures import Linux images on RISC-V and create fresh FatFs
 images on Arm and x86. They check raw exports with dosfstools or exfatprogs.
-Both hosts exercise the lean build and verify the source sets. Failed guest commands retain their serial log for seven days.
+All three guests copy files from read-only images generated with
+genisoimage and ntfs-3g. The launcher checks their hashes before and
+after each run. Both hosts exercise the lean build and verify the source sets. Failed guest commands retain their serial log for seven days.
 The base job also [checks the captured output](../../scripts/platform_matrix.py)
 for both ordered suite sequences, resource records and the offline recovery
 reports. Full runs also check service readiness, failed dependencies,

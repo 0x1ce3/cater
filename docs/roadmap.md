@@ -33,6 +33,7 @@ for reproducible examples.
 | M77 | Persistent service controls, dependency ordering, readiness notifications and bounded waits |
 | M78 | Linux vector futex waits, clone TLS and shared glibc and musl synchronization tests |
 | M79 | Crossed emulator and firmware tests, service evidence and offline report verification |
+| M80 | Read-only ISO 9660 and NTFS imports alongside all seven writable formats |
 
 ## Repository maintenance
 
@@ -176,7 +177,7 @@ vector and preserves the original index across requeue.
 **Checks and limits.** The [M78 report](history/verification/m78.md)
 covers process TLS, signals, shared memory, deadlines and partial
 registration errors in all three guests. Vector waits support 32-bit
-words. Full hosted acceptance is pending.
+words. [Full hosted acceptance](https://github.com/0x1ce3/cater/actions/runs/51487263499) passed.
 
 ## M79 completed locally
 
@@ -188,22 +189,32 @@ verification. Hosted runs check the normal and service transcripts.
 **Checks and limits.** The [M79 report](history/verification/m79.md)
 covers four QEMU and EDK2 combinations on each guest. The crossed
 pairs exercise interrupts. The complete suites use matching packages.
-Hosted acceptance of the artifact changes is pending.
+[Full hosted acceptance](https://github.com/0x1ce3/cater/actions/runs/51490968732) passed.
+
+## M80 completed locally
+
+**Read-only imports.** A separate [media disk](guides/storage.md#importing-read-only-media)
+can supply files to any writable data format. Both builds read ISO 9660
+with lib9660. The full build also reads NTFS through NTFS-3G.
+
+**Checks and limits.** The [M80 report](history/verification/m80.md)
+records unchanged source digests, 18 import boots and both source
+packages. Use one unpartitioned NTFS volume or primary ISO names with
+single extents. Full hosted acceptance is pending.
 
 ## Open work
 
 - **Services.** Consider configurable startup deadlines and ongoing health checks.
-- **Storage.** Evaluate additional upstream libraries for read-only optical media and NTFS.
+- **Storage.** Unify temporary files with the upstream ext driver and evaluate more read-only formats.
 - **Userspace compatibility.** Track [Linux ABI gaps](userspace/overview.md#system-calls-used-by-the-fixtures), including priority-inheritance futexes and additional C runtimes.
 - **PCIe.** Add conventional MSI and hotplug while preserving INTx fallback.
 - **Platforms.** LoongArch64 remains a longer-term HAL target.
 
 ### Proposed next milestone
 
-M80 should mount independent read-only ISO 9660 and NTFS images.
-Use upstream libraries and check directory enumeration, cross-sector
-reads, copying to a writable data disk and unchanged source digests
-on all three guests. Keep GPL components out of the lean build.
+M81 should replace the separate temporary filesystem with an ext2
+volume backed by sparse RAM. Verify reclamation, socket identity,
+open-file lifetime, timestamps, watches and both build profiles.
 
 ## Verification
 
@@ -243,3 +254,4 @@ Historical test totals describe the version that was tested.
 | [M77](history/verification/m77.md) | Persistent service settings, startup ordering and readiness |
 | [M78](history/verification/m78.md) | Linux vector waits, shared wakeups and process TLS |
 | [M79](history/verification/m79.md) | Crossed QEMU and EDK2 installations and offline reports |
+| [M80](history/verification/m80.md) | Read-only optical and NTFS media, copies and source packages |

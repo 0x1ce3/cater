@@ -16,7 +16,7 @@ binaries in the same session.
 
 - **Processes** use isolated page tables, copy-on-write fork, preemptive scheduling, threads and CPU affinity.
 - **Two syscall interfaces** support native capabilities and IPC alongside a target-specific Linux ABI subset tested with musl, glibc and BusyBox.
-- **Storage** includes a read-only boot archive, temporary RAM storage and a persistent data disk. FatFs provides [FAT12, FAT16, FAT32 and exFAT](docs/guides/storage.md#choosing-a-fat-disk). New disks include a recovery log. Use [ext2, ext3 or ext4](docs/guides/storage.md#using-ext2) for Unix modes, hard links and symbolic links.
+- **Storage** includes a read-only boot archive, temporary RAM storage and a persistent data disk. FatFs provides [FAT12, FAT16, FAT32 and exFAT](docs/guides/storage.md#choosing-a-fat-disk). New disks include a recovery log. Use [ext2, ext3 or ext4](docs/guides/storage.md#using-ext2) for Unix modes, hard links and symbolic links. Add an [ISO 9660 or NTFS image](docs/guides/storage.md#importing-read-only-media) at `/media` to copy files into the guest.
 - **Networking** covers IPv4 and IPv6, multiple Ethernet links, local sockets, UDP, TCP and DNS.
 - **Devices** are discovered at boot. VirtIO uses MMIO or PCI on `virt` and PCI on `q35`. Interrupts use PLIC, APLIC or IMSIC on RISC-V, GICv3 with ITS on Arm and local APIC with I/O APIC on x86-64.
 
@@ -113,7 +113,7 @@ commit conventions. See the [roadmap](docs/roadmap.md) for open work.
 ## License
 
 Cater source code uses the [MIT License](LICENSE). The default linked
-kernel and ext tools include GPL components of lwext4. Distribute them
-under GPLv2 with matching sources. Use `-Dext4=false` to omit those two
-modules. See the [distribution instructions](DISTRIBUTION.md) for both
+kernel and ext tools include GPL components of lwext4. The default kernel
+also includes NTFS-3G. Distribute these builds under GPLv2 with matching
+sources. Use `-Dext4=false` to omit the GPL modules and NTFS-3G. See the [distribution instructions](DISTRIBUTION.md) for both
 profiles, source collection and independent boot image components.

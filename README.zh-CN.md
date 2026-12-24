@@ -13,7 +13,7 @@ Cater 是一个用 Zig 编写的 64 位操作系统内核。支持 QEMU `virt` �
 
 - **进程管理**支持独立页表、写时复制、抢占式调度、线程和 CPU 亲和性。
 - **双系统调用接口**提供原生的权限句柄与进程间通信，并兼容目标架构的部分 Linux 系统调用。兼容性测试覆盖 musl、glibc 和 BusyBox。
-- **存储**包括只读启动归档、临时内存文件系统和持久化数据盘。FatFs 提供 [FAT12、FAT16、FAT32 和 exFAT](docs/guides/storage.md#choosing-a-fat-disk)。新建数据盘带有恢复日志。需要 Unix 权限、硬链接和符号链接时，可选用 [ext2、ext3 或 ext4](docs/guides/storage.md#using-ext2)。
+- **存储**包括只读启动归档、临时内存文件系统和持久化数据盘。FatFs 提供 [FAT12、FAT16、FAT32 和 exFAT](docs/guides/storage.md#choosing-a-fat-disk)。新建数据盘带有恢复日志。需要 Unix 权限、硬链接和符号链接时，可选用 [ext2、ext3 或 ext4](docs/guides/storage.md#using-ext2)。还可以把 [ISO 9660 或 NTFS 镜像](docs/guides/storage.md#importing-read-only-media)只读挂载到 `/media`，将文件复制到系统内。
 - **网络**支持 IPv4、IPv6、多网卡、本地套接字、UDP、TCP 和 DNS。
 - **设备管理**支持启动时发现硬件。VirtIO 在 `virt` 上使用 MMIO 或 PCI，在 `q35` 上使用 PCI。中断控制器包括 RISC-V 的 PLIC、APLIC、IMSIC，Arm 的 GICv3 和 ITS，以及 x86-64 的本地 APIC 和 I/O APIC。
 
@@ -97,4 +97,4 @@ zig build test-qemu -j1
 
 ## 许可证
 
-Cater 自有源码使用 [MIT 许可证](LICENSE)。默认内核和 ext 工具链接了 lwext4 的 GPL 模块，分发时须遵循 GPLv2 并提供对应源码。可用 `-Dext4=false` 排除这两个模块。两种构建的发布要求、源码收集方式及启动镜像内独立组件的说明见[分发指南](DISTRIBUTION.md)。
+Cater 自有源码使用 [MIT 许可证](LICENSE)。默认内核和 ext 工具链接了 lwext4 的 GPL 模块，默认内核还包含 NTFS-3G。分发时须遵循 GPLv2 并提供对应源码。可用 `-Dext4=false` 排除这些 GPL 模块和 NTFS-3G。两种构建的发布要求、源码收集方式及启动镜像内独立组件的说明见[分发指南](DISTRIBUTION.md)。

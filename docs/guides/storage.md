@@ -161,6 +161,37 @@ find /data/backup -name note.txt
 
 `cp` writes each regular file to a temporary name in the destination directory, synchronizes it, closes it and renames it into place. A failed copy can leave earlier files and directories in the tree. An interrupted process or power loss can also leave a temporary file. The tool copies contents and directory structure only.
 
+## Importing read-only media
+
+Attach one ISO 9660 image or a raw NTFS volume alongside the normal
+data disk. The launcher requires a local file with a length divisible
+by 512. Choose a path without commas. The NTFS image must start with
+the volume boot sector. Extract a partition first if the file contains
+a whole disk with a partition table.
+
+```sh
+zig build run -j1 -Dmedia=disc.iso
+zig build run -j1 -Dmedia=windows.ntfs -Ddata-fs=ext4
+```
+
+Use one command at a time. Look for `Mounted /media` on the console.
+For example, if the image contains `HELLO.TXT`, run
+
+```sh
+ls /media
+cat /media/HELLO.TXT
+cp /media/HELLO.TXT /data/hello.txt
+cmp /media/HELLO.TXT /data/hello.txt
+```
+
+Files under `/media` cannot be changed or executed in place.
+Use a clean, offline image from a trusted source and keep it unchanged
+until shutdown. ISO names come from the primary directory, with a
+trailing `;1` removed. Rock Ridge and Joliet alternate names are not
+used. NTFS imports ordinary directories and unnamed file data. Encrypted
+files, reparse points and alternate streams are excluded. The lean build
+supports ISO only. See the [reader limits](../subsystems/filesystem.md#read-only-media).
+
 ## Using ext2
 
 Use `zig build run -j1 -Ddata-fs=ext2` for a separate persistent disk.
