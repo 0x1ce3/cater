@@ -46,5 +46,8 @@ See [contributing](../CONTRIBUTING.md), [Zig style](development/coding-style.md)
 [test commands](development/testing.md), [coverage](development/coverage.md) and
 [continuous integration](development/ci.md).
 
+See the [board guides](../boards/README.md) for supported hardware,
+image packaging and the shared serial console.
+
 The [roadmap](roadmap.md) tracks current work and links to the
 [milestone archive](history/milestones.md) and historical verification notes.

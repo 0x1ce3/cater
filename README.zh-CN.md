@@ -7,6 +7,8 @@
 
 Cater 是一个用 Zig 编写的 64 位操作系统。支持 QEMU `virt` 上的 RISC-V 64 和 AArch64，以及 QEMU `q35` 上的 x86-64。默认启动四个 CPU，由 PID 1 管理服务并启动串口 Shell。在同一会话中，可以同时运行 Cater 原生程序和部分 Linux 二进制程序。
 
+在实机上运行 Cater 时，请参阅[板卡指南](boards/README.md)，了解已验证的配置、固件要求和当前限制。
+
 [入门指南](docs/getting-started.md) · [文档索引](docs/README.md) · [开发路线图](docs/roadmap.md) · [贡献指南](CONTRIBUTING.md)
 
 ## 主要功能
@@ -80,6 +82,7 @@ zig build test-qemu -j1
 | 路径 | 内容 |
 | --- | --- |
 | [abi](abi/) | Cater Native ABI 和 Linux ABI 定义 |
+| [boards](boards/README.md) | 各板卡的镜像打包、接线说明和实机验证 |
 | [build](build/) 和 [config](config/) | 构建步骤、Limine 菜单及根文件系统默认配置 |
 | [kernel](kernel/) | Cater Kernel、启动流程、驱动和内核集成测试 |
 | [userspace/sdk](userspace/sdk/) | Cater SDK 和用户程序入口 |

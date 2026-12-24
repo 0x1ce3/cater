@@ -233,6 +233,33 @@ eight kernel and 279 user suites on each target. The original GNU loader
 failure with `-Dvirtio-rng=false` also reproduced on M81. The service
 fixture supports both entropy configurations. Hosted acceptance is pending.
 
+## Physical boards
+
+**Completed locally.** The [board directory](../boards/README.md) groups
+firmware recipes, tests and hardware notes by model. Board packages share
+a Python FIT codec and a [Zig serial terminal](../tools/console/main.zig).
+The [first port](../boards/milkv_duo_s/README.md#hardware-verification)
+reached the Cater shell from RAM and on an unattended microSD cold boot.
+The repackaged image matches the tested image byte for byte.
+The [local board layout](../boards/README.md#local-board-files) separates
+original firmware, verified images and dated captures from disposable
+builds. Rebuilding from the retained inputs reproduced the ELF, flat
+kernel and FIT exactly. The original media and the board were offline.
+
+**Checks and limits.** The direct entry reached the shell on single-hart
+QEMU `virt`. Formatting, host tests, the default image, documentation and
+script checks passed. Both standard RISC-V QEMU boots passed eight kernel
+and 279 user suites each. The hardware run covered the native archive.
+The Zig terminal passed a Windows console and pipe test and a Linux
+test with two emulated UARTs, including line endings, disconnect and
+terminal restoration. The new terminal still needs a physical adapter
+check. Other boards, full guest suites on hardware and hosted checks
+are pending.
+
+**Next board milestone.** Discover the SD host from the device tree,
+read blocks without writing to the card and compare the boot volume with
+the host's file hashes. Recheck cold boot and serial input after probing.
+
 ## Open work
 
 - **Services.** Consider configurable startup deadlines and ongoing health checks.
