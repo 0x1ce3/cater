@@ -1,13 +1,14 @@
 //! User integration suites for Linux event descriptors. Each C probe owns
 //! its descriptors and waits for all children before returning.
 
+const harness = @import("command.zig");
 const cater = @import("cater");
 const support = @import("support.zig");
 const passed = support.passed;
 
 fn both(option: [*:0]const u8, expected: []const u8) void {
     for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path|
-        support.captureTool(&.{ path, option }, null, 0, expected, true);
+        harness.captureTool(&.{ path, option }, null, 0, expected, true);
 }
 
 /// Check each Linux interface with statically and dynamically linked musl.
@@ -86,10 +87,10 @@ fn transfer() void {
 }
 
 fn commands() void {
-    support.tool(&.{ "/bin/events", "4", "3" }, 0, "events: samples=4 period_ms=3 missed=");
-    support.tool(&.{ "/bin/events", "1", "0" }, 2, "usage: events");
-    support.tool(&.{ "/bin/events", "1001" }, 2, "usage: events");
-    support.tool(&.{ "/bin/events", "bad" }, 2, "usage: events");
+    harness.tool(&.{ "/bin/events", "4", "3" }, 0, "events: samples=4 period_ms=3 missed=");
+    harness.tool(&.{ "/bin/events", "1", "0" }, 2, "usage: events");
+    harness.tool(&.{ "/bin/events", "1001" }, 2, "usage: events");
+    harness.tool(&.{ "/bin/events", "bad" }, 2, "usage: events");
 }
 
 fn signalSdk() void {
@@ -147,17 +148,17 @@ fn receiveSignalFile() void {
 
 fn timedCommands() void {
     const timeout = "/bin/timeout";
-    support.captureTool(&.{ timeout, "0", "echo", "ok" }, null, 0, "ok\n", true);
-    support.captureTool(&.{ timeout, "1.5s", "cat" }, "stream input\n", 0, "stream input\n", true);
+    harness.captureTool(&.{ timeout, "0", "echo", "ok" }, null, 0, "ok\n", true);
+    harness.captureTool(&.{ timeout, "1.5s", "cat" }, "stream input\n", 0, "stream input\n", true);
     for ([_][*:0]const u8{ "/bin/busybox", "/usr/bin/busybox" }) |path| {
-        support.captureTool(&.{ timeout, "5s", path, "sh", "-c", "exit 23" }, null, 23, "", true);
-        support.captureTool(&.{ path, "sh", "-c", "export PATH=/missing:/bin CHECK=passed; /bin/timeout 5s busybox sh -c 'echo $CHECK'" }, null, 0, "passed\n", true);
+        harness.captureTool(&.{ timeout, "5s", path, "sh", "-c", "exit 23" }, null, 23, "", true);
+        harness.captureTool(&.{ path, "sh", "-c", "export PATH=/missing:/bin CHECK=passed; /bin/timeout 5s busybox sh -c 'echo $CHECK'" }, null, 0, "passed\n", true);
     }
-    support.tool(&.{ timeout, "-v", "30ms", "busybox", "sleep", "2" }, 124, "sending signal 15");
-    support.tool(&.{ timeout, "-v", "-s", "19", "-k", "20ms", "30ms", "busybox", "sleep", "2" }, 124, "sending signal 9");
-    support.tool(&.{ "/bin/busybox", "sh", "-c", "trap \"\" TERM; exec timeout -v -k 20ms 40ms busybox sleep 3" }, 124, "sending signal 9");
-    support.tool(&.{ timeout, "--preserve-status", "-s", "KILL", "30ms", "busybox", "sleep", "2" }, 137, "");
-    support.tool(&.{ timeout, "-s", "0", "2s", "echo" }, 125, "usage: timeout");
-    support.tool(&.{ timeout, "1s", "/etc/motd" }, 126, "cannot run");
-    support.tool(&.{ timeout, "1s", "no-such-command" }, 127, "cannot run");
+    harness.tool(&.{ timeout, "-v", "30ms", "busybox", "sleep", "2" }, 124, "sending signal 15");
+    harness.tool(&.{ timeout, "-v", "-s", "19", "-k", "20ms", "30ms", "busybox", "sleep", "2" }, 124, "sending signal 9");
+    harness.tool(&.{ "/bin/busybox", "sh", "-c", "trap \"\" TERM; exec timeout -v -k 20ms 40ms busybox sleep 3" }, 124, "sending signal 9");
+    harness.tool(&.{ timeout, "--preserve-status", "-s", "KILL", "30ms", "busybox", "sleep", "2" }, 137, "");
+    harness.tool(&.{ timeout, "-s", "0", "2s", "echo" }, 125, "usage: timeout");
+    harness.tool(&.{ timeout, "1s", "/etc/motd" }, 126, "cannot run");
+    harness.tool(&.{ timeout, "1s", "no-such-command" }, 127, "cannot run");
 }

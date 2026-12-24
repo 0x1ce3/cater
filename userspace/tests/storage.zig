@@ -8,7 +8,7 @@ const native = cater.abi.native;
 const support = @import("support.zig");
 const passed = support.passed;
 const assert = support.assert;
-const tool = support.tool;
+const tool = @import("command.zig").tool;
 
 // The runner requires different markers on two fresh boots of the same disk.
 // Reopening the file in the original kernel would also exercise its caches.

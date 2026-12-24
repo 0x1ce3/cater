@@ -1,6 +1,7 @@
 //! Userspace PTY acceptance. Each test owns its descriptors and any new
 //! session. A retained master is closed only after draining its output.
 
+const harness = @import("command.zig");
 const std = @import("std");
 const cater = @import("cater");
 const api = cater.posix;
@@ -11,9 +12,9 @@ const pty = cater.pty;
 const support = @import("support.zig");
 const assert = support.assert;
 const passed = support.passed;
-const tool = support.tool;
+const tool = harness.tool;
 
-const probe = @import("support.zig").probe;
+const probe = harness.probe;
 
 fn sample() abi.TerminalInfo {
     var rows: [abi.terminal_capacity]abi.TerminalInfo = undefined;
@@ -118,13 +119,13 @@ fn commands() void {
     tool(&.{ "/bin/tty", "-v" }, 0, "rows 24 columns 80");
     tool(&.{ "/bin/tty", "-a" }, 0, "/dev/console");
     tool(&.{ "/bin/tty", "-x" }, 2, "usage: tty");
-    support.captureTool(&.{ "/bin/tty", "-s" }, "", 1, "", true);
-    support.captureTool(&.{"/bin/tty"}, "", 1, "not a tty\n", true);
-    support.captureTool(&.{ "/bin/sh", "-c", "echo \"$0/$1\"; exit 17", "cat", "clock" }, null, 17, "cat/clock\n", true);
+    harness.captureTool(&.{ "/bin/tty", "-s" }, "", 1, "", true);
+    harness.captureTool(&.{"/bin/tty"}, "", 1, "not a tty\n", true);
+    harness.captureTool(&.{ "/bin/sh", "-c", "echo \"$0/$1\"; exit 17", "cat", "clock" }, null, 17, "cat/clock\n", true);
     tool(&.{ "/bin/sh", "-c" }, 2, "requires a command");
     const path = "/tmp/pty-record";
-    support.captureTool(&.{ "/bin/busybox", "script", "-q", "-c", "tty", path }, null, 0, "/dev/pts/0\r\n", true);
-    support.captureTool(&.{ "/bin/cat", path }, null, 0, "/dev/pts/0\r\n", true);
+    harness.captureTool(&.{ "/bin/busybox", "script", "-q", "-c", "tty", path }, null, 0, "/dev/pts/0\r\n", true);
+    harness.captureTool(&.{ "/bin/cat", path }, null, 0, "/dev/pts/0\r\n", true);
     assert(api.unlink(path, 0) == 0, "pty: remove transcript");
 }
 

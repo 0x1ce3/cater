@@ -1,6 +1,7 @@
 //! Userspace console acceptance. Only PID 1 orchestrates the terminal and
 //! its foreground child. The host supplies bytes after explicit markers.
 
+const harness = @import("command.zig");
 const std = @import("std");
 const cater = @import("cater");
 const api = cater.posix;
@@ -98,14 +99,14 @@ pub fn run() void {
     assert(original.canonical() and original.lflag & tty.ECHO != 0, "terminal: defaults");
     assert(api.tcgetsid(0) == api.getsid(0) and api.tcgetpgrp(0) == api.getpgid(0), "terminal: initial ownership");
     for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path|
-        support.captureTool(&.{ path, "--terminal" }, null, 0, "musl terminal passed\n", true);
+        harness.captureTool(&.{ path, "--terminal" }, null, 0, "musl terminal passed\n", true);
     for ([_][*:0]const u8{ "/bin/busybox", "/usr/bin/busybox" }) |path| {
-        support.captureTool(&.{ path, "tty" }, null, 0, "/dev/console\n", true);
-        support.tool(&.{ path, "stty", "size" }, 0, "24 80");
+        harness.captureTool(&.{ path, "tty" }, null, 0, "/dev/console\n", true);
+        harness.tool(&.{ path, "stty", "size" }, 0, "24 80");
     }
     io.writeAll(1, passed(76) ++ "Terminal modes, device names, resize signals and noncanonical timeouts\n");
     for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path|
-        support.captureTool(&.{ path, "--terminal-jobs" }, null, 0, "musl terminal jobs passed\n", true);
+        harness.captureTool(&.{ path, "--terminal-jobs" }, null, 0, "musl terminal jobs passed\n", true);
     assert(std.meta.eql(original, modes()), "terminal: Linux restore");
     io.writeAll(1, passed(77) ++ "Terminal groups, detached sessions, stopped reads, writes and mode changes\n");
     serial(original);

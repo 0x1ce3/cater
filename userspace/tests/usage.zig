@@ -1,6 +1,7 @@
 //! Userspace resource integration tests. Each Linux probe owns its
 //! descendants. The SDK wait test consumes only the child created here.
 
+const harness = @import("command.zig");
 const std = @import("std");
 const cater = @import("cater");
 const p = cater.abi.posix;
@@ -9,7 +10,7 @@ const support = @import("support.zig");
 const assert = support.assert;
 const passed = support.passed;
 
-const probe = @import("support.zig").probe;
+const probe = harness.probe;
 
 fn collected() p.Rusage {
     var children: p.Rusage = undefined;
@@ -60,18 +61,18 @@ pub fn run() void {
     probe("--child-usage", "musl child usage passed\n");
     cater.io.writeAll(1, passed(82) ++ "Child usage, CoW, exec, wait records, signal times and descendants\n");
 
-    support.tool(&.{ "/bin/time", "-v", "echo", "timed" }, 0, "peak RSS ");
-    support.captureTool(&.{ "/bin/time", "-p", "--", "cat" }, "output\n", 0, "output\nreal ", false);
-    support.tool(&.{ "/bin/time", "-v", "busybox", "sh", "-c", "exit 23" }, 23, "exit 23\n");
-    support.tool(&.{ "/bin/time", "-v", "busybox", "sh", "-c", "kill -TERM $$" }, 143, "exit 143\n");
-    support.tool(&.{ "/bin/time", "missing-command" }, 127, "cannot run missing-command");
-    support.tool(&.{ "/bin/time", "-x" }, 2, "usage: time");
-    support.tool(&.{ "/bin/ps", "-t", "-p", "0" }, 0, "CPU(ms)");
+    harness.tool(&.{ "/bin/time", "-v", "echo", "timed" }, 0, "peak RSS ");
+    harness.captureTool(&.{ "/bin/time", "-p", "--", "cat" }, "output\n", 0, "output\nreal ", false);
+    harness.tool(&.{ "/bin/time", "-v", "busybox", "sh", "-c", "exit 23" }, 23, "exit 23\n");
+    harness.tool(&.{ "/bin/time", "-v", "busybox", "sh", "-c", "kill -TERM $$" }, 143, "exit 143\n");
+    harness.tool(&.{ "/bin/time", "missing-command" }, 127, "cannot run missing-command");
+    harness.tool(&.{ "/bin/time", "-x" }, 2, "usage: time");
+    harness.tool(&.{ "/bin/ps", "-t", "-p", "0" }, 0, "CPU(ms)");
     cater.io.writeAll(1, passed(83) ++ "Command timing, process clocks, pipes, signals and status propagation\n");
 
     probe("--vfork", "musl vfork passed\n");
     for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path| {
-        support.captureTool(&.{ path, "--vfork-orphan" }, null, 0, "musl vfork orphan passed\n", true);
+        harness.captureTool(&.{ path, "--vfork-orphan" }, null, 0, "musl vfork orphan passed\n", true);
         var status: i32 = 0;
         assert(api.wait4(-1, &status, 0) > 0 and status == 41 << 8, "vfork: adopted survivor");
         assert(api.wait4(-1, null, p.WNOHANG) == p.negErrno(.ECHILD), "vfork: no leftover child");
@@ -80,8 +81,8 @@ pub fn run() void {
 
     probe("--spawn", "musl spawn passed\n");
     for ([_][*:0]const u8{ "/bin/busybox", "/usr/bin/busybox" }) |path| {
-        support.tool(&.{ path, "time", "-p", "busybox", "true" }, 0, "real ");
-        support.tool(&.{ path, "time", "-v", "busybox", "false" }, 1, "Maximum resident set size");
+        harness.tool(&.{ path, "time", "-p", "busybox", "true" }, 0, "real ");
+        harness.tool(&.{ path, "time", "-v", "busybox", "false" }, 1, "Maximum resident set size");
     }
     cater.io.writeAll(1, passed(85) ++ "Program launch, posix_spawn actions and attributes, failed exec and BusyBox time\n");
 }

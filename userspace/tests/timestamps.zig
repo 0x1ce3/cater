@@ -2,17 +2,18 @@
 //! FAT32 record. The second checks its metadata before reading the contents
 //! and removes the fixtures. All other commands use private paths.
 
+const harness = @import("command.zig");
 const std = @import("std");
 const cater = @import("cater");
 const api = cater.posix;
 const p = cater.abi.posix;
 const support = @import("support.zig");
 const assert = support.assert;
-const tool = support.tool;
-const capture = support.captureTool;
+const tool = harness.tool;
+const capture = harness.captureTool;
 const passed = support.passed;
 
-const probe = @import("support.zig").probe;
+const probe = harness.probe;
 
 fn remove(path: [*:0]const u8, directory: bool) void {
     assert(api.unlink(path, if (directory) p.AT_REMOVEDIR else 0) == 0, "file times: cleanup");

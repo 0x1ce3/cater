@@ -1,6 +1,7 @@
 //! Userspace job control integration checks. These run under PID 1 and
 //! explicitly collect each adopted worker before starting the next case.
 
+const harness = @import("command.zig");
 const std = @import("std");
 const cater = @import("cater");
 const support = @import("support.zig");
@@ -12,7 +13,7 @@ const native = cater.abi.native;
 
 fn both(option: [*:0]const u8, expected: []const u8) void {
     for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path|
-        support.captureTool(&.{ path, option }, null, 0, expected, true);
+        harness.captureTool(&.{ path, option }, null, 0, expected, true);
 }
 
 /// Check Linux and SDK process management, then installed commands.
@@ -97,25 +98,25 @@ fn snapshots() void {
 }
 
 fn commands() void {
-    support.tool(&.{ "/bin/ps", "-p", "1" }, 0, "running  utest");
-    support.tool(&.{ "/bin/ps", "-p", "0" }, 0, "running  ps");
-    support.tool(&.{ "/bin/ps", "-g", "0" }, 0, "running  utest");
-    support.tool(&.{ "/bin/ps", "-s", "999999" }, 1, "STATE");
-    support.tool(&.{ "/bin/ps", "-p", "-1" }, 2, "usage: ps");
-    support.tool(&.{ "/bin/setsid", "ps", "-s", "0" }, 0, "running  ps");
-    support.tool(&.{ "/bin/setsid", "-f", "-w", "busybox", "sh", "-c", "exit 27" }, 27, "");
-    support.tool(&.{ "/bin/setsid", "/etc/motd" }, 126, "cannot run");
-    support.tool(&.{ "/bin/setsid", "-w", "missing-app" }, 127, "cannot run");
-    support.tool(&.{ "/bin/setsid", "--" }, 2, "usage: setsid");
+    harness.tool(&.{ "/bin/ps", "-p", "1" }, 0, "running  utest");
+    harness.tool(&.{ "/bin/ps", "-p", "0" }, 0, "running  ps");
+    harness.tool(&.{ "/bin/ps", "-g", "0" }, 0, "running  utest");
+    harness.tool(&.{ "/bin/ps", "-s", "999999" }, 1, "STATE");
+    harness.tool(&.{ "/bin/ps", "-p", "-1" }, 2, "usage: ps");
+    harness.tool(&.{ "/bin/setsid", "ps", "-s", "0" }, 0, "running  ps");
+    harness.tool(&.{ "/bin/setsid", "-f", "-w", "busybox", "sh", "-c", "exit 27" }, 27, "");
+    harness.tool(&.{ "/bin/setsid", "/etc/motd" }, 126, "cannot run");
+    harness.tool(&.{ "/bin/setsid", "-w", "missing-app" }, 127, "cannot run");
+    harness.tool(&.{ "/bin/setsid", "--" }, 2, "usage: setsid");
 }
 
 fn deadlines() void {
-    support.captureTool(&.{ "/bin/timeout", "-g", "2s", "cat" }, "group\n", 0, "group\n", true);
-    support.tool(&.{ "/bin/timeout", "--group", "--preserve-status", "-s", "KILL", "40ms", "busybox", "sleep", "2" }, 137, "");
+    harness.captureTool(&.{ "/bin/timeout", "-g", "2s", "cat" }, "group\n", 0, "group\n", true);
+    harness.tool(&.{ "/bin/timeout", "--group", "--preserve-status", "-s", "KILL", "40ms", "busybox", "sleep", "2" }, 137, "");
     for ([_][*:0]const u8{ "/bin/busybox", "/usr/bin/busybox" }) |path| {
         // The shell exits on TERM while its worker ignores it. PID 1 must
         // observe KILL on that adopted worker after the grace period.
-        support.tool(&.{ "/bin/timeout", "-g", "-v", "-k", "60ms", "400ms", path, "sh", "-c", "(trap \"\" TERM; exec /bin/busybox sleep 5) & wait" }, 124, "sending signal 9 to group");
+        harness.tool(&.{ "/bin/timeout", "-g", "-v", "-k", "60ms", "400ms", path, "sh", "-c", "(trap \"\" TERM; exec /bin/busybox sleep 5) & wait" }, 124, "sending signal 9 to group");
         var status: i32 = -1;
         assert(api.wait4(-1, &status, 0) > 0 and status == p.SIGKILL, "timeout: worker status");
         assert(api.wait4(-1, null, p.WNOHANG) == p.negErrno(.ECHILD), "timeout: stale child");

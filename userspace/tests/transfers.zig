@@ -1,6 +1,7 @@
 //! Userspace file and pipe acceptance. Each suite owns its descriptors.
 //! The test disk carries one binary copy across the two kernel boots.
 
+const harness = @import("command.zig");
 const std = @import("std");
 const cater = @import("cater");
 const api = cater.posix;
@@ -9,8 +10,8 @@ const neg = p.negErrno;
 const support = @import("support.zig");
 const assert = support.assert;
 const passed = support.passed;
-const tool = support.tool;
-const capture = support.captureTool;
+const tool = harness.tool;
+const capture = harness.captureTool;
 
 fn open(path: [*:0]const u8, flags: u32) i32 {
     const n = api.open(path, flags, 0o600);
@@ -146,19 +147,19 @@ pub fn run(first: bool) void {
     cater.io.writeAll(1, passed(219) ++ "Splice SDK, duplicate, partial, stream reservations and EOF\n");
     commands(first);
     cater.io.writeAll(1, passed(220) ++ "Transfer tools, tee pipelines, append, cat and persistent binary copies\n");
-    @import("support.zig").probe("--transfer-files", "transfer files passed\n");
+    harness.probe("--transfer-files", "transfer files passed\n");
     cater.io.writeAll(1, passed(221) ++ "Linux copy ranges, regular files, hard errors, overlapping descriptions and aliases\n");
-    @import("support.zig").probe("--transfer-vectors", "transfer vectors passed\n");
+    harness.probe("--transfer-vectors", "transfer vectors passed\n");
     cater.io.writeAll(1, passed(222) ++ "Linux pipe vectors, faults, atomic publication, direction and capacity\n");
-    @import("support.zig").probe("--transfer-streams", "transfer streams passed\n");
+    harness.probe("--transfer-streams", "transfer streams passed\n");
     cater.io.writeAll(1, passed(223) ++ "Linux splice streams, local sockets, duplication, queue pressure and shutdown\n");
-    @import("support.zig").probe("--transfer-pressure", "transfer pressure passed\n");
+    harness.probe("--transfer-pressure", "transfer pressure passed\n");
     cater.io.writeAll(1, passed(224) ++ "Linux pipe contention, concurrent writers, resize and drain under pressure\n");
-    @import("support.zig").probe("--transfer-limits", "transfer limits passed\n");
+    harness.probe("--transfer-limits", "transfer limits passed\n");
     cater.io.writeAll(1, passed(225) ++ "Linux transfer limits, partial writes, SIGXFSZ, broken endpoints and SIGPIPE\n");
-    @import("support.zig").probe("--transfer-interrupt", "transfer interrupt passed\n");
+    harness.probe("--transfer-interrupt", "transfer interrupt passed\n");
     cater.io.writeAll(1, passed(226) ++ "Linux transfer interruption, blocked readers, full destinations, close and retry\n");
-    @import("support.zig").probe("--transfer-race", "transfer race passed\n");
+    harness.probe("--transfer-race", "transfer race passed\n");
     cater.io.writeAll(1, passed(227) ++ "Linux transfer concurrency, parallel copies, shared positions and descriptor reuse\n");
     @import("network.zig").probe("--transfer-tcp", "transfer tcp passed\n");
     cater.io.writeAll(1, passed(228) ++ "Linux TCP splice, loopback, sendfile, nonblocking forwarding and half-close\n");

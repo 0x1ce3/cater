@@ -1,6 +1,7 @@
 //! User integration suites for local sockets. Every probe runs in its own
 //! process. The SDK cases close all installed files before reusing a result.
 
+const harness = @import("command.zig");
 const std = @import("std");
 const cater = @import("cater");
 const api = cater.posix;
@@ -12,7 +13,7 @@ const passed = support.passed;
 
 fn both(option: [*:0]const u8, expected: []const u8) void {
     for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path|
-        support.captureTool(&.{ path, option }, null, 0, expected, true);
+        harness.captureTool(&.{ path, option }, null, 0, expected, true);
 }
 
 /// Check the same interfaces with both C runtimes and the freestanding SDK.
@@ -24,10 +25,10 @@ pub fn run() void {
     both("--local-life", "musl local lifetime passed\n");
     cater.io.writeAll(1, passed(50) ++ "Local lifetime, concurrent transfer, exec, close chains and SIGPIPE\n");
     sdk();
-    support.captureTool(&.{ "/bin/fdcat", "/etc/motd" }, null, 0, "Welcome to Cater Kernel\n", true);
-    support.tool(&.{ "/bin/fdcat", "-v", "/etc/motd" }, 0, "bytes=24");
-    support.tool(&.{ "/bin/fdcat", "/tmp/no-such-fdcat-file" }, 1, "failed (-2)");
-    support.tool(&.{"/bin/fdcat"}, 2, "usage: fdcat");
+    harness.captureTool(&.{ "/bin/fdcat", "/etc/motd" }, null, 0, "Welcome to Cater Kernel\n", true);
+    harness.tool(&.{ "/bin/fdcat", "-v", "/etc/motd" }, 0, "bytes=24");
+    harness.tool(&.{ "/bin/fdcat", "/tmp/no-such-fdcat-file" }, 1, "failed (-2)");
+    harness.tool(&.{"/bin/fdcat"}, 2, "usage: fdcat");
     cater.io.writeAll(1, passed(51) ++ "Local SDK, received files, batches, sendfile and fdcat\n");
     both("--unix", "musl unix names passed\n");
     cater.io.writeAll(1, passed(52) ++ "Local names, inode reuse, address lengths and accept rollback\n");
@@ -120,7 +121,7 @@ fn namedSdk() void {
 }
 
 fn namedCommands() void {
-    const capture = support.captureTool;
+    const capture = harness.captureTool;
     const motd = "Welcome to Cater Kernel\n";
     const command = "/bin/fdcat --send @demo /etc/motd | /bin/fdcat --listen @demo";
     capture(&.{ "/bin/busybox", "sh", "-c", command }, null, 0, motd, true);
@@ -128,10 +129,10 @@ fn namedCommands() void {
     capture(&.{ "/usr/bin/busybox", "sh", "-c", pipeline }, null, 0, "", true);
     var stat: p.Stat = .{};
     assert(api.stat("/tmp/handoff", &stat) == p.negErrno(.ENOENT), "suite55: unlink socket");
-    support.tool(&.{ "/bin/fdcat", "--listen", "/tmp/received" }, 1, "bind failed (-98)");
-    support.tool(&.{ "/bin/cmp", "/bin/fdcat", "/tmp/received" }, 0, "");
+    harness.tool(&.{ "/bin/fdcat", "--listen", "/tmp/received" }, 1, "bind failed (-98)");
+    harness.tool(&.{ "/bin/cmp", "/bin/fdcat", "/tmp/received" }, 0, "");
     assert(api.unlink("/tmp/received", 0) == 0, "suite55: unlink data");
-    support.tool(&.{ "/bin/fdcat", "--send" }, 2, "usage: fdcat");
+    harness.tool(&.{ "/bin/fdcat", "--send" }, 2, "usage: fdcat");
 }
 
 fn inventory() void {
@@ -150,7 +151,7 @@ fn inventory() void {
     assert(rows[1].state == .connected and rows[1].peer_id == rows[2].id, "suite56: client");
     assert(rows[2].state == .pending and rows[2].peer_id == rows[1].id, "suite56: pending");
     assert(rows[2].bytes == 3 and rows[2].files == 1 and rows[2].peer_pid == api.getpid(), "suite56: rights");
-    support.tool(&.{ "/bin/netstat", "-x" }, 0, "@ut\\x00inventory");
+    harness.tool(&.{ "/bin/netstat", "-x" }, 0, "@ut\\x00inventory");
     const accepted: i32 = @intCast(local.accept(fd, null, 0));
     assert(accepted >= 0 and api.close(fd) == 0 and api.close(c) == 0, "suite56: close peer");
     const cursor = rows[1].id;
@@ -169,7 +170,7 @@ fn inventory() void {
     for (fds, 0..) |n, i| {
         if (i != native.local_page_size - 1) assert(api.close(n) == 0, "suite56: close");
     }
-    support.tool(&.{ "/bin/netstat", "-x" }, 0, "No local sockets");
+    harness.tool(&.{ "/bin/netstat", "-x" }, 0, "No local sockets");
 }
 
 fn releasePath() void {
@@ -177,7 +178,7 @@ fn releasePath() void {
     const name = local.Address.pathname(path) catch unreachable;
     const fd: i32 = @intCast(local.socket(p.SOCK_STREAM));
     assert(fd >= 0 and local.bind(fd, &name) == 0, "suite56: first binding");
-    support.tool(&.{ "/bin/ls", "/tmp" }, 0, "s live-socket");
+    harness.tool(&.{ "/bin/ls", "/tmp" }, 0, "s live-socket");
     assert(api.unlink(path, 0) == 0, "suite56: unlink");
     const second: i32 = @intCast(local.socket(p.SOCK_STREAM));
     assert(local.bind(second, &name) == 0, "suite56: bind replacement");

@@ -1,6 +1,7 @@
 //! Userspace monitoring acceptance. Read bounded, caller-owned snapshots,
 //! check raw usercopy failures and reap each foreground tool before the next.
 
+const harness = @import("command.zig");
 const std = @import("std");
 const cater = @import("cater");
 const api = cater.posix;
@@ -10,10 +11,10 @@ const monitor = cater.monitor;
 const support = @import("support.zig");
 const assert = support.assert;
 const passed = support.passed;
-const tool = support.tool;
-const capture = support.captureTool;
+const tool = harness.tool;
+const capture = harness.captureTool;
 
-const probe = @import("support.zig").probe;
+const probe = harness.probe;
 
 fn snapshot() void {
     var sys: abi.monitor.System = undefined;

@@ -1,5 +1,6 @@
 //! Userspace interface checks. The parent owns the service's control pipe
 //! and waits for every child and deferred socket close before reusing ports.
+const harness = @import("command.zig");
 const std = @import("std");
 const cater = @import("cater");
 const api = cater.posix;
@@ -11,7 +12,7 @@ const support = @import("support.zig");
 const network = @import("network.zig");
 const assert = support.assert;
 const passed = support.passed;
-const tool = support.tool;
+const tool = harness.tool;
 
 fn snapshots() void {
     network.waitForCleanup();
@@ -72,8 +73,8 @@ fn echo() void {
     _ = network.waitForEndpoint(port, .listen, 0);
     _ = network.waitForEndpoint(port, .udp_bound, 0);
     const payload = "bound\x00\xff\n";
-    support.captureTool(&.{ "/bin/tcp", "-I", "lo", "127.1.2.3", "43128", "-" }, payload, 0, payload, true);
-    support.captureTool(&.{ "/bin/tcp", "-I", "lo", "-6", "::1", "43128", "-" }, payload, 0, payload, true);
+    harness.captureTool(&.{ "/bin/tcp", "-I", "lo", "127.1.2.3", "43128", "-" }, payload, 0, payload, true);
+    harness.captureTool(&.{ "/bin/tcp", "-I", "lo", "-6", "::1", "43128", "-" }, payload, 0, payload, true);
     tool(&.{ "/bin/udp", "-I", "lo", "--info", "localhost", "43128", "link4" }, 0, "ifindex=2");
     tool(&.{ "/bin/udp", "-6", "-I", "lo", "--info", "::1", "43128", "link6" }, 0, "ifindex=2");
     assert(api.write(pipe[1], "q") == 1 and api.close(pipe[1]) == 0, "links: drain mux");

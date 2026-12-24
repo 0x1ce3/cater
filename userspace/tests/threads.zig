@@ -1,6 +1,7 @@
 //! User layer thread integration tests. All worker arguments and completion
 //! words live in the owning process until join or deliberate group exit.
 
+const harness = @import("command.zig");
 const std = @import("std");
 const cater = @import("cater");
 const api = cater.posix;
@@ -11,7 +12,7 @@ const passed = support.passed;
 
 fn both(option: [*:0]const u8, expected: []const u8) void {
     for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path|
-        support.captureTool(&.{ path, option }, null, 0, expected, true);
+        harness.captureTool(&.{ path, option }, null, 0, expected, true);
 }
 
 /// Check both Linux runtimes and the freestanding SDK on every boot.
@@ -59,8 +60,8 @@ fn echo(arg: usize) usize {
 
 fn sdk() void {
     const neg = abi.negErrno;
-    support.tool(&.{ "/bin/threads", "16" }, 0, "Joined 16 workers on 4 CPUs\n");
-    support.tool(&.{ "/bin/threads", "0" }, 2, "Usage: threads [1-16]");
+    harness.tool(&.{ "/bin/threads", "16" }, 0, "Joined 16 workers on 4 CPUs\n");
+    harness.tool(&.{ "/bin/threads", "0" }, 2, "Usage: threads [1-16]");
     var worker = cater.Thread{};
     assert(worker.join() == error.NotStarted, "suite46: join before start");
     var stack: [256]u8 align(16) = undefined;

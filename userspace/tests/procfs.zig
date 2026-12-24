@@ -2,6 +2,7 @@
 //! test fds. Spawned commands borrow copies and each worker is reaped before
 //! the next observation of the process tree.
 
+const harness = @import("command.zig");
 const std = @import("std");
 const cater = @import("cater");
 const api = cater.posix;
@@ -10,10 +11,10 @@ const p = cater.abi.posix;
 const support = @import("support.zig");
 const assert = support.assert;
 const passed = support.passed;
-const tool = support.tool;
-const capture = support.captureTool;
+const tool = harness.tool;
+const capture = harness.captureTool;
 
-const probe = @import("support.zig").probe;
+const probe = harness.probe;
 
 fn small(result: anyerror![]const u8) bool {
     _ = result catch |err| return err == error.BufferTooSmall;

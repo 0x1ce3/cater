@@ -1,6 +1,7 @@
 //! Userspace TCP and command acceptance for IPv6 and IPv4 coexistence.
 //! The parent owns the test port and reaps each child before checking
 //! deferred close. All stream fixtures run without crossing the NIC.
+const harness = @import("command.zig");
 const std = @import("std");
 const cater = @import("cater");
 const api = cater.posix;
@@ -11,7 +12,7 @@ const support = @import("support.zig");
 const network = @import("network.zig");
 const assert = support.assert;
 const passed = support.passed;
-const tool = support.tool;
+const tool = harness.tool;
 const port = 43127;
 
 fn probe(comptime name: []const u8) void {
@@ -83,7 +84,7 @@ fn commands() void {
     const fork = network.Listener.start(&.{ "/bin/echod", "-6", "--fork", "43127", "2" });
     network.waitForEndpoint6(port, false);
     const binary = "binary\x00\xff\n";
-    support.captureTool(&.{ "/bin/tcp", "::1", "43127", "-" }, binary, 0, binary, true);
+    harness.captureTool(&.{ "/bin/tcp", "::1", "43127", "-" }, binary, 0, binary, true);
     tool(&.{ "/bin/tcp", "-6", "localhost", "43127" }, 0, "");
     fork.finish("[::]:43127", "(fork)\n");
     const udp = network.Listener.start(&.{ "/bin/udpechod", "-6", "43127", "2" });

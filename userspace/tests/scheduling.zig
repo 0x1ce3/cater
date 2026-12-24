@@ -1,6 +1,7 @@
 //! Userspace scheduling tests. Disposable processes contain priority
 //! changes. The parent owns and reaps each externally controlled target.
 
+const harness = @import("command.zig");
 const std = @import("std");
 const cater = @import("cater");
 const api = cater.posix;
@@ -10,7 +11,7 @@ const abi = cater.abi.native;
 const support = @import("support.zig");
 const assert = support.assert;
 const passed = support.passed;
-const tool = support.tool;
+const tool = harness.tool;
 
 fn collect(child: i64) void {
     var status: i32 = -1;
@@ -64,11 +65,11 @@ fn inspect() void {
     assert(api.schedGetScheduler(pid) == p.negErrno(.ESRCH), "scheduler: reaped");
 }
 
-const probe = @import("support.zig").probe;
+const probe = harness.probe;
 
 fn commands() void {
-    support.captureTool(&.{ "/bin/nice", "nice" }, null, 0, "10\n", true);
-    support.captureTool(&.{ "/bin/prlimit", "--nice=20:", "nice", "-n", "8", "nice", "-n", "-8", "nice" }, null, 0, "0\n", true);
+    harness.captureTool(&.{ "/bin/nice", "nice" }, null, 0, "10\n", true);
+    harness.captureTool(&.{ "/bin/prlimit", "--nice=20:", "nice", "-n", "8", "nice", "-n", "-8", "nice" }, null, 0, "0\n", true);
     tool(&.{ "/bin/nice", "-n", "-1", "nice" }, 1, "nice limit prevents raising priority");
     tool(&.{ "/bin/nice", "-n", "3", "/missing-program" }, 127, "cannot run");
     tool(&.{ "/bin/renice", "6", "-p", "0" }, 0, "old priority 0, new priority 6");
@@ -81,7 +82,7 @@ fn commands() void {
     tool(&.{ "/bin/chrt", "-bi", "0", "nice" }, 2, "usage: chrt");
     tool(&.{ "/bin/busybox", "chrt", "-b", "0", "ps", "-L", "-p", "0" }, 0, "BATCH");
     for ([_][*:0]const u8{ "/bin/busybox", "/usr/bin/busybox" }) |path|
-        support.captureTool(&.{ path, "nice", "-n", "7", "nice" }, null, 0, "7\n", true);
+        harness.captureTool(&.{ path, "nice", "-n", "7", "nice" }, null, 0, "7\n", true);
 }
 
 /// Exercise the SDK and both Linux runtimes in isolated child processes.

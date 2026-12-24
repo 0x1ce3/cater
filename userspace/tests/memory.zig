@@ -2,6 +2,7 @@
 //! Limit changes stay in disposable children. Waits pin the identity of
 //! each observed child until the final memory sample has been read.
 
+const harness = @import("command.zig");
 const cater = @import("cater");
 const api = cater.posix;
 const native = cater.native;
@@ -93,7 +94,7 @@ fn lifecycle() void {
     }
 }
 
-const probe = @import("support.zig").probe;
+const probe = harness.probe;
 
 /// Exercise the same budgets through the SDK, both musl builds and the CLI.
 pub fn run() void {
@@ -115,11 +116,11 @@ pub fn run() void {
     cater.io.writeAll(1, passed(102) ++ "Concurrent memory limits, six threads, heap, maps and write permissions\n");
     probe("--vm-exec", "musl image limits passed\n");
     cater.io.writeAll(1, passed(103) ++ "Image limits, stack overflow, arguments, failed exec and vfork isolation\n");
-    support.tool(&.{ "/bin/ps", "-m", "-t", "-p", "0" }, 0, "STACK(KiB)  PEAK(KiB)    CPU(ms)");
-    support.tool(&.{ "/bin/prlimit", "--stack=131089:", "ps", "-m", "-p", "0" }, 0, "       128 ");
-    support.tool(&.{ "/bin/prlimit", "--as=4096", "echo", "unreachable" }, 126, "insufficient memory");
-    support.tool(&.{ "/bin/prlimit", "--stack=0", "echo" }, 126, "initial stack");
+    harness.tool(&.{ "/bin/ps", "-m", "-t", "-p", "0" }, 0, "STACK(KiB)  PEAK(KiB)    CPU(ms)");
+    harness.tool(&.{ "/bin/prlimit", "--stack=131089:", "ps", "-m", "-p", "0" }, 0, "       128 ");
+    harness.tool(&.{ "/bin/prlimit", "--as=4096", "echo", "unreachable" }, 126, "insufficient memory");
+    harness.tool(&.{ "/bin/prlimit", "--stack=0", "echo" }, 126, "initial stack");
     for ([_][*:0]const u8{ "/bin/busybox", "/usr/bin/busybox" }) |path|
-        support.captureTool(&.{ "/bin/prlimit", "--stack=131072:", "--data=4194304:", "--as=16777216:", path, "sh", "-c", "ulimit -s; ulimit -d; ulimit -v" }, null, 0, "128\n4096\n16384\n", true);
+        harness.captureTool(&.{ "/bin/prlimit", "--stack=131072:", "--data=4194304:", "--as=16777216:", path, "sh", "-c", "ulimit -s; ulimit -d; ulimit -v" }, null, 0, "128\n4096\n16384\n", true);
     cater.io.writeAll(1, passed(104) ++ "Memory commands, process columns, launch failures and BusyBox ulimit\n");
 }

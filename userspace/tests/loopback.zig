@@ -9,7 +9,7 @@ const native = cater.abi.native;
 const support = @import("support.zig");
 const network = @import("network.zig");
 const assert = support.assert;
-const tool = support.tool;
+const tool = @import("command.zig").tool;
 const passed = support.passed;
 const alias: u32 = 0x7f010203;
 

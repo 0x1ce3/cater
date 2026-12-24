@@ -2,6 +2,7 @@
 //! owns its paths, watches and child output pipes. Use actual readiness
 //! records for synchronization so the scheduler may run children on any CPU.
 
+const harness = @import("command.zig");
 const std = @import("std");
 const mem = std.mem;
 const cater = @import("cater");
@@ -11,10 +12,10 @@ const n = cater.abi.inotify;
 const Reader = cater.notify.Reader;
 const support = @import("support.zig");
 const assert = support.assert;
-const tool = support.tool;
-const capture = support.captureTool;
+const tool = harness.tool;
+const capture = harness.captureTool;
 const passed = support.passed;
-const probe = @import("support.zig").probe;
+const probe = harness.probe;
 
 fn open(path: [*:0]const u8, flags: u32) i32 {
     const fd = api.open(path, flags | p.O_CLOEXEC, 0o600);
@@ -159,7 +160,7 @@ fn disk(first: bool) void {
     }
 }
 
-const Child = @import("command.zig").Child;
+const Child = harness.Child;
 
 fn watchReady(self: Child) void {
     var path: [64]u8 = undefined;

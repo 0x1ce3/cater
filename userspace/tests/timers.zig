@@ -1,6 +1,7 @@
 //! Userspace timer integration tests. A separate process owns the SDK
 //! alarms and signal mask so the harness never catches a stray expiry.
 
+const harness = @import("command.zig");
 const cater = @import("cater");
 const api = cater.posix;
 const p = cater.abi.posix;
@@ -8,7 +9,7 @@ const support = @import("support.zig");
 const assert = support.assert;
 const passed = support.passed;
 
-const probe = @import("support.zig").probe;
+const probe = harness.probe;
 
 fn sdk() u8 {
     const sig = p.SIGRTMIN + 4;
@@ -55,9 +56,9 @@ pub fn run() void {
     cater.io.writeAll(1, passed(90) ++ "CPU sleeps, interruption, relative process and absolute worker deadlines\n");
 
     const busy = "i=0; while [ $i -lt 1000000 ]; do i=$((i+1)); done";
-    support.tool(&.{ "/bin/timeout", "--cpu", "100ms", "busybox", "sleep", "0.25" }, 0, "");
-    support.tool(&.{ "/bin/timeout", "--cpu", "-v", "60ms", "busybox", "sh", "-c", busy }, 124, "CPU budget exhausted");
-    support.tool(&.{ "/bin/timeout", "--cpu", "-g", "-k", "50ms", "-v", "100ms", "busybox", "sh", "-c", "trap '' TERM; " ++ busy }, 124, "sending signal 9 to group");
-    support.tool(&.{ "/bin/timeout", "--cpu", "--preserve-status", "60ms", "busybox", "sh", "-c", busy }, 143, "");
+    harness.tool(&.{ "/bin/timeout", "--cpu", "100ms", "busybox", "sleep", "0.25" }, 0, "");
+    harness.tool(&.{ "/bin/timeout", "--cpu", "-v", "60ms", "busybox", "sh", "-c", busy }, 124, "CPU budget exhausted");
+    harness.tool(&.{ "/bin/timeout", "--cpu", "-g", "-k", "50ms", "-v", "100ms", "busybox", "sh", "-c", "trap '' TERM; " ++ busy }, 124, "sending signal 9 to group");
+    harness.tool(&.{ "/bin/timeout", "--cpu", "--preserve-status", "60ms", "busybox", "sh", "-c", busy }, 143, "");
     cater.io.writeAll(1, passed(91) ++ "CPU budgets, blocked commands, group escalation and preserved signal status\n");
 }

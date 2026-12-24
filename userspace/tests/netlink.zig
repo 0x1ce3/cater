@@ -9,7 +9,7 @@ const support = @import("support.zig");
 const network = @import("network.zig");
 const assert = support.assert;
 const passed = support.passed;
-const tool = support.tool;
+const tool = @import("command.zig").tool;
 
 fn sdk() void {
     var config: cater.abi.native.NetConfig = .{};

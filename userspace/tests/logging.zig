@@ -2,6 +2,7 @@
 //! file or socket and exits before its name is reused. Synchronize on
 //! actual output or a bounded deadline, never on a guessed start delay.
 
+const harness = @import("command.zig");
 const std = @import("std");
 const mem = std.mem;
 const cater = @import("cater");
@@ -11,10 +12,10 @@ const logs = cater.logs;
 const support = @import("support.zig");
 const assert = support.assert;
 const passed = support.passed;
-const tool = support.tool;
-const capture = support.captureTool;
-const probe = @import("support.zig").probe;
-const Child = @import("command.zig").Child;
+const tool = harness.tool;
+const capture = harness.captureTool;
+const probe = harness.probe;
+const Child = harness.Child;
 const busyboxes = [_][*:0]const u8{ "/bin/busybox", "/usr/bin/busybox" };
 
 fn remove(path: [*:0]const u8) void {

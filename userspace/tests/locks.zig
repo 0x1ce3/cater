@@ -1,6 +1,7 @@
 //! Userspace advisory lock acceptance. Each test owns all descriptions,
 //! command children and scratch names. Only file contents survive reboot.
 
+const harness = @import("command.zig");
 const std = @import("std");
 const cater = @import("cater");
 const api = cater.posix;
@@ -8,9 +9,9 @@ const p = cater.abi.posix;
 const neg = p.negErrno;
 const support = @import("support.zig");
 const assert = support.assert;
-const tool = support.tool;
+const tool = harness.tool;
 const passed = support.passed;
-const probe = @import("support.zig").probe;
+const probe = harness.probe;
 
 fn open(path: [*:0]const u8, flags: u32) i32 {
     const result = api.open(path, flags, 0o600);

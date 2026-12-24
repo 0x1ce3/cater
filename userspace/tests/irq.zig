@@ -10,7 +10,7 @@ const p = cater.abi.posix;
 const support = @import("support.zig");
 const assert = support.assert;
 const passed = support.passed;
-const tool = support.tool;
+const tool = @import("command.zig").tool;
 const Row = native.IrqInfo;
 
 fn routes() void {

@@ -123,3 +123,14 @@ pub fn captureTool(argv: [:null]const ?[*:0]const u8, input: ?[]const u8, code: 
         assert(false, "tool: tool result");
     }
 }
+
+/// Capture both output streams from the actual installed command.
+pub fn tool(argv: [:null]const ?[*:0]const u8, code: u8, expected: []const u8) void {
+    captureTool(argv, null, code, expected, false);
+}
+
+/// Require identical output under both musl link modes.
+pub fn probe(flag: [*:0]const u8, expected: []const u8) void {
+    for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path|
+        captureTool(&.{ path, flag }, null, 0, expected, true);
+}

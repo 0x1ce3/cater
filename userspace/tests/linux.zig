@@ -1,16 +1,17 @@
 //! Linux ABI integration suites. The U-mode test process runs each suite
 //! sequentially and reaps all children before advancing to the next one.
 
+const harness = @import("command.zig");
 const std = @import("std");
 const mem = std.mem;
 const cater = @import("cater");
 const posix = cater.abi.posix;
 const support = @import("support.zig");
-const captureTool = support.captureTool;
+const captureTool = harness.captureTool;
 const passed = support.passed;
 const assert = support.assert;
 const ro_sentinel = support.ro_sentinel;
-const tool = support.tool;
+const tool = harness.tool;
 
 /// Exercise Linux programs alongside the native Cater tests.
 pub fn run() void {

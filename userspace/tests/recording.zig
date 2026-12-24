@@ -2,6 +2,7 @@
 //! compare exact output including CRLF and reuse only private test files.
 //! The scratch data volume carries one verified pair between test boots.
 
+const harness = @import("command.zig");
 const std = @import("std");
 const cater = @import("cater");
 const api = cater.posix;
@@ -9,8 +10,8 @@ const p = cater.abi.posix;
 const support = @import("support.zig");
 const assert = support.assert;
 const passed = support.passed;
-const tool = support.tool;
-const capture = support.captureTool;
+const tool = harness.tool;
+const capture = harness.captureTool;
 
 const record = "/bin/script";
 const play = "/bin/scriptreplay";
@@ -27,7 +28,7 @@ fn put(path: [*:0]const u8, bytes: []const u8) void {
 }
 
 fn probe(flag: [*:0]const u8, expected: []const u8) void {
-    @import("support.zig").probe(flag, expected);
+    harness.probe(flag, expected);
     var info: [2]cater.abi.native.TerminalInfo = undefined;
     assert(cater.native.terminals(&info) == 1, "recording: both terminals released");
 }

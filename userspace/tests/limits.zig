@@ -1,6 +1,7 @@
 //! Userspace resource integration. Limits are changed only in disposable
 //! children. Every descriptor and child is collected before the next test.
 
+const harness = @import("command.zig");
 const std = @import("std");
 const cater = @import("cater");
 const p = cater.abi.posix;
@@ -9,7 +10,7 @@ const support = @import("support.zig");
 const assert = support.assert;
 const passed = support.passed;
 
-const probe = @import("support.zig").probe;
+const probe = harness.probe;
 
 fn sdk() u8 {
     var old: p.Rlimit = undefined;
@@ -54,14 +55,14 @@ pub fn run() void {
     cater.io.writeAll(1, passed(96) ++ "Task limits, fork and clone refusal, queued signals and timer reservations\n");
     probe("--cpu-limits", "musl CPU limits passed\n");
     cater.io.writeAll(1, passed(97) ++ "CPU limits, parallel consumption, soft notification and hard termination\n");
-    support.captureTool(&.{ "/bin/prlimit", "-p", "1", "--nofile" }, null, 0, "nofile 64 64\n", true);
-    support.captureTool(&.{ "/bin/prlimit", "--nofile=9:20", "--fsize=512:", "--", "prlimit", "--nofile", "--fsize" }, null, 0, "fsize 512 unlimited\nnofile 9 20\n", true);
-    support.tool(&.{ "/bin/prlimit", "--nofile=65", "echo", "blocked" }, 1, "cannot raise the hard limit");
-    support.tool(&.{ "/bin/prlimit", "--nofile=9:8", "echo", "blocked" }, 2, "usage: prlimit");
-    support.tool(&.{ "/bin/prlimit", "--nofile=4", "missing-command" }, 127, "cannot run missing-command");
-    support.tool(&.{ "/bin/prlimit", "--pid", "999999", "--cpu" }, 1, "process not found");
-    support.tool(&.{ "/bin/prlimit", "--nofile=8:", "busybox", "softlimit", "-o", "5", "busybox", "sh", "-c", "ulimit -n" }, 0, "5\n");
+    harness.captureTool(&.{ "/bin/prlimit", "-p", "1", "--nofile" }, null, 0, "nofile 64 64\n", true);
+    harness.captureTool(&.{ "/bin/prlimit", "--nofile=9:20", "--fsize=512:", "--", "prlimit", "--nofile", "--fsize" }, null, 0, "fsize 512 unlimited\nnofile 9 20\n", true);
+    harness.tool(&.{ "/bin/prlimit", "--nofile=65", "echo", "blocked" }, 1, "cannot raise the hard limit");
+    harness.tool(&.{ "/bin/prlimit", "--nofile=9:8", "echo", "blocked" }, 2, "usage: prlimit");
+    harness.tool(&.{ "/bin/prlimit", "--nofile=4", "missing-command" }, 127, "cannot run missing-command");
+    harness.tool(&.{ "/bin/prlimit", "--pid", "999999", "--cpu" }, 1, "process not found");
+    harness.tool(&.{ "/bin/prlimit", "--nofile=8:", "busybox", "softlimit", "-o", "5", "busybox", "sh", "-c", "ulimit -n" }, 0, "5\n");
     for ([_][*:0]const u8{ "/bin/busybox", "/usr/bin/busybox" }) |path|
-        support.captureTool(&.{ "/bin/prlimit", "--nofile=7:", path, "sh", "-c", "ulimit -n; ulimit -Hn" }, null, 0, "7\n64\n", true);
+        harness.captureTool(&.{ "/bin/prlimit", "--nofile=7:", path, "sh", "-c", "ulimit -n; ulimit -Hn" }, null, 0, "7\n64\n", true);
     cater.io.writeAll(1, passed(98) ++ "Limit commands, prlimit, BusyBox ulimit and softlimit, errors and exit status\n");
 }

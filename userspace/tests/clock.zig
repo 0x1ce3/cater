@@ -1,15 +1,16 @@
 //! Userspace clock acceptance. Each command runs in a disposable process.
 //! No operation sets the virtual machine clock or modifies alarm registers.
 
+const harness = @import("command.zig");
 const cater = @import("cater");
 const api = cater.posix;
 const p = cater.abi.posix;
 const support = @import("support.zig");
 const assert = support.assert;
-const tool = support.tool;
+const tool = harness.tool;
 const passed = support.passed;
 
-const probe = @import("support.zig").probe;
+const probe = harness.probe;
 
 fn tools() void {
     const date = "/bin/date";

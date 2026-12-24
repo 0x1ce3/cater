@@ -1,6 +1,7 @@
 //! Userspace placement tests. All affinity changes target disposable
 //! children. Snapshot and signal waits are bounded by the child alarm.
 
+const harness = @import("command.zig");
 const std = @import("std");
 const cater = @import("cater");
 const api = cater.posix;
@@ -102,7 +103,7 @@ fn checkRemote() void {
     assert(native.threads(pid, rows[0..1]) == 1, "affinity: short snapshot");
     var buf: [16]u8 = undefined;
     const target = std.fmt.bufPrintSentinel(&buf, "{d}", .{pid}, 0) catch unreachable;
-    support.tool(&.{ "/bin/taskset", "-apc", "3", target.ptr }, 0, "new affinity list: 3");
+    harness.tool(&.{ "/bin/taskset", "-apc", "3", target.ptr }, 0, "new affinity list: 3");
     while (true) {
         assert(native.threads(pid, &rows) == 2, "affinity: remote live snapshot");
         const task = if (rows[0].tid == worker.tid) rows[0] else rows[1];
@@ -114,7 +115,7 @@ fn checkRemote() void {
     collect(child);
 }
 
-const probe = @import("support.zig").probe;
+const probe = harness.probe;
 
 /// Verify placement across both ABIs, musl runtimes and taskset programs.
 pub fn run() void {
@@ -136,16 +137,16 @@ pub fn run() void {
     probe("--remote-affinity", "musl remote CPU affinity passed\n");
     probe("--affinity-race", "musl concurrent affinity updates passed\n");
     cater.io.writeAll(1, passed(109) ++ "Remote affinity, running threads, blocked I/O, racing writers, deadlines and stops\n");
-    support.tool(&.{ "/bin/taskset", "-c", "1", "threads", "1" }, 0, "Joined 1 worker on 1 CPU");
-    support.tool(&.{ "/bin/taskset", "-pc", "0" }, 0, "current affinity list: 0-3");
-    support.tool(&.{ "/bin/taskset", "-p", "0x82", "0" }, 0, "new affinity mask: 2");
-    support.tool(&.{ "/bin/taskset", "-c", "0-3:2", "threads", "8" }, 0, "Joined 8 workers on 2 CPUs");
-    support.tool(&.{ "/bin/busybox", "taskset", "-c", "2", "threads", "4" }, 0, "Joined 4 workers on 1 CPU");
-    support.tool(&.{ "/bin/taskset", "-c", "2-0", "echo" }, 2, "usage: taskset");
-    support.tool(&.{ "/bin/taskset", "80", "echo" }, 1, "no eligible CPU");
-    support.tool(&.{ "/bin/taskset", "-p", "2147483647" }, 1, "task not found");
-    support.tool(&.{ "/bin/taskset", "f", "/missing-program" }, 127, "cannot run");
-    support.tool(&.{ "/bin/ps", "-L", "-t", "-p", "0" }, 0, "MASK  MOVES");
-    support.tool(&.{ "/bin/dynamic-test", "--unknown" }, 2, "unknown probe");
+    harness.tool(&.{ "/bin/taskset", "-c", "1", "threads", "1" }, 0, "Joined 1 worker on 1 CPU");
+    harness.tool(&.{ "/bin/taskset", "-pc", "0" }, 0, "current affinity list: 0-3");
+    harness.tool(&.{ "/bin/taskset", "-p", "0x82", "0" }, 0, "new affinity mask: 2");
+    harness.tool(&.{ "/bin/taskset", "-c", "0-3:2", "threads", "8" }, 0, "Joined 8 workers on 2 CPUs");
+    harness.tool(&.{ "/bin/busybox", "taskset", "-c", "2", "threads", "4" }, 0, "Joined 4 workers on 1 CPU");
+    harness.tool(&.{ "/bin/taskset", "-c", "2-0", "echo" }, 2, "usage: taskset");
+    harness.tool(&.{ "/bin/taskset", "80", "echo" }, 1, "no eligible CPU");
+    harness.tool(&.{ "/bin/taskset", "-p", "2147483647" }, 1, "task not found");
+    harness.tool(&.{ "/bin/taskset", "f", "/missing-program" }, 127, "cannot run");
+    harness.tool(&.{ "/bin/ps", "-L", "-t", "-p", "0" }, 0, "MASK  MOVES");
+    harness.tool(&.{ "/bin/dynamic-test", "--unknown" }, 2, "unknown probe");
     cater.io.writeAll(1, passed(110) ++ "Affinity commands, masks, ranges, diagnostics, ps -L and BusyBox taskset\n");
 }

@@ -9,7 +9,7 @@ const sdk = cater.native;
 const support = @import("support.zig");
 const passed = support.passed;
 const assert = support.assert;
-const tool = support.tool;
+const tool = @import("command.zig").tool;
 const Resources = native.PciResources;
 
 fn inventory() void {

@@ -1,6 +1,7 @@
 //! Userspace Linux ABI checks. PID 1 runs installed GNU programs, then
 //! waits for each child before checking the next pair of process TIDs.
 
+const harness = @import("command.zig");
 const cater = @import("cater");
 const api = cater.posix;
 const p = cater.abi.posix;
@@ -90,20 +91,20 @@ fn checkVector() void {
 
 /// Check the dynamic runtime, independent applications and Linux thread primitives.
 pub fn run() void {
-    tests.captureTool(&.{"/bin/glibc-test"}, null, 0, "glibc 2.41 startup passed\n", true);
+    harness.captureTool(&.{"/bin/glibc-test"}, null, 0, "glibc 2.41 startup passed\n", true);
     cater.io.writeAll(1, passed(273) ++ "GNU loader, auxiliary vector, initial TLS and heap\n");
-    tests.captureTool(&.{ "/bin/getconf", "GNU_LIBC_VERSION" }, null, 0, "glibc 2.41\n", true);
-    tests.captureTool(&.{ "/usr/gnu/busybox", "sh", "-c", "printf 'one\\ntwo\\n' | /usr/gnu/busybox wc -l" }, null, 0, "2\n", true);
+    harness.captureTool(&.{ "/bin/getconf", "GNU_LIBC_VERSION" }, null, 0, "glibc 2.41\n", true);
+    harness.captureTool(&.{ "/usr/gnu/busybox", "sh", "-c", "printf 'one\\ntwo\\n' | /usr/gnu/busybox wc -l" }, null, 0, "2\n", true);
     cater.io.writeAll(1, passed(274) ++ "GNU getconf and glibc BusyBox pipeline\n");
-    tests.captureTool(&.{ "/bin/glibc-test", "--threads" }, null, 0, "glibc threads passed\n", true);
+    harness.captureTool(&.{ "/bin/glibc-test", "--threads" }, null, 0, "glibc threads passed\n", true);
     cater.io.writeAll(1, passed(275) ++ "GNU pthreads, TLS, conditions, barrier, robust mutex and join\n");
-    tests.captureTool(&.{ "/bin/glibc-test", "--processes" }, null, 0, "glibc processes passed\n", true);
+    harness.captureTool(&.{ "/bin/glibc-test", "--processes" }, null, 0, "glibc processes passed\n", true);
     cater.io.writeAll(1, passed(276) ++ "GNU fork, posix_spawn, missing executable and wait\n");
     checkClone();
     cater.io.writeAll(1, passed(277) ++ "Clone3 version handling, copy faults and independent TID stores\n");
     checkUpdate();
     cater.io.writeAll(1, passed(278) ++ "Futex wake operation, aliasing, shifts, masks and errors\n");
     checkVector();
-    tests.captureTool(&.{ "/bin/glibc-test", "--waitv" }, null, 0, "glibc vector waits passed\n", true);
+    harness.captureTool(&.{ "/bin/glibc-test", "--waitv" }, null, 0, "glibc vector waits passed\n", true);
     cater.io.writeAll(1, passed(279) ++ "Futex vectors, requeue, signal interruption, shared keys and rollback\n");
 }

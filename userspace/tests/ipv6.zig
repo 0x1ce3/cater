@@ -106,7 +106,7 @@ fn listenerReady() bool {
 }
 
 fn commands() void {
-    const tool = support.tool;
+    const tool = @import("command.zig").tool;
     tool(&.{ "/bin/netinfo", "-6" }, 0, "router fe80:");
     tool(&.{ "/bin/ping", "-6", "localhost" }, 0, "Reply from ::1");
     tool(&.{ "/bin/ping", "1:::2" }, 2, "usage:");

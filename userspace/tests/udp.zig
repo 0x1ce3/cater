@@ -1,5 +1,6 @@
 //! U-mode UDP integration checks. PID 1 runs these serially and owns child cleanup.
 
+const harness = @import("command.zig");
 const std = @import("std");
 const mem = std.mem;
 const cater = @import("cater");
@@ -9,7 +10,7 @@ const support = @import("support.zig");
 const passed = support.passed;
 const assert = support.assert;
 const ro_sentinel = support.ro_sentinel;
-const tool = support.tool;
+const tool = harness.tool;
 const network = @import("network.zig");
 const showNetstat = network.showNetstat;
 const waitForCleanup = network.waitForCleanup;
@@ -347,11 +348,11 @@ pub fn checkControls() void {
     storage[ip.len] = 0;
     const gateway = storage[0..ip.len :0].ptr;
     for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path| {
-        support.captureTool(&.{ path, "--udp", gateway }, null, 0, "musl UDP controls passed\n", true);
+        harness.captureTool(&.{ path, "--udp", gateway }, null, 0, "musl UDP controls passed\n", true);
     }
-    support.tool(&.{ "/bin/udp", "--info", "--ttl", "44", "--tos", "8", gateway, "53536", "hello" }, 0, " ifindex=1 ttl=");
-    support.tool(&.{ "/bin/udp", "--ttl", "0", gateway, "53536", "bad" }, 2, "usage: udp");
-    support.tool(&.{ "/bin/udp", "--tos", "256", gateway, "53536", "bad" }, 2, "usage: udp");
+    harness.tool(&.{ "/bin/udp", "--info", "--ttl", "44", "--tos", "8", gateway, "53536", "hello" }, 0, " ifindex=1 ttl=");
+    harness.tool(&.{ "/bin/udp", "--ttl", "0", gateway, "53536", "bad" }, 2, "usage: udp");
+    harness.tool(&.{ "/bin/udp", "--tos", "256", gateway, "53536", "bad" }, 2, "usage: udp");
     udpOverflow();
     waitForCleanup();
     cater.io.writeAll(1, passed(47) ++ "IPv4 UDP controls, timestamps, truncation, faults, batches and CLI\n");

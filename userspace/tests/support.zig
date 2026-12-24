@@ -1,5 +1,5 @@
-//! Userspace support for the U-mode integration suites. Child descriptors
-//! and output buffers belong to a single test until its wait completes.
+//! Userspace suite reporting. The single test runner owns the serial
+//! progress stream and stops the guest on the first failed assertion.
 
 const std = @import("std");
 const cater = @import("cater");
@@ -21,18 +21,4 @@ pub fn assert(cond: bool, msg: []const u8) void {
         cater.io.eprint("[UTEST] FAIL: {s}\n", .{msg});
         cater.native.debugPoweroff(1);
     }
-}
-
-/// Capture both output streams from the actual installed command.
-pub fn tool(argv: [:null]const ?[*:0]const u8, code: u8, expected: []const u8) void {
-    captureTool(argv, null, code, expected, false);
-}
-
-/// Run a command and check its output and wait status.
-pub const captureTool = @import("command.zig").captureTool;
-
-/// Require identical output under both musl link modes.
-pub fn probe(flag: [*:0]const u8, expected: []const u8) void {
-    for ([_][*:0]const u8{ "/bin/musl-test", "/bin/dynamic-test" }) |path|
-        captureTool(&.{ path, flag }, null, 0, expected, true);
 }

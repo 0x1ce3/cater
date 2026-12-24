@@ -84,7 +84,7 @@ fn listenerReady() bool {
 }
 
 fn commands() void {
-    const tool = support.tool;
+    const tool = @import("command.zig").tool;
     tool(&.{ "/bin/udp", "--send", "255.255.255.255", "43123", "no" }, 1, "connect failed (-13)");
     tool(&.{ "/bin/udp", "--listen", "--interface", "invalid", "239.1.2.3", "43123" }, 2, "usage:");
     tool(&.{ "/bin/udp", "--send", "--ttl", "256", "239.1.2.3", "43123", "bad" }, 2, "usage:");
