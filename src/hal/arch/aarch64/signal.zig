@@ -100,7 +100,7 @@ test "AArch64 signal restore retains TLS and rejects privileged returns" {
     parent.tls = 12;
     parent.simd[3] = .{ 42, 43 };
     parent.x[8] = 129;
-    var child = trap.cloneThreadFrame(&parent, 0x8000, 22);
+    var child = trap.cloneFrame(&parent, 0x8000, 22);
     try t.expectEqual(0, child.x[0]);
     try t.expectEqual(12, parent.tls);
     restart(&child, 8);

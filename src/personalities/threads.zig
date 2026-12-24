@@ -34,12 +34,13 @@ pub fn create(p: *proc.Process, frame: *const @import("../hal/hal.zig").Trap.Tra
         break :blk record.normalize() orelse return neg(.EINVAL);
     };
     if (C.isThread(args[0])) return try proc.cloneThread(p, frame, args);
-    const mask = C.parent_settid | C.child_settid | C.child_cleartid | C.clear_sighand;
+    const mask = C.parent_settid | C.child_settid | C.child_cleartid | C.clear_sighand | C.settls;
     const kind = args[0] & ~mask;
     if (kind != abi.SIGCHLD and kind != C.vfork) return neg(.EINVAL);
     return try proc.cloneProcess(p, frame, .{
         .borrow = kind == C.vfork,
         .stack = args[1],
+        .tls = if (args[0] & C.settls != 0) args[3] else null,
         .parent_tid = if (args[0] & C.parent_settid != 0) args[2] else null,
         .child_tid = if (args[0] & C.child_settid != 0) args[4] else null,
         .clear_tid = if (args[0] & C.child_cleartid != 0) args[4] else 0,

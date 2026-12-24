@@ -61,19 +61,13 @@ pub fn initUserFrame(entry_pc: u64, user_sp: u64, arg0: u64) TrapFrame {
     return frame;
 }
 
-/// Duplicates a parent `TrapFrame` for `fork`/`clone` with child syscall return `a0 = 0`.
-pub fn cloneForkFrame(parent: *const TrapFrame) TrapFrame {
+/// Return zero to the child. Process and thread creation may replace
+/// the saved user stack and TLS independently of one another.
+pub fn cloneFrame(parent: *const TrapFrame, stack: ?u64, tls: ?u64) TrapFrame {
     var child = parent.*;
-    child.regs[10] = 0; // Child receives 0 from fork/clone
-    return child;
-}
-
-/// Start a new user thread at the instruction following clone. Only the
-/// saved user tp changes. Trap entry still restores the kernel's per-CPU tp.
-pub fn cloneThreadFrame(parent: *const TrapFrame, stack: u64, tls: ?u64) TrapFrame {
-    var child = cloneForkFrame(parent);
-    child.regs[2] = stack;
-    if (tls) |pointer| child.regs[4] = pointer;
+    child.regs[10] = 0;
+    if (stack) |value| child.regs[2] = value;
+    if (tls) |value| child.regs[4] = value;
     return child;
 }
 

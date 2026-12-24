@@ -106,9 +106,8 @@ pub const Trap = struct {
     pub const init = trap.init;
     pub const setHooks = trap.setHooks;
     pub const initUserFrame = trap.initUserFrame;
-    pub const cloneForkFrame = trap.cloneForkFrame;
-    /// Prepare an independent user stack and optional TLS register.
-    pub const cloneThreadFrame = trap.cloneThreadFrame;
+    /// Resume a child with optional replacements for its stack and TLS.
+    pub const cloneFrame = trap.cloneFrame;
     pub const syscallNumber = trap.syscallNumber;
     pub const syscallArgs = trap.syscallArgs;
     pub const setSyscallResult = trap.setSyscallResult;

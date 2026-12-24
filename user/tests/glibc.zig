@@ -27,6 +27,8 @@ fn checkClone() void {
     request.child_tid = @intFromPtr(&child);
     request.parent_tid = 0;
     assert(api.clone3(&request) == p.negErrno(.EFAULT), "clone3: failed parent store");
+    const bad_tls = p.CloneArgs{ .flags = p.Clone.settls, .exit_signal = p.SIGCHLD, .tls = 0xffff_ffff_ffff_ffff };
+    assert(api.clone3(&bad_tls) == p.negErrno(.EINVAL), "clone3: invalid user TLS");
     request.stack_size = 16;
     assert(api.clone3(&request) == p.negErrno(.EINVAL), "clone3: inconsistent stack");
     assert(api.syscall2(p.Sys.clone3, 0, 64) == p.negErrno(.EFAULT), "clone3: inaccessible block");
