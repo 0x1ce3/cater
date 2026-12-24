@@ -471,7 +471,7 @@ pub const Stack = struct {
             self.ports.fanout(port, source, metadata, body[8..], &self.stats);
             return 0;
         }
-        switch (self.ports.deliverResult(&self.config, port, source, metadata, body[8..])) {
+        switch (self.ports.deliverResult(self.config.view(), port, source, metadata, body[8..])) {
             .queued => {
                 self.config.info.udp_rx +%= 1;
                 return 0;
@@ -607,7 +607,7 @@ test "local ICMPv6 and UDP errors work without a NIC and reject spoofed wire sou
     try t.expectEqual(2 * (action.packet - 14), a.local_bytes);
     try t.expectEqual(1, a.snapshot().echo_replies);
     const dest = udp.Address{ .ip = .loopback, .port = 2222 };
-    const ep = try a.ports.bind(t.allocator, .{ .port = 3000 }, &a.config, 0);
+    const ep = try a.ports.bind(t.allocator, .{ .port = 3000 }, a.config.view(), 0);
     defer {
         ep.release();
         a.ports.reap(t.allocator);

@@ -165,7 +165,7 @@ pub const Stack = struct {
 
     fn header(self: *const Stack, dst: Mac, source: u32, target: u32, proto: u8, len: usize, options: udp.Transmit, out: *Frame) void {
         self.ethernet(dst, 0x0800, out);
-        const ip = out[14..34];
+        const ip = out[14..ip_address.ipv4_payload_start];
         @memset(ip, 0);
         ip[0] = 0x45;
         put16(ip[2..], @intCast(20 + len));
@@ -470,7 +470,7 @@ pub const Stack = struct {
         // A single ARP response can resolve multiple pending opens. Each
         // additional SYN gets its own transmit buffer on the next timer pass.
         if (!stream.connected and !stream.outstanding()) return self.sendSyn(flow, now, out);
-        return self.wrapTcp(flow, stream.tick(now, out[34..]), out);
+        return self.wrapTcp(flow, stream.tick(now, out[ip_address.ipv4_payload_start..]), out);
     }
 
     /// TCP rows retain the original endpoint layout and add lifetime counters.

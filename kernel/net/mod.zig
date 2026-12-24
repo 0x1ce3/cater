@@ -458,7 +458,7 @@ pub fn udp6Info(records: []native.Udp6Info) error{NoDevice}!usize {
         const ep = slot orelse continue;
         if (ep.dropped.load(.acquire)) continue;
         if (count == records.len) break;
-        const local = ep.localAddress(&network.owner(ep.connected_link).stack6.config);
+        const local = ep.localAddress(network.owner(ep.connected_link).stack6.config.view());
         const peer = ep.peer orelse @import("udp/udp6.zig").Address{};
         records[count] = .{
             .local = local.ip,

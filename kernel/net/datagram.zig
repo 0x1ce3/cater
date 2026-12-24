@@ -200,7 +200,7 @@ pub fn File(comptime v6: bool) type {
         fn attach(self: *Datagram, iface: *Interface, address: udp.Address) !*udp.Endpoint {
             const stack = &iface.stack;
             const ep = if (v6)
-                try iface.stack6.ports.bindSocket(iface.allocator, self.endpoint, self.unbound, address, &iface.stack6.config, 0)
+                try iface.stack6.ports.bindSocket(iface.allocator, self.endpoint, self.unbound, address, iface.stack6.config.view(), 0)
             else
                 try stack.ports.bindSocket(iface.allocator, self.endpoint, self.unbound, address, .{ .interface = stack.address, .mask = stack.mask }, stack.nativePort());
             self.endpoint = ep;
@@ -316,7 +316,7 @@ pub fn File(comptime v6: bool) type {
             if (self.endpoint) |ep| {
                 const peer = ep.peer orelse return ep.local;
                 const owner = try self.egress(peer, .{}, true);
-                return ep.localAddress(if (v6) &owner.stack6.config else owner.stack.address);
+                return ep.localAddress(if (v6) owner.stack6.config.view() else owner.stack.address);
             }
             return if (v6) .{} else .{ .ip = 0, .port = 0 };
         }

@@ -8,11 +8,10 @@ const p = @import("cater_abi").posix;
 const nl = @import("cater_abi").netlink;
 const links = @import("cater_abi").net_link;
 const policy = @import("../route.zig");
-const Ip = @import("../tcp/table.zig").Ip;
-const Config = @import("../ipv6/autoconf.zig").Config;
+const Ip = ip_address.Ip;
 const Address6 = @import("cater_abi").ipv6.Address;
 const status = @import("../status.zig");
-const ip4 = @import("../ip_address.zig");
+const ip_address = @import("../ip_address.zig");
 const groups = @import("../ip_group.zig");
 const Reply = @import("link_messages.zig").Reply;
 const Message = nl.Record(nl.Header);
@@ -230,7 +229,7 @@ const Query = struct {
         const selected = try policy.select(candidates[0..n], self.index, src, dest);
         const group = if (dest == .v4) groups.multicast(dest.v4) else dest.v6.isMulticast();
         const local_group = group and (self.index == links.loopback or
-            (dest == .v4 and self.index == 0 and (n == 0 or ip4.loopback(src.v4))));
+            (dest == .v4 and self.index == 0 and (n == 0 or ip_address.loopback(src.v4))));
         const index = if (policy.loopback(dest) or local_group) links.loopback else selected;
         const row = for (rows) |*r| {
             if (r.info.index == index) break r;
@@ -244,12 +243,12 @@ const Query = struct {
             if (try groups.route(index, if (index == links.loopback) 0 else address.address, prefix.mask(), .{ .broadcast_allowed = true }, src.v4, dest.v4, .{ .index = @intCast(index) }, 1)) |path| {
                 return reply.route4(row, route, path.source.address, if (path.group) .multicast else .broadcast);
             }
-            const source = try ip4.source(src.v4, dest.v4, address.address);
-            const hop = ip4.nextHop(dest.v4, address.address, prefix.mask(), address.gateway) catch return error.NetworkUnreachable;
+            const source = try ip_address.source(src.v4, dest.v4, address.address);
+            const hop = ip_address.nextHop(dest.v4, address.address, prefix.mask(), address.gateway) catch return error.NetworkUnreachable;
             if (hop != dest.v4) route.gateway = hop;
-            try reply.route4(row, route, source, if (ip4.local(dest.v4, address.address)) .local else .unicast);
+            try reply.route4(row, route, source, if (ip_address.local(dest.v4, address.address)) .local else .unicast);
         } else {
-            const config: Config = .{ .info = row.info.ipv6, .index = if (index == links.loopback) links.ethernet else index };
+            const config: ip_address.Ipv6View = .{ .info = &row.info.ipv6, .index = if (index == links.loopback) links.ethernet else index };
             const local = config.owns(dest.v6);
             const source = try config.source(src.v6, dest.v6, self.index);
             const hop = if (local) dest.v6 else try config.nextHop(dest.v6);

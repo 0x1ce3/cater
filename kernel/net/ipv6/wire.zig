@@ -6,7 +6,7 @@ const device = @import("../../drivers/net/device.zig");
 const Address = @import("cater_abi").ipv6.Address;
 
 /// Octet offset of the upper-layer header in a plain IPv6 Ethernet frame.
-pub const start = 14 + 40;
+pub const start = @import("../ip_address.zig").ipv6_payload_start;
 
 /// Read a network-order field after validating the containing record.
 pub fn get16(data: []const u8) u16 {

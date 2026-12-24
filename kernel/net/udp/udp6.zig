@@ -4,13 +4,12 @@
 const std = @import("std");
 const native = @import("cater_abi").native;
 const p = @import("cater_abi").posix;
-const Config = @import("../ipv6/autoconf.zig").Config;
 const links = @import("cater_abi").net_link;
 
 /// Network-order IPv6 octets.
 pub const Ip = @import("cater_abi").ipv6.Address;
 /// The route and bind contexts borrow the same per-interface state.
-pub const Interface = *const Config;
+pub const Interface = @import("../ip_address.zig").Ipv6View;
 /// Address ownership and duplicate detection state at bind time.
 pub const Bind = Interface;
 /// Number of simultaneous IPv6 datagram sockets.
@@ -168,18 +167,19 @@ pub const Table = ports6.Table;
 
 test "IPv6 ports reject unassigned binds, share group sockets and isolate scopes" {
     const t = std.testing;
-    var config = Config{};
+    const info: native.Ipv6Info = .{};
+    const config: Interface = .{ .index = native.ethernet_index, .info = &info };
     var ports = Table{};
     var stats = Statistics{};
     const peer = Address{ .ip = .loopback, .port = 7001 };
     const dest = Address{ .ip = .all_nodes, .port = 7002, .scope = 2 };
-    try t.expectError(error.AddressNotAvailable, ports.bind(t.allocator, .{ .ip = .fromWords(.{ 0x2001, 0xdb8, 0, 0, 0, 0, 0, 1 }) }, &config, 0));
-    const a = try ports.bindSocket(t.allocator, null, .{ .reuse = true, .all = false }, .{ .port = dest.port }, &config, 0);
+    try t.expectError(error.AddressNotAvailable, ports.bind(t.allocator, .{ .ip = .fromWords(.{ 0x2001, 0xdb8, 0, 0, 0, 0, 0, 1 }) }, config, 0));
+    const a = try ports.bindSocket(t.allocator, null, .{ .reuse = true, .all = false }, .{ .port = dest.port }, config, 0);
     defer {
         a.release();
         ports.reap(t.allocator);
     }
-    const b = try ports.bindSocket(t.allocator, null, .{ .reuse = true }, dest, &config, 0);
+    const b = try ports.bindSocket(t.allocator, null, .{ .reuse = true }, dest, config, 0);
     defer b.release();
     try t.expectEqual(2, b.local.scope);
     const wrong_zone = Metadata{ .destination = dest.ip, .arrival_us = 31, .ifindex = 1, .hops = 1, .traffic = 0 };
@@ -196,8 +196,8 @@ test "IPv6 ports reject unassigned binds, share group sockets and isolate scopes
     try t.expectEqual(2, b.count);
     try t.expectEqual(3, stats.delivered);
     try a.setPeer(peer);
-    try t.expect(a.localAddress(&config).ip.isLoopback());
-    try t.expect(ports.deliver(&config, dest.port, peer, .{ .destination = .loopback, .arrival_us = 45, .ifindex = 2, .hops = 64, .traffic = 0 }, "ok"));
+    try t.expect(a.localAddress(config).ip.isLoopback());
+    try t.expect(ports.deliver(config, dest.port, peer, .{ .destination = .loopback, .arrival_us = 45, .ifindex = 2, .hops = 64, .traffic = 0 }, "ok"));
     try t.expectEqual(1, a.count);
 }
 

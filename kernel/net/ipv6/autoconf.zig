@@ -5,6 +5,7 @@ const std = @import("std");
 const mem = std.mem;
 const native = @import("cater_abi").native;
 const Address = @import("cater_abi").ipv6.Address;
+const Ipv6View = @import("../ip_address.zig").Ipv6View;
 const Mac = @import("../../drivers/net/device.zig").Mac;
 const neighbor = @import("neighbor.zig");
 const second = 1_000_000;
@@ -54,14 +55,6 @@ pub const Action = union(enum) {
     resolve: neighbor.Request,
 };
 
-/// Check live or copied IPv6 ownership using identical address-state rules.
-pub fn ownsAddress(info: *const native.Ipv6Info, address: Address) bool {
-    if (address.isLoopback()) return true;
-    if (info.link_state != .preferred) return false;
-    if (info.link.eql(address)) return true;
-    return (info.global_state == .preferred or info.global_state == .deprecated) and info.global.eql(address);
-}
-
 /// One link-local and one SLAAC address per Ethernet interface. The
 /// on-link prefix and the autonomous address have independent lifetimes.
 pub const Config = struct {
@@ -83,9 +76,14 @@ pub const Config = struct {
         self.info.link_state = .tentative;
     }
 
+    /// Borrow address state without exposing the neighbor cache or timers.
+    pub fn view(self: *const Config) Ipv6View {
+        return .{ .index = self.index, .info = &self.info };
+    }
+
     /// Tentative and duplicate addresses cannot accept normal traffic.
     pub fn owns(self: *const Config, address: Address) bool {
-        return ownsAddress(&self.info, address);
+        return self.view().owns(address);
     }
 
     /// Listen for duplicate detection probes on tentative addresses too.
@@ -255,38 +253,14 @@ pub const Config = struct {
         return null;
     }
 
-    /// Prefer the destination itself for local delivery, then a source
-    /// matching the scope of the route. Never leak ::1 onto the link.
+    /// Resolve the source in the current interface zone.
     pub fn source(self: *const Config, bound: Address, dest: Address, index: u32) !Address {
-        if (dest.isAny() or dest.mapped() != null) return error.InvalidAddress;
-        if (index != 0 and index != self.index and index != native.loopback_index) return error.NoDevice;
-        if (dest.isMulticast() and (dest.bytes[1] & 15 == 0 or dest.bytes[1] & 15 == 15)) return error.InvalidAddress;
-        if (!bound.isAny() and !self.owns(bound)) return error.AddressNotAvailable;
-        if (self.owns(dest)) {
-            if (dest.isLoopback() and index == self.index) return error.NoDevice;
-            if (dest.isLinkLocal() and index == native.loopback_index) return error.NoDevice;
-            return if (bound.isAny()) dest else bound;
-        }
-        if (index == native.loopback_index) {
-            if (!dest.isMulticast()) return error.NetworkUnreachable;
-            if (!bound.isAny() and !bound.isLoopback()) return error.AddressNotAvailable;
-            return .loopback;
-        }
-        if (self.info.link_state != .preferred or (dest.isMulticast() and dest.bytes[1] & 15 == 1))
-            return error.NetworkUnreachable;
-        if (bound.isLoopback()) return error.AddressNotAvailable;
-        if (!bound.isAny()) return bound;
-        if (dest.scoped()) return self.info.link;
-        if (self.info.global_state == .preferred or self.info.global_state == .deprecated) return self.info.global;
-        return error.NetworkUnreachable;
+        return self.view().source(bound, dest, index);
     }
 
-    /// Map an external unicast destination to its on-link next hop.
+    /// Resolve the next hop against the latest advertisements.
     pub fn nextHop(self: *const Config, dest: Address) !Address {
-        if (dest.isLinkLocal() or dest.isMulticast() or
-            (self.info.prefix_len != 0 and dest.matches(self.info.prefix, self.info.prefix_len))) return dest;
-        if (self.info.router.isAny()) return error.NetworkUnreachable;
-        return self.info.router;
+        return self.view().nextHop(dest);
     }
 };
 

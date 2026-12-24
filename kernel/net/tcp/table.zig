@@ -45,7 +45,8 @@ pub const Flow = struct {
 
     /// Reserve room for the appropriate IP header before TCP writes.
     pub fn segment(self: *const Flow, out: *device.Frame) []u8 {
-        return if (self.target == .v6) out[@import("../ipv6/wire.zig").start..] else out[34..];
+        const ip = @import("../ip_address.zig");
+        return if (self.target == .v6) out[ip.ipv6_payload_start..] else out[ip.ipv4_payload_start..];
     }
 
     /// An active handshake starts only after the next hop is known.

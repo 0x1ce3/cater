@@ -5,10 +5,10 @@
 const std = @import("std");
 const links = @import("cater_abi").net_link;
 const Address6 = @import("cater_abi").ipv6.Address;
-const ip4 = @import("ip_address.zig");
+const ip_address = @import("ip_address.zig");
 const groups = @import("ip_group.zig");
-const Ip = ip4.Ip;
-const Config = @import("ipv6/autoconf.zig").Config;
+const Ip = ip_address.Ip;
+const Ipv6Info = @import("cater_abi").native.Ipv6Info;
 
 /// Route data borrowed from a single adapter during selection.
 pub const Link = struct {
@@ -16,12 +16,12 @@ pub const Link = struct {
     address: u32,
     mask: u32,
     gateway: u32,
-    ipv6: *const @import("cater_abi").native.Ipv6Info,
+    ipv6: *const Ipv6Info,
 
     fn owns(self: Link, ip: Ip) bool {
         return switch (ip) {
             .v4 => |target| target != 0 and target == self.address,
-            .v6 => |target| !target.isLoopback() and @import("ipv6/autoconf.zig").ownsAddress(self.ipv6, target),
+            .v6 => |target| !target.isLoopback() and (ip_address.Ipv6View{ .index = self.index, .info = self.ipv6 }).owns(target),
         };
     }
 
@@ -56,7 +56,7 @@ pub fn combine(first: u32, second: u32) !u32 {
 /// Identify a host-local loopback address independently of any link.
 pub fn loopback(ip: Ip) bool {
     return switch (ip) {
-        .v4 => |a| ip4.loopback(a),
+        .v4 => |a| ip_address.loopback(a),
         .v6 => |a| a.isLoopback(),
     };
 }
@@ -106,10 +106,10 @@ test "route constraints select a source, longest prefix, stable default or loopb
     const dest: Ip = .{ .v4 = 0x0a2a0102 };
     const off_link: Ip = .{ .v4 = 0xc0000201 };
     const source: Ip = .{ .v4 = 0x0a2a0164 };
-    const config: Config = .{};
+    const config: Ipv6Info = .{};
     var candidates = [_]Link{
-        .{ .index = 1, .address = 0x0a00020f, .mask = 0xff000000, .gateway = 0x0a000202, .ipv6 = &config.info },
-        .{ .index = 3, .address = source.v4, .mask = 0xffff0000, .gateway = dest.v4, .ipv6 = &config.info },
+        .{ .index = 1, .address = 0x0a00020f, .mask = 0xff000000, .gateway = 0x0a000202, .ipv6 = &config },
+        .{ .index = 3, .address = source.v4, .mask = 0xffff0000, .gateway = dest.v4, .ipv6 = &config },
     };
     try t.expectEqual(1, try select(&candidates, 0, zero, off_link));
     try t.expectEqual(3, try select(&candidates, 0, zero, dest));
@@ -132,13 +132,13 @@ test "IPv6 routes follow on-link prefixes, exact ownership and router expiry" {
     const zero: Ip = .{ .v6 = .any };
     const first: Address6 = .fromWords(.{ 0x2001, 0xdb8, 1, 1, 0, 0, 0, 2 });
     const second: Address6 = .fromWords(.{ 0x2001, 0xdb8, 2, 1, 0, 0, 0, 2 });
-    var a: Config = .{ .info = .{ .global = first, .global_state = .preferred, .link_state = .preferred, .prefix = first, .prefix_len = 64, .router = .fromWords(.{ 0xfe80, 0, 0, 0, 0, 0, 0, 1 }) } };
+    var a: Ipv6Info = .{ .global = first, .global_state = .preferred, .link_state = .preferred, .prefix = first, .prefix_len = 64, .router = .fromWords(.{ 0xfe80, 0, 0, 0, 0, 0, 0, 1 }) };
     var b = a;
-    b.info.global = second;
-    b.info.prefix = second;
+    b.global = second;
+    b.prefix = second;
     const candidates = [_]Link{
-        .{ .index = 1, .address = 0, .mask = 0, .gateway = 0, .ipv6 = &a.info },
-        .{ .index = 3, .address = 0, .mask = 0, .gateway = 0, .ipv6 = &b.info },
+        .{ .index = 1, .address = 0, .mask = 0, .gateway = 0, .ipv6 = &a },
+        .{ .index = 3, .address = 0, .mask = 0, .gateway = 0, .ipv6 = &b },
     };
     const remote: Ip = .{ .v6 = .fromWords(.{ 0x2001, 0xdb8, 3, 0, 0, 0, 0, 3 }) };
     var neighbor = second;
@@ -146,8 +146,8 @@ test "IPv6 routes follow on-link prefixes, exact ownership and router expiry" {
     try t.expectEqual(3, try select(&candidates, 0, zero, .{ .v6 = neighbor }));
     try t.expectEqual(3, try select(&candidates, 0, .{ .v6 = second }, remote));
     try t.expectEqual(1, try select(&candidates, 0, zero, remote));
-    a.info.router = .any;
+    a.router = .any;
     try t.expectEqual(3, try select(&candidates, 0, zero, remote));
-    b.info.global_state = .duplicate;
+    b.global_state = .duplicate;
     try t.expectError(error.AddressNotAvailable, select(&candidates, 0, .{ .v6 = second }, remote));
 }
