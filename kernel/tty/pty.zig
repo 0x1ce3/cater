@@ -41,7 +41,7 @@ const Pair = struct {
     }
 
     fn start(self: *Pair, index: u32, directory: *Vnode) void {
-        std.debug.assert(self.unused() and self.term.session == 0);
+        std.debug.assert(self.unused() and self.term.control.session == 0);
         self.path = Vnode.init(.char_dev, 0o620, &slave_path_ops);
         self.index = index;
         self.directory = directory;
@@ -223,7 +223,7 @@ pub fn openAlias(alias: *Vnode, flags: u32) Error!*Vnode {
     const caller = proc.current() orelse return error.NoTerminal;
     const guard = lock().lock();
     defer lock().unlock(guard);
-    const term = caller.controlling_tty orelse return error.NoTerminal;
+    const term = Terminal.fromControlLocked(caller.controlling_tty orelse return error.NoTerminal);
     if (!term.associatedLocked(caller)) return error.NoTerminal;
     if (term.transport == null) {
         alias.retain();
@@ -431,7 +431,7 @@ pub const Handle = struct {
         if (sig != p.SIGINT and sig != p.SIGQUIT and sig != p.SIGTSTP) return error.InvalidArgument;
         const guard = lock().lock();
         defer lock().unlock(guard);
-        const group = target.term.foreground_group;
+        const group = target.term.control.foreground_group;
         if (group != 0) proc.signal.groupLocked(group, sig);
     }
 
@@ -469,8 +469,8 @@ fn record(term: *const Terminal, slot: ?*const Pair) native.TerminalInfo {
     const out = term.transport;
     return .{
         .index = if (slot) |pair| @intCast(pair.index) else -1,
-        .session = term.session,
-        .foreground = term.foreground_group,
+        .session = term.control.session,
+        .foreground = term.control.foreground_group,
         .input_bytes = @intCast(term.input.available()),
         .output_bytes = if (out) |queue| @intCast(queue.count) else 0,
         .slave_opens = if (slot) |pair| @intCast(pair.slaves) else 0,
@@ -488,7 +488,8 @@ fn record(term: *const Terminal, slot: ?*const Pair) native.TerminalInfo {
 
 /// Linux device number for a retained controlling terminal. The lifecycle
 /// lock protects the session association and PTY indices.
-pub fn deviceNumberLocked(term: *Terminal) u32 {
+pub fn deviceNumberLocked(control: *proc.groups.Control) u32 {
+    const term = Terminal.fromControlLocked(control);
     if (term == @import("console.zig").device()) return (5 << 8) | 1;
     for (&slots) |*slot| if (&slot.term == term) return (136 << 8) | slot.index;
     return 0;

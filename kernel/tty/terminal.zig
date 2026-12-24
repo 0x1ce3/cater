@@ -11,6 +11,7 @@ const proc = @import("../process/process.zig");
 const line = @import("line.zig");
 const Output = @import("output.zig").Output;
 const Process = proc.Process;
+const Control = proc.groups.Control;
 const lock = proc.lifecycleLock;
 const AccessError = error{ Interrupted, IoError };
 const IoError = AccessError || error{WouldBlock};
@@ -18,8 +19,7 @@ const IoError = AccessError || error{WouldBlock};
 /// Physical or virtual terminal with stable storage through the last open
 /// description. Session references are cleared before a slot is reused.
 pub const Terminal = struct {
-    session: u32 = 0,
-    foreground_group: u32 = 0,
+    control: Control = .{ .releaseLocked = onRelease, .membershipChangedLocked = onMembershipChange },
     window: p.Winsize = .{ .rows = 24, .cols = 80 },
     mode: tty.Termios = .{},
     input: line.Input = .{},
@@ -29,22 +29,27 @@ pub const Terminal = struct {
 
     /// Test a retained controlling-terminal association.
     pub fn associatedLocked(self: *Terminal, caller: *Process) bool {
-        return caller.controlling_tty == self and self.session == caller.membership.sid;
+        return caller.controlling_tty == &self.control and self.control.session == caller.membership.sid;
     }
 
-    /// Establish the boot console or attach a new session to an idle terminal.
-    pub fn initializeLocked(self: *Terminal, leader: *Process) void {
-        std.debug.assert(leader.controlling_tty == null and self.session == 0);
-        self.session = leader.membership.sid;
-        self.foreground_group = leader.membership.pgid;
-        leader.controlling_tty = self;
+    /// Recover the enclosing terminal while the session link is protected.
+    pub fn fromControlLocked(control: *Control) *Terminal {
+        return @fieldParentPtr("control", control);
+    }
+
+    fn onRelease(control: *Control) void {
+        fromControlLocked(control).releaseLocked();
+    }
+
+    fn onMembershipChange(control: *Control) void {
+        fromControlLocked(control).membershipChangedLocked();
     }
 
     /// Opening a slave without O_NOCTTY can establish a controlling terminal.
     pub fn openedLocked(self: *Terminal, caller: *Process, flags: u32) void {
         if (flags & p.O_NOCTTY == 0 and flags & p.O_ACCMODE != p.O_WRONLY and
-            caller.pid == caller.membership.sid and caller.controlling_tty == null and self.session == 0)
-            self.initializeLocked(caller);
+            caller.pid == caller.membership.sid and caller.controlling_tty == null and self.control.session == 0)
+            self.control.attachLocked(caller);
     }
 
     /// A terminal can have one controlling session. Stealing is unsupported.
@@ -54,21 +59,13 @@ pub const Terminal = struct {
         if (self.hungLocked()) return error.IoError;
         if (caller.pid != caller.membership.sid) return error.GroupDenied;
         if (self.associatedLocked(caller)) return;
-        if (caller.controlling_tty != null or self.session != 0) return error.GroupDenied;
-        self.initializeLocked(caller);
+        if (caller.controlling_tty != null or self.control.session != 0) return error.GroupDenied;
+        self.control.attachLocked(caller);
     }
 
     /// Leader exit, detachment or master hangup releases the whole session.
     pub fn releaseLocked(self: *Terminal) void {
-        const fg = self.foreground_group;
-        if (self.session != 0) {
-            for (proc.tableLocked()) |entry| {
-                const target = entry orelse continue;
-                if (target.controlling_tty == self) target.controlling_tty = null;
-            }
-        }
-        self.session = 0;
-        self.foreground_group = 0;
+        const fg = self.control.clearLocked();
         self.input.flush();
         if (self.transport) |out| io_wait.notifyEvents(out, p.POLLOUT);
         self.generation +%= 1;
@@ -84,7 +81,7 @@ pub const Terminal = struct {
         const guard = lock().lock();
         defer lock().unlock(guard);
         if (!self.associatedLocked(caller)) return error.NotTerminal;
-        if (caller.pid == self.session) self.releaseLocked() else caller.controlling_tty = null;
+        if (caller.pid == self.control.session) self.releaseLocked() else caller.controlling_tty = null;
     }
 
     /// The master can inspect the corresponding slave without owning it.
@@ -92,8 +89,8 @@ pub const Terminal = struct {
         const guard = lock().lock();
         defer lock().unlock(guard);
         if (!master and !self.associatedLocked(caller)) return error.NotTerminal;
-        if (session and self.session == 0) return error.NotTerminal;
-        return if (session) self.session else self.foreground_group;
+        if (session and self.control.session == 0) return error.NotTerminal;
+        return if (session) self.control.session else self.control.foreground_group;
     }
 
     fn hungLocked(self: *Terminal) bool {
@@ -102,7 +99,7 @@ pub const Terminal = struct {
 
     fn checkLocked(self: *Terminal, caller: *Process, sig: u32) AccessError!void {
         if (self.hungLocked()) return error.IoError;
-        if (!self.associatedLocked(caller) or self.foreground_group == caller.membership.pgid) return;
+        if (!self.associatedLocked(caller) or self.control.foreground_group == caller.membership.pgid) return;
         const ignored = caller.signals.ignores(sig);
         const masked = proc.currentTask().signals.mask & p.signalBit(sig) != 0;
         if (ignored or masked) {
@@ -128,8 +125,8 @@ pub const Terminal = struct {
         try self.checkLocked(caller, p.SIGTTOU);
         const group: u32 = @intCast(pgid);
         const sid = proc.groups.sessionLocked(group) orelse return error.NoProcess;
-        if (sid != self.session) return error.GroupDenied;
-        self.foreground_group = group;
+        if (sid != self.control.session) return error.GroupDenied;
+        self.control.foreground_group = group;
         self.membershipChangedLocked();
     }
 
@@ -151,7 +148,7 @@ pub const Terminal = struct {
         defer lock().unlock(guard);
         if (std.meta.eql(self.window, value)) return;
         self.window = value;
-        if (self.foreground_group != 0) proc.signal.groupLocked(self.foreground_group, p.SIGWINCH);
+        if (self.control.foreground_group != 0) proc.signal.groupLocked(self.control.foreground_group, p.SIGWINCH);
     }
 
     /// Snapshot all current line discipline settings.
@@ -207,8 +204,8 @@ pub const Terminal = struct {
     /// Edit a single byte and deliver its signal to the current job.
     pub fn receiveLocked(self: *Terminal, byte: u8) line.Effect {
         const effect = self.input.feed(&self.mode, byte);
-        if (effect.signal != 0 and self.foreground_group != 0)
-            proc.signal.groupLocked(self.foreground_group, effect.signal);
+        if (effect.signal != 0 and self.control.foreground_group != 0)
+            proc.signal.groupLocked(self.control.foreground_group, effect.signal);
         return effect;
     }
 

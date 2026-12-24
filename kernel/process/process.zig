@@ -22,7 +22,7 @@ const wait_queue = @import("../core/sync/wait_queue.zig");
 const scheduler = @import("../core/sched/scheduler.zig");
 const posix_abi = @import("cater_abi").posix;
 const native = @import("cater_abi").native;
-const Terminal = @import("../tty/terminal.zig").Terminal;
+const Control = groups.Control;
 const vfs = @import("../fs/vfs/mod.zig");
 const fd_table_mod = @import("fd_table.zig");
 const elf_loader = @import("elf_loader.zig");
@@ -82,7 +82,7 @@ pub const Process = struct {
     executed: bool = false,
     vfork_active: bool = false,
     adopted: bool = false,
-    controlling_tty: ?*Terminal = null,
+    controlling_tty: ?*Control = null,
     name_buf: [32]u8 = @splat(0),
     name_len: u8 = 0,
     state: ProcessState = .running,
@@ -384,14 +384,22 @@ pub fn resetPidCounterIfEmpty() void {
     next_pid.store(1, .release);
 }
 
+/// Only the bootstrap caller supplies a console. Ordinary spawns
+/// inherit the session and open descriptions of their parent.
+pub const Origin = union(enum) {
+    initial: *Control,
+    parent: *Process,
+};
+
 /// Spawns a new U-mode process directly from an ELF64 executable stored in VFS.
 pub fn spawnFromVfs(
-    parent: ?*Process,
+    origin: Origin,
     path: []const u8,
     argv: []const []const u8,
     envp: []const []const u8,
 ) ProcError!u32 {
     const gpa = mm_slab.allocator();
+    const parent = if (origin == .parent) origin.parent else null;
     const base_cwd = if (parent) |p| p.retainCwd() else null;
     defer if (base_cwd) |dir| dir.release();
 
@@ -448,7 +456,7 @@ pub fn spawnFromVfs(
 
     const initial_frame = hal.Trap.initUserFrame(loaded.entry_pc, loaded.user_sp, 0);
     const pid = proc.pid;
-    try start(proc, initial_frame, if (parent != null) .spawn else .initial);
+    try start(proc, initial_frame, if (parent != null) .spawn else .{ .initial = origin.initial });
     return pid;
 }
 
@@ -473,7 +481,7 @@ pub const ForkOptions = struct {
 
 const Start = union(enum) {
     fresh,
-    initial,
+    initial: *Control,
     spawn,
     fork: ForkOptions,
 };
@@ -501,7 +509,7 @@ fn start(proc: *Process, frame: hal.Trap.TrapFrame, kind: Start) ProcError!void 
             if (slot.* != null) continue;
             if (kind == .fresh or kind == .initial) {
                 proc.membership = .initial(proc.pid);
-                if (kind == .initial) @import("../tty/console.zig").device().initializeLocked(proc);
+                if (kind == .initial) kind.initial.attachLocked(proc);
             } else {
                 const source = currentTask();
                 std.debug.assert(source.process.pid == proc.ppid);
@@ -853,7 +861,7 @@ fn terminateCurrent(status: i32, group: bool) noreturn {
         proc.state = .zombie;
         completeVforkLocked(proc);
         if (proc.controlling_tty) |term| {
-            if (term.session == proc.pid) term.releaseLocked();
+            if (term.session == proc.pid) term.releaseLocked(term);
             proc.controlling_tty = null;
         }
 

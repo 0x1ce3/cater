@@ -19,6 +19,38 @@ pub const Membership = struct {
     }
 };
 
+/// Process-visible terminal association. A console or PTY embeds this
+/// record for its entire lifetime. Both callbacks run under the lifecycle
+/// lock and must neither sleep nor acquire that lock recursively.
+pub const Control = struct {
+    session: u32 = 0,
+    foreground_group: u32 = 0,
+    releaseLocked: *const fn (*Control) void,
+    membershipChangedLocked: *const fn (*Control) void,
+
+    /// Link the session leader before it can become runnable.
+    pub fn attachLocked(self: *Control, leader: *Process) void {
+        std.debug.assert(leader.controlling_tty == null and self.session == 0);
+        self.session = leader.membership.sid;
+        self.foreground_group = leader.membership.pgid;
+        leader.controlling_tty = self;
+    }
+
+    /// Clear every borrowed association before a PTY slot may be reused.
+    pub fn clearLocked(self: *Control) u32 {
+        const fg = self.foreground_group;
+        if (self.session != 0) {
+            for (proc.tableLocked()) |entry| {
+                const target = entry orelse continue;
+                if (target.controlling_tty == self) target.controlling_tty = null;
+            }
+        }
+        self.session = 0;
+        self.foreground_group = 0;
+        return fg;
+    }
+};
+
 fn lookupLocked(caller: *Process, pid: i32) !*Process {
     if (pid < 0) return error.NoProcess;
     if (pid == 0) return caller;
@@ -48,7 +80,7 @@ pub fn sessionLocked(pgid: u32) ?u32 {
 fn updateLocked(target: *Process, membership: Membership) void {
     if (target.membership.pgid == membership.pgid and target.membership.sid == membership.sid) return;
     const stopped = StoppedGroups.captureLocked();
-    if (target.controlling_tty) |term| term.membershipChangedLocked();
+    if (target.controlling_tty) |term| term.membershipChangedLocked(term);
     if (target.membership.sid != membership.sid) target.controlling_tty = null;
     target.membership = membership;
     // A blocked group wait may have lost its last eligible child.

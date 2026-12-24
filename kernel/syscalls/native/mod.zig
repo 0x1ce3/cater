@@ -598,7 +598,7 @@ noinline fn sysProcessSpawn(proc: *Process, path_va: u64, argv_va: u64, envp_va:
     for (envp_list.items, 0..) |s, i| envp_slices[i] = s;
 
     const child = proc_mod.spawnFromVfs(
-        proc,
+        .{ .parent = proc },
         path,
         argv_slices[0..argv_list.items.len],
         envp_slices[0..envp_list.items.len],

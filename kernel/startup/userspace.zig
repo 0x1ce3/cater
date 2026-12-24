@@ -9,7 +9,7 @@ const process = @import("../process/process.zig");
 pub fn launch(cmdline: []const u8, online: usize) void {
     const init_path = parseInitPath(cmdline);
     const init_pid = process.spawnFromVfs(
-        null,
+        .{ .initial = &@import("../tty/console.zig").device().control },
         init_path,
         &.{init_path},
         &.{ "PATH=/bin", "TERM=ansi" },
