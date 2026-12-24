@@ -325,6 +325,7 @@ pub fn mismatch(output: []const u8, first: bool, rng: bool) ?usize {
         "GNU fork",
         "Clone3 version",
         "Futex wake operation",
+        "Futex vectors",
     };
     return check(output, &titles);
 }

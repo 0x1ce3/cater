@@ -137,6 +137,8 @@ static void threads(void) {
     puts("glibc threads passed");
 }
 
+void test_futex_vector(void);
+
 /* The child has a new TLS base. Do not run libc cleanup with this test
  * record in place of NPTL's descriptor. FS:0 also points at the record. */
 __attribute__((noinline, noreturn)) static void check_tls(void *expected) {
@@ -193,6 +195,9 @@ int main(int argc, char **argv) {
         threads();
     } else if (argc == 2 && !strcmp(argv[1], "--processes")) {
         processes();
+    } else if (argc == 2 && !strcmp(argv[1], "--waitv")) {
+        test_futex_vector();
+        puts("glibc vector waits passed");
     } else return 2;
     return 0;
 }

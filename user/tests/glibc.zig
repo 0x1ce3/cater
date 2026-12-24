@@ -54,6 +54,40 @@ fn checkUpdate() void {
     assert(@atomicLoad(u32, &next, .acquire) == 0x8000_00ff, "wake op: no write on error");
 }
 
+fn checkVector() void {
+    const F = p.FutexWait;
+    const mono = p.CLOCK_MONOTONIC;
+    var word: u32 = 0;
+    const item = F{ .address = @intFromPtr(&word), .value = 0, .flags = F.word_size | p.Futex.private };
+    var list: [F.limit + 1]F = @splat(item);
+    assert(api.futexWaitVector(list[0..0], null, mono) == p.negErrno(.EINVAL), "waitv: empty");
+    assert(api.futexWaitVector(&list, null, mono) == p.negErrno(.EINVAL), "waitv: oversized");
+    assert(api.syscall6(p.Sys.futex_waitv, 1, 1, 0, 0, mono, 0) == p.negErrno(.EFAULT), "waitv: array");
+    assert(api.syscall6(p.Sys.futex_waitv, @intFromPtr(&list), 1, 1, 0, mono, 0) == p.negErrno(.EINVAL), "waitv: flags");
+    assert(api.futexWaitVector(list[0..1], &.{}, 99) == p.negErrno(.EINVAL), "waitv: clock");
+    assert(api.futexWaitVector(list[0..1], &.{ .tv_nsec = 1_000_000_000 }, mono) == p.negErrno(.EINVAL), "waitv: timespec");
+    const last = &list[F.limit - 1];
+    const full = list[0..F.limit];
+    last.reserved = 1;
+    assert(api.futexWaitVector(full, &.{}, mono) == p.negErrno(.EINVAL), "waitv: reserved");
+    last.* = item;
+    last.flags = p.Futex.private;
+    assert(api.futexWaitVector(full, &.{}, mono) == p.negErrno(.EINVAL), "waitv: missing word size");
+    last.* = item;
+    last.value = 1;
+    assert(api.futexWaitVector(full, &.{}, mono) == p.negErrno(.EAGAIN), "waitv: last comparison");
+    assert(api.futexWake(&word, F.limit) == 0, "waitv: mismatched prefix cleanup");
+    last.* = item;
+    last.address = 0;
+    assert(api.futexWaitVector(full, &.{}, mono) == p.negErrno(.EFAULT), "waitv: last page");
+    assert(api.futexWake(&word, F.limit) == 0, "waitv: faulted prefix cleanup");
+    last.* = item;
+    for ([_]u32{ mono, p.CLOCK_REALTIME }) |clock| {
+        assert(api.futexWaitVector(full, &.{}, clock) == p.negErrno(.ETIMEDOUT), "waitv: full vector expiration");
+        assert(api.futexWake(&word, F.limit) == 0, "waitv: timed out prefix cleanup");
+    }
+}
+
 /// Check the dynamic runtime, independent applications and Linux thread primitives.
 pub fn run() void {
     tests.captureTool(&.{"/bin/glibc-test"}, null, 0, "glibc 2.41 startup passed\n", true);
@@ -69,4 +103,7 @@ pub fn run() void {
     cater.io.writeAll(1, passed(277) ++ "Clone3 version handling, copy faults and independent TID stores\n");
     checkUpdate();
     cater.io.writeAll(1, passed(278) ++ "Futex wake operation, aliasing, shifts, masks and errors\n");
+    checkVector();
+    tests.captureTool(&.{ "/bin/glibc-test", "--waitv" }, null, 0, "glibc vector waits passed\n", true);
+    cater.io.writeAll(1, passed(279) ++ "Futex vectors, requeue, signal interruption, shared keys and rollback\n");
 }

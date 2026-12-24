@@ -256,8 +256,11 @@ static void process_signal(void) {
     CHECK(!pthread_sigmask(SIG_SETMASK, &saved, NULL));
 }
 
+void test_futex_vector(void);
+
 int test_futex(void) {
     errors();
+    test_futex_vector();
     requeue();
     wake_op();
     shared();
