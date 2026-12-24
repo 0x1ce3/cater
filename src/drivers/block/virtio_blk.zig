@@ -31,20 +31,35 @@ comptime {
     std.debug.assert(@sizeOf(Queue) == 2 * addr.page_size);
 }
 
-/// Claims a writable disk with flush support. Ignore the read-only boot disk.
-pub fn probe(regs: Registers, allocator: std.mem.Allocator) ?block.Device {
-    const disk = allocator.create(Disk) catch {
-        regs.abandon();
-        return null;
-    };
-    const dev = disk.start(regs) catch |err| {
-        allocator.destroy(disk);
-        if (err != error.ReadOnly) log.warn(.block, "VirtIO probe failed ({s})", .{@errorName(err)});
-        return null;
-    };
-    log.info(.block, "VirtIO block device ({s}, {d} sectors)", .{ regs.name(), dev.sectors });
-    return dev;
-}
+/// The BSP discovers one data disk plus the boot and optional media drives.
+/// Classification uses the negotiated mode, independent of transport order.
+pub const Drives = struct {
+    writable: ?block.Device = null,
+    sources: [2]block.Device = undefined,
+    count: usize = 0,
+
+    /// Claim a usable queue. An excess device is returned to reset state.
+    pub fn probe(self: *Drives, regs: Registers, allocator: std.mem.Allocator) bool {
+        const disk = allocator.create(Disk) catch {
+            regs.abandon();
+            return false;
+        };
+        const dev = disk.start(regs, self) catch |err| {
+            allocator.destroy(disk);
+            if (err != error.NoSlot) log.warn(.block, "VirtIO probe failed ({s})", .{@errorName(err)});
+            return false;
+        };
+        if (dev.readOnly()) {
+            self.sources[self.count] = dev;
+            self.count += 1;
+            log.info(.block, "Read-only VirtIO disk ({s}, {d} sectors)", .{ regs.name(), dev.sectors });
+        } else {
+            self.writable = dev;
+            log.info(.block, "VirtIO block device ({s}, {d} sectors)", .{ regs.name(), dev.sectors });
+        }
+        return true;
+    }
+};
 
 const Disk = struct {
     regs: Registers,
@@ -53,10 +68,13 @@ const Disk = struct {
     completed: u16 = 0,
     failed: bool = false,
 
-    fn start(self: *Disk, transport: Registers) !block.Device {
+    fn start(self: *Disk, transport: Registers, drives: *const Drives) !block.Device {
         var regs = transport;
         errdefer regs.abandon();
-        try regs.negotiate(feature_flush, feature_ro);
+        const flags = try regs.negotiate(0, feature_flush | feature_ro);
+        const ro = flags & feature_ro != 0;
+        if (!ro and flags & feature_flush == 0) return error.Unsupported;
+        if (if (ro) drives.count == drives.sources.len else drives.writable != null) return error.NoSlot;
         const modern = regs.modern();
         const generation = regs.generation();
         const low = regs.readConfig(u32, 0);
@@ -73,7 +91,14 @@ const Disk = struct {
         self.queue.avail_flags = 1; // NO_INTERRUPT, completions are polled.
         regs.attach(0, Queue, phys);
         regs.ready();
-        return .{ .context = self, .sectors = sectors, .ops = &.{ .read = read, .write = write, .flush = flush } };
+        return .{
+            .context = self,
+            .sectors = sectors,
+            .ops = if (ro) &.{ .read = read } else &.{
+                .read = read,
+                .writer = .{ .write = write, .flush = flush },
+            },
+        };
     }
 
     fn read(ctx: *anyopaque, lba: u64, dst: *block.Sector) block.Error!void {

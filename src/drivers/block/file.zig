@@ -11,7 +11,14 @@ readonly: bool,
 
 /// Borrow this adapter for the declared byte range.
 pub fn device(self: *Host, size: u64) block.Device {
-    return .{ .context = self, .sectors = size / 512, .ops = &.{ .read = read, .write = write, .flush = flush } };
+    return .{
+        .context = self,
+        .sectors = size / 512,
+        .ops = if (self.readonly) &.{ .read = read } else &.{
+            .read = read,
+            .writer = .{ .write = write, .flush = flush },
+        },
+    };
 }
 
 fn read(ptr: *anyopaque, lba: u64, dst: *block.Sector) block.Error!void {

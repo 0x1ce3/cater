@@ -94,18 +94,12 @@ pub fn overlay(self: *const Storage, first: usize, bytes: []u8) void {
 
 /// Restrict the visible device to the projected home sectors.
 pub fn view(self: *Storage) block.Device {
-    return .{ .context = self, .sectors = self.sectors, .ops = &.{ .read = readView, .write = rejectWrite, .flush = rejectFlush } };
+    return .{ .context = self, .sectors = self.sectors, .ops = &.{ .read = readView } };
 }
 
 fn readView(ctx: *anyopaque, n: u64, part: *Sector) block.Error!void {
     const self: *Storage = @ptrCast(@alignCast(ctx));
     self.transfer(@intCast(n), part, false) catch return error.IoError;
-}
-fn rejectWrite(_: *anyopaque, _: u64, _: *const Sector) block.Error!void {
-    return error.IoError;
-}
-fn rejectFlush(_: *anyopaque) block.Error!void {
-    return error.IoError;
 }
 
 /// Replay a validated projection only after the library has loaded its tree.

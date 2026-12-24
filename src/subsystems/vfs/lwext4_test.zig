@@ -49,7 +49,7 @@ const Disk = struct {
     }
 
     fn device(self: *Disk) block.Device {
-        return .{ .context = self, .sectors = self.bytes.len, .ops = &.{ .read = read, .write = write, .flush = flush } };
+        return .{ .context = self, .sectors = self.bytes.len, .ops = &.{ .read = read, .writer = .{ .write = write, .flush = flush } } };
     }
 
     fn read(ptr: *anyopaque, n: u64, data: *block.Sector) block.Error!void {

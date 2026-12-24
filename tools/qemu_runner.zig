@@ -756,6 +756,7 @@ fn runTestBoot(
     const storage_ok = recovered == (boot == .second) and mem.indexOf(u8, captured.items, storage_marker) != null;
     const network_ok = @import("suite_report.zig").networkMatches(captured.items, lease_marker);
     const disk = try std.fmt.allocPrint(arena, "VirtIO block device ({s},", .{transport});
+    const boot_disk = try std.fmt.allocPrint(arena, "Read-only VirtIO disk ({s},", .{transport});
     const nic = try std.fmt.allocPrint(arena, "VirtIO Ethernet ({s},", .{transport});
     const entropy = if (rng) try std.fmt.allocPrint(arena, "VirtIO entropy ({s}, IRQ ", .{transport}) else "No entropy device, omitting AT_RANDOM";
     const rng_inventory = if (rng and pci) "PCI entropy devices=1" else "PCI entropy devices=0";
@@ -765,8 +766,9 @@ fn runTestBoot(
         "PCI inventory: disks=0 nics=0 bridged=false";
     const messages = pci and irq.directMessages();
     const producers: u8 = if (!pci) 0 else if (rng) 2 else 1;
+    const polled_disks: u8 = if (pci) 2 else 0;
     const bindings = try std.fmt.allocPrint(arena, "PCI interrupts msix={d} intx={d} polling={d} pin=", .{
-        if (messages) producers else 0, if (messages) 0 else producers, @intFromBool(pci),
+        if (messages) producers else 0, if (messages) 0 else producers, polled_disks,
     });
     if (mem.count(u8, captured.items, bindings) != 1) return error.WrongInterruptBinding;
     if (pci_assignment) {
@@ -786,9 +788,9 @@ fn runTestBoot(
             .plic, .aplic, .imsic => 35,
         };
         const binding = if (messages)
-            try std.fmt.allocPrint(arena, "polling=1 pin={d} nic=", .{pin})
+            try std.fmt.allocPrint(arena, "polling={d} pin={d} nic=", .{ polled_disks, pin })
         else
-            try std.fmt.allocPrint(arena, "polling=1 pin={d} nic={d}", .{ pin, pin });
+            try std.fmt.allocPrint(arena, "polling={d} pin={d} nic={d}", .{ polled_disks, pin, pin });
         const report = try std.fmt.allocPrint(arena, "PCI resources assigned={d} windows={d} bridges={d} ", .{ bars, windows, bridges });
         if (mem.indexOf(u8, captured.items, initial) == null or mem.indexOf(u8, captured.items, final) == null or
             mem.indexOf(u8, captured.items, paths) == null or
@@ -800,7 +802,8 @@ fn runTestBoot(
         mem.indexOf(u8, captured.items, "PCI memory assigned=0 windows=0 pending=0") == null or
         mem.indexOf(u8, captured.items, "PCI resources assigned=0 windows=0 ") == null or
         mem.indexOf(u8, captured.items, "PCI fixture cleared=") != null) return error.PciFirmwareChanged;
-    const transport_ok = mem.indexOf(u8, captured.items, disk) != null and mem.indexOf(u8, captured.items, nic) != null and
+    const transport_ok = mem.count(u8, captured.items, disk) == 1 and mem.count(u8, captured.items, boot_disk) == 1 and
+        mem.indexOf(u8, captured.items, nic) != null and
         mem.indexOf(u8, captured.items, inventory) != null and mem.indexOf(u8, captured.items, entropy) != null and
         mem.indexOf(u8, captured.items, rng_inventory) != null;
     if (!transport_ok) std.debug.print("Missing {s} disk, NIC, entropy or topology marker\n", .{transport});

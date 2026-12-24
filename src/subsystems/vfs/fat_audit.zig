@@ -362,14 +362,6 @@ const Image = struct {
         const self: *const Image = @ptrCast(@alignCast(ctx));
         @memcpy(dst, self.bytes[lba * 512 ..][0..512]);
     }
-
-    fn write(_: *anyopaque, _: u64, _: *const Sector) block.Error!void {
-        return error.IoError;
-    }
-
-    fn flush(_: *anyopaque) block.Error!void {
-        return error.IoError;
-    }
 };
 
 /// Inspect a read-only image in memory. The adapter has no writable handle.
@@ -377,5 +369,5 @@ pub fn inspectImage(allocator: mem.Allocator, bytes: []const u8) !Report {
     const sectors = bytes.len / 512;
     if (bytes.len % 512 != 0) return Report.invalid(sectors, "PartialSector", sectors);
     var image = Image{ .bytes = bytes };
-    return inspect(allocator, .{ .context = &image, .sectors = sectors, .ops = &.{ .read = Image.read, .write = Image.write, .flush = Image.flush } });
+    return inspect(allocator, .{ .context = &image, .sectors = sectors, .ops = &.{ .read = Image.read } });
 }

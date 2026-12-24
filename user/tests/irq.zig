@@ -106,12 +106,13 @@ fn bindings() void {
         assert(sdk.pciInterrupt(index, &second) == 1 and std.meta.eql(second, irq), "pci: binding changed");
         if (irq.mode != .msix) assert(irq.vector == Binding.unmapped and irq.queue == Binding.unmapped, "pci: stray mapping");
         if (irq.mode != .intx) assert(irq.fallback == .none, "pci: unexpected fallback");
+        // The boot and data disks both own queues. The host verifies
+        // the exact count for its topology, including all-MMIO boots.
+        const block = entry.vendor == 0x1af4 and entry.device == 0x1042;
+        assert((irq.mode == .polling) == block, "pci: block polling binding");
         if (irq.mode == .unbound or irq.mode == .polling) {
             assert(irq.source == 0, "pci: unexpected source");
-            if (irq.mode == .polling) {
-                assert(entry.vendor == 0x1af4 and entry.device == 0x1042, "pci: polling device");
-                polling += 1;
-            }
+            if (block) polling += 1;
             continue;
         }
         const row = deviceIrq(irq.source);
@@ -134,7 +135,6 @@ fn bindings() void {
         }
     }
     assert(index != 0 and sdk.pciInterrupt(index, &irq) == 0, "pci: interrupt end");
-    assert(polling == @as(usize, @intFromBool(source != 0)), "pci: data disk polling");
     cater.io.print("[UTEST] PCI interrupts msix={d} intx={d} polling={d} pin={d} nic={d}\n", .{ msix, intx, polling, wire, source });
 }
 

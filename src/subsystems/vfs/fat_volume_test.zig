@@ -67,7 +67,7 @@ const Disk = struct {
     }
 
     fn device(self: *Disk) block.Device {
-        return .{ .context = self, .sectors = disk_size, .ops = &.{ .read = read, .write = write, .flush = flush } };
+        return .{ .context = self, .sectors = disk_size, .ops = &.{ .read = read, .writer = .{ .write = write, .flush = flush } } };
     }
 
     fn read(ctx: *anyopaque, lba: u64, dst: *Sector) block.Error!void {
@@ -933,7 +933,7 @@ const Cut = struct {
     cut: bool = false,
 
     fn device(self: *Cut) block.Device {
-        return .{ .sectors = self.disk.sectors, .context = self, .ops = &.{ .read = read, .write = write, .flush = flush } };
+        return .{ .sectors = self.disk.sectors, .context = self, .ops = &.{ .read = read, .writer = .{ .write = write, .flush = flush } } };
     }
     fn read(ctx: *anyopaque, lba: u64, dst: *Sector) block.Error!void {
         const self: *Cut = @ptrCast(@alignCast(ctx));

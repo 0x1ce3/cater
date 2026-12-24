@@ -20,7 +20,6 @@ const platform = @import("drivers/platform.zig");
 const serial = @import("drivers/serial/console.zig");
 const virtio_mmio = @import("drivers/bus/virtio_mmio.zig");
 const virtio_pci = @import("drivers/bus/virtio_pci.zig");
-const block = @import("drivers/block/device.zig");
 const virtio_net = @import("drivers/net/virtio_net.zig");
 const ethernet = @import("drivers/net/device.zig");
 const virtio_blk = @import("drivers/block/virtio_blk.zig");
@@ -120,7 +119,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     const source = time.initWall(rtc_ns, if (build_options.clock == .uptime) null else info.boot_timestamp);
     log.info(.boot, "Wall clock source={s} epoch_us={d}", .{ @tagName(source), time.epochUs() });
 
-    var data_disk: ?block.Device = null;
+    var drives: virtio_blk.Drives = .{};
     var nics: [@import("abi/net_link.zig").capacity]ethernet.Device = undefined;
     var nic_count: usize = 0;
     var entropy: ?rng.Device = null;
@@ -134,8 +133,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
                     nic_count += 1;
                 }
             }
-            if (regs.id == 2 and data_disk == null)
-                data_disk = virtio_blk.probe(.{ .mmio = regs }, allocator);
+            if (regs.id == 2) _ = drives.probe(.{ .mmio = regs }, allocator);
             if (regs.id == 4 and entropy == null and interrupts.controller() != null)
                 entropy = virtio_rng.probe(.{ .mmio = regs }, regs.irq, allocator);
         }
@@ -147,7 +145,6 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
         while (bus.next()) |ep| {
             const id = virtio_pci.deviceId(ep) orelse continue;
             if (id == 1 and (nic_count == nics.len or interrupts.controller() == null)) continue;
-            if (id == 2 and data_disk != null) continue;
             if (id == 4 and (entropy != null or interrupts.controller() == null)) continue;
             defer messages.cancel();
             const regs = virtio_pci.Registers.init(ep, &messages) catch |err| {
@@ -162,10 +159,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
                     nic_count += 1;
                 }
             }
-            if (id == 2) {
-                data_disk = virtio_blk.probe(.{ .pci = regs }, allocator);
-                if (data_disk != null) regs.describe(ep, null);
-            }
+            if (id == 2 and drives.probe(.{ .pci = regs }, allocator)) regs.describe(ep, null);
             if (id == 4) {
                 entropy = virtio_rng.probe(.{ .pci = regs }, ep.irq, allocator);
                 if (entropy) |dev| {
@@ -218,7 +212,7 @@ export fn kernelMain(info: *const boot_info.BootInfo) callconv(.c) noreturn {
     } else log.warn(.entropy, "No entropy device, omitting AT_RANDOM", .{});
     subsystems.initAll(info);
     _ = scheduler.spawn("child-reaper", subsystems.proc.process.reapDetached, 0, 0) catch @panic("failed to spawn child reaper");
-    if (data_disk) |disk| {
+    if (drives.writable) |disk| {
         subsystems.vfs.mountData(disk) catch |err| {
             log.warn(.vfs, "Skipping /data ({s})", .{@errorName(err)});
         };
