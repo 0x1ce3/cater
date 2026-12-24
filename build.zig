@@ -19,12 +19,12 @@ pub fn build(b: *std.Build) void {
     const guest_mod = guest.createModule();
 
     const abi_mod = b.createModule(.{
-        .root_source_file = b.path("src/abi/mod.zig"),
+        .root_source_file = b.path("abi/mod.zig"),
     });
     abi_mod.addImport("guest", guest_mod);
 
     @import("build/distribution.zig").installDistribution(b, arch, optimize, ext4);
-    const host = @import("build/host.zig").register(b, guest_mod, ext4);
+    const host = @import("build/host.zig").register(b, guest_mod, abi_mod, ext4);
     @import("build/tests.zig").register(b, guest_mod, abi_mod, host.checker, host.disk, ext4);
     const user_target = targets.resolveUserTarget(b, arch);
     const symbols = b.option([]const u8, "user-symbols", "Keep debug information for a named Cater app in the initrd");

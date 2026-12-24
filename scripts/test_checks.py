@@ -162,7 +162,7 @@ class Checks(unittest.TestCase):
 
     def test_guest_markers(self):
         # Catch forgotten registration before waiting for a two-boot QEMU run.
-        guest = Path(__file__).resolve().parents[1] / "user" / "tests"
+        guest = Path(__file__).resolve().parents[1] / "userspace" / "tests"
         support = (guest / "support.zig").read_text(encoding="utf-8")
         count = int(re.search(r"pub const count = (\d+);", support)[1])
         ids = {int(n) for p in guest.glob("*.zig")
@@ -177,7 +177,7 @@ class Checks(unittest.TestCase):
     def test_scope(self):
         self.assertEqual(scope(["README.md", "docs/guide.md"], False), "docs")
         self.assertEqual(scope(["scripts/check_docs.py"], False), "host")
-        for path in ["build.zig", "user/apps/init.zig", "src/main.zig", ".github/workflows/ci.yml", "unknown"]:
+        for path in ["build.zig", "userspace/apps/init.zig", "kernel/main.zig", ".github/workflows/ci.yml", "unknown"]:
             self.assertEqual(scope(["README.md", path], False), "integration")
         self.assertEqual(scope([], True), "full")
 

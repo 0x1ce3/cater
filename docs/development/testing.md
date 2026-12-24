@@ -13,7 +13,7 @@ Selecting `-Duser-symbols=utest` implies the verification payload.
 | :--- | :--- |
 | `zig build` | Compile the host `fatcheck` and `extcheck` tools, `cater.elf`, 61 U-mode programs (57 Cater apps, getconf and three BusyBox builds), musl and GNU interpreters and four runtime libraries, `initrd.tar`, and GPT+FAT32 UEFI disk image (`zig-out/img/cater-<arch>.img`). |
 | `zig build -Duser-symbols=timeout` | Retain debug information for a named Cater user program in the boot archive. |
-| `zig build fmt` | Format all Zig files in place (`build.zig`, `src/`, `tools/`, `user/`). |
+| `zig build fmt` | Format all Zig files in place (`build.zig`, `kernel/`, `tools/`, `userspace/`). |
 | `zig build fmt-check` | Verify zero formatting diffs (CI & pre-commit gate). |
 | `zig build test` | Run four host test roots covering the kernel, user code, tooling and the dependency graph. Exercise the offline FAT checker on a malformed volume. See [host coverage](coverage.md). |
 | `zig build fatcheck -- --json cater-fat32.img` | Inspect an offline data disk without writing it. Stop QEMU first. Use [the installed executable](../guides/storage.md#checking-a-data-disk) for exact exit codes. |

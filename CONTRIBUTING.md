@@ -19,8 +19,8 @@ an implementation across layers.
 Follow the [engineering rules](AGENTS.md) and [Zig conventions](docs/development/coding-style.md).
 Keep small unit tests next to the code they exercise. Larger module tests may
 live in a sibling `*_test.zig`. Cross-module checks belong in [kernel
-tests](src/ktest/) or [guest tests](user/tests/). Linux C probes share
-[user/linux](user/linux/). Keep runtime dependencies out of the test tree.
+tests](kernel/tests/) or [guest tests](userspace/tests/). Linux C probes share
+[user/linux](userspace/probes/linux/). Keep runtime dependencies out of the test tree.
 
 The [host test manifest](tools/artifacts.zig) has four roots. Add imports to
 the appropriate root for new modules. Check both guest execution order and

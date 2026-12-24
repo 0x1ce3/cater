@@ -32,7 +32,7 @@ pub fn compile(
     opts.addOption(Arch, "arch", arch);
 
     const kernel_mod = b.createModule(.{
-        .root_source_file = b.path("src/main.zig"),
+        .root_source_file = b.path("kernel/main.zig"),
         .target = kernel_target,
         .optimize = optimize,
         .code_model = switch (arch) {
@@ -51,9 +51,9 @@ pub fn compile(
     kernel_mod.addOptions("build_options", opts);
     kernel_mod.addImport("guest", guest_mod);
 
-    kernel_mod.addAssemblyFile(b.path(b.fmt("src/boot/entry_{s}.S", .{@tagName(arch)})));
+    kernel_mod.addAssemblyFile(b.path(b.fmt("kernel/boot/entry_{s}.S", .{@tagName(arch)})));
     for ([_][]const u8{ "trap_entry.S", "context.S", "ap_entry.S" }) |source| {
-        kernel_mod.addAssemblyFile(b.path(b.fmt("src/hal/arch/{s}/{s}", .{ @tagName(arch), source })));
+        kernel_mod.addAssemblyFile(b.path(b.fmt("kernel/hal/arch/{s}/{s}", .{ @tagName(arch), source })));
     }
 
     const common_flags = [_][]const u8{ "-std=c99", "-ffreestanding", "-fno-stack-protector", "-fno-pic", "-O2" };
@@ -82,9 +82,9 @@ pub fn compile(
     // LIBFDT_ENV_H include guard supersedes dtc/libfdt/libfdt_env.h without modifying upstream files.
     const libfdt_c_flags = std.mem.concat(b.allocator, []const u8, &.{
         freestanding_c_flags,
-        &.{ "-include", "src/lib/fdt_env/libfdt_env.h" },
+        &.{ "-include", "kernel/lib/fdt_env/libfdt_env.h" },
     }) catch @panic("out of memory");
-    kernel_mod.addIncludePath(b.path("src/lib/fdt_env"));
+    kernel_mod.addIncludePath(b.path("kernel/lib/fdt_env"));
     kernel_mod.addIncludePath(dtc_dep.path("libfdt"));
     kernel_mod.addCSourceFiles(.{
         .root = dtc_dep.path("libfdt"),
@@ -104,7 +104,7 @@ pub fn compile(
         .root_module = kernel_mod,
         .use_llvm = if (arch == .x86_64) true else null,
     });
-    kernel_exe.setLinkerScript(b.path("linker/kernel.ld"));
+    kernel_exe.setLinkerScript(b.path("kernel/boot/kernel.ld"));
     kernel_exe.bundle_compiler_rt = true;
     kernel_exe.entry = .{ .symbol_name = "_start" };
     kernel_exe.link_gc_sections = false;

@@ -5,19 +5,19 @@
 Bootloaders vary across architectures and deployment targets (UEFI + Limine on workstations/VMs, U-Boot + OpenSBI on embedded RISC-V boards). To avoid coupling kernel internals to any single boot protocol, Cater enforces a strict translation boundary at entry:
 
 ```text
-[EDK2 UEFI] -> [Limine EFI application] -> [src/boot/limine.zig]
+[EDK2 UEFI] -> [Limine EFI application] -> [kernel/boot/limine.zig]
                                                    |
                                       translates requests once
                                                    v
                                         [boot.BootInfo (neutral)]
                                                    |
                                                    v
-                                         [src/main.zig: kernelMain]
+                                         [kernel/main.zig: kernelMain]
 ```
 
-No file outside `src/boot/limine.zig` may import Limine structures or magic numbers. Supporting a direct OpenSBI/U-Boot boot stub in the future only requires adding a new `src/boot/opensbi.zig` adapter that populates the exact same `boot.BootInfo` structure.
+No file outside `kernel/boot/limine.zig` may import Limine structures or magic numbers. Supporting a direct OpenSBI/U-Boot boot stub in the future only requires adding a new `kernel/boot/opensbi.zig` adapter that populates the exact same `boot.BootInfo` structure.
 
-### `BootInfo` Contract (`src/boot/boot_info.zig`)
+### `BootInfo` Contract (`kernel/boot/boot_info.zig`)
 - `arch_bsp_id: u64`: Hardware identifier of the bootstrap processor (RISC-V `mhartid`, x86 APIC ID, ARM MPIDR).
 - `hhdm_offset: u64`: Base virtual address of the Higher-Half Direct Map.
 - `paging_levels: u8`: Negotiated page-table depth (`3` for Sv39, `4` for Sv48, Arm 4 KiB translation or x86-64 long mode).
@@ -33,8 +33,8 @@ No file outside `src/boot/limine.zig` may import Limine structures or magic numb
 
 Cater separates **CPU/ISA differences** from **Platform/Board peripheral differences**:
 
-### Layer 0A: Compile-Time Static CPU Contract (`src/hal/`)
-A compiled kernel binary targets exactly one CPU architecture. Using runtime VTables for CSR reads, interrupt masking, or page table walks adds needless overhead and breaks inlining. Instead, `src/hal/hal.zig` selects `src/hal/arch/<arch>/mod.zig` statically via `build_options.arch` and verifies its complete signature surface at **compile time** (`verifyArchContract`):
+### Layer 0A: Compile-Time Static CPU Contract (`kernel/hal/`)
+A compiled kernel binary targets exactly one CPU architecture. Using runtime VTables for CSR reads, interrupt masking, or page table walks adds needless overhead and breaks inlining. Instead, `kernel/hal/hal.zig` selects `kernel/hal/arch/<arch>/mod.zig` statically via `build_options.arch` and verifies its complete signature surface at **compile time** (`verifyArchContract`):
 
 | Namespace | Required Responsibilities |
 | :--- | :--- |
@@ -47,18 +47,18 @@ A compiled kernel binary targets exactly one CPU architecture. Using runtime VTa
 | `Time` | `frequency()`, `readCounter()`, `setNextEvent(deadline)` |
 | `Console` | Early emergency `writeByte(u8)` before the serial driver initializes (SBI DBCN / legacy console on `riscv64`) |
 
-### Layer 3: Runtime Peripheral Driver Model (`src/drivers/`)
-Board hardware varies dynamically across QEMU configurations and real SoCs within the same ISA. Platform devices are therefore **never** placed in `src/hal/arch/`:
-- `src/drivers/bus/fdt.zig` wraps official `dtc/libfdt` cleanly (using a minimal freestanding `libfdt_env.h` shim) and discovers devices by `compatible` string.
-- [Platform discovery](../../src/drivers/platform.zig) resolves the device tree or [ACPI tables](../../src/drivers/bus/acpi.zig) on the boot CPU. Both paths publish the same clock, PCI and interrupt interfaces.
-- The `SerialSink` and `IrqController` VTables isolate drivers from the kernel core. The RISC-V HAL exposes [supervisor interrupt file operations](../../src/hal/arch/riscv64/imsic.zig) for AIA systems. Controller discovery and [routing](../subsystems/drivers.md#interrupt-routing) belong to the drivers. The boot CPU initializes its own context first and each secondary initializes its local context before enabling interrupts.
+### Layer 3: Runtime Peripheral Driver Model (`kernel/drivers/`)
+Board hardware varies dynamically across QEMU configurations and real SoCs within the same ISA. Platform devices are therefore **never** placed in `kernel/hal/arch/`:
+- `kernel/drivers/bus/fdt.zig` wraps official `dtc/libfdt` cleanly (using a minimal freestanding `libfdt_env.h` shim) and discovers devices by `compatible` string.
+- [Platform discovery](../../kernel/drivers/platform.zig) resolves the device tree or [ACPI tables](../../kernel/drivers/bus/acpi.zig) on the boot CPU. Both paths publish the same clock, PCI and interrupt interfaces.
+- The `SerialSink` and `IrqController` VTables isolate drivers from the kernel core. The RISC-V HAL exposes [supervisor interrupt file operations](../../kernel/hal/arch/riscv64/imsic.zig) for AIA systems. Controller discovery and [routing](../subsystems/drivers.md#interrupt-routing) belong to the drivers. The boot CPU initializes its own context first and each secondary initializes its local context before enabling interrupts.
 
 ### Boot targets
 
 The build passes a single guest selection to the kernel, ABI, SDK, Linux
 fixtures, archive packer and runner. Each image has its own Limine executable
-and uses [the same higher-half layout](../../linker/kernel.ld). The
-[boot adapter](../../src/boot/limine.zig) owns the MP descriptor offsets and
+and uses [the same higher-half layout](../../kernel/boot/kernel.ld). The
+[boot adapter](../../kernel/boot/limine.zig) owns the MP descriptor offsets and
 publishes the startup argument before the secondary entry point. The kernel
 sees only CPU descriptors, typed addresses and a boot context.
 
@@ -73,9 +73,9 @@ sees only CPU descriptors, typed addresses and a boot context.
 | Console | Early SBI, then NS16550A | BSP buffers output until PL011 is mapped | BSP buffers output until the 16550 port probe succeeds |
 
 When the Arm firmware reserves the RTC, the device tree can mark the PL031
-disabled. Cater respects that status. The [EFI adapter](../../src/boot/efi.zig)
+disabled. Cater respects that status. The [EFI adapter](../../kernel/boot/efi.zig)
 validates runtime descriptors and the GetTime entry before leaving the initial
-mapping. The [clock driver](../../src/drivers/system/firmware_clock.zig)
+mapping. The [clock driver](../../kernel/drivers/system/firmware_clock.zig)
 installs a private supervisor-only identity mapping for those regions.
 A sample switches the low translation root with IRQs masked, calls GetTime
 under the RTC lock and restores the previous root. No process maps the
@@ -85,7 +85,7 @@ remains the fallback when no live clock is available.
 Q35 uses OVMF and a single xAPIC domain. The BSP validates the RSDP and
 XSDT, resolves the MADT, MCFG and FADT and reads the constant resources
 emitted by [QEMU](https://github.com/qemu/qemu/blob/master/hw/i386/acpi-build.c).
-The [Q35 decoder](../../src/drivers/bus/q35.zig) accepts fixed PCI memory
+The [Q35 decoder](../../kernel/drivers/bus/q35.zig) accepts fixed PCI memory
 windows, the APIC routing package and the S5 sleep type. It cannot run AML
 methods. Controller registers and PCI windows must be disjoint and outside
 RAM. The firmware framebuffer may lie inside a PCI window. See the
@@ -95,6 +95,6 @@ RAM. The firmware framebuffer may lie inside a PCI window. See the
 
 For a further 64-bit port, such as LoongArch64, follow these steps.
 1. Add the enum variant in `build.zig` and select the corresponding Limine EFI binary, compiler target and CPU entry files.
-2. Create `src/hal/arch/<arch>/mod.zig` implementing every namespace checked by `src/hal/hal.zig`.
+2. Create `kernel/hal/arch/<arch>/mod.zig` implementing every namespace checked by `kernel/hal/hal.zig`.
 3. Add any required interrupt and serial drivers. Connect firmware discovery through `BootInfo`.
 4. Supply a userspace startup object, Linux ABI definitions and pinned guest fixtures. Run the full device matrix with the shared test dispatch.

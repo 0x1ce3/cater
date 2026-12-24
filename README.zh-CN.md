@@ -75,11 +75,11 @@ zig build test-qemu -j1
 
 | 路径 | 内容 |
 | --- | --- |
-| [src](src/) | 内核、共享 ABI、硬件抽象层和内核集成测试 |
-| [user/apps](user/apps/) | Shell 和命令行程序 |
-| [user/lib](user/lib/) | 用户态 SDK 和启动代码 |
-| [user/tests](user/tests/) | 用户态集成测试 |
-| [user/linux](user/linux/) | Linux ABI 测试程序和共享库 |
+| [kernel](kernel/) | 内核、共享 ABI、硬件抽象层和内核集成测试 |
+| [userspace/apps](userspace/apps/) | Shell 和命令行程序 |
+| [userspace/sdk](userspace/sdk/) | 用户态 SDK 和启动代码 |
+| [userspace/tests](userspace/tests/) | 用户态集成测试 |
+| [userspace/probes/linux](userspace/probes/linux/) | Linux ABI 测试程序和共享库 |
 | [tools](tools/) | 镜像生成、QEMU 启动、检查和缓存维护工具 |
 
 ## 深入了解

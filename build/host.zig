@@ -14,7 +14,7 @@ pub const Tools = struct {
 };
 
 /// Register host-only commands and their native libraries.
-pub fn register(b: *std.Build, guest_mod: *std.Build.Module, ext4: bool) Tools {
+pub fn register(b: *std.Build, guest_mod: *std.Build.Module, abi_mod: *std.Build.Module, ext4: bool) Tools {
     const host_target = b.graph.host;
     // The image builders and launcher share the filesystem libraries with the guest.
     const mkimage_exe = b.addExecutable(.{
@@ -38,10 +38,11 @@ pub fn register(b: *std.Build, guest_mod: *std.Build.Module, ext4: bool) Tools {
     mktar_exe.root_module.addImport("guest", guest_mod);
 
     const ext_image = b.createModule(.{
-        .root_source_file = b.path("src/ext_image.zig"),
+        .root_source_file = b.path("kernel/ext_image.zig"),
         .target = host_target,
         .optimize = .safe,
     });
+    ext_image.addImport("cater_abi", abi_mod);
     deps.addLwext4(b, ext_image, &.{}, ext4);
     const ext_check = b.addExecutable(.{ .name = "extcheck", .root_module = ext_image });
     b.installArtifact(ext_check);
@@ -51,10 +52,11 @@ pub fn register(b: *std.Build, guest_mod: *std.Build.Module, ext4: bool) Tools {
     b.step("extcheck", "Inspect an ext volume or use --create [ext2|ext3|ext4] NEW, --protect SOURCE NEW or --export SOURCE NEW").dependOn(&ext_run.step);
 
     const disk_tools = b.createModule(.{
-        .root_source_file = b.path("src/disk_tools.zig"),
+        .root_source_file = b.path("kernel/disk_tools.zig"),
         .target = host_target,
         .optimize = .safe,
     });
+    disk_tools.addImport("cater_abi", abi_mod);
     deps.addFatFs(b, disk_tools, &.{});
     mkimage_exe.root_module.addImport("disk_tools", disk_tools);
     const checker = b.addExecutable(.{

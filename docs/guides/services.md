@@ -82,7 +82,7 @@ has stopped them. Unknown names, duplicate requirements and cycles fail
 validation with a line number.
 
 Use `notify` only when the program supports it. A Zig program can call
-[`cater.service.ready(env)`](../../user/lib/service.zig) after initialization.
+[`cater.service.ready(env)`](../../userspace/sdk/service.zig) after initialization.
 A child in the same session can run `svc ready NAME` at the same point.
 PID 1 rejects acknowledgements from other sessions. After three seconds
 without acknowledgement PID 1 kills the group and records 124. A successful

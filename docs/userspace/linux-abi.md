@@ -1,6 +1,6 @@
 # Linux syscall reference
 
-## 5. Dual Coexisting Syscall Personalities (`src/abi/`, `src/personalities/`)
+## 5. Dual Coexisting Syscall Personalities (`abi/`, `kernel/syscalls/`)
 
 The HAL prepares the resume address before `personalities.handleUserSyscall`
 dispatches a call. On RISC-V it advances `sepc` past `ecall`. On AArch64
@@ -17,9 +17,9 @@ at `0xCA7E_0000` on all three targets.
 
 The Linux `stat` record occupies 128 bytes on RISC-V and Arm and 144 bytes on x86-64. See [event records](files.md) for packed epoll data.
 
-The [ABI module](../../src/abi/posix.zig) selects open flags, signal action
+The [ABI module](../../abi/linux/mod.zig) selects open flags, signal action
 layout, record sizes and minimum signal stack size at build time. The
-[syscall table](../../src/abi/syscall.zig) uses the guest's Linux numbers
+[syscall table](../../abi/linux/syscall.zig) uses the guest's Linux numbers
 even when tests are compiled for a different host. Numbers in each row
 follow the order of the names. `renameat` is absent on RISC-V.
 
@@ -116,7 +116,7 @@ follow the order of the names. `renameat` is absent on RISC-V.
 
 ### Additional x86-64 entry points
 
-The [Linux argument decoder](../../src/abi/linux_call.zig) converts legacy
+The [Linux argument decoder](../../abi/linux/call.zig) converts legacy
 forms before dispatch. The saved frame keeps the original number and
 registers for signal restart. Raw `clone` takes `child_tid` before `tls`
 on x86-64. The other two targets pass `tls` first.

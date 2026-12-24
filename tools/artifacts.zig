@@ -14,8 +14,9 @@ pub const user_apps = [_][]const u8{
 
 /// Host test roots. Zig caches their executables under a common name.
 pub const host_tests = [_][]const u8{
-    "src/host_tests.zig",
-    "user/host_tests.zig",
+    "abi/mod.zig",
+    "kernel/host_tests.zig",
+    "userspace/host_tests.zig",
     "tools/host_tests.zig",
     // Only the source scanner needs an uncached repository walk.
     "tools/layers.zig",

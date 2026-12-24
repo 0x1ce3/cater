@@ -39,7 +39,7 @@ for reproducible examples.
 ## Repository maintenance
 
 **Locally verified.** Guest tests have their own
-entry points in [src/ktest](../src/ktest/) and [user/tests](../user/tests/).
+entry points in [kernel/tests](../kernel/tests/) and [userspace/tests](../userspace/tests/).
 Host tests use four roots. The build keeps the installed program names and
 the existing syscall numbers. Changes also cover command parsing, TCP stream
 ownership, test reports, documentation, commit checks and CI selection.

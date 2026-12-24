@@ -12,18 +12,19 @@ const Layer = enum(u8) { base, core, services, executive, personality, root, use
 fn layer(path: []const u8) !Layer {
     var fields = mem.tokenizeAny(u8, path, "/\\");
     const tree = fields.next() orelse return error.UnknownTree;
-    if (mem.eql(u8, tree, "user")) return .user;
-    if (!mem.eql(u8, tree, "src")) return error.UnknownTree;
+    if (mem.eql(u8, tree, "userspace")) return .user;
+    if (mem.eql(u8, tree, "abi")) return .base;
+    if (!mem.eql(u8, tree, "kernel")) return error.UnknownTree;
     const name = fields.next() orelse return error.UnknownTree;
     // Offline disk tools share layer 3 decoders with the mounted filesystems.
     if (mem.eql(u8, name, "disk_tools.zig") or mem.eql(u8, name, "fat_image.zig") or mem.eql(u8, name, "ext_image.zig")) return .executive;
-    if (mem.endsWith(u8, name, ".zig") or mem.eql(u8, name, "ktest")) return .root;
+    if (mem.endsWith(u8, name, ".zig") or mem.eql(u8, name, "tests") or mem.eql(u8, name, "startup")) return .root;
     const groups = [_][]const []const u8{
-        &.{ "lib", "abi", "hal", "boot" },
-        &.{"ke"},
-        &.{ "mm", "ob", "ipc" },
-        &.{ "drivers", "subsystems" },
-        &.{"personalities"},
+        &.{ "lib", "hal", "boot" },
+        &.{"core"},
+        &.{ "memory", "objects", "ipc" },
+        &.{ "drivers", "fs", "process", "tty", "net" },
+        &.{"syscalls"},
     };
     for (groups, 0..) |group, index| {
         for (group) |dir| if (mem.eql(u8, name, dir)) return @fromBackingInt(@intCast(index));
@@ -33,7 +34,7 @@ fn layer(path: []const u8) !Layer {
 
 fn isGuestTest(path: []const u8) bool {
     var parts = mem.tokenizeAny(u8, path, "/\\");
-    return mem.eql(u8, parts.next() orelse "", "user") and mem.eql(u8, parts.next() orelse "", "tests");
+    return mem.eql(u8, parts.next() orelse "", "userspace") and mem.eql(u8, parts.next() orelse "", "tests");
 }
 
 fn checkPath(path: []const u8, from: Layer, name: []const u8) !void {
@@ -62,7 +63,7 @@ fn checkFile(path: []const u8, bytes: [:0]const u8) !void {
         switch (token.tag) {
             .eof => return,
             .identifier => {
-                if (from == .core or from == .services or from == .personality or (from == .executive and mem.indexOf(u8, path, "subsystems") != null)) {
+                if (from == .core or from == .services or from == .personality or (from == .executive and mem.indexOf(u8, path, "drivers") == null)) {
                     var look = lexer;
                     if (!mem.eql(u8, bytes[token.loc.start..token.loc.end], "builtin")) continue;
                     for ([_][]const u8{ ".", "cpu", ".", "arch" }) |want| {
@@ -88,7 +89,7 @@ fn checkFile(path: []const u8, bytes: [:0]const u8) !void {
 test "production sources respect kernel layering and userspace isolation" {
     const io = testing.io;
     const alloc = testing.allocator;
-    for ([_][]const u8{ "src", "user" }) |tree| {
+    for ([_][]const u8{ "abi", "kernel", "userspace" }) |tree| {
         const dir = try std.Io.Dir.cwd().openDir(io, tree, .{ .iterate = true });
         defer dir.close(io);
         var walker = try dir.walk(alloc);
@@ -108,29 +109,29 @@ test "production sources respect kernel layering and userspace isolation" {
 }
 
 test "reject upward imports and CPU switches but ignore comments and strings" {
-    try testing.expectError(error.TestImport, checkFile("user/apps/cat.zig",
+    try testing.expectError(error.TestImport, checkFile("userspace/apps/cat.zig",
         \\const runner = @import("../tests/support.zig");
     ));
-    try checkFile("src/ktest/io.zig",
-        \\const vfs = @import("../subsystems/vfs/mod.zig");
+    try checkFile("kernel/tests/io.zig",
+        \\const vfs = @import("../fs/vfs/mod.zig");
     );
-    try testing.expectError(error.UpwardImport, checkFile("src/ke/time.zig",
-        \\const suite = @import("../ktest/mod.zig");
+    try testing.expectError(error.UpwardImport, checkFile("kernel/core/time.zig",
+        \\const suite = @import("../tests/mod.zig");
     ));
-    try checkFile("src/personalities/native.zig",
-        \\const exit = @import("../drivers/system/sifive_test.zig");
+    try checkFile("kernel/syscalls/native/mod.zig",
+        \\const exit = @import("../../drivers/system/sifive_test.zig");
     );
-    try testing.expectError(error.UpwardImport, checkFile("src/ke/sched/test.zig",
-        \\const vmo = @import("../../mm/vmo.zig");
+    try testing.expectError(error.UpwardImport, checkFile("kernel/core/sched/test.zig",
+        \\const vmo = @import("../../memory/vmo.zig");
     ));
-    try testing.expectError(error.KernelImport, checkFile("user/lib/test.zig",
-        \\const task = @import("../../src/subsystems/proc/task.zig");
+    try testing.expectError(error.KernelImport, checkFile("userspace/sdk/test.zig",
+        \\const task = @import("../../kernel/process/task.zig");
     ));
-    try testing.expectError(error.ArchitectureLeak, checkFile("src/mm/test.zig",
+    try testing.expectError(error.ArchitectureLeak, checkFile("kernel/memory/test.zig",
         \\const cpu = builtin.cpu .arch;
     ));
-    try checkFile("src/ke/test.zig",
-        \\// @import("../mm/foo.zig")
+    try checkFile("kernel/core/test.zig",
+        \\// @import("../memory/foo.zig")
         \\const message = "builtin.cpu.arch";
         \\const addr = @import("../lib/addr.zig");
     );

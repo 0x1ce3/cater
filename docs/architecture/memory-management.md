@@ -2,9 +2,9 @@
 
 Cater implements a **3-tier memory management subsystem** built atop the 64-bit Higher-Half Direct Map (HHDM) invariant.
 
-## 1. Strongly Typed Addresses (`src/mm/addr.zig`)
+## 1. Strongly Typed Addresses (`kernel/memory/addr.zig`)
 
-[Layer 0](../../src/lib/addr.zig) defines the physical and virtual types and the boot-time HHDM offset. The [memory API](../../src/mm/addr.zig) exports those same definitions to keep page table, scheduler and allocator addresses interchangeable only within their own type.
+[Layer 0](../../kernel/lib/addr.zig) defines the physical and virtual types and the boot-time HHDM offset. The [memory API](../../kernel/memory/addr.zig) exports those same definitions to keep page table, scheduler and allocator addresses interchangeable only within their own type.
 
 Raw integer addresses are a major source of kernel bugs (accidentally dereferencing physical addresses or double-applying HHDM offsets). Cater wraps addresses in zero-cost distinct structs:
 - `PhysAddr { value: u64 }`: Physical memory address. Converted to a kernel virtual pointer exclusively through `PhysAddr.toVirt(hhdm_offset)` or `PhysAddr.toPtr(T, hhdm_offset)`.
@@ -12,7 +12,7 @@ Raw integer addresses are a major source of kernel bugs (accidentally dereferenc
 
 ## 2. Virtual Address Space Layout
 
-The [shared walker](../../src/hal/page_table.zig) owns allocation, traversal
+The [shared walker](../../kernel/hal/page_table.zig) owns allocation, traversal
 and teardown. Each HAL encodes its own descriptors. AArch64 uses four levels
 of 4 KiB translation tables. `TTBR1_EL1` keeps the kernel mapped across
 switches and `TTBR0_EL1` holds only the current process. Kernel-only contexts
@@ -21,7 +21,7 @@ HHDM. The HAL uses inner-shareable TLB invalidation before reclaiming shared
 translations. Device, framebuffer and ordinary RAM mappings have separate
 memory attributes.
 
-The [x86-64 HAL](../../src/hal/arch/x86_64/mmu.zig) uses four levels.
+The [x86-64 HAL](../../kernel/hal/arch/x86_64/mmu.zig) uses four levels.
 Each CR3 maps a private low half and shared supervisor entries above it.
 SMEP and SMAP stay enabled while usercopy walks user mappings and copies
 through the HHDM. The kernel keeps PCID and PGE off so a CR3 reload also
@@ -37,20 +37,20 @@ RISC-V negotiates **Sv48** via Limine with a fallback to **Sv39**.
 | Dynamic Kernel VMAR | `0xFFFF_FFE0_0000_0000` – `0xFFFF_FFFF_7FFF_FFFF` | `0xFFFF_C000_0000_0000` – `0xFFFF_FFFF_7FFF_FFFF` | Per-mapping (`NX` default) |
 | Kernel Image | `0xFFFF_FFFF_8000_0000` – `0xFFFF_FFFF_FFFF_FFFF` | `0xFFFF_FFFF_8000_0000` – `0xFFFF_FFFF_FFFF_FFFF` | Strict W^X (`.text` R+X, `.rodata` R, `.data/.bss` R+W) |
 
-## 3. Tier 1 — Physical Memory Manager (`src/mm/frame.zig`)
+## 3. Tier 1 — Physical Memory Manager (`kernel/memory/frame.zig`)
 
 - **PageFrame Metadata Database**: During boot, Cater computes `max_phys_addr` from `BootInfo.memory_map` and carves a contiguous `[]PageFrame` array (32 bytes per 4 KiB frame = 0.78% overhead) from the largest usable region via HHDM.
 - **Intrusive Buddy Allocator**: Free power-of-two blocks of orders `0..10` (`4 KiB` up to `4 MiB`) are chained directly through `PageFrame.list_node` (`std.DoublyLinkedList.Node`), requiring zero external metadata heap allocations.
 - **Splitting & Coalescing**: Allocating order `k` splits the smallest available block `j >= k`. Freeing a block iteratively checks its XOR buddy `pfn ^ (1 << order)` and coalesces whenever the buddy is free, non-reserved, and at matching `order`.
 - **Atomic Reference Counting**: Each `PageFrame` stores `ref_count: std.atomic.Value(u32)`. Order-0 frames owned by `VmObject`s use `incRef`/`decRef` so future Copy-on-Write (CoW) and shared memory mappings automatically reclaim frames when the final reference drops to zero.
 
-## 4. Tier 2 — Slab / Size-Class Kernel Heap (`src/mm/slab.zig`)
+## 4. Tier 2 — Slab / Size-Class Kernel Heap (`kernel/memory/slab.zig`)
 
 - Provides 8 fixed power-of-two size classes (`16, 32, 64, 128, 256, 512, 1024, 2048` bytes), each managing 4 KiB slab pages backed by the Buddy PMM with intrusive free-object singly-linked lists and `PageFrame.flags.slab` tagging.
 - Allocations `>= 4096` bytes or with alignments exceeding slab granularity delegate directly to Buddy PMM page blocks and track order in `PageFrame`.
 - Exposes a thread-safe `std.mem.Allocator` (`mm.slab.allocator()`) supporting Zig `0.17.1`'s full VTable (`alloc`, `resize`, `remap`, `free`).
 
-## 5. Tier 3 — VMO, VMAR & HAL Page Tables (`src/mm/vmo.zig`, `src/mm/vmar.zig`)
+## 5. Tier 3 — VMO, VMAR & HAL Page Tables (`kernel/memory/vmo.zig`, `kernel/memory/vmar.zig`)
 
 Inspired by Zircon and Windows NT, virtual memory semantics are cleanly split from hardware PTE encoding:
 
@@ -62,9 +62,9 @@ Inspired by Zircon and Windows NT, virtual memory semantics are cleanly split fr
 
 ### Mapping budgets
 
-[AddressSpace](../../src/mm/address_space.zig) records the page-rounded length of every region. Writable private data and the initial stack are separate subsets. Each operation receives the caller's [limits](../userspace/processes.md#memory-limits), so a temporary `vfork` borrower can have different ceilings from its parent. Fork copies the totals along with the regions. Residency follows installed translations, including pages kept inaccessible by `PROT_NONE`. File eviction removes translations without reducing the address reservation.
+[AddressSpace](../../kernel/memory/address_space.zig) records the page-rounded length of every region. Writable private data and the initial stack are separate subsets. Each operation receives the caller's [limits](../userspace/processes.md#memory-limits), so a temporary `vfork` borrower can have different ceilings from its parent. Fork copies the totals along with the regions. Residency follows installed translations, including pages kept inaccessible by `PROT_NONE`. File eviction removes translations without reducing the address reservation.
 
-The [projection](../../src/mm/footprint.zig) subtracts the overlapping parts of existing ranges, adds the requested ranges and checks each growing category. The VM lock covers this calculation through publication. This lets a replacement reclaim its own space and keeps an over-limit process able to shrink a mapping. Permission changes use the same calculation before either boundary is split. The raw `brk` call returns the old break when a new page would exceed a ceiling.
+The [projection](../../kernel/memory/footprint.zig) subtracts the overlapping parts of existing ranges, adds the requested ranges and checks each growing category. The VM lock covers this calculation through publication. This lets a replacement reclaim its own space and keeps an over-limit process able to shrink a mapping. Permission changes use the same calculation before either boundary is split. The raw `brk` call returns the old break when a new page would exceed a ceiling.
 
 A private snapshot first checks the proposed range without changing the allocation cursor. It releases the VM lock for file I/O and checks again when installing the pages. Before a fixed replacement removes any original leaf, it reserves the VMA splits and prepares the new frames and page-table branches. The HAL's `prepare4k` leaves existing leaves untouched. Unused intermediate tables are reusable until root destruction. An anonymous replacement temporarily needs space for both sets of frames. The kernel suite injects allocation failures and verifies the original CoW leaves, mapping totals and final frame count.
 
@@ -84,4 +84,4 @@ Unmap retains up to 32 retired frames per batch until the remote fence completes
 
 A [shared file mapping](../userspace/files.md#file-mappings-and-writeback) starts as a range in `AddressSpace` with a file offset and a `Pager` supplied by the filesystem. Reserving a large range allocates no data frames. A fault resolves the offset through the provider and installs a 4 KiB translation. The same path serves `SUM=0` user copies. Each translation and each in-flight user copy holds its own reference in addition to the cache's reference.
 
-The [FatFs cache](../../src/subsystems/vfs/fat_vfs.zig) holds up to 64 frames (256 KiB) per mapped file across all aliases. It reuses a frame in round-robin order when full or when allocation fails. [Revocation](concurrency-and-smp.md#file-mapping-lifetime) removes the translations before the cache compares the page with disk and writes any changes. Pinned frames are skipped. A fault that cannot obtain a frame, complete backing I/O or install a translation gives the user process `SIGBUS`. This policy bounds file data per cache. It does not provide system-wide reclamation or swapping.
+The [FatFs cache](../../kernel/fs/fat/vfs.zig) holds up to 64 frames (256 KiB) per mapped file across all aliases. It reuses a frame in round-robin order when full or when allocation fails. [Revocation](concurrency-and-smp.md#file-mapping-lifetime) removes the translations before the cache compares the page with disk and writes any changes. Pinned frames are skipped. A fault that cannot obtain a frame, complete backing I/O or install a translation gives the user process `SIGBUS`. This policy bounds file data per cache. It does not provide system-wide reclamation or swapping.

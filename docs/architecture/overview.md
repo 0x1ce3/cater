@@ -22,31 +22,31 @@ Four foundational invariants govern every module in the tree:
 |   - /bin/ping, netinfo, netstat, nslookup, httpget                      |
 |   - /bin/echod, muxd, tcp, udp, udpechod                                |
 +-------------------------------------------------------------------------+
-| Layer 4: Dual ABI Personalities (src/personalities/)                    |
+| Layer 4: Dual ABI Personalities (kernel/syscalls/)                    |
 |   - posix_linux  (<  0xCA7E_0000: Linux target-specific syscalls)       |
 |   - cater_native (>= 0xCA7E_0000: Capability / VMO / Channel / Spawn)   |
 +-------------------------------------------------------------------------+
-| Layer 3: Subsystems and drivers (src/subsystems, src/drivers)           |
+| Layer 3: Subsystems and drivers (kernel, kernel/drivers)           |
 |   - proc: Process lifecycle, FdTable, W^X ELF64 loader, CoW fork/exec   |
 |   - procfs: Process records, task directories and descriptor links      |
 |   - vfs:  FileObject, tarfs, media, devfs, FatFs, ext, pipe             |
 |   - net:  Ethernet, ARP, IPv4, ICMP, DHCP, UDP and TCP sockets          |
 |   - drivers: FDT/ACPI, PLIC/AIA/GICv3/APIC, UART, Flanterm, VirtIO      |
 +-------------------------------------------------------------------------+
-| Layer 2: Object, Memory & IPC Core (src/ob, src/mm, src/ipc)            |
+| Layer 2: Object, Memory & IPC Core (kernel/objects, kernel/memory, kernel/ipc)            |
 |   - ob:  ObjectHeader, Rights bitmask, generation-tagged HandleTable    |
 |   - mm:  Typed Addr, Buddy PMM, Slab, VMO/VMAR, CoW AddressSpace,       |
 |          privileged HHDM usercopy                                       |
 |   - ipc: Paired bidirectional Channel (payload bytes + Handle transfer) |
 +-------------------------------------------------------------------------+
-| Layer 1: Microkernel Core (src/ke/)                                     |
+| Layer 1: Microkernel Core (kernel/core/)                                     |
 |   - percpu: Per-CPU control block bound to a dedicated CPU register     |
 |   - sync:   Lock ranks, IrqSpinLock, WaitQueue, Mutex                   |
 |   - sched:  Per-CPU weighted scheduling, root switch, SMP safe reaping  |
 |   - time:   Monotonic clock & periodic preemption ticks                 |
 |   - diag:   Dual-sink structured logger & FP/ELF symbol panic unwinder  |
 +-------------------------------------------------------------------------+
-| Layer 0: Shared ABI, Boot & Dual-Layer HAL (src/abi, src/boot, src/hal) |
+| Layer 0: Shared ABI, Boot & Dual-Layer HAL (abi, kernel/boot, kernel/hal) |
 |   - abi:  Shared kernel <-> user POSIX & Cater Native wire definitions  |
 |   - boot: Limine v11 adapter -> BootInfo (memmap, MP, modules, cmdline) |
 |   - hal:  Comptime-verified CPU/ISA contract (arch/<arch>/... )         |
@@ -61,7 +61,7 @@ Cater separates kernel mechanisms, services and system call interfaces.
 - **Subsystems (L3)** implement file and process operations. Drivers discover hardware through the device tree or ACPI.
 - **System calls (L4)** translate Linux and Cater ABI requests into operations on these shared resources.
 
-[Kernel startup](../../src/main.zig) supplies the scheduler with a [read-only service table](../../src/ke/sched/resources.zig) containing the allocator, kernel root, guarded stack operations and secondary CPU initialization. The VMAR holds the stack VMO until the owning thread is off its CPU. The logger receives a device callback. The HAL reports unexpected interrupts through a trap hook and passes fatal register dumps to the emergency panic handler.
+[Kernel startup](../../kernel/main.zig) supplies the scheduler with a [read-only service table](../../kernel/core/sched/resources.zig) containing the allocator, kernel root, guarded stack operations and secondary CPU initialization. The VMAR holds the stack VMO until the owning thread is off its CPU. The logger receives a device callback. The HAL reports unexpected interrupts through a trap hook and passes fatal register dumps to the emergency panic handler.
 
 The [host layer test](../../tools/layers.zig) scans Zig source tokens on every `zig build test`. It checks relative imports against this graph, keeps user modules separate and rejects direct `builtin.cpu.arch` switches in architecture-independent kernel code. The test runs with the repository root as its working directory. Kernel startup and host test roots assemble multiple layers.
 

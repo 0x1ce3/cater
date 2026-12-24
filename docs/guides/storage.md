@@ -135,7 +135,7 @@ date -r /data/example -I
 ls -l /data
 ```
 
-[`touch`](../../user/apps/touch.zig) sets the access and modification times. Use `-a` or `-m` to change only one field, `-r FILE` to copy a reference pair and `-c` to skip missing targets. [`stat`](../../user/apps/stat.zig) shows UTC times. `%X`, `%Y`, `%Z` and `%W` print Unix seconds for access, modification, metadata change and birth. A missing birth time appears as `-` or zero seconds. `stat -L` follows the final link. `ls -lu` and `ls -lc` select access and change times. `date -r FILE` formats the last modification.
+[`touch`](../../userspace/apps/touch.zig) sets the access and modification times. Use `-a` or `-m` to change only one field, `-r FILE` to copy a reference pair and `-c` to skip missing targets. [`stat`](../../userspace/apps/stat.zig) shows UTC times. `%X`, `%Y`, `%Z` and `%W` print Unix seconds for access, modification, metadata change and birth. A missing birth time appears as `-` or zero seconds. `stat -L` follows the final link. `ls -lu` and `ls -lc` select access and change times. `date -r FILE` formats the last modification.
 
 `/tmp` keeps nanosecond fields. [FatFs](../subsystems/filesystem.md#file-times) stores access dates, two-second modification times and hundredths for creation, all in UTC. The example's modification time becomes `00:00:00` on `/data`. Change time is separate while mounted and uses the last modification time on remount.
 
@@ -174,7 +174,7 @@ find /data/backup -name note.txt
 
 - `cp [-rnp] source destination` copies binary files between mounts. Use `-r` for a directory and `-n` to reject an existing file. `-p` or `--preserve=timestamps` preserves access and modification times for files and directories within the target filesystem's precision. An existing destination directory receives the source basename. Copying a tree into itself fails.
 - `cmp first second` is silent on equality. It reports the first differing byte starting at 1 or the shorter file's length. Exit codes are 0 for equality, 1 for a difference and 2 for an error.
-- `find [path] [-name basename]` defaults to `.` and uses an exact, case-sensitive name. The [walker](../../user/lib/directory.zig) handles up to 24 directory levels including the starting directory, subject to available descriptors.
+- `find [path] [-name basename]` defaults to `.` and uses an exact, case-sensitive name. The [walker](../../userspace/sdk/directory.zig) handles up to 24 directory levels including the starting directory, subject to available descriptors.
 
 `cp` writes each regular file to a temporary name in the destination directory, synchronizes it, closes it and renames it into place. A failed copy can leave earlier files and directories in the tree. An interrupted process or power loss can also leave a temporary file. The tool copies contents and directory structure only.
 

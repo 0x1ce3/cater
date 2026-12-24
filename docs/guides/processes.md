@@ -2,7 +2,7 @@
 
 ## Scheduling and priority
 
-Use [`nice`](../../user/apps/nice.zig) to start a command at a lower CPU share, [`renice`](../../user/apps/renice.zig) to set an absolute value on a live thread, and [`chrt`](../../user/apps/chrt.zig) to inspect or select a policy. Try these on a four-hart guest.
+Use [`nice`](../../userspace/apps/nice.zig) to start a command at a lower CPU share, [`renice`](../../userspace/apps/renice.zig) to set an absolute value on a live thread, and [`chrt`](../../userspace/apps/chrt.zig) to inspect or select a policy. Try these on a four-hart guest.
 
 ```sh
 nice
@@ -18,7 +18,7 @@ For an existing task, replace `TID` in `renice 6 -p TID` or `chrt -bp 0 TID`. Us
 
 ## CPU affinity
 
-Use [`taskset`](../../user/apps/taskset.zig) to choose where a command and its workers can run. On the default four-hart guest, the first command reports `0-3`. Hexadecimal mask `2` selects CPU 1. The third command distributes eight workers across CPUs 0 and 2.
+Use [`taskset`](../../userspace/apps/taskset.zig) to choose where a command and its workers can run. On the default four-hart guest, the first command reports `0-3`. Hexadecimal mask `2` selects CPU 1. The third command distributes eight workers across CPUs 0 and 2.
 
 ```sh
 taskset -pc 0
@@ -35,7 +35,7 @@ A blocked thread keeps its current wait and moves before it returns to userspace
 
 ## Event descriptors
 
-Use [`events`](../../user/apps/events.zig) to measure timer delivery and the cost of waking a worker and receiving its reply. In the guest, run
+Use [`events`](../../userspace/apps/events.zig) to measure timer delivery and the cost of waking a worker and receiving its reply. In the guest, run
 
 ```sh
 events
@@ -63,13 +63,13 @@ musl-test --signalfd
 dynamic-test --timeout
 ```
 
-[`timeout`](../../user/apps/timeout.zig) accepts seconds by default or a duration ending in `ms`, `s`, `m` or `h`. Zero disables the deadline. On expiration it sends `TERM` (override with `-s`), waits one second (override with `-k`) and sends `KILL` if needed. It forwards `HUP`, `INT` and `TERM` to its direct child by default. Use `-g` to target a new process group, including workers left in it when the leader exits during the grace period. It returns 124 on timeout. Use `--preserve-status` for the child's status, including 128 plus the signal number on termination. Errors in the supervisor, execution failures and missing commands return 125, 126 and 127 respectively.
+[`timeout`](../../userspace/apps/timeout.zig) accepts seconds by default or a duration ending in `ms`, `s`, `m` or `h`. Zero disables the deadline. On expiration it sends `TERM` (override with `-s`), waits one second (override with `-k`) and sends `KILL` if needed. It forwards `HUP`, `INT` and `TERM` to its direct child by default. Use `-g` to target a new process group, including workers left in it when the leader exits during the grace period. It returns 124 on timeout. Use `--preserve-status` for the child's status, including 128 plus the signal number on termination. Errors in the supervisor, execution failures and missing commands return 125, 126 and 127 respectively.
 
 With `--cpu` a [process timer](../userspace/processes.md#interval-and-posix-timers) measures user and kernel time across all threads in the direct child. Separate child processes have their own clocks. Sleeping or waiting for input can take arbitrarily long. The `-g` option expands the signal recipients while keeping the same CPU clock. The `-k` grace period always uses elapsed time.
 
 ## CPU time and resource usage
 
-Use [`time`](../../user/apps/time.zig) to compare elapsed seconds (`real`) with CPU seconds spent in userspace (`user`) and the kernel (`sys`). A sleeping command can run for a full second while using very little CPU. Parallel threads can use more than one CPU second per elapsed second.
+Use [`time`](../../userspace/apps/time.zig) to compare elapsed seconds (`real`) with CPU seconds spent in userspace (`user`) and the kernel (`sys`). A sleeping command can run for a full second while using very little CPU. Parallel threads can use more than one CPU second per elapsed second.
 
 ```text
 time -p busybox sleep 1
@@ -88,7 +88,7 @@ Use `ps -t` for each process's accumulated CPU milliseconds. A dash means the cl
 
 ## Resource limits
 
-[`prlimit`](../../user/apps/prlimit.zig) prints the resource name, soft limit and hard limit. Use `-p PID` to inspect an existing process or supply a command to run it with new limits. The shell keeps its original limits.
+[`prlimit`](../../userspace/apps/prlimit.zig) prints the resource name, soft limit and hard limit. Use `-p PID` to inspect an existing process or supply a command to run it with new limits. The shell keeps its original limits.
 
 ```sh
 prlimit

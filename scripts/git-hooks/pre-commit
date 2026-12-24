@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-if ! git diff --cached --quiet -- build.zig build src tools user; then
+if ! git diff --cached --quiet -- build.zig build abi kernel tools userspace; then
   echo "[pre-commit] Checking Zig formatting..."
-  zig fmt --check build.zig build src tools user
+  zig fmt --check build.zig build abi kernel tools userspace
 fi

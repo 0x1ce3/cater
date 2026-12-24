@@ -52,7 +52,7 @@ pub fn installDistribution(b: *std.Build, arch: Arch, optimize: std.lang.Optimiz
     inline for (.{ "build.zig", "build.zig.zon", "LICENSE", "DISTRIBUTION.md", "README.md" }) |path| {
         sources.dependOn(&b.addInstallFile(b.path(path), b.pathJoin(&.{ "source", path })).step);
     }
-    inline for (.{ "build", "src", "tools", "user", "config", "linker" }) |dir| {
+    inline for (.{ "build", "abi", "kernel", "tools", "userspace", "config" }) |dir| {
         sources.dependOn(&b.addInstallDirectory(.{
             .source_dir = b.path(dir),
             .install_dir = .prefix,

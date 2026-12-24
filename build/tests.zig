@@ -27,14 +27,14 @@ pub fn register(b: *std.Build, guest_mod: *std.Build.Module, abi_mod: *std.Build
                 .optimize = .debug,
             }),
         });
-        if (std.mem.eql(u8, path, "src/host_tests.zig")) {
+        if (std.mem.eql(u8, path, "kernel/host_tests.zig")) {
             deps.addLwext4(b, t.root_module, &.{}, ext4);
             deps.addFatFs(b, t.root_module, &.{});
             deps.addMedia(b, t.root_module, &.{}, ext4);
         }
         if (std.mem.eql(u8, path, "tools/host_tests.zig")) t.root_module.addImport("disk_tools", disk_tools);
         t.root_module.addImport("guest", guest_mod);
-        if (std.mem.startsWith(u8, path, "user/")) t.root_module.addImport("cater_abi", abi_mod);
+        if (std.mem.startsWith(u8, path, "userspace/") or std.mem.startsWith(u8, path, "kernel/")) t.root_module.addImport("cater_abi", abi_mod);
         const tests = b.addRunArtifact(t);
         if (std.mem.eql(u8, path, "tools/layers.zig")) {
             // The import check reads source trees outside its build graph.
@@ -47,8 +47,8 @@ pub fn register(b: *std.Build, guest_mod: *std.Build.Module, abi_mod: *std.Build
     // Code formatting steps.
     const fmt_paths = [_]std.Build.LazyPath{
         b.path("build.zig"), b.path("build"),
-        b.path("src"),       b.path("tools"),
-        b.path("user"),
+        b.path("abi"),       b.path("kernel"),
+        b.path("tools"),     b.path("userspace"),
     };
 
     const fmt_step = b.step("fmt", "Format all Zig source files in place");

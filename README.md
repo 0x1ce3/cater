@@ -89,11 +89,11 @@ can swap firmware between two QEMU releases and verify the saved logs offline.
 
 | Path | Contents |
 | --- | --- |
-| [src](src/) | Kernel, shared ABI, HAL and kernel integration tests |
-| [user/apps](user/apps/) | Shell and commands |
-| [user/lib](user/lib/) | Userspace SDK and startup code |
-| [user/tests](user/tests/) | Native guest integration tests |
-| [user/linux](user/linux/) | Linux ABI probes and shared libraries |
+| [kernel](kernel/) | Kernel, shared ABI, HAL and kernel integration tests |
+| [userspace/apps](userspace/apps/) | Shell and commands |
+| [userspace/sdk](userspace/sdk/) | Userspace SDK and startup code |
+| [userspace/tests](userspace/tests/) | Native guest integration tests |
+| [userspace/probes/linux](userspace/probes/linux/) | Linux ABI probes and shared libraries |
 | [tools](tools/) | Image builders, QEMU runner, checks and cache maintenance |
 
 ## Explore
