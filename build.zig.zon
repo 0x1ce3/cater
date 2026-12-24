@@ -58,6 +58,7 @@
     .paths = .{
         "build.zig",
         "build.zig.zon",
+        "build",
         "config",
         "linker",
         "src",

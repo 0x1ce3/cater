@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-if ! git diff --cached --quiet -- build.zig src tools user; then
+if ! git diff --cached --quiet -- build.zig build src tools user; then
   echo "[pre-commit] Checking Zig formatting..."
-  zig fmt --check build.zig src tools user
+  zig fmt --check build.zig build src tools user
 fi
