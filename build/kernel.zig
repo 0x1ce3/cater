@@ -9,6 +9,12 @@ const Clock = @import("../tools/qemu/suite_report.zig").Clock;
 /// Select kernel test hooks independently of the userspace payload.
 pub const BootMode = enum { normal, selftest, pci_assignment };
 
+/// A direct kernel always embeds its archive. EFI loads modules from disk.
+pub const Handoff = union(enum) {
+    limine: BootMode,
+    opensbi: std.Build.LazyPath,
+};
+
 /// Compile one kernel with the selected test and hardware policy.
 pub fn compile(
     b: *std.Build,
@@ -16,7 +22,7 @@ pub fn compile(
     guest_mod: *std.Build.Module,
     arch: Arch,
     optimize: std.lang.Optimize,
-    mode: BootMode,
+    handoff: Handoff,
     clock: Clock,
     ext4: bool,
 ) *std.Build.Step.Compile {
@@ -25,7 +31,9 @@ pub fn compile(
     const dtc_dep = b.dependency("dtc", .{});
 
     const opts = b.addOptions();
+    const mode = if (handoff == .limine) handoff.limine else BootMode.normal;
     const ktest = mode != .normal;
+    opts.addOption(bool, "opensbi", handoff == .opensbi);
     opts.addOption(bool, "ktest", ktest);
     opts.addOption(bool, "pci_assignment", mode == .pci_assignment);
     opts.addOption(Clock, "clock", clock);
@@ -51,7 +59,18 @@ pub fn compile(
     kernel_mod.addOptions("build_options", opts);
     kernel_mod.addImport("guest", guest_mod);
 
-    kernel_mod.addAssemblyFile(b.path(b.fmt("kernel/boot/entry_{s}.S", .{@tagName(arch)})));
+    const name: []const u8 = switch (handoff) {
+        .limine => blk: {
+            kernel_mod.addAssemblyFile(b.path(b.fmt("kernel/boot/entry_{s}.S", .{@tagName(arch)})));
+            break :blk if (ktest) "cater-ktest.elf" else "cater.elf";
+        },
+        .opensbi => |archive| blk: {
+            std.debug.assert(arch == .riscv64);
+            kernel_mod.addAnonymousImport("cater_archive", .{ .root_source_file = archive });
+            kernel_mod.addAssemblyFile(b.path("kernel/hal/arch/riscv64/entry_sbi.S"));
+            break :blk "cater-sbi.elf";
+        },
+    };
     for ([_][]const u8{ "trap_entry.S", "context.S", "ap_entry.S" }) |source| {
         kernel_mod.addAssemblyFile(b.path(b.fmt("kernel/hal/arch/{s}/{s}", .{ @tagName(arch), source })));
     }
@@ -100,7 +119,7 @@ pub fn compile(
     });
 
     const kernel_exe = b.addExecutable(.{
-        .name = if (ktest) "cater-ktest.elf" else "cater.elf",
+        .name = name,
         .root_module = kernel_mod,
         .use_llvm = if (arch == .x86_64) true else null,
     });

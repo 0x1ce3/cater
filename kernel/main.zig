@@ -30,10 +30,19 @@ const terminal = @import("tty/console.zig");
 const net = @import("net/mod.zig");
 const personalities = @import("syscalls/mod.zig");
 
-// Ensure the Limine boot adapter and its request sections are linked into the kernel binary.
+// Instantiate only the requested handoff. Device-tree access stays in the driver.
 comptime {
-    _ = @import("boot/limine.zig");
+    if (build_options.opensbi) {
+        @export(&enterFromSbi, .{ .name = "opensbiBootEntry" });
+    } else {
+        _ = @import("boot/limine.zig");
+    }
     @import("fs/runtime.zig").bind(mm_slab.allocator);
+}
+
+fn enterFromSbi(hart: u64, dtb: u64, image: u64, mae: u64) callconv(.c) noreturn {
+    hal.Mmu.initMemoryAttributes(mae != 0);
+    @import("boot/opensbi.zig").enter(@import("drivers/bus/fdt.zig").DeviceTree, hart, .fromInt(dtb), .fromInt(image), @embedFile("cater_archive"));
 }
 
 /// Zig 0.17.1 root panic hook routed through Cater's emergency unwinder.
