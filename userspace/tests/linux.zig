@@ -7,6 +7,7 @@ const mem = std.mem;
 const cater = @import("cater");
 const posix = cater.abi.posix;
 const support = @import("support.zig");
+const greeting = support.greeting;
 const captureTool = harness.captureTool;
 const passed = support.passed;
 const assert = support.assert;
@@ -64,17 +65,17 @@ fn suite36Linux() void {
     var left: [2]i32 = undefined;
     var right: [2]i32 = undefined;
     assert(shared >= 0 and api.pipe2(&left, 0) == 0 and api.pipe2(&right, 0) == 0, "suite36: shared input");
+    const half = @divExact(greeting.len, 2);
     const child = api.fork();
     assert(child >= 0, "suite36: fork");
-    if (child == 0) api.exitGroup(if (api.sendfile(left[1], shared, null, 12) == 12) 0 else 1);
-    assert(api.sendfile(right[1], shared, null, 12) == 12, "suite36: parent transfer");
+    if (child == 0) api.exitGroup(if (api.sendfile(left[1], shared, null, half) == half) 0 else 1);
+    assert(api.sendfile(right[1], shared, null, half) == half, "suite36: parent transfer");
     var status: i32 = -1;
     assert(api.wait4(@intCast(child), &status, 0) == child and status == 0, "suite36: child transfer");
     assert(api.close(left[1]) == 0 and api.close(right[1]) == 0, "suite36: close writers");
-    assert(api.read(left[0], buf[0..12]) == 12 and api.read(right[0], buf[12..24]) == 12, "suite36: shared reads");
-    const greeting = "Welcome to Cater Kernel\n";
-    assert(mem.eql(u8, buf[0..24], greeting) or
-        (mem.eql(u8, buf[0..12], greeting[12..]) and mem.eql(u8, buf[12..24], greeting[0..12])), "suite36: duplicate input");
+    assert(api.read(left[0], buf[0..half]) == half and api.read(right[0], buf[half..greeting.len]) == half, "suite36: shared reads");
+    assert(mem.eql(u8, buf[0..greeting.len], greeting) or
+        (mem.eql(u8, buf[0..half], greeting[half..]) and mem.eql(u8, buf[half..greeting.len], greeting[0..half])), "suite36: duplicate input");
     assert(api.close(shared) == 0 and api.close(left[0]) == 0 and api.close(right[0]) == 0, "suite36: close readers");
 
     const too_long: [256:0]u8 = @splat('x');
@@ -102,7 +103,7 @@ fn suite37BusyBox() void {
     captureTool(&.{ bb, "cat" }, "stdin\x00pipe\n", 0, "stdin\x00pipe\n", true);
     tool(&.{ bb, "cp", "/etc/motd", motd }, 0, "");
     captureTool(&.{ bb, "ls", "-1", dir }, null, 0, "greeting\n", true);
-    captureTool(&.{ bb, "cat", motd }, null, 0, "Welcome to Cater Kernel\n", true);
+    captureTool(&.{ bb, "cat", motd }, null, 0, greeting, true);
     tool(&.{ bb, "cat", "/tmp/linux/missing" }, 1, "No such file or directory");
     tool(&.{ bb, "cp", "/tmp/linux/missing", motd }, 1, "No such file or directory");
 
@@ -132,7 +133,7 @@ fn suite38Shell() void {
     captureTool(&.{ bb, "sh", "-c", command }, null, 7, "shell pipe\nappended\nstatus=23\n", true);
     assert(cater.posix.unlink("/tmp/sh-out", 0) == 0, "suite38: redirection cleanup");
     captureTool(&.{ bb, "sh", "-c", "trap 'echo caught' USR1; kill -USR1 $$; echo resumed" }, null, 0, "caught\nresumed\n", true);
-    captureTool(&.{ bb, "sh", "-c", "read name; echo \"hello $name\"; (exit 12) & wait $!; echo child=$?" }, "Cater Kernel\n", 0, "hello Cater Kernel\nchild=12\n", true);
+    captureTool(&.{ bb, "sh", "-c", "read name; echo \"hello $name\"; (exit 12) & wait $!; echo child=$?" }, "Cater\n", 0, "hello Cater\nchild=12\n", true);
     captureTool(&.{ bb, "sh", "-c", "echo $(/bin/echo hi); /no-such-command 2>/dev/null; echo missing=$?" }, null, 0, "hi\nmissing=127\n", true);
     cater.io.writeAll(1, passed(38) ++ "BusyBox shell, traps, pipes, redirection and status\n");
 }
@@ -231,7 +232,7 @@ fn suite41Linking() void {
     tool(&.{ cater.abi.interpreter, "--list", dynamic }, 0, "libcounter.so => /lib/libcounter.so");
     captureTool(&.{ busybox, "echo", "hello", "Cater" }, null, 0, "hello Cater\n", true);
     captureTool(&.{ busybox, "sh", "-c", "read word; echo \"$word\" | /bin/cat; /bin/dynamic-test" }, "Alpine\n", 0, "Alpine\nmusl dynamic linking passed\n", true);
-    captureTool(&.{ busybox, "cat", "/etc/motd" }, null, 0, "Welcome to Cater Kernel\n", true);
+    captureTool(&.{ busybox, "cat", "/etc/motd" }, null, 0, greeting, true);
     cater.io.writeAll(1, passed(41) ++ "Dynamic musl, startup DSO, dlopen, TLS, RELRO and Alpine BusyBox\n");
 }
 
@@ -259,7 +260,7 @@ fn suite42Protection() void {
     var buf: [5]u8 = undefined;
     assert(file >= 0 and api.lseek(file, 4, posix.SEEK_SET) == 4, "suite42: open motd");
     assert(api.pread(file, &buf, 11) == 5 and mem.eql(u8, &buf, "Cater"), "suite42: positional read");
-    assert(api.pread(file, &buf, 24) == 0 and api.pread(file, &buf, std.math.maxInt(u64)) == neg(.EINVAL), "suite42: offsets");
+    assert(api.pread(file, &buf, greeting.len) == 0 and api.pread(file, &buf, std.math.maxInt(u64)) == neg(.EINVAL), "suite42: offsets");
     assert(api.pread(0, &buf, 0) == neg(.ESPIPE), "suite42: console seek");
     assert(api.syscall4(posix.Sys.pread64, @intCast(file), 0, 4, 0) == neg(.EFAULT), "suite42: pread pointer");
     const rc = api.mmap(0, 4 * page, rw, anon, -1, 0);
@@ -271,7 +272,7 @@ fn suite42Protection() void {
     const middle = base + page;
     assert(api.mmap(middle, 2 * page, ro, posix.MAP_PRIVATE | posix.MAP_FIXED, file, 0) == middle, "suite42: fixed snapshot");
     assert(api.lseek(file, 0, posix.SEEK_CUR) == 4 and api.close(file) == 0, "suite42: preserved position");
-    assert(bytes[0] == 11 and bytes[page] == 'W' and bytes[page + 24] == 0 and bytes[3 * page] == 33, "suite42: edges and EOF");
+    assert(bytes[0] == 11 and bytes[page] == 'W' and bytes[page + greeting.len] == 0 and bytes[3 * page] == 33, "suite42: edges and EOF");
     var resident: [4]u8 = undefined;
     assert(api.mincore(base, 4 * page, &resident) == 0 and mem.eql(u8, &resident, &.{ 1, 1, 0, 1 }), "suite42: unbacked suffix");
     expectFault(middle, true, posix.SIGSEGV);

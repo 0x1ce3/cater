@@ -8,6 +8,7 @@ const api = cater.posix;
 const p = cater.abi.posix;
 const local = cater.local;
 const support = @import("support.zig");
+const greeting = support.greeting;
 const assert = support.assert;
 const passed = support.passed;
 
@@ -25,8 +26,8 @@ pub fn run() void {
     both("--local-life", "musl local lifetime passed\n");
     cater.io.writeAll(1, passed(50) ++ "Local lifetime, concurrent transfer, exec, close chains and SIGPIPE\n");
     sdk();
-    harness.captureTool(&.{ "/bin/fdcat", "/etc/motd" }, null, 0, "Welcome to Cater Kernel\n", true);
-    harness.tool(&.{ "/bin/fdcat", "-v", "/etc/motd" }, 0, "bytes=24");
+    harness.captureTool(&.{ "/bin/fdcat", "/etc/motd" }, null, 0, greeting, true);
+    harness.tool(&.{ "/bin/fdcat", "-v", "/etc/motd" }, 0, std.fmt.comptimePrint("bytes={d}", .{greeting.len}));
     harness.tool(&.{ "/bin/fdcat", "/tmp/no-such-fdcat-file" }, 1, "failed (-2)");
     harness.tool(&.{"/bin/fdcat"}, 2, "usage: fdcat");
     cater.io.writeAll(1, passed(51) ++ "Local SDK, received files, batches, sendfile and fdcat\n");
@@ -63,9 +64,10 @@ fn sdk() void {
     assert(api.read(first, bytes[0..2]) == 2 and api.read(second, bytes[2..7]) == 5, "suite51: shared offset");
     assert(std.mem.eql(u8, bytes[0..7], "Welcome"), "suite51: received data");
     result.close();
-    assert(api.sendfile(pair[0], file, null, 4096) == 17, "suite51: sendfile");
-    assert(local.receive(pair[1], &bytes, &result, 0) == 17 and result.count == 0, "suite51: read file");
-    assert(std.mem.eql(u8, bytes[0..17], " to Cater Kernel\n") and result.credentials.?.pid == peer.pid, "suite51: file data");
+    const remaining = greeting[7..];
+    assert(api.sendfile(pair[0], file, null, 4096) == remaining.len, "suite51: sendfile");
+    assert(local.receive(pair[1], &bytes, &result, 0) == remaining.len and result.count == 0, "suite51: read file");
+    assert(std.mem.eql(u8, bytes[0..remaining.len], remaining) and result.credentials.?.pid == peer.pid, "suite51: file data");
 
     // A bad control buffer in entry two must leave its file available for retry.
     for (0..2) |_| assert(local.send(pair[0], "x", &.{file}, 0) == 1, "suite51: batch send");
@@ -110,21 +112,20 @@ fn namedSdk() void {
     const file: i32 = @intCast(api.open("/etc/motd", p.O_RDONLY, 0));
     assert(file >= 0 and local.sendTo(sender, "!", &.{file}, 0, &service) == 1, "suite55: addressed rights");
     assert(api.close(file) == 0 and api.close(sender) == 0, "suite55: sender exit");
-    var buf: [24]u8 = undefined;
+    var buf: [greeting.len]u8 = undefined;
     var received = local.Received{};
     assert(local.receive(server, &buf, &received, p.MSG_CMSG_CLOEXEC) == 1 and buf[0] == '!', "suite55: payload");
     assert(received.source != null and std.mem.eql(u8, received.source.?.bytes(), client.bytes()), "suite55: source");
     assert(received.count == 1 and received.credentials.?.pid == api.getpid(), "suite55: credentials");
-    assert(api.read(received.descriptors[0], &buf) == buf.len and std.mem.eql(u8, &buf, "Welcome to Cater Kernel\n"), "suite55: contents");
+    assert(api.read(received.descriptors[0], &buf) == buf.len and std.mem.eql(u8, &buf, greeting), "suite55: contents");
     received.close();
     assert(api.close(server) == 0, "suite55: close datagrams");
 }
 
 fn namedCommands() void {
     const capture = harness.captureTool;
-    const motd = "Welcome to Cater Kernel\n";
     const command = "/bin/fdcat --send @demo /etc/motd | /bin/fdcat --listen @demo";
-    capture(&.{ "/bin/busybox", "sh", "-c", command }, null, 0, motd, true);
+    capture(&.{ "/bin/busybox", "sh", "-c", command }, null, 0, greeting, true);
     const pipeline = "/bin/fdcat --send /tmp/handoff /bin/fdcat | /bin/fdcat --listen /tmp/handoff > /tmp/received";
     capture(&.{ "/usr/bin/busybox", "sh", "-c", pipeline }, null, 0, "", true);
     var stat: p.Stat = .{};

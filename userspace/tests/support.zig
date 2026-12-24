@@ -4,6 +4,9 @@
 const std = @import("std");
 const cater = @import("cater");
 
+/// Expected bytes for read, transfer and EOF checks on the default rootfs.
+pub const greeting = "Welcome to Cater!\n";
+
 /// Number of guest suites required before poweroff.
 pub const count = 279;
 

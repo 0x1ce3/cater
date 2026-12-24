@@ -302,7 +302,7 @@ pub fn testVfsAndPipes() void {
     // 1. Verify Limine-loaded USTAR Initrd via tarfs (`/etc/motd` + FileObject.asVmo).
     const motd = vfs.readFileAlloc(gpa, null, "/etc/motd") catch @panic("ktest[6]: read /etc/motd failed");
     defer gpa.free(motd);
-    if (std.mem.indexOf(u8, motd, "Cater Kernel") == null) {
+    if (!std.mem.eql(u8, motd, "Welcome to Cater!\n")) {
         @panic("ktest[6]: /etc/motd payload mismatch");
     }
 

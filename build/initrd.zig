@@ -22,19 +22,21 @@ pub fn buildInitrd(
 ) ?std.Build.LazyPath {
     const run_mktar = b.addRunArtifact(mktar_exe);
     run_mktar.addArgs(&.{
-        "--dir",    "bin",
-        "--dir",    "lib",
-        "--dir",    "usr",
-        "--dir",    "usr/bin",
-        "--dir",    "etc",
-        "--dir",    "tmp",
-        "--dir",    "dev",
-        "--dir",    "proc",
-        "--dir",    "data",
-        "--dir",    "media",
-        "--inline", "etc/motd=Welcome to Cater Kernel\n",
-        "--inline", "etc/hosts=127.0.0.1 localhost\n",
+        "--dir", "bin",
+        "--dir", "lib",
+        "--dir", "usr",
+        "--dir", "usr/bin",
+        "--dir", "etc",
+        "--dir", "tmp",
+        "--dir", "dev",
+        "--dir", "proc",
+        "--dir", "data",
+        "--dir", "media",
     });
+    inline for (.{ "hosts", "motd", "os-release" }) |file| {
+        run_mktar.addArg("--file");
+        run_mktar.addPrefixedFileArg("etc/" ++ file ++ "=", b.path("config/rootfs/etc/" ++ file));
+    }
 
     userspace.addApps(b, run_mktar, user_target, abi_mod, arch, optimize, payload == .verification, symbols);
     if (payload == .verification) userspace.addProbes(b, run_mktar, user_target);

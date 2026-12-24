@@ -9,7 +9,9 @@ pub const name = "Cater";
 pub const major = 0;
 /// Minor native kernel version.
 pub const minor = 2;
+/// Patch level of the kernel release.
+pub const patch = 0;
 /// Release string used by Linux applications.
-pub const release = std.fmt.comptimePrint("{d}.{d}.0", .{ major, minor });
+pub const release = std.fmt.comptimePrint("{d}.{d}.{d}", .{ major, minor, patch });
 /// Kernel description visible in the booted system.
 pub const description = name ++ " Kernel";

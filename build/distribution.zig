@@ -7,13 +7,21 @@ const Arch = @import("targets.zig").Arch;
 /// Register source and license steps for the selected profile.
 pub fn installDistribution(b: *std.Build, arch: Arch, optimize: std.lang.Optimize, ext4: bool) void {
     const profile = if (ext4) "ext4" else "lean";
-    const sources = b.step("sources", "Collect the kernel and host tool sources, licenses and pinned C dependencies");
+    const sources = b.step("sources", "Collect Cater sources, licenses and pinned C dependencies");
     const notes = b.step("licenses", "Install notices for the selected kernel and host tools");
     b.getInstallStep().dependOn(notes);
     sources.dependOn(notes);
     const pins = b.dependency("lwext4", .{});
     const label = b.fmt("share/cater/{s}", .{profile});
-    const recipe = b.addWriteFiles().add("BUILD.txt", b.fmt("Zig 0.17.1\nzig build -j1 -Darch={s} -Doptimize={s} -Dext4={}\nSee DISTRIBUTION.md and the pinned versions in build.zig.zon.\n", .{ @tagName(arch), @tagName(optimize), ext4 }));
+    var diagnostics: std.zon.parse.Diagnostics = undefined;
+    const manifest = std.zon.parse.fromSlice(struct { version: []const u8 }, .{
+        .gpa = b.allocator,
+        .arena = b.allocator,
+        .source = @embedFile("../build.zig.zon"),
+        .diagnostics = &diagnostics,
+        .ignore_unknown_fields = true,
+    }) catch @panic("cannot read Cater package version");
+    const recipe = b.addWriteFiles().add("BUILD.txt", b.fmt("Cater package {s}\nZig {s}\nzig build -j1 -Darch={s} -Doptimize={s} -Dext4={}\nSee DISTRIBUTION.md and the pinned versions in build.zig.zon.\n", .{ manifest.version, @import("builtin").zig_version_string, @tagName(arch), @tagName(optimize), ext4 }));
     notes.dependOn(&b.addInstallFile(recipe, b.pathJoin(&.{ label, "BUILD.txt" })).step);
     inline for (.{ "LICENSE", "DISTRIBUTION.md" }) |name| {
         notes.dependOn(&b.addInstallFile(b.path(name), b.pathJoin(&.{ label, name })).step);

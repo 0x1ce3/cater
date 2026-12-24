@@ -407,8 +407,9 @@ static void read_file(int fd, pid_t sender, struct name *source) {
     CHECK(item->cmsg_len == CMSG_LEN(sizeof file));
     memcpy(&file, CMSG_DATA(item), sizeof file);
     CHECK(fcntl(file, F_GETFD) == FD_CLOEXEC);
-    char buf[24];
-    CHECK(read(file, buf, sizeof buf) == sizeof buf && !memcmp(buf, "Welcome to Cater Kernel\n", sizeof buf));
+    static const char greeting[] = "Welcome to Cater!\n";
+    char buf[sizeof greeting - 1];
+    CHECK(read(file, buf, sizeof buf) == sizeof buf && !memcmp(buf, greeting, sizeof buf));
     CHECK(!close(file));
 }
 
