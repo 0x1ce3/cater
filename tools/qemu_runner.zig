@@ -44,6 +44,8 @@ pub fn main(init: std.process.Init) !void {
     var test_mode: bool = false;
     var exchange: ?@import("terminal_script.zig").Exchange = null;
     var services = false;
+    var media_path: ?[]const u8 = null;
+    var media_test = false;
     var volume_test = false;
     var selected: ?Choice = null;
     var seed: ?[]const u8 = null;
@@ -154,6 +156,13 @@ pub fn main(init: std.process.Init) !void {
             idx += 1;
             if (!volume_test or idx >= args.len) return error.InvalidArguments;
             if (mem.eql(u8, arg, "--seed")) seed = args[idx] else save = args[idx];
+        } else if (mem.eql(u8, arg, "--media-image")) {
+            idx += 1;
+            if (idx >= args.len or media_path != null) return error.InvalidArguments;
+            media_path = args[idx];
+        } else if (mem.eql(u8, arg, "--media")) {
+            media_test = true;
+            headless = true;
         } else if (mem.eql(u8, arg, "--services")) {
             services = true;
             headless = true;
@@ -191,6 +200,17 @@ pub fn main(init: std.process.Init) !void {
         return error.MissingImage;
     };
 
+    if (media_test and media_path == null) {
+        std.debug.print("test-media requires -Dmedia=<path> to a fixture volume\n", .{});
+        return error.MissingMedia;
+    }
+    const choice = selected orelse Choice{ .fat = .fat32 };
+    const interactive_path = try std.fmt.allocPrint(arena, "cater-{s}.img", .{choice.name()});
+    const media = if (media_path) |path| blk: {
+        if (test_mode or mixed or links_test or private != null or exchange != null or
+            services or volume_test) return error.InvalidArguments;
+        break :blk try @import("import_media.zig").inspect(io, Io.Dir.cwd(), path, vars_out_path, if (media_test) null else interactive_path, @import("profile").ntfs);
+    } else null;
     const fw_code = @import("firmware.zig").prepare(io, arena, fw_dir, fw_code_override, fw_vars_override, vars_out_path) catch |err| {
         std.debug.print("qemu_runner: check the " ++ machine ++ " firmware pair (-Dfw-code and -Dfw-vars)\n", .{});
         return err;
@@ -198,8 +218,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Test boots share only their own scratch disk. Interactive data lives
     // outside the build cache so installing a new kernel preserves user files.
-    const choice = selected orelse Choice{ .fat = .fat32 };
-    const temporary = test_mode or private != null or links_test or mixed or services or (volume_test and save == null);
+    const temporary = media_test or test_mode or private != null or links_test or mixed or services or (volume_test and save == null);
     const data_path = if (save) |path| blk: {
         try choice.create(io, arena, path, seed);
         break :blk path;
@@ -216,7 +235,7 @@ pub fn main(init: std.process.Init) !void {
         try choice.create(io, arena, path, seed);
         break :blk path;
     } else blk: {
-        const path = try std.fmt.allocPrint(arena, "cater-{s}.img", .{choice.name()});
+        const path = interactive_path;
         if (!fileExists(io, path)) try choice.create(io, arena, path, null) else try choice.verify(io, arena, path);
         break :blk path;
     };
@@ -258,6 +277,13 @@ pub fn main(init: std.process.Init) !void {
         "-device",
         "bochs-display",
     });
+
+    if (media_path) |path| {
+        try argv.appendSlice(arena, &.{
+            "-drive",  try std.fmt.allocPrint(arena, "if=none,format=raw,id=media,readonly=on,file={s}", .{path}),
+            "-device", if (pci) "virtio-blk-pci,disable-legacy=on,drive=media" else "virtio-blk-device,drive=media",
+        });
+    }
 
     if (arch == .x86_64) try argv.append(arena, "-nodefaults");
     if (headless) {
@@ -321,6 +347,19 @@ pub fn main(init: std.process.Init) !void {
     if (ethernet) try argv.appendSlice(arena, &.{ "-device", if (links_test and pci) pci_net ++ ",addr=5" else if (pci) pci_net else mmio_net });
     if (links_test or net_links > 1) try extraLinks(arena, &argv, pci, if (links_test) 2 else net_links, if (links_test) .bridged else .normal);
     if (links_test) return runLinks(io, arena, argv.items, timeout_sec, pci, irq);
+    if (media_test) {
+        const source = media.?;
+        const before = try source.digest(io);
+        var script = @import("terminal_script.zig").Script.mediaTest(source.ntfs);
+        const result = try captureBoot(io, arena, argv.items, timeout_sec, "media", &script);
+        const after = try source.digest(io);
+        if (!mem.eql(u8, &before, &after)) return error.ImageChanged;
+        if (!result.term.success() or script.missing() != null) return error.MediaTestFailed;
+        try @import("terminal_script.zig").verifyMedia(result.captured.items, source.ntfs);
+        try choice.afterBoot(io, arena, data_path, result.captured.items, .import);
+        std.debug.print("[qemu_runner] PASS: read-only import sha256={x} unchanged\n", .{before});
+        return;
+    }
     if (services or volume_test) {
         for ([_]bool{ false, true }) |restored| {
             const Script = @import("terminal_script.zig").Script;
@@ -333,7 +372,7 @@ pub fn main(init: std.process.Init) !void {
                 mem.indexOf(u8, result.captured.items, "spawned PID 1 (/bin/init)") == null)
                 return error.InteractiveTestFailed;
             if (volume_test) {
-                try choice.afterBoot(io, arena, data_path, result.captured.items, restored);
+                try choice.afterBoot(io, arena, data_path, result.captured.items, if (restored) .restore else .setup);
                 continue;
             }
             const report = try inspect_disk.expect(io, data_path, .clean);
@@ -756,6 +795,7 @@ fn runTestBoot(
     const storage_ok = recovered == (boot == .second) and mem.indexOf(u8, captured.items, storage_marker) != null;
     const network_ok = @import("suite_report.zig").networkMatches(captured.items, lease_marker);
     const disk = try std.fmt.allocPrint(arena, "VirtIO block device ({s},", .{transport});
+    const boot_disk = try std.fmt.allocPrint(arena, "Read-only VirtIO disk ({s},", .{transport});
     const nic = try std.fmt.allocPrint(arena, "VirtIO Ethernet ({s},", .{transport});
     const entropy = if (rng) try std.fmt.allocPrint(arena, "VirtIO entropy ({s}, IRQ ", .{transport}) else "No entropy device, omitting AT_RANDOM";
     const rng_inventory = if (rng and pci) "PCI entropy devices=1" else "PCI entropy devices=0";
@@ -765,8 +805,9 @@ fn runTestBoot(
         "PCI inventory: disks=0 nics=0 bridged=false";
     const messages = pci and irq.directMessages();
     const producers: u8 = if (!pci) 0 else if (rng) 2 else 1;
+    const polled_disks: u8 = if (pci) 2 else 0;
     const bindings = try std.fmt.allocPrint(arena, "PCI interrupts msix={d} intx={d} polling={d} pin=", .{
-        if (messages) producers else 0, if (messages) 0 else producers, @intFromBool(pci),
+        if (messages) producers else 0, if (messages) 0 else producers, polled_disks,
     });
     if (mem.count(u8, captured.items, bindings) != 1) return error.WrongInterruptBinding;
     if (pci_assignment) {
@@ -786,9 +827,9 @@ fn runTestBoot(
             .plic, .aplic, .imsic => 35,
         };
         const binding = if (messages)
-            try std.fmt.allocPrint(arena, "polling=1 pin={d} nic=", .{pin})
+            try std.fmt.allocPrint(arena, "polling={d} pin={d} nic=", .{ polled_disks, pin })
         else
-            try std.fmt.allocPrint(arena, "polling=1 pin={d} nic={d}", .{ pin, pin });
+            try std.fmt.allocPrint(arena, "polling={d} pin={d} nic={d}", .{ polled_disks, pin, pin });
         const report = try std.fmt.allocPrint(arena, "PCI resources assigned={d} windows={d} bridges={d} ", .{ bars, windows, bridges });
         if (mem.indexOf(u8, captured.items, initial) == null or mem.indexOf(u8, captured.items, final) == null or
             mem.indexOf(u8, captured.items, paths) == null or
@@ -800,7 +841,8 @@ fn runTestBoot(
         mem.indexOf(u8, captured.items, "PCI memory assigned=0 windows=0 pending=0") == null or
         mem.indexOf(u8, captured.items, "PCI resources assigned=0 windows=0 ") == null or
         mem.indexOf(u8, captured.items, "PCI fixture cleared=") != null) return error.PciFirmwareChanged;
-    const transport_ok = mem.indexOf(u8, captured.items, disk) != null and mem.indexOf(u8, captured.items, nic) != null and
+    const transport_ok = mem.count(u8, captured.items, disk) == 1 and mem.count(u8, captured.items, boot_disk) == 1 and
+        mem.indexOf(u8, captured.items, nic) != null and
         mem.indexOf(u8, captured.items, inventory) != null and mem.indexOf(u8, captured.items, entropy) != null and
         mem.indexOf(u8, captured.items, rng_inventory) != null;
     if (!transport_ok) std.debug.print("Missing {s} disk, NIC, entropy or topology marker\n", .{transport});

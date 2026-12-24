@@ -1,4 +1,4 @@
-# Milestones M1–M79
+# Milestones M1–M80
 
 ## Milestone map
 
@@ -35,10 +35,11 @@ flowchart TB
         files["✓ M65–M67<br/>Transfers, locks and file watches"]
         logs["✓ M68<br/>System logs"]
         ext["✓ M74–M76<br/>Ext and FAT volumes, Unix links"]
-        net --> fs --> ipv6 --> files --> logs --> ext
+        media["✓ M80<br/>Read-only ISO and NTFS imports"]
+        net --> fs --> ipv6 --> files --> logs --> ext --> media
     end
     classDef complete fill:#e2f6eb,stroke:#218559,color:#103d2a
-    class core,user,disk,pci,arm,pc,matrix,linux,local,cpu,monitor,services,gnu,net,fs,ipv6,files,logs,ext complete
+    class core,user,disk,pci,arm,pc,matrix,linux,local,cpu,monitor,services,gnu,net,fs,ipv6,files,logs,ext,media complete
 ```
 
 ## Completed milestones
@@ -176,3 +177,4 @@ flowchart TB
 - [x] **M77 — Service dependencies.** [Startup settings](../guides/services.md) control readiness, dependencies and automatic startup. [Verification](verification/m77.md) covers recovery, timeout, invalid edits and session checks.
 - [x] **M78 — Vector futex waits.** [Linux processes and threads](../userspace/processes.md#threads-and-futexes) support independent child TLS and waiting on multiple addresses. [Verification](verification/m78.md) covers requeue, shared pages, signals and timeouts.
 - [x] **M79 — QEMU and firmware comparisons.** [Archived evidence](verification/m79.md) covers two releases on three architectures, swapped firmware, service recovery and unchanged exchange disks.
+- [x] **M80 — Import media.** [ISO 9660 and NTFS](../guides/storage.md#importing-read-only-media) work alongside a writable volume. [Verification](verification/m80.md) covers both profiles, independent images, copies and source hashes.

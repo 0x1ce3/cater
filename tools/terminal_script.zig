@@ -122,6 +122,53 @@ const routing_steps = [_]Step{
     .{ .expect = prompt, .send = "dynamic-test --netlink-routes\n" },
 };
 
+const media_steps = [_]Step{
+    .{ .expect = prompt, .send = "ls /media\n" },
+    .{ .expect = prompt, .send = "cat /media/hello.txt\n" },
+    .{ .expect = prompt, .send = "cat /media/EMPTY.TXT\n" },
+    .{ .expect = prompt, .send = "cp /media/BLOCKS.BIN /data/copied\n" },
+    .{ .expect = prompt, .send = "busybox sha256sum /data/copied\n" },
+    .{ .expect = prompt, .send = "chmod 600 /media/HELLO.TXT\n" },
+    .{ .expect = prompt, .send = "echo denied > /media/HELLO.TXT\n" },
+    .{ .expect = prompt, .send = "cat /media/HELLO.TXT\n" },
+};
+const ntfs_steps = media_steps ++ [_]Step{
+    .{ .expect = prompt, .send = "cat '/media/Two words.txt'\n" },
+    .{ .expect = prompt, .send = "poweroff\n" },
+};
+const iso_steps = media_steps ++ [_]Step{
+    .{ .expect = prompt, .send = "cd /media/nested\n" },
+    .{ .expect = "cater:/media/NESTED$ ", .send = "pwd\n" },
+    .{ .expect = "cater:/media/NESTED$ ", .send = "cat INNER.TXT\n" },
+    .{ .expect = "cater:/media/NESTED$ ", .send = "cat ../HELLO.TXT\n" },
+    .{ .expect = "cater:/media/NESTED$ ", .send = "poweroff\n" },
+};
+
+/// Check the fixture contents independently of echoed command lines.
+pub fn verifyMedia(log: []const u8, ntfs: bool) !void {
+    const mount = if (ntfs) "Mounted /media (ntfs, read-only)" else "Mounted /media (iso9660, read-only)";
+    const required = [_][]const u8{
+        mount,
+        "- BLOCKS.BIN\r\n",
+        "- EMPTY.TXT\r\n",
+        "- HELLO.TXT\r\n",
+        "chmod: /media/HELLO.TXT: read-only filesystem",
+        "sh: cannot open: /media/HELLO.TXT:",
+        "cat /media/EMPTY.TXT\r\ncater:/$ ",
+        "1cc81d96965c461696522916a912570538e2c23be0f9cbbe890cda8a9f08319b  /data/copied",
+    };
+    for (required) |marker| {
+        if (std.mem.indexOf(u8, log, marker) == null) return error.MissingMediaEvidence;
+    }
+    if (std.mem.count(u8, log, "\r\nCater import works\r\n") != 3 or
+        std.mem.indexOf(u8, log, "KERNEL PANIC:") != null or
+        std.mem.indexOf(u8, log, "[USER PANIC]") != null) return error.InvalidMediaContents;
+    if (ntfs and std.mem.indexOf(u8, log, "- Two words.txt\r\n") == null) return error.InvalidDirectory;
+    if (!ntfs and (std.mem.indexOf(u8, log, "\r\nNested import\r\n") == null or
+        std.mem.indexOf(u8, log, "\r\n/media/NESTED\r\n") == null or
+        std.mem.indexOf(u8, log, "Z63.TXT") == null)) return error.InvalidDirectory;
+}
+
 const msix_steps = [_]Step{
     .{ .expect = prompt, .send = "lspci -v\n" },
     .{ .expect = prompt, .send = "irqstat\n" },
@@ -482,6 +529,11 @@ pub const Script = struct {
     /// Verify the ext data disk on normal boots, including clean shutdown.
     pub fn extTest(restored: bool) Script {
         return .{ .plan = if (restored) &ext_restore else &ext_setup };
+    }
+
+    /// Read an independently formatted image and copy a nonresident file.
+    pub fn mediaTest(ntfs: bool) Script {
+        return .{ .plan = if (ntfs) &ntfs_steps else &iso_steps };
     }
 
     /// Check the live PID 1 and a persistent configuration across two normal boots.

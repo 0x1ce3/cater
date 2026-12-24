@@ -69,8 +69,8 @@ pub const Registers = union(enum) {
         }
     }
 
-    /// Reset, acknowledge and accept the exact feature set used by the driver.
-    pub fn negotiate(self: *const Registers, required: u32, forbidden: u32) !void {
+    /// Accept mandatory features and return only supported optional bits.
+    pub fn negotiate(self: *const Registers, required: u32, optional: u32) !u32 {
         self.setStatus(0);
         const start_us = time.uptimeUs();
         while (self.status() != 0) {
@@ -80,15 +80,16 @@ pub const Registers = union(enum) {
         self.setStatus(1);
         self.setStatus(3);
         const offered = self.features(0);
-        if (offered & forbidden != 0) return error.ReadOnly;
         if (offered & required != required) return error.Unsupported;
-        self.accept(0, required);
+        const accepted = required | (offered & optional);
+        self.accept(0, accepted);
         if (self.modern()) {
             if (self.features(1) & 1 == 0) return error.Unsupported;
             self.accept(1, 1); // VIRTIO_F_VERSION_1
             self.setStatus(11);
             if (self.status() & 8 == 0) return error.Unsupported;
         } else self.mmio.write(.page_size, addr.page_size);
+        return accepted;
     }
 
     /// Snapshot generation used to detect a torn multi-register config read.

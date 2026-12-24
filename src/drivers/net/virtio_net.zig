@@ -56,7 +56,7 @@ const Nic = struct {
     fn start(self: *Nic, transport: bus.Registers, irq_id: ?u32) !net.Device {
         var regs = transport;
         errdefer regs.abandon();
-        try regs.negotiate(feature_mac, 0);
+        _ = try regs.negotiate(feature_mac, 0);
         const generation = regs.generation();
         var mac: net.Mac = undefined;
         // Config-space MAC is six bytes, independent of guest word order.

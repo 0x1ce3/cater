@@ -58,10 +58,31 @@ Pass `-j1` to each build and test on memory-constrained hosts. Select the same `
 | `zig build test-ext2 -j1` | Boot the normal image twice on a separate [ext2 volume](../guides/storage.md#using-ext2). Verify links, permissions, directory moves, orphaned files, sparse allocation, program execution, service startup, interrupted home writes and replay. Repeat on each target. |
 | `zig build test-ext3 -j1`, `zig build test-ext4 -j1` | Run the same checks with lwext4 journaled formats. Pass `-- --seed SOURCE --save NEW` to exercise an external image and verify the output with `e2fsck -fn NEW`. |
 | `zig build -Dext4=false test -j1` | Run all host checks with both GPL modules excluded. Repeat `test-ext2` in this configuration and inspect [distribution contents](../../DISTRIBUTION.md). |
+| `zig build test-media -j1 -Dmedia=media/test.iso` | Verify the [read-only imports](#checking-import-media) alongside writable FAT storage. Repeat with `media/test.ntfs` and each `-Darch`. |
 | `zig build test-services -j1` | Boot the normal `/bin/init` image twice on a private disk. Check startup edits, readiness and session checks, dependency loss and recovery, invalid updates, restart limits and log persistence. Repeat with each `-Darch`. |
 | `zig build run` | Boot PID 1 `/bin/init` and `/bin/sh` on four CPUs, with `bochs-display` Flanterm output and interrupt-driven serial I/O. The runner uses `virt,acpi=off` on RISC-V, adds `gic-version=3` on Arm and uses `q35` on x86-64. |
 | `zig build prune` | After builds stop, retain at least two local copies per image, initrd, kernel, app and host tool. Include Zig's local configuration program and the cache cleaner. Reserve as many test binaries as test roots for both naming conventions. Preserve the running cleaner and compiler outputs with live manifests. Retire matching objects and debug files with each removed binary and invalidate retired archive steps. Use `zig build prune -- --dry-run` for a preview. |
 | `zig build setup-hooks` | Enable the formatting and commit message hooks. The latter uses Python 3. |
+
+## Checking import media
+
+On Linux install genisoimage and ntfs-3g. Use a fresh directory for
+[the fixture generator](../../scripts/media_fixtures.py). The images
+contain a 12289-byte binary file, text and an empty file. ISO additionally
+has a nested directory and a multi-block root. NTFS has a spaced name.
+No loop device or mounted host partition is needed.
+
+```sh
+python3 -B scripts/media_fixtures.py media
+zig build test-media -j1 -Dmedia=media/test.iso
+zig build test-media -j1 -Dmedia=media/test.ntfs -Ddata-fs=ext4
+zig build test-media -j1 -Dmedia=media/test.iso -Dext4=false
+```
+
+Repeat with each architecture. The runner checks the copied data,
+read-only behavior and source digest, then inspects a temporary data
+disk after shutdown. Select the destination with `-Ddata-fs`. Use `zig build run` for your own images. The
+fixture test expects the generator's exact file names and contents.
 
 ## Comparing installations
 

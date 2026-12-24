@@ -29,7 +29,39 @@ Boot registers each mounted root and its containing directory. Descending throug
 | `/dev` | `devfs` (`src/subsystems/vfs/devfs.zig`) | `/dev/null`, `/dev/zero`, `/dev/console`, `/dev/tty`, [pseudoterminals](drivers.md#pseudoterminal-lifetime), optional [random devices](drivers.md#8-virtio-entropy) and the optional [hardware clock](../userspace/processes.md#wall-clock-and-deadlines). |
 | `/proc` | [`procfs`](../../src/subsystems/procfs/mod.zig) | Read-only [process and thread records](../userspace/processes.md#process-inspection), live links and descriptor inspection. |
 | `/data` | [FatFs](../../src/subsystems/vfs/fat_vfs.zig) or [extfs](../../src/subsystems/vfs/extfs.zig) | The optional VirtIO disk holds FAT32 by default. Other choices are FAT12, FAT16, exFAT, ext2, ext3 and ext4. |
+| `/media` | [Read-only media](../../src/subsystems/vfs/media.zig) | One optional ISO 9660 or NTFS volume independent of the data disk. |
 | *(anonymous)* | [`pipe`](../../src/subsystems/vfs/pipe.zig) | Two directions share an inode, capacity and queue. Closing the last writer gives EOF after draining. Closing the last reader breaks subsequent writes. |
+
+## Read-only media
+
+The [VirtIO block driver](../../src/drivers/block/virtio_blk.zig) accepts
+one writable queue with flush support and two read-only queues, including
+the EFI disk. The driver publishes write and flush callbacks together
+only for writable disks. Read-only views expose just the read callback.
+The block interface rejects writes before driver dispatch. Discovery order
+does not decide which device backs `/data`.
+
+The [reader](../../src/subsystems/vfs/media_reader.zig) recognizes
+ISO 9660 and NTFS signatures on read-only media. Each library receives
+bounded byte reads and returns copied names, keys and lengths. A mount
+mutex protects the library and one cached sector. NTFS-3G has a single
+instance reservation for its shared encoding and error state. Before
+the mount becomes visible the reader enumerates the root. Child scans
+publish whole directories on demand and retain them until final close.
+A child vnode retains the root. The final release frees directory storage
+iteratively. Failed scans discard their partial results.
+
+The [lib9660 bridge](../../src/subsystems/vfs/iso9660_bridge.c) accepts
+2048-byte logical blocks and single contiguous file extents. It scans up
+to 32 descriptors, rejects interleaving and checks each extent against
+the declared volume. The [NTFS-3G bridge](../../src/subsystems/vfs/ntfs_bridge.c)
+opens an unpartitioned volume in read-only forensic mode with no journal
+repair. It omits DOS aliases, metadata files, encrypted files and reparse
+points. Both use the VFS component limit of 128 UTF-8 bytes. Lookup prefers
+exact spelling and then matches ASCII letters without regard to case.
+Directories with invalid names, duplicate entries or an ancestor cycle
+fail their scan. Files have mode 0444 and directories 0555. Private
+mappings use copied bytes. See the [guest guide](../guides/storage.md#importing-read-only-media).
 
 ## ext2
 

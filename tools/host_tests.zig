@@ -5,6 +5,7 @@ comptime {
     _ = @import("firmware.zig");
     _ = @import("group_link.zig");
     _ = @import("ipv6_link.zig");
+    _ = @import("import_media.zig");
     _ = @import("irq_mode.zig");
     _ = @import("mkimage.zig");
     _ = @import("mktar.zig");

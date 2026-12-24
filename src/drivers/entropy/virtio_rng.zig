@@ -39,7 +39,7 @@ const Source = struct {
     fn start(self: *Source, transport: bus.Registers, irq_id: ?u32) !rng.Device {
         var regs = transport;
         errdefer regs.abandon();
-        try regs.negotiate(0, 0);
+        _ = try regs.negotiate(0, 0);
         try regs.checkQueue(0);
         const phys = frame.allocPages(1) orelse return error.OutOfMemory;
         if (!regs.modern() and phys.toPfn() > std.math.maxInt(u32)) {

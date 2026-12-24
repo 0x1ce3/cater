@@ -1,7 +1,7 @@
 //! Layer 3 Virtual Filesystem (VFS) Executive facade.
 //!
 //! Coordinates mounting of the Limine USTAR Initrd (`tarfs` at `/`), writable
-//! heap filesystem (`ramfs` at `/tmp`), persistent disk data at `/data`, and device tree
+//! heap filesystem (`ramfs` at `/tmp`), persistent disk data at `/data`, read-only media at `/media`, device tree
 //! (`devfs` at `/dev`) and process inspection at `/proc`, exposing unified `FileObject` open/stat/mkdir/unlink
 //! and anonymous `pipe` creation to `subsystems/proc` and `personalities/`.
 
@@ -78,6 +78,17 @@ pub fn mountData(disk: block.Device) VfsError!void {
     defer root.release();
     try mount_mod.mount("/data", root);
     log.info(.vfs, "Mounted /data ({s})", .{if (ext) @tagName(family) else fat_label});
+}
+
+/// Probe read-only sources before starting PID 1. Skip unrelated boot disks.
+pub fn mountMedia(disk: block.Device) VfsError!bool {
+    const media = @import("media.zig");
+    const family = try media.detect(disk) orelse return false;
+    const root = try media.mount(mm_slab.allocator(), disk, family);
+    defer root.release();
+    try mount_mod.mount("/media", root);
+    log.info(.vfs, "Mounted /media ({s}, read-only)", .{@tagName(family)});
+    return true;
 }
 
 /// Returns true once the VFS root and core mounts are online.

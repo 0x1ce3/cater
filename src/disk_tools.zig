@@ -56,7 +56,7 @@ pub fn interruptExt(io: std.Io, allocator: std.mem.Allocator, path: []const u8) 
     const v = try codec.Volume.mount(allocator, .{
         .context = &state,
         .sectors = disk.sectors,
-        .ops = &.{ .read = Interrupted.read, .write = Interrupted.write, .flush = Interrupted.flush },
+        .ops = &.{ .read = Interrupted.read, .writer = .{ .write = Interrupted.write, .flush = Interrupted.flush } },
     });
     defer v.deinit();
     const now = (try v.stat(codec.root)).modify;
@@ -82,7 +82,7 @@ pub fn interruptFat(io: std.Io, allocator: std.mem.Allocator, path: []const u8) 
     var stage = try Storage.open(allocator, .{
         .context = &state,
         .sectors = disk.sectors,
-        .ops = &.{ .read = Interrupted.read, .write = Interrupted.write, .flush = Interrupted.flush },
+        .ops = &.{ .read = Interrupted.read, .writer = .{ .write = Interrupted.write, .flush = Interrupted.flush } },
     });
     defer stage.deinit();
     if (stage.tail == null or stage.recovery != .clean) return error.WrongDisk;

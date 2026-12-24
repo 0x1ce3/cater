@@ -1,11 +1,14 @@
 """Regression cases for the hooks and workflow selection."""
 
+import hashlib
 import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from check_commits import validate
+from media_fixtures import create as create_media
 from ci_scope import scope
 from check_docs import scan
 from platform_matrix import (ARCHES, boot_records, build_read_failure, compare_pair,
@@ -13,6 +16,25 @@ from platform_matrix import (ARCHES, boot_records, build_read_failure, compare_p
 
 
 class Checks(unittest.TestCase):
+    def test_media_inputs(self):
+        with tempfile.TemporaryDirectory() as root, patch("media_fixtures.subprocess.run") as run:
+            folder = Path(root) / "new media"
+            create_media(folder)
+            commands = [call.args[0] for call in run.call_args_list]
+            self.assertEqual([cmd[0] for cmd in commands], ["genisoimage", "mkntfs"] + ["ntfscp"] * 4)
+            self.assertEqual(commands[-1][-1], "/Two words.txt")
+            self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
+            self.assertEqual((folder / "test.ntfs").stat().st_size, 32 * 1024 * 1024)
+            data = (folder / "disc/BLOCKS.BIN").read_bytes()
+            self.assertEqual(hashlib.sha256(data).hexdigest(),
+                             "1cc81d96965c461696522916a912570538e2c23be0f9cbbe890cda8a9f08319b")
+            self.assertEqual(len(list((folder / "disc").glob("Z*.TXT"))), 64)
+            (folder / "disc/HELLO.TXT").write_bytes(b"keep")
+            with self.assertRaises(FileExistsError):
+                create_media(folder)
+            self.assertEqual((folder / "disc/HELLO.TXT").read_bytes(), b"keep")
+            self.assertEqual(run.call_count, len(commands))
+
     def test_platform_firmware(self):
         with tempfile.TemporaryDirectory(prefix="Cater pair ") as root:
             folder = Path(root).resolve()

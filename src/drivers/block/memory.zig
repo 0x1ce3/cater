@@ -30,7 +30,7 @@ pub fn deinit(self: *Buffer) void {
 
 /// Borrow a device with a sector limit enforced by the common driver API.
 pub fn device(self: *Buffer) block.Device {
-    return .{ .context = self, .sectors = self.data.len, .ops = &.{ .read = read, .write = write, .flush = flush } };
+    return .{ .context = self, .sectors = self.data.len, .ops = &.{ .read = read, .writer = .{ .write = write, .flush = flush } } };
 }
 
 fn read(ctx: *anyopaque, lba: u64, dst: *Sector) block.Error!void {
