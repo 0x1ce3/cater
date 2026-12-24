@@ -1,5 +1,9 @@
 # Network commands and local sockets
 
+For examples that use `musl-test` or `dynamic-test`,
+boot with `zig build run -Dprobes=true -j1`. Keep any other options shown
+for the example. See [boot configurations](../getting-started.md#boot-configurations).
+
 ## Local sockets
 
 A process can pass an open file to another process. Try this in the guest.
@@ -29,7 +33,7 @@ dynamic-test --unix-life
 
 `@demo` is an abstract name. A path under `/tmp` creates a socket directory entry, shown as `s` by `ls`. The receiver waits up to three seconds for one connection. On normal exit or timeout it removes the path only if the entry still belongs to that socket. `netstat -x` lists local endpoints, pending connections, queued data and file counts. An empty listing after the commands confirms both sides closed.
 
-The [local socket SDK](../../user/lib/local.zig) supports stream, datagram and sequenced-packet pairs and named endpoints. Each direction queues up to eight 4096-byte segments. See the [control message rules](../userspace/sockets.md#local-socket-pairs) for descriptor ownership, credentials and truncation.
+The [local socket SDK](../../userspace/sdk/local.zig) supports stream, datagram and sequenced-packet pairs and named endpoints. Each direction queues up to eight 4096-byte segments. See the [control message rules](../userspace/sockets.md#local-socket-pairs) for descriptor ownership, credentials and truncation.
 
 ## Networking
 
@@ -102,7 +106,7 @@ busybox ip -6 route get fec1::2
 busybox ip neigh show dev eth1
 ```
 
-For example, `netinfo -r -i eth1 192.0.2.1` prints `192.0.2.1 via 10.42.0.2 dev eth1 src 10.42.1.42 metric 1`. The gateway appears only for a routed destination. A scoped IPv6 destination can name the interface after `%`. Both BusyBox builds use the same [read-only Linux routing sockets](../userspace/sockets.md#linux-route-netlink) as the [Cater SDK](../../user/lib/routes.zig). With no Ethernet, `netinfo -r -a` still lists the local routes.
+For example, `netinfo -r -i eth1 192.0.2.1` prints `192.0.2.1 via 10.42.0.2 dev eth1 src 10.42.1.42 metric 1`. The gateway appears only for a routed destination. A scoped IPv6 destination can name the interface after `%`. Both BusyBox builds use the same [read-only Linux routing sockets](../userspace/sockets.md#linux-route-netlink) as the [Cater SDK](../../userspace/sdk/routes.zig). With no Ethernet, `netinfo -r -a` still lists the local routes.
 
 ### IPv4 loopback
 
@@ -134,7 +138,7 @@ Wait for `239.1.2.3 on lo` in `netstat -g` before sending. The listener prints `
 
 Select `eth0` or a local IPv4 address to change the multicast interface. A multicast TTL of zero keeps the packet local. `--no-loop` disables local delivery of outgoing multicast. To receive broadcasts, listen on `0.0.0.0`. Sending to `255.255.255.255` or the current subnet broadcast requires `udp --send --broadcast` and a DHCP lease. Each socket can join eight groups and queue four datagrams. See the [socket options](../userspace/sockets.md#broadcast-and-multicast) and [packet delivery rules](../subsystems/networking.md#ipv4-group-delivery).
 
-Run `zig build test-groups` on the host to check Ethernet delivery. This boots a temporary guest, assigns `192.0.2.42/24` and exchanges broadcasts, multicast packets and IGMP queries with an [isolated peer](../../tools/group_link.zig). The test sends no traffic to the physical LAN.
+Run `zig build test-groups` on the host to check Ethernet delivery. This boots a temporary guest, assigns `192.0.2.42/24` and exchanges broadcasts, multicast packets and IGMP queries with an [isolated peer](../../tools/qemu/group_link.zig). The test sends no traffic to the physical LAN.
 
 ### IPv6 addresses and datagrams
 
@@ -178,7 +182,7 @@ Use `httpget -6 http://example.com/` for a name or `httpget http://[2001:db8::7]
 
 ### TCP transfers
 
-Run `zig build tcp-echo` in a host terminal to start a concurrent echo server on `127.0.0.1:53538`. Boot Cater with `zig build run` in another terminal. In the guest, use [`tcp`](../../user/apps/tcp.zig) to send a pipe or file, then measure four simultaneous streams.
+Run `zig build tcp-echo` in a host terminal to start a concurrent echo server on `127.0.0.1:53538`. Boot Cater with `zig build run` in another terminal. In the guest, use [`tcp`](../../userspace/apps/network/tcp.zig) to send a pipe or file, then measure four simultaneous streams.
 
 ```sh
 echo Cater | tcp 10.0.2.2 53538 -

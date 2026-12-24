@@ -1,14 +1,14 @@
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-# Cater Kernel
+# Cater
 
 [![CI](https://github.com/0x1ce3/cater/actions/workflows/ci.yml/badge.svg)](https://github.com/0x1ce3/cater/actions/workflows/ci.yml)
 [![Cater sources](https://img.shields.io/badge/Cater_sources-MIT-blue)](LICENSE) [![Default kernel](https://img.shields.io/badge/default_kernel-GPLv2-blue)](DISTRIBUTION.md)
 
-Cater is a 64-bit operating system kernel written in Zig. It boots on QEMU
+Cater is a 64-bit operating system written in Zig. It boots on QEMU
 `virt` for RISC-V 64 and AArch64, and on QEMU `q35` for x86-64. It starts
-four CPUs and opens a serial shell. Run Cater programs and selected Linux
-binaries in the same session.
+four CPUs. PID 1 supervises services and opens a serial shell where you can
+run native commands and selected Linux binaries in the same session.
 
 [Getting started](docs/getting-started.md) · [Documentation](docs/README.md) · [Roadmap](docs/roadmap.md) · [Contributing](CONTRIBUTING.md)
 
@@ -50,7 +50,7 @@ zig build run -j1
 | AArch64 | `zig build run -Darch=aarch64 -j1` | `cater-aarch64.img` |
 | x86-64 | `zig build run -Darch=x86_64 -j1` | `cater-x86_64.img` |
 
-`-Ddata-fs` selects `fat12`, `fat16`, `fat32` (default), `exfat`, `ext2`, `ext3` or `ext4`. Each format uses a separate disk. For example, `zig build run -j1 -Ddata-fs=ext4` uses `cater-ext4.img`.
+`-Ddata-fs` selects `fat12`, `fat16`, `fat32` (default), `exfat`, `ext2`, `ext3` or `ext4`. Each format uses a separate disk. For example, `zig build run -j1 -Ddata-fs=ext4` uses `.cater/disks/ext4.img`.
 
 Use the same `-Darch` option with `zig build`, `test` and `test-qemu`.
 Run builds and guests sequentially on one host.
@@ -67,8 +67,12 @@ cat /data/hello
 ```
 
 Files under `/tmp` disappear at shutdown. Files under `/data` persist in
-`cater-fat32.img` by default between interactive runs. Stop QEMU before
+`.cater/disks/fat32.img` by default between interactive runs. Stop QEMU before
 [checking the disk](docs/guides/storage.md#checking-a-data-disk).
+
+The launcher reuses an existing `cater-<format>.img` in place and stops if
+both paths exist. It leaves `cater-data.img` untouched. Use `-Dserial-log=true`
+to save an interactive transcript in `.cater/logs/`.
 
 ## Tests
 
@@ -77,6 +81,10 @@ zig build fmt-check -j1
 zig build test -j1
 zig build test-qemu -j1
 ```
+
+The default image includes the Linux runtimes. To run the [Linux probes](docs/guides/linux.md)
+or `utest` from the shell, use `zig build run -Dprobes=true -j1`.
+`zig build test-services -j1` boots the daily image with a private disk.
 
 The host tests run without QEMU. The guest test boots twice on a temporary
 disk and verifies the kernel, user programs and recovery after an interrupted
@@ -89,12 +97,14 @@ can swap firmware between two QEMU releases and verify the saved logs offline.
 
 | Path | Contents |
 | --- | --- |
-| [src](src/) | Kernel, shared ABI, HAL and kernel integration tests |
-| [user/apps](user/apps/) | Shell and commands |
-| [user/lib](user/lib/) | Userspace SDK and startup code |
-| [user/tests](user/tests/) | Native guest integration tests |
-| [user/linux](user/linux/) | Linux ABI probes and shared libraries |
-| [tools](tools/) | Image builders, QEMU runner, checks and cache maintenance |
+| [abi](abi/) | Cater Native ABI and Linux ABI definitions |
+| [build](build/) and [config](config/) | Build steps, Limine menu and default root filesystem |
+| [kernel](kernel/) | Cater Kernel, startup, drivers and integration tests |
+| [userspace/sdk](userspace/sdk/) | Cater SDK and program entry point |
+| [init](userspace/init/) and [shell](userspace/shell/) | PID 1, service control and interactive shell |
+| [apps](userspace/apps/) and [services](userspace/services/) | Commands by function and long-running programs |
+| [tests](userspace/tests/) and [probes](userspace/probes/linux/) | Guest suites and Linux validation programs |
+| [tools](tools/) and [scripts](scripts/) | Offline disk tools, image builders, QEMU, checks and automation |
 
 ## Explore
 

@@ -46,8 +46,11 @@ Archive both `source/` and `share/cater/ext4/` from that prefix. Include
 the release commit ID, all configuration overrides and any additional
 patches or scripts you used. The latter directory holds the build example,
 the unmodified C sources and their original per-file notices. The source
-tree includes the kernel, user programs, tools, linker script and exact
-package revisions in `build.zig.zon`. Build from `source/` with the listed
+tree includes the build modules, public ABI, kernel, userspace, tools,
+`kernel/boot/kernel.ld`, Limine menu and `config/rootfs/`. The package
+manifest pins the dependencies. `BUILD.txt` identifies the source package
+version, compiler, target, optimization and library profile. Local disks,
+serial logs and generated images stay outside `source/`. Build from `source/` with the listed
 command. Zig fetches the pinned packages. Verify a fresh build and check
 that the release contains sources for every linked module before uploading.
 A branch URL can change and cannot identify a release on its own.
@@ -80,7 +83,7 @@ and private bridge are in the matching source tree.
 
 ## Boot images and separate programs
 
-The source step covers the kernel and Cater host programs. A boot disk,
+The source step covers Cater code for both host and guest. A boot disk,
 initrd or entire installation prefix also contains independently supplied
 software. The repository pins **binary** fixtures for Limine, BusyBox,
 musl, glibc and other runtime files. Before shipping such an image,

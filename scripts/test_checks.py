@@ -2,12 +2,15 @@
 
 import hashlib
 import re
+from subprocess import CompletedProcess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from check_commits import validate
+from check_images import LOADERS, TEST_FILES, check_files, system_files
+from fetch_dependencies import fetch, retryable
 from media_fixtures import create as create_media
 from ci_scope import scope
 from check_docs import scan
@@ -16,6 +19,52 @@ from platform_matrix import (ARCHES, boot_records, build_read_failure, compare_p
 
 
 class Checks(unittest.TestCase):
+    def test_fetch_diagnostics(self):
+        errors = ("./build.zig.zon:16:20: error: unable to discover remote git server capabilities: ProtocolError\n"
+                  "    .url = ...\n"
+                  r".\build.zig.zon:20:20: error: unable to unpack git files: ReadFailed")
+        self.assertTrue(retryable(errors))
+        self.assertFalse(retryable(errors + "\n./build.zig.zon:28:20: error: hash mismatch"))
+        self.assertFalse(retryable("kernel/main.zig:1:1: error: unable to unpack git files: ReadFailed"))
+        self.assertFalse(retryable("no diagnostics"))
+
+    @patch("fetch_dependencies.print")
+    @patch("fetch_dependencies.time.sleep")
+    @patch("fetch_dependencies.subprocess.run")
+    def test_fetch_retries(self, run, sleep, _print):
+        failure = CompletedProcess([], 1, "./build.zig.zon:20:20: error: unable to unpack git files: ReadFailed")
+        run.side_effect = [failure, CompletedProcess([], 0, "")]
+        self.assertEqual(fetch(), 0)
+        self.assertEqual(run.call_count, 2)
+        self.assertIn("--fetch=needed", run.call_args.args[0])
+        sleep.assert_called_once_with(5)
+        run.reset_mock(side_effect=True)
+        run.return_value = failure
+        self.assertEqual(fetch(), 1)
+        self.assertEqual(run.call_count, 4)
+        run.reset_mock()
+        run.return_value = CompletedProcess([], 2, "error: hash mismatch")
+        self.assertEqual(fetch(), 2)
+        self.assertEqual(run.call_count, 1)
+
+    def test_image_profiles(self):
+        root = Path(__file__).resolve().parents[1] / "config/rootfs"
+        for arch in LOADERS:
+            expected = system_files(arch)
+            self.assertTrue(expected.isdisjoint(TEST_FILES))
+            files = dict.fromkeys(expected, (0o755, bytes(32)))
+            for name in ("etc/hosts", "etc/motd", "etc/os-release"):
+                files[name] = (0o644, hashlib.sha256((root / name).read_bytes()).digest())
+            check_files(files, expected)
+            with self.assertRaisesRegex(ValueError, "extra"):
+                check_files(files | {"lib/libplugin.so": (0o644, bytes(32))}, expected)
+            with self.assertRaisesRegex(ValueError, "missing"):
+                check_files(files, expected | TEST_FILES)
+            with self.assertRaisesRegex(ValueError, "mode"):
+                check_files(files | {"bin/init": (0o644, bytes(32))}, expected)
+            with self.assertRaisesRegex(ValueError, "wrong config"):
+                check_files(files | {"etc/hosts": (0o644, bytes(32))}, expected)
+
     def test_media_inputs(self):
         with tempfile.TemporaryDirectory() as root, patch("media_fixtures.subprocess.run") as run:
             folder = Path(root) / "new media"
@@ -162,7 +211,7 @@ class Checks(unittest.TestCase):
 
     def test_guest_markers(self):
         # Catch forgotten registration before waiting for a two-boot QEMU run.
-        guest = Path(__file__).resolve().parents[1] / "user" / "tests"
+        guest = Path(__file__).resolve().parents[1] / "userspace" / "tests"
         support = (guest / "support.zig").read_text(encoding="utf-8")
         count = int(re.search(r"pub const count = (\d+);", support)[1])
         ids = {int(n) for p in guest.glob("*.zig")
@@ -170,14 +219,14 @@ class Checks(unittest.TestCase):
         self.assertEqual(ids, set(range(1, count + 1)))
         # Actual order, per-boot alternatives and title prefixes stay independently
         # checked by the host against the guest transcript.
-        report = (guest.parents[1] / "tools" / "suite_report.zig").read_text(encoding="utf-8")
+        report = (guest.parents[1] / "tools" / "qemu" / "suite_report.zig").read_text(encoding="utf-8")
         titles = report.split("pub fn mismatch(", 1)[1].split("return check(output", 1)[0]
         self.assertEqual(len(re.findall(r'(?m)^\s*(?:if \(.+\) )?".*",\s*$', titles)), count)
 
     def test_scope(self):
         self.assertEqual(scope(["README.md", "docs/guide.md"], False), "docs")
         self.assertEqual(scope(["scripts/check_docs.py"], False), "host")
-        for path in ["build.zig", "user/apps/init.zig", "src/main.zig", ".github/workflows/ci.yml", "unknown"]:
+        for path in ["build.zig", "userspace/init/main.zig", "kernel/main.zig", ".github/workflows/ci.yml", "unknown"]:
             self.assertEqual(scope(["README.md", path], False), "integration")
         self.assertEqual(scope([], True), "full")
 

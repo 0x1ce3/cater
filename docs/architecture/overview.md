@@ -1,70 +1,88 @@
-# Cater Kernel Architecture
+# Cater architecture
 
-## 1. Design Philosophy
+## 1. System components
 
-Cater keeps architecture registers and board-specific addresses out of core subsystems. Each subsystem must work across multiple CPUs.
+Cater boots on 64-bit RISC-V, Arm and x86. The [build graph](../../build.zig)
+combines the [Cater Kernel](../../kernel/main.zig), a user archive and the
+[Limine menu](../../config/limine.conf) on a GPT disk. The archive supplies
+the [default files](../../config/rootfs/etc/), [PID 1](../../userspace/init/),
+the [shell](../../userspace/shell/), commands, services and Linux runtimes.
 
-Four foundational invariants govern every module in the tree:
+[Public definitions](../../abi/mod.zig) are a separate Zig module,
+`cater_abi`. The [Cater SDK](../../userspace/sdk/cater.zig) exposes them as
+`cater.abi` and adds the `cater.posix` and `cater.native` wrappers. Linux
+binaries use the [Linux ABI](../userspace/linux-abi.md) directly. The two
+interfaces share process resources. The [Cater Native ABI](../userspace/native-abi.md)
+uses call numbers at or above `0xCA7E_0000`.
 
-1. **Strict Layering**: Every source directory belongs to one of five architectural layers (`L0`–`L4`). Imports may only point downward (`L(n) -> L(k)` where `k <= n`), with upward interaction restricted to VTables, callbacks, or trap dispatch hooks.
-2. **Object & Capability Uniformity**: Kernel resources (`Thread`, `Process`, `FileObject`, `VmObject`, `VmAddressRegion`, `Channel`, and future `Port`) share an intrusive `ob.ObjectHeader` (reference counting, globally unique `koid`, runtime type tag, destroy VTable) and are accessed across privilege boundaries via generation-tagged capability handles (`ob.HandleTable`).
-3. **64-Bit Higher-Half + HHDM**: All targets are 64-bit MMU platforms (`riscv64`, `aarch64` and `x86_64`, with `loongarch64` planned). Physical RAM is linearly mapped into the Higher-Half Direct Map (HHDM), eliminating 32-bit `HIGHMEM` temporary mapping complexity.
-4. **Day-1 SMP**: Per-CPU contexts (`ke.PerCpu`), lock-rank discipline (`ke.sync.lock_order`), atomic refcounting, and cross-CPU IPIs are built into the foundation rather than retrofitted later.
+## 2. Kernel layers
 
-## 2. Layered System Topology
+A kernel implementation may import its own layer and lower layers. Callbacks,
+operation tables and trap hooks carry notifications in the other direction.
+The high-level assembly code lives at the kernel entry point and in
+[startup](../../kernel/startup/). The ABI is a leaf dependency available
+to all layers.
 
-```text
-+-------------------------------------------------------------------------+
-| Userspace (apps, SDK and guest tests use the shared cater_abi module)   |
-|   - /bin/init, sh, svc, ls, cat, cp, cmp, find, mmap, truncate, echo     |
-|   - /bin/lspci, threads, fdcat, events, timeout, time, prlimit, ps      |
-|   - /bin/taskset, nice, renice, chrt, tty, setsid, utest                 |
-|   - /bin/ping, netinfo, netstat, nslookup, httpget                      |
-|   - /bin/echod, muxd, tcp, udp, udpechod                                |
-+-------------------------------------------------------------------------+
-| Layer 4: Dual ABI Personalities (src/personalities/)                    |
-|   - posix_linux  (<  0xCA7E_0000: Linux target-specific syscalls)       |
-|   - cater_native (>= 0xCA7E_0000: Capability / VMO / Channel / Spawn)   |
-+-------------------------------------------------------------------------+
-| Layer 3: Subsystems and drivers (src/subsystems, src/drivers)           |
-|   - proc: Process lifecycle, FdTable, W^X ELF64 loader, CoW fork/exec   |
-|   - procfs: Process records, task directories and descriptor links      |
-|   - vfs:  FileObject, tarfs, media, devfs, FatFs, ext, pipe             |
-|   - net:  Ethernet, ARP, IPv4, ICMP, DHCP, UDP and TCP sockets          |
-|   - drivers: FDT/ACPI, PLIC/AIA/GICv3/APIC, UART, Flanterm, VirtIO      |
-+-------------------------------------------------------------------------+
-| Layer 2: Object, Memory & IPC Core (src/ob, src/mm, src/ipc)            |
-|   - ob:  ObjectHeader, Rights bitmask, generation-tagged HandleTable    |
-|   - mm:  Typed Addr, Buddy PMM, Slab, VMO/VMAR, CoW AddressSpace,       |
-|          privileged HHDM usercopy                                       |
-|   - ipc: Paired bidirectional Channel (payload bytes + Handle transfer) |
-+-------------------------------------------------------------------------+
-| Layer 1: Microkernel Core (src/ke/)                                     |
-|   - percpu: Per-CPU control block bound to a dedicated CPU register     |
-|   - sync:   Lock ranks, IrqSpinLock, WaitQueue, Mutex                   |
-|   - sched:  Per-CPU weighted scheduling, root switch, SMP safe reaping  |
-|   - time:   Monotonic clock & periodic preemption ticks                 |
-|   - diag:   Dual-sink structured logger & FP/ELF symbol panic unwinder  |
-+-------------------------------------------------------------------------+
-| Layer 0: Shared ABI, Boot & Dual-Layer HAL (src/abi, src/boot, src/hal) |
-|   - abi:  Shared kernel <-> user POSIX & Cater Native wire definitions  |
-|   - boot: Limine v11 adapter -> BootInfo (memmap, MP, modules, cmdline) |
-|   - hal:  Comptime-verified CPU/ISA contract (arch/<arch>/... )         |
-+-------------------------------------------------------------------------+
-```
+| Layer | Directories under `kernel/` | Responsibility |
+| --- | --- | --- |
+| L0 | `lib`, `boot`, `hal` | Freestanding utilities, neutral boot records and CPU operations |
+| L1 | `core` | Per-CPU state, synchronization, scheduling, time, logging and panic handling |
+| L2 | `memory`, `objects`, `ipc` | Physical frames, heap, address spaces, reference counting, capability handles and channels |
+| L3 | `drivers`, `fs`, `net`, `process`, `tty` | Discovered devices, filesystems, networking, process lifetime and terminals |
+| L4 | `syscalls/linux`, `syscalls/native` | User memory validation, argument conversion and dispatch |
+
+The kernel runs in the higher half. Physical RAM has a linear direct mapping.
+Typed physical and virtual addresses distinguish the two views. Each user
+process has a separate address space except during a bounded `vfork` handoff.
+A generation-tagged handle names a reference-counted object with explicit
+rights. See [SMP and lock ordering](concurrency-and-smp.md) for the scheduler
+barrier, the seven lock ranks and cross-CPU lifetime rules.
 
 ## 3. Subsystem boundaries
 
-Cater separates kernel mechanisms, services and system call interfaces.
+- **Boot and CPU startup.** [Limine](../../kernel/boot/limine.zig) translates
+  boot records and owns the release protocol. A [CPU descriptor](../../kernel/hal/cpu.zig)
+  carries a start callback. The target HAL installs its registers, page table
+  and stack before invoking the common secondary entry point.
+- **Scheduling.** [Kernel startup](../../kernel/main.zig) installs a
+  [read-only service table](../../kernel/core/sched/resources.zig). The
+  scheduler can switch roots and retire guarded stacks without importing
+  the memory manager. A thread must be off its CPU before its stack is freed.
+- **Files.** [Mount assembly](../../kernel/startup/mounts.zig) connects the
+  root archive, temporary volume, devices, procfs and discovered disks.
+  It binds console and PTY operations to devfs and supplies typed snapshots
+  to procfs. [Process inspection](../../kernel/process/inspect.zig) pins task
+  resources and checks live identity. Procfs owns names and presentation.
+  VFS operates on vnodes. [FileObject](../../kernel/fs/vfs/file_object.zig)
+  owns cursor and final-close semantics. Weak observers synchronize with
+  release at rank 3. Pipes implement the vnode offer operation. File events
+  take node information without importing the open file implementation.
+- **Processes and terminals.** The [process table](../../kernel/process/table.zig)
+  owns task and session state. The terminal embeds its control record and
+  [PID 1 startup](../../kernel/startup/userspace.zig) passes it to the loader.
+  Session transitions share the process lifecycle lock.
+- **Networking.** [Interface state](../../kernel/net/interface.zig) holds
+  the published links, port tables and network mutex. [Address helpers](../../kernel/net/ip_address.zig)
+  operate on snapshots. TCP stream operations and local socket owners supply
+  transport-specific callbacks.
+- **System calls.** [Argument copying](../../kernel/syscalls/exec_args.zig)
+  takes bounded snapshots of user strings. Both dispatchers keep their own
+  errors, numbering and return conventions. The [file descriptor table](../../kernel/process/fd_table.zig) validates full-width register values before either interface narrows an index.
 
-- **Core (L0–L2)** provides scheduling, memory, objects, handles and channels.
-- **Subsystems (L3)** implement file and process operations. Drivers discover hardware through the device tree or ACPI.
-- **System calls (L4)** translate Linux and Cater ABI requests into operations on these shared resources.
+## 4. Host tools and checks
 
-[Kernel startup](../../src/main.zig) supplies the scheduler with a [read-only service table](../../src/ke/sched/resources.zig) containing the allocator, kernel root, guarded stack operations and secondary CPU initialization. The VMAR holds the stack VMO until the owning thread is off its CPU. The logger receives a device callback. The HAL reports unexpected interrupts through a trap hook and passes fatal register dumps to the emergency panic handler.
+[Offline disk tools](../../tools/disk/) provide their own device and allocator.
+[Disk formats](../../kernel/disk_formats.zig) expose only codecs, on-disk
+records and the block contract. Live mounts, scheduling, device discovery and
+VM state stay outside the host build. Image builders, QEMU fixtures, source
+checks and cache maintenance each have a separate owner in [tools](../../tools/).
 
-The [host layer test](../../tools/layers.zig) scans Zig source tokens on every `zig build test`. It checks relative imports against this graph, keeps user modules separate and rejects direct `builtin.cpu.arch` switches in architecture-independent kernel code. The test runs with the repository root as its working directory. Kernel startup and host test roots assemble multiple layers.
-
-## 4. Roadmap
-
-See the [Cater Kernel roadmap](../roadmap.md) for completed milestones, available features, verification status and planned work.
+Every `zig build test` runs an [uncached scanner](../../tools/checks/layers.zig)
+from the project root. It tokenizes Zig imports in the build, ABI, kernel,
+userspace and tools, normalizes relative paths and follows named modules.
+It checks files across all target alternatives, then repeats cycle detection
+at every directory depth. This catches mutual imports between subsystems and
+between nested modules even when the edges use unrelated files. Neither
+syscall personality may import the other. The scanner also checks layer
+direction, offline disk dependencies and the separation of applications and tests.
+See [test profiles](../development/testing.md) and the [roadmap](../roadmap.md).

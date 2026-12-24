@@ -1,6 +1,6 @@
 # Cater documentation
 
-Start with [building and booting the kernel](getting-started.md).
+Start with [building and booting Cater](getting-started.md).
 Read the [distribution instructions](../DISTRIBUTION.md) before releasing binaries.
 The [capability matrix](capabilities.md) pairs example commands with known limits.
 
@@ -38,7 +38,7 @@ Read the [architecture overview](architecture/overview.md) first. The design not
 - [Terminal control](userspace/terminal.md)
 - [Files, polling and event descriptors](userspace/files.md)
 - [Local, IPv4 and IPv6 sockets](userspace/sockets.md)
-- [SDK entry point](../user/lib/cater.zig) and [shared ABI](../src/abi/mod.zig)
+- [SDK entry point](../userspace/sdk/cater.zig) and [shared ABI](../abi/mod.zig)
 
 ## Development
 

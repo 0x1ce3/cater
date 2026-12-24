@@ -2,7 +2,7 @@
 
 ## Local socket pairs
 
-Use [`socketpair`](https://man7.org/linux/man-pages/man2/socketpair.2.html) with `AF_UNIX`, protocol zero and a type below. Both descriptors refer to independent endpoints. Add `SOCK_NONBLOCK` or `SOCK_CLOEXEC` at creation. Both address queries return only the two-byte family for an unnamed pair. The [SDK](../../user/lib/local.zig) and [`fdcat`](../guides/networking.md#local-sockets) show the complete exchange.
+Use [`socketpair`](https://man7.org/linux/man-pages/man2/socketpair.2.html) with `AF_UNIX`, protocol zero and a type below. Both descriptors refer to independent endpoints. Add `SOCK_NONBLOCK` or `SOCK_CLOEXEC` at creation. Both address queries return only the two-byte family for an unnamed pair. The [SDK](../../userspace/sdk/local.zig) and [`fdcat`](../guides/networking.md#local-sockets) show the complete exchange.
 
 | Type | Data and boundaries |
 | --- | --- |
@@ -11,7 +11,7 @@ Use [`socketpair`](https://man7.org/linux/man-pages/man2/socketpair.2.html) with
 
 Each direction holds eight segments. A full queue applies backpressure. `O_NONBLOCK` and `MSG_DONTWAIT` return `EAGAIN` when an operation would wait. `SO_RCVTIMEO` and `SO_SNDTIMEO` use relative timevals. An interrupted timed wait returns `EINTR` even with `SA_RESTART`. Use `ppoll` to observe data, space, peer write shutdown (`POLLRDHUP`) and hangup. A closed read direction prevents further peer sends. Already buffered messages remain readable. Suppress `SIGPIPE` on a failed send with `MSG_NOSIGNAL`.
 
-[Local control messages](https://man7.org/linux/man-pages/man7/unix.7.html) use `SOL_SOCKET`. [Message dispatch](../../src/personalities/messages.zig) passes the following operations to the [control parser](../../src/personalities/local_controls.zig) and [transport](../../src/subsystems/net/local.zig).
+[Local control messages](https://man7.org/linux/man-pages/man7/unix.7.html) use `SOL_SOCKET`. [Message dispatch](../../kernel/syscalls/linux/messages.zig) passes the following operations to the [control parser](../../kernel/syscalls/linux/local_controls.zig) and [transport](../../kernel/net/socket/local.zig).
 
 - `SCM_RIGHTS` shares the same open file description, including its offset and status flags. Send up to 64 descriptors within 1024 bytes of control data. One invalid number fails the whole send. Cyclic socket references fail with `ELOOP`. Exceeding the 64-queue traversal bound gives `ENOBUFS`.
 - `SO_PEERCRED` reports the peer identity at pair creation. Enable `SO_PASSCRED` to receive the actual sender's `SCM_CREDENTIALS` after a fork. Explicit credentials must match the caller's process ID and the single supported UID and GID, both zero. A mismatch gives `EPERM`.
@@ -20,7 +20,7 @@ Each direction holds eight segments. A full queue applies backpressure. `O_NONBL
 
 ## Named local sockets
 
-Open `socket(AF_UNIX, type, 0)` with any of the three [pair types](#local-socket-pairs). Both forms support descriptor passing and the same queue limits. See [Linux local addresses](https://man7.org/linux/man-pages/man7/unix.7.html), the [Cater SDK](../../user/lib/local.zig) and [shell examples](../guides/networking.md#local-sockets).
+Open `socket(AF_UNIX, type, 0)` with any of the three [pair types](#local-socket-pairs). Both forms support descriptor passing and the same queue limits. See [Linux local addresses](https://man7.org/linux/man-pages/man7/unix.7.html), the [Cater SDK](../../userspace/sdk/local.zig) and [shell examples](../guides/networking.md#local-sockets).
 
 | Address | Binding and lifetime |
 | --- | --- |
@@ -38,11 +38,11 @@ The SDK exposes `local.Address.abstract` and `local.Address.pathname`, `local.so
 
 ## Network interfaces
 
-Cater uses [stable names and indexes](../../src/abi/net_link.zig) for [up to four Ethernet adapters and loopback](../guides/networking.md#multiple-network-interfaces). The [Linux interface queries](https://man7.org/linux/man-pages/man7/netdevice.7.html) accept a 40-byte `ifreq`. Use `SIOCGIFINDEX` and `SIOCGIFNAME` to convert a name or number. `SIOCGIFFLAGS`, `SIOCGIFMTU`, `SIOCGIFTXQLEN`, `SIOCGIFHWADDR`, `SIOCGIFADDR`, `SIOCGIFNETMASK` and `SIOCGIFBRDADDR` return current values. `SIOCGIFCONF` uses a 16-byte `ifconf`. A null buffer asks for the number of bytes needed. A short buffer gets only complete IPv4 records. An unknown interface returns `ENODEV`.
+Cater uses [stable names and indexes](../../abi/net_link.zig) for [up to four Ethernet adapters and loopback](../guides/networking.md#multiple-network-interfaces). The [Linux interface queries](https://man7.org/linux/man-pages/man7/netdevice.7.html) accept a 40-byte `ifreq`. Use `SIOCGIFINDEX` and `SIOCGIFNAME` to convert a name or number. `SIOCGIFFLAGS`, `SIOCGIFMTU`, `SIOCGIFTXQLEN`, `SIOCGIFHWADDR`, `SIOCGIFADDR`, `SIOCGIFNETMASK` and `SIOCGIFBRDADDR` return current values. `SIOCGIFCONF` uses a 16-byte `ifconf`. A null buffer asks for the number of bytes needed. A short buffer gets only complete IPv4 records. An unknown interface returns `ENODEV`.
 
-Use [`SO_BINDTODEVICE`](https://man7.org/linux/man-pages/man7/socket.7.html) with a name or `SO_BINDTOIFINDEX` with a 32-bit index on IPv4 and IPv6 datagram and stream sockets. Set the option before binding, joining a group or opening a connection. An empty name or zero index clears it. Once a port or membership exists the selection is fixed. Aliases refer to the same setting. Reading a name requires space for `IFNAMSIZ` and returns the length including NUL, or zero for automatic placement. [SDK calls](../../user/lib/posix.zig) `bindInterface` and `boundInterface` use indexes. A packet selector, scoped destination and explicit device must agree. An invalid combination returns `EINVAL`.
+Use [`SO_BINDTODEVICE`](https://man7.org/linux/man-pages/man7/socket.7.html) with a name or `SO_BINDTOIFINDEX` with a 32-bit index on IPv4 and IPv6 datagram and stream sockets. Set the option before binding, joining a group or opening a connection. An empty name or zero index clears it. Once a port or membership exists the selection is fixed. Aliases refer to the same setting. Reading a name requires space for `IFNAMSIZ` and returns the length including NUL, or zero for automatic placement. [SDK calls](../../userspace/sdk/posix.zig) `bindInterface` and `boundInterface` use indexes. A packet selector, scoped destination and explicit device must agree. An invalid combination returns `EINVAL`.
 
-[Network records](https://man7.org/linux/man-pages/man5/proc_pid_net.5.html) are available under `/proc/net`, `/proc/self/net` and the corresponding live process and task directories. Each open captures one [immutable sample](../../src/subsystems/procfs/network.zig). Seeking to zero rereads the same sample. Reopen to refresh it. All tasks share the boot network.
+[Network records](https://man7.org/linux/man-pages/man5/proc_pid_net.5.html) are available under `/proc/net`, `/proc/self/net` and the corresponding live process and task directories. Each open captures one [immutable sample](../../kernel/fs/procfs/network.zig). Seeking to zero rereads the same sample. Reopen to refresh it. All tasks share the boot network.
 
 | File | Contents |
 | --- | --- |
@@ -54,9 +54,9 @@ Use [`SO_BINDTODEVICE`](https://man7.org/linux/man-pages/man7/socket.7.html) wit
 
 ## Linux route netlink
 
-Use `socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE)` or `SOCK_DGRAM`. The [routing socket](../../src/subsystems/net/netlink_socket.zig) supports kernel unicast and read-only discovery. A bind to port zero, a connect or the first send assigns a unique port ID, preferring the process ID. A port belongs to the open socket across `dup` and `fork`. Closing the last reference releases it and any queued replies. The kernel peer has port zero and no groups.
+Use `socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE)` or `SOCK_DGRAM`. The [routing socket](../../kernel/net/netlink/socket.zig) supports kernel unicast and read-only discovery. A bind to port zero, a connect or the first send assigns a unique port ID, preferring the process ID. A port belongs to the open socket across `dup` and `fork`. Closing the last reference releases it and any queued replies. The kernel peer has port zero and no groups.
 
-The [shared ABI](../../src/abi/netlink.zig) follows the [Linux netlink envelope](https://man7.org/linux/man-pages/man7/netlink.7.html) and [routing messages](https://man7.org/linux/man-pages/man7/rtnetlink.7.html). Integer fields are native-endian except for IP address bytes. Start each message and attribute at a four-byte boundary. Set `NLM_F_REQUEST` and choose a sequence number. Use `NLM_F_DUMP` to enumerate a table. A one-byte family selector also works for dumps. Family zero includes both address families.
+The [shared ABI](../../abi/linux/netlink.zig) follows the [Linux netlink envelope](https://man7.org/linux/man-pages/man7/netlink.7.html) and [routing messages](https://man7.org/linux/man-pages/man7/rtnetlink.7.html). Integer fields are native-endian except for IP address bytes. Start each message and attribute at a four-byte boundary. Set `NLM_F_REQUEST` and choose a sequence number. Use `NLM_F_DUMP` to enumerate a table. A one-byte family selector also works for dumps. Family zero includes both address families.
 
 | Request | Single query | Returned data |
 | --- | --- | --- |
@@ -69,7 +69,7 @@ For a [multipart reply](https://docs.kernel.org/userspace-api/netlink/intro.html
 
 A send accepts up to 1024 bytes of complete messages. Malformed envelopes fail with `EINVAL` and oversized sends with `EMSGSIZE`. Each socket queues four transactions. Each transaction fits 6144 bytes and 32 datagrams. Capacity failure returns `ENOBUFS` without queuing a partial transaction. A 2048-byte receive buffer holds any one datagram. A shorter receive discards its unread tail unless `MSG_PEEK` is set. `MSG_TRUNC` can request the full length. A failed copy leaves the datagram available. Readiness, nonblocking I/O, `SO_RCVTIMEO`, vectors and message batches use the same queue.
 
-[Static and dynamic musl](../../user/linux/netlink.c) use this interface for `if_nameindex` and `getifaddrs`. The [Cater SDK](../../user/lib/routes.zig) exposes `routes.list(family, index, out)` and `routes.lookup(destination, index)`. Zero selects the automatic interface or all interfaces for a list. The [command examples](../guides/networking.md#route-queries) compare `netinfo -r` with BusyBox `ip`.
+[Static and dynamic musl](../../userspace/probes/linux/netlink.c) use this interface for `if_nameindex` and `getifaddrs`. The [Cater SDK](../../userspace/sdk/routes.zig) exposes `routes.list(family, index, out)` and `routes.lookup(destination, index)`. Zero selects the automatic interface or all interfaces for a list. The [command examples](../guides/networking.md#route-queries) compare `netinfo -r` with BusyBox `ip`.
 
 ## Local IPv4 addresses
 
@@ -79,7 +79,7 @@ A [local address](https://man7.org/linux/man-pages/man7/ip.7.html) and a port fo
 
 ## IPv4 stream sockets
 
-The [POSIX SDK](../../user/lib/posix.zig) supports blocking and nonblocking IPv4 TCP clients and [servers](#tcp-listeners). The syscall numbers follow the [Linux generic syscall table](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/unistd.h). See [httpget](../../user/apps/httpget.zig) for a complete caller.
+The [POSIX SDK](../../userspace/sdk/posix.zig) supports blocking and nonblocking IPv4 TCP clients and [servers](#tcp-listeners). The syscall numbers follow the [Linux generic syscall table](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/unistd.h). See [httpget](../../userspace/apps/network/httpget.zig) for a complete caller.
 
 1. Call [`socket`](https://man7.org/linux/man-pages/man2/socket.2.html) with `AF_INET`, `SOCK_STREAM` and protocol `0` or `IPPROTO_TCP`. Add `SOCK_CLOEXEC` to close this descriptor on a successful `execve`. Add `SOCK_NONBLOCK` to enable [nonblocking I/O](files.md#descriptor-flags-and-readiness).
 2. Build the peer with `SockAddrIn.init(address, port)` and pass its address to [`connect`](https://man7.org/linux/man-pages/man2/connect.2.html). Both constructor inputs use host byte order. The 16-byte [IPv4 address structure](https://man7.org/linux/man-pages/man7/ip.7.html) contains a native-endian family, a big-endian port and address, and eight padding bytes. The raw syscall copies 16 to 128 bytes and decodes the first 16.
@@ -96,7 +96,7 @@ The interface supports up to 16 TCP flows across native clients, POSIX clients a
 
 ### Stream messages
 
-`send` and `recv` in the [SDK](../../user/lib/posix.zig) use `sendto` and `recvfrom` with null address arguments. TCP already has a peer. A supplied send destination with nonzero length returns `EISCONN`. The output source length is zero. `MSG_DONTWAIT` applies only to this call, including through aliases. Sends accept `MSG_NOSIGNAL` to report `EPIPE` without delivering `SIGPIPE`. Receives accept `MSG_PEEK` to inspect the current prefix without consuming it or granting window credit.
+`send` and `recv` in the [SDK](../../userspace/sdk/posix.zig) use `sendto` and `recvfrom` with null address arguments. TCP already has a peer. A supplied send destination with nonzero length returns `EISCONN`. The output source length is zero. `MSG_DONTWAIT` applies only to this call, including through aliases. Sends accept `MSG_NOSIGNAL` to report `EPIPE` without delivering `SIGPIPE`. Receives accept `MSG_PEEK` to inspect the current prefix without consuming it or granting window credit.
 
 `sendmsg` and `recvmsg` use the same `MsgHdr` and 64-vector bound as UDP. A TCP call may stop anywhere in a vector, including at the end of the contiguous receive ring span. A send gathers at most 4096 bytes. A receive publishes the payload and all result fields before consuming bytes. A bad destination can leave partial copies in user memory, but a retry still sees the original bytes. A successful TCP receive clears the source length, control length and flags. Unsupported flags and outgoing ancillary data return `EOPNOTSUPP`.
 
@@ -104,7 +104,7 @@ For `sendmmsg` and `recvmmsg`, up to 64 entries share one retained socket. The r
 
 ## TCP listeners
 
-The [echo server](../../user/apps/echod.zig) demonstrates the complete passive open path. The syscall numbers follow the [Linux generic table](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/unistd.h). The SDK uses the same `SockAddrIn` representation for active and passive opens.
+The [echo server](../../userspace/services/echod.zig) demonstrates the complete passive open path. The syscall numbers follow the [Linux generic table](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/unistd.h). The SDK uses the same `SockAddrIn` representation for active and passive opens.
 
 1. Open `socket(AF_INET, SOCK_STREAM, 0)`. Use `bind` to select a local IPv4 address or `INADDR_ANY`. Port zero requests an ephemeral port. A nonlocal address returns `EADDRNOTAVAIL` and a conflicting binding returns `EADDRINUSE`. TCP and UDP have separate port spaces. A client can also bind before `connect`.
 2. Call `listen(fd, backlog)`. An unbound socket gets an ephemeral port automatically. Cater supports eight explicit TCP bindings and clamps the queue limit to 1–16. A new limit leaves existing children queued. Use `getsockname` to discover the port.
@@ -132,23 +132,23 @@ The common [socket options](https://man7.org/linux/man-pages/man7/socket.7.html)
 
 Use `socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP)` or protocol zero. Stream calls accept the same [address layout](#ipv6-datagram-sockets) as UDP. Bind to `::` for all local IPv6 addresses. A link-local peer needs the Ethernet zone, which can also come from an explicit link-local bind. IPv4-mapped addresses are unsupported. `IPV6_V6ONLY` returns one and accepts one before binding or connecting. `IPV6_MTU` on a connected stream reports the local or advertised link MTU. `SO_DOMAIN` stays `AF_INET6` across `accept4`.
 
-The [shared stream implementation](../../src/subsystems/net/socket.zig) preserves [listener semantics](#tcp-listeners), vector I/O, `MSG_PEEK`, timeouts and half-close. A nonblocking connect returns `EINPROGRESS` while [neighbor discovery](../subsystems/networking.md#ipv6-discovery-and-routing) or the handshake proceeds. Wait for writability or error and read `SO_ERROR`. A failed copy preserves that error for a later read. A missed neighbor yields `EHOSTUNREACH`, an unavailable route yields `ENETUNREACH` and a peer refusing a SYN yields `ECONNREFUSED`. The two families have independent port reservations and each has room for eight bindings and 16 streams. A connection within the guest uses two stream slots.
+The [shared stream implementation](../../kernel/net/socket/mod.zig) preserves [listener semantics](#tcp-listeners), vector I/O, `MSG_PEEK`, timeouts and half-close. A nonblocking connect returns `EINPROGRESS` while [neighbor discovery](../subsystems/networking.md#ipv6-discovery-and-routing) or the handshake proceeds. Wait for writability or error and read `SO_ERROR`. A failed copy preserves that error for a later read. A missed neighbor yields `EHOSTUNREACH`, an unavailable route yields `ENETUNREACH` and a peer refusing a SYN yields `ECONNREFUSED`. The two families have independent port reservations and each has room for eight bindings and 16 streams. A connection within the guest uses two stream slots.
 
-The [SDK](../../user/lib/posix.zig) provides `bind6`, `connect6`, `accept6`, `getsockname6` and `getpeername6`. The [Endpoint union](../../user/lib/inet.zig) builds and parses numeric socket addresses. `native.resolveEndpoint` also accepts hostnames and `native.resolve6` returns the first matching AAAA answer. The `resolver.lookup` result type selects A or AAAA regardless of the server family. The [command examples](../guides/networking.md#ipv6-streams-and-dns) cover both.
+The [SDK](../../userspace/sdk/posix.zig) provides `bind6`, `connect6`, `accept6`, `getsockname6` and `getpeername6`. The [Endpoint union](../../userspace/sdk/inet.zig) builds and parses numeric socket addresses. `native.resolveEndpoint` also accepts hostnames and `native.resolve6` returns the first matching AAAA answer. The `resolver.lookup` result type selects A or AAAA regardless of the server family. The [command examples](../guides/networking.md#ipv6-streams-and-dns) cover both.
 
 ## IPv6 datagram sockets
 
-Use `socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP)` or protocol zero. Each [Linux IPv6 socket](https://man7.org/linux/man-pages/man7/ipv6.7.html) uses a 28-byte `sockaddr_in6`. The port and 16 address octets are in network order. The final `sin6_scope_id` is a host-order interface index. Use the [owner's index](#network-interfaces) as the zone for a link-local address. A bound device can supply a missing zone. The [address library](../../user/lib/ipv6.zig) accepts a numeric or named suffix and emits compressed [IPv6 text](https://www.rfc-editor.org/rfc/rfc5952.html). Use `::` for a wildcard bind and `::1` for loopback. `IPV6_V6ONLY` stays enabled. Use a separate IPv4 socket for mapped destinations.
+Use `socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP)` or protocol zero. Each [Linux IPv6 socket](https://man7.org/linux/man-pages/man7/ipv6.7.html) uses a 28-byte `sockaddr_in6`. The port and 16 address octets are in network order. The final `sin6_scope_id` is a host-order interface index. Use the [owner's index](#network-interfaces) as the zone for a link-local address. A bound device can supply a missing zone. The [address library](../../userspace/sdk/ipv6.zig) accepts a numeric or named suffix and emits compressed [IPv6 text](https://www.rfc-editor.org/rfc/rfc5952.html). Use `::` for a wildcard bind and `::1` for loopback. `IPV6_V6ONLY` stays enabled. Use a separate IPv4 socket for mapped destinations.
 
-The [shared datagram implementation](../../src/subsystems/net/datagram.zig) preserves the IPv4 receive reservation, peer filtering, readiness, timeouts, shutdown and failed-copy rollback rules. IPv6 has its own 16 slots, four receive packets per file and eight memberships per socket. A membership acquired before bind reserves a slot without assigning a port. `SO_REUSEADDR` permits shared bindings when every overlapping socket opts in. `IPV6_JOIN_GROUP` and `IPV6_LEAVE_GROUP` take a 20-byte `ipv6_mreq`. `IPV6_MULTICAST_IF`, `IPV6_MULTICAST_LOOP`, `IPV6_MULTICAST_HOPS` and `IPV6_MULTICAST_ALL` control output and delivery. A zero group hop limit allows local copies only.
+The [shared datagram implementation](../../kernel/net/datagram.zig) preserves the IPv4 receive reservation, peer filtering, readiness, timeouts, shutdown and failed-copy rollback rules. IPv6 has its own 16 slots, four receive packets per file and eight memberships per socket. A membership acquired before bind reserves a slot without assigning a port. `SO_REUSEADDR` permits shared bindings when every overlapping socket opts in. `IPV6_JOIN_GROUP` and `IPV6_LEAVE_GROUP` take a 20-byte `ipv6_mreq`. `IPV6_MULTICAST_IF`, `IPV6_MULTICAST_LOOP`, `IPV6_MULTICAST_HOPS` and `IPV6_MULTICAST_ALL` control output and delivery. A zero group hop limit allows local copies only.
 
-Set `IPV6_RECVPKTINFO`, `IPV6_RECVHOPLIMIT`, `IPV6_RECVTCLASS` and `IPV6_RECVORIGDSTADDR` to receive the ingress interface, destination, hop limit, traffic class and original socket address. `SO_TIMESTAMPNS` and `SO_RXQ_OVFL` add arrival time and cumulative drops. The [SDK](../../user/lib/udp6.zig) enables these with `enableInfo` and decodes them with `receive`. Use `send` with [per-message controls](https://www.rfc-editor.org/rfc/rfc3542.html) to override `IPV6_PKTINFO`, `IPV6_HOPLIMIT` and `IPV6_TCLASS`. The same records work with `sendmmsg` and `recvmmsg`.
+Set `IPV6_RECVPKTINFO`, `IPV6_RECVHOPLIMIT`, `IPV6_RECVTCLASS` and `IPV6_RECVORIGDSTADDR` to receive the ingress interface, destination, hop limit, traffic class and original socket address. `SO_TIMESTAMPNS` and `SO_RXQ_OVFL` add arrival time and cumulative drops. The [SDK](../../userspace/sdk/udp6.zig) enables these with `enableInfo` and decodes them with `receive`. Use `send` with [per-message controls](https://www.rfc-editor.org/rfc/rfc3542.html) to override `IPV6_PKTINFO`, `IPV6_HOPLIMIT` and `IPV6_TCLASS`. The same records work with `sendmmsg` and `recvmmsg`.
 
 A cold nonblocking send returns `EAGAIN` and starts [neighbor discovery](../subsystems/networking.md#ipv6-discovery-and-routing) without retaining the payload. Wait for `POLLOUT` and retry. A missing route returns `ENETUNREACH` and a failed lookup returns `EHOSTUNREACH`. With a connected socket `IPV6_MTU` reports the link MTU. Payloads above MTU minus 48 bytes fail with `EMSGSIZE`. A port-unreachable quote matching the last connected transmission raises `ECONNREFUSED` once. Other ICMPv6 errors and path MTU discovery are not implemented.
 
 ## IPv4 datagram sockets
 
-Use `socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP)` to open a UDP socket. Protocol `0` selects UDP as well. See the [SDK wrappers](../../user/lib/posix.zig) and [DNS lookup](../../user/lib/native.zig) for a working caller. Cater implements a subset of the [Linux UDP interface](https://man7.org/linux/man-pages/man7/udp.7.html).
+Use `socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP)` to open a UDP socket. Protocol `0` selects UDP as well. See the [SDK wrappers](../../userspace/sdk/posix.zig) and [DNS lookup](../../userspace/sdk/native.zig) for a working caller. Cater implements a subset of the [Linux UDP interface](https://man7.org/linux/man-pages/man7/udp.7.html).
 
 - `bind` accepts `INADDR_ANY`, a local IPv4 address, a multicast group or a recognized broadcast address. A zero port requests an ephemeral port. `getsockname` returns the local address and port, both zero before binding. The first successful `connect`, explicit send or receive can bind an unbound socket. The binding and receive queue survive `dup` and `fork` until the final file reference is released.
 - [`sendto`](https://man7.org/linux/man-pages/man2/sendto.2.html) takes an optional destination `SockAddrIn` and accepts `MSG_DONTWAIT` and `MSG_NOSIGNAL`. A successful call sends one complete datagram of 0 to 1472 bytes. Larger messages return `EMSGSIZE`. A blocking ARP miss may wait up to one second for the next hop. With `O_NONBLOCK` or `MSG_DONTWAIT`, a cold route triggers an ARP request and returns `EAGAIN` without queuing the payload. Wait for `POLLOUT` before retrying. Sending never waits for the peer's application to respond.
@@ -159,7 +159,7 @@ The [port table](../subsystems/networking.md#udp-sockets) rejects conflicting bi
 
 ### Broadcast and multicast
 
-The [Cater SDK](../../user/lib/udp.zig) accepts addresses in host order. Linux callers pass IPv4 addresses in network byte order and interface indexes in native order. A port can be shared only when all overlapping sockets enable [`SO_REUSEADDR`](https://man7.org/linux/man-pages/man7/socket.7.html) before the conflicting bind. Use `cater.udp.reuseAddress` to set this flag. Unicast picks one eligible receiver. Broadcast and multicast can reach several independent queues.
+The [Cater SDK](../../userspace/sdk/udp.zig) accepts addresses in host order. Linux callers pass IPv4 addresses in network byte order and interface indexes in native order. A port can be shared only when all overlapping sockets enable [`SO_REUSEADDR`](https://man7.org/linux/man-pages/man7/socket.7.html) before the conflicting bind. Use `cater.udp.reuseAddress` to set this flag. Unicast picks one eligible receiver. Broadcast and multicast can reach several independent queues.
 
 | Option | Behavior |
 | --- | --- |
@@ -172,11 +172,11 @@ The [Cater SDK](../../user/lib/udp.zig) accepts addresses in host order. Linux c
 
 All `IP_*` options use `IPPROTO_IP`. Use a [device index](#network-interfaces) or a local unicast address to select an interface. Automatic selection uses the bound unicast source when sending, then the leased Ethernet address if available, falling back to loopback. An unknown or inconsistent index returns `ENODEV`. An unavailable address returns `EADDRNOTAVAIL`. Each descriptor alias shares the same outgoing settings and up to eight group/interface pairs. A pre-bind join occupies one UDP table entry but leaves the port at zero. A duplicate join returns `EADDRINUSE`, a missing membership returns `EADDRNOTAVAIL` on leave and a full list returns `ENOBUFS`. Final close releases the subscriptions.
 
-For group traffic `IP_PKTINFO` supplies the receiving unicast address in `ipi_spec_dst` and the actual destination in `ipi_addr`. `IP_RECVORIGDSTADDR` preserves the destination and port. Use [`netstat -g`](../guides/networking.md#broadcast-and-multicast) to see these bindings. The native `udpGroups` and `groupStats` calls return independent snapshots. [Packet delivery](../subsystems/networking.md#ipv4-group-delivery) and [both musl probes](../../user/linux/groups.c) cover the error paths and filtering rules.
+For group traffic `IP_PKTINFO` supplies the receiving unicast address in `ipi_spec_dst` and the actual destination in `ipi_addr`. `IP_RECVORIGDSTADDR` preserves the destination and port. Use [`netstat -g`](../guides/networking.md#broadcast-and-multicast) to see these bindings. The native `udpGroups` and `groupStats` calls return independent snapshots. [Packet delivery](../subsystems/networking.md#ipv4-group-delivery) and [both musl probes](../../userspace/probes/linux/groups.c) cover the error paths and filtering rules.
 
 ### Connected UDP
 
-The [`udp` client](../../user/apps/udp.zig) uses `connect` and `sendmsg`, followed by `read` or `recvmsg`. See the [two-way demo](../guides/networking.md#udp-client-and-server) for host and guest commands.
+The [`udp` client](../../userspace/apps/network/udp.zig) uses `connect` and `sendmsg`, followed by `read` or `recvmsg`. See the [two-way demo](../guides/networking.md#udp-client-and-server) for host and guest commands.
 
 1. Use [`connect`](https://man7.org/linux/man-pages/man2/connect.2.html) with a valid IPv4 destination and nonzero port. This operation selects a peer without sending a handshake. A wildcard binding reports the selected source address while connected. `getpeername` returns the selected peer.
 2. `write`, `writev`, or a send without a destination uses the selected peer. An explicit `sendto` or `sendmsg` destination overrides it for that packet alone. Only incoming datagrams matching both peer address and port enter the receive queue. A valid empty packet is readable and consumes one receive operation.
@@ -185,7 +185,7 @@ The [`udp` client](../../user/apps/udp.zig) uses `connect` and `sendmsg`, follow
 
 ### Vectors and batches
 
-Each [`MsgHdr`](../../src/abi/posix.zig) contains a pointer to at most 64 `IoVec` entries. `IoVec.input` and `IoVec.output` wrap user buffers. [`sendmsg`](https://man7.org/linux/man-pages/man2/sendmsg.2.html) gathers one datagram. The combined payload must fit 1472 bytes. [`recvmsg`](https://man7.org/linux/man-pages/man2/recvmsg.2.html) scatters one packet and updates the optional source length. Short buffers set `msg_flags` to `MSG_TRUNC`. Pass `MSG_TRUNC` as an input flag to return the original length. `MSG_PEEK` retains the packet. A fault copying a later vector or result field also retains the packet. The optional control buffer carries [per-message IPv4 options](#udp-control-messages).
+Each [`MsgHdr`](../../abi/linux/mod.zig) contains a pointer to at most 64 `IoVec` entries. `IoVec.input` and `IoVec.output` wrap user buffers. [`sendmsg`](https://man7.org/linux/man-pages/man2/sendmsg.2.html) gathers one datagram. The combined payload must fit 1472 bytes. [`recvmsg`](https://man7.org/linux/man-pages/man2/recvmsg.2.html) scatters one packet and updates the optional source length. Short buffers set `msg_flags` to `MSG_TRUNC`. Pass `MSG_TRUNC` as an input flag to return the original length. `MSG_PEEK` retains the packet. A fault copying a later vector or result field also retains the packet. The optional control buffer carries [per-message IPv4 options](#udp-control-messages).
 
 [`sendmmsg`](https://man7.org/linux/man-pages/man2/sendmmsg.2.html) and [`recvmmsg`](https://man7.org/linux/man-pages/man2/recvmmsg.2.html) process up to 64 `MMsgHdr` entries in order. Each entry represents a separate datagram. The return value counts completed messages, including empty ones. Each `msg_len` records a byte count. On partial success retry only the unprocessed suffix. An error on the first message returns a negative errno.
 
@@ -193,7 +193,7 @@ The optional relative `Timespec` is an input shared by the entire receive batch.
 
 ### UDP control messages
 
-The [SDK](../../user/lib/udp.zig) provides `cater.udp.send`, `enableInfo` and `receive`. A [Linux control message](https://man7.org/linux/man-pages/man3/cmsg.3.html) has a 16-byte header followed by its payload. Headers start at eight-byte offsets. Use `CMSG_SPACE` to allocate and `CMSG_LEN` for the length in the header. The [ABI reader and writer](../../src/abi/cmsg.zig) accept unaligned buffers and clear output padding.
+The [SDK](../../userspace/sdk/udp.zig) provides `cater.udp.send`, `enableInfo` and `receive`. A [Linux control message](https://man7.org/linux/man-pages/man3/cmsg.3.html) has a 16-byte header followed by its payload. Headers start at eight-byte offsets. Use `CMSG_SPACE` to allocate and `CMSG_LEN` for the length in the header. The [ABI reader and writer](../../abi/linux/cmsg.zig) accept unaligned buffers and clear output padding.
 
 | Level | Option | Behavior on UDP sockets |
 | --- | --- | --- |

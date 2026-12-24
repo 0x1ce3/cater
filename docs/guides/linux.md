@@ -1,5 +1,9 @@
 # Linux programs and threads
 
+For examples that use `musl-test`, `dynamic-test` or `glibc-test`,
+boot with `zig build run -Dprobes=true -j1`. Keep any other options shown
+for the example. See [boot configurations](../getting-started.md#boot-configurations).
+
 ## Choosing a binary
 
 Run `busybox uname -m` in Cater to check the current machine. A data disk
@@ -27,7 +31,7 @@ Run `/bin/echo hello` to use the current guest's binary.
 
 ## Static Linux programs
 
-Run these commands in the Cater shell after `zig build run`. The first prints `musl-test passed`. The pipeline and the final read should both print `hello Cater`.
+Run these commands in the Cater shell after `zig build run -Dprobes=true -j1`. The first prints `musl-test passed`. The pipeline and the final read should both print `hello Cater`.
 
 ```sh
 musl-test
@@ -44,7 +48,7 @@ Run `musl-test --signals` to check signal handlers, process control and interrup
 busybox sh -c "trap 'echo caught' USR1; kill -USR1 $$; /bin/echo hello Cater | /bin/cat"
 ```
 
-The image includes a [musl C program](../../user/linux/musl_test.c) and the target's pinned BusyBox 1.37.0 musl executable. Zig builds the probe and extracts BusyBox without Docker or a separate cross compiler. Plain `cp`, `cat` and `ls` still select the Cater tools. See [Linux compatibility](../userspace/overview.md#static-linux-programs) for the tested subset, dependency details and limitations.
+The verification image includes a [musl C program](../../userspace/probes/linux/musl_test.c) and the target's pinned BusyBox 1.37.0 musl executable. Zig builds the probe and extracts BusyBox without Docker or a separate cross compiler. Plain `cp`, `cat` and `ls` still select the Cater tools. See [Linux compatibility](../userspace/overview.md#static-linux-programs) for the tested subset, dependency details and limitations.
 
 ## GNU programs
 
@@ -60,10 +64,10 @@ glibc-test --waitv
 ```
 
 Expect `glibc 2.41`, four pass messages and the line count `2`.
-The [C probe](../../user/linux/glibc_test.c) checks TLS, mutex owner
+The [C probe](../../userspace/probes/linux/glibc_test.c) checks TLS, mutex owner
 death, condition variables, barriers, a semaphore timeout, reader-writer
 locks, fork isolation, child TLS and spawning an executable. The
-[vector wait probe](../../user/linux/futex_vector.c) covers requeue,
+[vector wait probe](../../userspace/probes/linux/futex_vector.c) covers requeue,
 signal interruption, single completion and a shared word across fork.
 The absolute BusyBox
 path selects the GNU build. The default `busybox` command still uses
@@ -94,6 +98,6 @@ musl-test --futex
 dynamic-test --lifecycle
 ```
 
-[`threads`](../../user/apps/threads.zig) starts 1–16 workers with the [Cater SDK](../../user/lib/thread.zig). It prints the process ID, each thread ID, its CPU and its affinity mask. On the default four-hart machine the last line reads `Joined 8 workers on 4 CPUs`.
+[`threads`](../../userspace/apps/process/threads.zig) starts 1–16 workers with the [Cater SDK](../../userspace/sdk/thread.zig). It prints the process ID, each thread ID, its CPU and its affinity mask. On the default four-hart machine the last line reads `Joined 8 workers on 4 CPUs`.
 
 Both Linux probes accept `--threads`, `--futex` and `--lifecycle`. The last check deliberately faults a child after another thread makes the page read-only. A warning for that child followed by `musl lifecycle passed` is expected. With a writable data disk, `musl-test --thread-mappings` checks concurrent page faults and writeback through a temporary file on `/data`. See [thread and futex support](../userspace/processes.md#threads-and-futexes) for limits.

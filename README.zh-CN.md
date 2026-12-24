@@ -1,11 +1,11 @@
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-# Cater Kernel
+# Cater
 
 [![CI](https://github.com/0x1ce3/cater/actions/workflows/ci.yml/badge.svg)](https://github.com/0x1ce3/cater/actions/workflows/ci.yml)
 [![Cater 源码](https://img.shields.io/badge/Cater_sources-MIT-blue)](LICENSE) [![默认内核](https://img.shields.io/badge/default_kernel-GPLv2-blue)](DISTRIBUTION.md)
 
-Cater 是一个用 Zig 编写的 64 位操作系统内核。支持 QEMU `virt` 上的 RISC-V 64 和 AArch64，以及 QEMU `q35` 上的 x86-64。默认启动四个 CPU。进入串口 Shell 后，可以同时运行 Cater 原生程序和部分 Linux 二进制程序。
+Cater 是一个用 Zig 编写的 64 位操作系统。支持 QEMU `virt` 上的 RISC-V 64 和 AArch64，以及 QEMU `q35` 上的 x86-64。默认启动四个 CPU，由 PID 1 管理服务并启动串口 Shell。在同一会话中，可以同时运行 Cater 原生程序和部分 Linux 二进制程序。
 
 [入门指南](docs/getting-started.md) · [文档索引](docs/README.md) · [开发路线图](docs/roadmap.md) · [贡献指南](CONTRIBUTING.md)
 
@@ -42,7 +42,7 @@ zig build run -j1
 | AArch64 | `zig build run -Darch=aarch64 -j1` | `cater-aarch64.img` |
 | x86-64 | `zig build run -Darch=x86_64 -j1` | `cater-x86_64.img` |
 
-`-Ddata-fs` 可选 `fat12`、`fat16`、`fat32`（默认）、`exfat`、`ext2`、`ext3` 或 `ext4`。每种格式使用独立的数据盘。例如，`zig build run -j1 -Ddata-fs=ext4` 使用 `cater-ext4.img`。
+`-Ddata-fs` 可选 `fat12`、`fat16`、`fat32`（默认）、`exfat`、`ext2`、`ext3` 或 `ext4`。每种格式使用独立的数据盘。例如，`zig build run -j1 -Ddata-fs=ext4` 使用 `.cater/disks/ext4.img`。
 
 `zig build`、`test` 和 `test-qemu` 使用相同的 `-Darch` 选项。同一宿主机上的构建和虚拟机请依次运行。
 
@@ -57,7 +57,9 @@ echo Cater > /data/hello
 cat /data/hello
 ```
 
-关机后 `/tmp` 中的文件会消失，`/data` 中的文件默认保存在宿主机的 `cater-fat32.img` 中，下次交互启动时仍可读取。请先停止 QEMU，再[离线检查数据盘](docs/guides/storage.md#checking-a-data-disk)。
+关机后 `/tmp` 中的文件会消失，`/data` 中的文件默认保存在宿主机的 `.cater/disks/fat32.img` 中，下次交互启动时仍可读取。请先停止 QEMU，再[离线检查数据盘](docs/guides/storage.md#checking-a-data-disk)。
+
+若项目根目录已有 `cater-<格式>.img`，启动器会就地复用。两处都有同格式磁盘时，启动器会停止并提示冲突。旧版 `cater-data.img` 原样保留。需要保存串口日志时，加上 `-Dserial-log=true`，日志写入 `.cater/logs/`。
 
 ## 测试
 
@@ -67,6 +69,8 @@ zig build test -j1
 zig build test-qemu -j1
 ```
 
+默认镜像包含 Linux 运行环境。需要在 Shell 中运行 [Linux 测试探针](docs/guides/linux.md)或 `utest` 时，请使用 `zig build run -Dprobes=true -j1`。`zig build test-services -j1` 使用独立临时磁盘启动日常镜像。
+
 宿主测试无须启动 QEMU。集成测试会使用临时数据盘启动两次，验证内核、用户态程序和写入中断后的恢复行为。同一宿主机上的 QEMU 测试请依次运行。平台测试脚本可以在两个 QEMU 版本之间互换固件，并离线复核保存的日志。
 
 [全部测试命令](docs/development/testing.md) · [对比 QEMU 和固件版本](docs/development/testing.md#comparing-installations) · [持续集成](docs/development/ci.md)
@@ -75,12 +79,14 @@ zig build test-qemu -j1
 
 | 路径 | 内容 |
 | --- | --- |
-| [src](src/) | 内核、共享 ABI、硬件抽象层和内核集成测试 |
-| [user/apps](user/apps/) | Shell 和命令行程序 |
-| [user/lib](user/lib/) | 用户态 SDK 和启动代码 |
-| [user/tests](user/tests/) | 用户态集成测试 |
-| [user/linux](user/linux/) | Linux ABI 测试程序和共享库 |
-| [tools](tools/) | 镜像生成、QEMU 启动、检查和缓存维护工具 |
+| [abi](abi/) | Cater Native ABI 和 Linux ABI 定义 |
+| [build](build/) 和 [config](config/) | 构建步骤、Limine 菜单及根文件系统默认配置 |
+| [kernel](kernel/) | Cater Kernel、启动流程、驱动和内核集成测试 |
+| [userspace/sdk](userspace/sdk/) | Cater SDK 和用户程序入口 |
+| [init](userspace/init/) 和 [shell](userspace/shell/) | PID 1、服务控制和交互式 Shell |
+| [apps](userspace/apps/) 和 [services](userspace/services/) | 按功能分类的命令和常驻服务 |
+| [tests](userspace/tests/) 和 [probes](userspace/probes/linux/) | 用户态测试套件和 Linux 测试程序 |
+| [tools](tools/) 和 [scripts](scripts/) | 离线磁盘工具、镜像构建、QEMU、检查及工程自动化 |
 
 ## 深入了解
 

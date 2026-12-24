@@ -62,6 +62,8 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: 0.17.1
+      - name: Fetch pinned build dependencies
+        run: python -B scripts/fetch_dependencies.py
       - name: Check formatting
         if: runner.os == 'Linux'
         run: zig build fmt-check -j1
@@ -74,7 +76,15 @@ jobs:
           zig build test -Dext4=false -j1 --summary all
           zig build sources -j1 -p full
           zig build sources -j1 -p lean -Dext4=false
-          test -f full/source/build.zig.zon
+          for profile in full lean; do
+            for file in build.zig.zon build/initrd.zig abi/mod.zig kernel/main.zig kernel/boot/kernel.ld \
+                        userspace/init/main.zig userspace/sdk/cater.zig tools/checks/layers.zig \
+                        config/limine.conf config/rootfs/etc/{motd,hosts,os-release}; do
+              cmp "$file" "$profile/source/$file"
+            done
+            test ! -e "$profile/source/.cater"
+            test ! -e "$profile/source/cater-data.img"
+          done
           test -f full/share/cater/ext4/lwext4/LICENSE
           for file in ff.c include/ff.h include/ffconf.h option/ffunicode.c; do
             test -f "full/share/cater/ext4/fatfs/$file"

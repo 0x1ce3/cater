@@ -19,12 +19,18 @@ an implementation across layers.
 Follow the [engineering rules](AGENTS.md) and [Zig conventions](docs/development/coding-style.md).
 Keep small unit tests next to the code they exercise. Larger module tests may
 live in a sibling `*_test.zig`. Cross-module checks belong in [kernel
-tests](src/ktest/) or [guest tests](user/tests/). Linux C probes share
-[user/linux](user/linux/). Keep runtime dependencies out of the test tree.
+tests](kernel/tests/) or [guest tests](userspace/tests/). Linux C probes share
+[userspace/probes/linux](userspace/probes/linux/). Keep runtime dependencies out of the test tree.
 
-The [host test manifest](tools/artifacts.zig) has four roots. Add imports to
+Register each executable and its source in the [program manifest](tools/maintenance/artifacts.zig).
+Keep command names stable when moving files. The [Cater SDK](userspace/sdk/)
+and [public ABI](abi/) are the interfaces available to user programs.
+Check the [dependency rules](docs/architecture/overview.md#3-subsystem-boundaries)
+when adding an import. Place program-specific helpers alongside their callers.
+
+The same manifest lists six unit-test roots and a separate graph check. Add imports to
 the appropriate root for new modules. Check both guest execution order and
-the independent [host report checks](tools/suite_report.zig) when extending
+the independent [host report checks](tools/qemu/suite_report.zig) when extending
 the guest suites. Run tests sequentially on local machines.
 
 ```sh
@@ -32,6 +38,7 @@ zig build fmt -j1
 zig build fmt-check -j1
 zig build test -j1
 zig build -j1
+zig build test-services -j1
 zig build test-qemu -j1
 python -B scripts/test_checks.py
 python scripts/check_docs.py
@@ -39,7 +46,9 @@ python scripts/check_docs.py
 
 QEMU is required for kernel changes. Select additional [test configurations](docs/development/testing.md)
 for affected devices and protocols. The test runner uses a temporary disk.
-Keep the interactive data disk, installed tools and pinned dependencies intact.
+Use `zig build run -Dprobes=true -j1` for interactive Linux probes. Service
+tests boot the standard archive. Preserve `.cater/`, all existing data images,
+installed tools and pinned dependencies. Never automate migration of `cater-data.img`.
 
 ## Commit messages
 

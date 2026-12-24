@@ -11,7 +11,7 @@ def scope(paths, full):
     paths = {p for p in paths if not p.startswith("docs/") and not p.endswith(".md") and p != "LICENSE"}
     if not paths:
         return "docs"
-    if all(p.startswith("scripts/") or p in {"tools/layers.zig", "tools/prune.zig"} for p in paths):
+    if all(p.startswith("scripts/") or p in {"tools/checks/layers.zig", "tools/maintenance/prune.zig"} for p in paths):
         return "host"
     return "integration"
 

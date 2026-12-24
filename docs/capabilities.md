@@ -1,5 +1,8 @@
 # Capabilities and current limits
 
+Use [the verification image](getting-started.md#boot-configurations) for commands
+that invoke `musl-test`, `dynamic-test`, `glibc-test` or `utest`.
+
 | Area | Try it now | Current boundary |
 | --- | --- | --- |
 | [Guest platforms](architecture/boot-and-hal.md) | Run `zig build run -j1` for RISC-V 64. Add `-Darch=aarch64` or `-Darch=x86_64` for the other guests. | QEMU `virt` with a device tree or `q35` with ACPI. All three require EDK2, coherent DMA and matching binaries. |
@@ -37,7 +40,7 @@
 | [ext2, ext3 and ext4](guides/storage.md#using-ext2) | Select `-Ddata-fs=ext4`, then use `ln`, `ln -s`, `readlink` and `chmod` in `/data`. | 1, 2 or 4 KiB blocks, 128 MiB files, owner checks, private mappings and redo on protected images. Lean builds omit ext4. |
 | [Read-only imports](guides/storage.md#importing-read-only-media) | Attach an image with `-Dmedia=disc.iso` and copy files from `/media`. | Primary ISO 9660 names and unpartitioned NTFS volumes. The lean build supports ISO only. |
 | [Storage](subsystems/filesystem.md#verification) | Run `mkdir /data/demo`, `echo hello > /data/demo/greeting` and `cat /data/demo/greeting` after reboot. | [FAT12, FAT16, FAT32 and exFAT](guides/storage.md#choosing-a-fat-disk) support moves within `/data`. Open targets are busy. Recovery assumes atomic sector writes and flushes. Larger writes can leave a committed prefix. |
-| [Offline inspection](subsystems/filesystem.md#offline-integrity-checks) | Stop QEMU and run `zig build fatcheck -- --json cater-fat32.img`. | Read-only diagnostics for unpartitioned FAT volumes. Create, protect or export to a fresh file. The first structural error stops the scan. No in-place repair or validation of arbitrary payload contents. |
+| [Offline inspection](subsystems/filesystem.md#offline-integrity-checks) | Stop QEMU and run `zig build fatcheck -- --json .cater/disks/fat32.img`. | Read-only diagnostics for unpartitioned FAT volumes. Create, protect or export to a fresh file. The first structural error stops the scan. No in-place repair or validation of arbitrary payload contents. |
 | [Directory descriptors](userspace/files.md#directory-descriptors) | Move an ancestor of the working directory and run `pwd`. Use `fchdir` or pass directory descriptors to the SDK's `*at` functions. | 255 bytes per input path and 4095 bytes for the displayed working directory, excluding NUL. Directory reads share a cursor across duplicates. |
 | [File tools](guides/storage.md#copying-and-comparing-trees) | Try `cp -r /etc /tmp`, `find /tmp/etc -name motd` and `cmp /etc/motd /tmp/etc/motd`. | Traversal supports 24 directory levels. `find` matches exact names. `cp` publishes one regular file at a time. A failed tree copy can leave completed entries. |
 | [Mapped files](userspace/files.md#file-mappings-and-writeback) | Run `truncate -s 12345 /data/probe` and `mmap --probe /data/probe 9000`. A new view goes from 0 to 1 resident page. | Shared views on all four FatFs formats, 64 cache pages per file, eager private snapshots. A whole page past EOF faults with `SIGBUS`. |

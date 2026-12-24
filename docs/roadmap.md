@@ -35,12 +35,13 @@ for reproducible examples.
 | M79 | Crossed emulator and firmware tests, service evidence and offline report verification |
 | M80 | Read-only ISO 9660 and NTFS imports alongside all seven writable formats |
 | M81 | Volatile ext2, sparse detached files and named sockets on ext volumes |
+| M82 | Cater source layout, acyclic dependencies, clean production images and persistent disk selection |
 
 ## Repository maintenance
 
 **Locally verified.** Guest tests have their own
-entry points in [src/ktest](../src/ktest/) and [user/tests](../user/tests/).
-Host tests use four roots. The build keeps the installed program names and
+entry points in [kernel/tests](../kernel/tests/) and [userspace/tests](../userspace/tests/).
+Host tests use six unit-test roots plus a separate dependency scan. The build keeps the installed program names and
 the existing syscall numbers. Changes also cover command parsing, TCP stream
 ownership, test reports, documentation, commit checks and CI selection.
 
@@ -148,7 +149,7 @@ specific to FAT32. [Full hosted acceptance](https://github.com/0x1ce3/cater/acti
 the boot partition and provides FAT12, FAT16, FAT32 and exFAT data volumes.
 The FAT and ext adapters share a sector log. The host tools inspect disks
 and copy between raw and protected formats without overwriting the input.
-The default data file is now `cater-fat32.img`.
+M76 introduced `cater-fat32.img`. [New disks](guides/storage.md#saving-files) use `.cater/disks/`.
 
 **Checks and limits.** The [M76 report](history/verification/m76.md)
 covers interrupted writes, Linux interoperability and the two build
@@ -213,7 +214,24 @@ on ext data disks persist across restarts.
 **Checks and limits.** The [M81 report](history/verification/m81.md)
 covers allocation failures, 105 guest boots and independent Linux checks.
 The 64 MiB volume shares memory with the rest of the system. Ext
-volumes support private snapshots. Full hosted acceptance is pending.
+volumes support private snapshots. Four jobs in the
+[hosted run](https://github.com/0x1ce3/cater/actions/runs/51511640717)
+failed while fetching pinned dependencies before guest startup.
+
+## M82 completed locally
+
+**Cater as an operating system.** The [component layout](architecture/overview.md)
+separates the public ABI, kernel, userspace, host tools and build code.
+Import checks cover files and directories at every depth. Production
+images omit the guest test suites and probes. New persistent volumes live
+in `.cater/disks/`. The unversioned `cater-data.img` remains untouched.
+
+**Checks and limits.** The [M82 report](history/verification/m82.md)
+covers 440 host checks, nine boot images, all three platforms, both
+profiles and independent source rebuilds. Both self-test boots passed
+eight kernel and 279 user suites on each target. The original GNU loader
+failure with `-Dvirtio-rng=false` also reproduced on M81. The service
+fixture supports both entropy configurations. Hosted acceptance is pending.
 
 ## Open work
 
@@ -225,7 +243,7 @@ volumes support private snapshots. Full hosted acceptance is pending.
 
 ### Proposed next milestone
 
-M82 should support shared mappings on ext volumes. Check coherence
+M83 should support shared mappings on ext volumes. Check coherence
 between descriptors and mappings, sparse files, truncation, last
 unlink and interrupted writeback across all three guests.
 
@@ -269,3 +287,4 @@ Historical test totals describe the version that was tested.
 | [M79](history/verification/m79.md) | Crossed QEMU and EDK2 installations and offline reports |
 | [M80](history/verification/m80.md) | Read-only optical and NTFS media, copies and source packages |
 | [M81](history/verification/m81.md) | Volatile storage, sparse file lifetime and socket identity |
+| [M82](history/verification/m82.md) | Source boundaries, runtime profiles, disk compatibility and three-target regression |

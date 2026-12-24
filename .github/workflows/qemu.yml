@@ -30,6 +30,8 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: 0.17.1
+      - name: Fetch pinned build dependencies
+        run: python -B scripts/fetch_dependencies.py
       - name: Install the target emulator and EDK2 firmware
         run: |
           # The required packages are in Ubuntu. Third-party feeds on the hosted
@@ -49,6 +51,14 @@ jobs:
           sudo apt-get "${apt_options[@]}" install -y "${packages[@]}" seabios e2fsprogs dosfstools exfatprogs genisoimage ntfs-3g
           "qemu-system-$GUEST" --version
 
+      - name: Check the system, verification and self-test images
+        if: matrix.group == 'base'
+        shell: bash
+        run: |
+          zig build -j1 -Darch="$GUEST" -p zig-out/check/system
+          zig build -j1 -Darch="$GUEST" -Dprobes=true -p zig-out/check/probes
+          zig build -j1 -Darch="$GUEST" -Dktest=true -p zig-out/check/selftest
+          python3 -B scripts/check_images.py "$GUEST" zig-out/check
       - name: Build kernel image and run four-CPU QEMU self-test
         if: matrix.group == 'base'
         shell: bash
