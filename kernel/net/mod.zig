@@ -2,7 +2,7 @@
 //! The IRQ top half only acknowledges and signals a rank-4 wait queue.
 //! Thread context serializes protocol state and DMA rings under a mutex.
 
-const io_wait = @import("../core/sync/io_wait.zig");
+const io_wait = @import("../core/sched/io_wait.zig");
 const std = @import("std");
 const native = @import("cater_abi").native;
 const posix = @import("cater_abi").posix;
@@ -10,9 +10,9 @@ const net = @import("../drivers/net/device.zig");
 const log = @import("../core/diagnostics/log.zig");
 const scheduler = @import("../core/sched/scheduler.zig");
 const time = @import("../core/time.zig");
-const Mutex = @import("../core/sync/mutex.zig").Mutex;
+const Mutex = @import("../core/sched/mutex.zig").Mutex;
 const IrqSpinLock = @import("../core/sync/spinlock.zig").IrqSpinLock;
-const WaitQueue = @import("../core/sync/wait_queue.zig").WaitQueue;
+const WaitQueue = @import("../core/sched/wait_queue.zig").WaitQueue;
 const Stack = @import("ipv4/mod.zig").Stack;
 const Address6 = @import("cater_abi").ipv6.Address;
 const streams = @import("tcp/table.zig");
@@ -519,11 +519,11 @@ pub fn tcp6Info(records: []native.Tcp6Info) error{NoDevice}!usize {
 }
 
 /// UDP over IPv4, with the same queue reservations as IPv6.
-pub const Datagram = @import("udp/datagram.zig").File(false);
+pub const Datagram = @import("datagram.zig").File(false);
 /// UDP over IPv6, including scoped multicast memberships.
-pub const Datagram6 = @import("udp/datagram.zig").File(true);
+pub const Datagram6 = @import("datagram.zig").File(true);
 
-const stream_api = @import("tcp/stream.zig");
+const stream_api = @import("stream.zig");
 const StreamError = stream_api.StreamError;
 /// Timeout shared by active opens and transport reclamation.
 pub const stream_timeout_us = stream_api.stream_timeout_us;

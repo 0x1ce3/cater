@@ -26,7 +26,7 @@ comptime {
     _ = @import("fs/vfs/timestamps.zig");
     _ = @import("fs/vfs/pipe_buffer.zig");
     _ = @import("fs/locks/state.zig");
-    _ = @import("fs/events/notify_state.zig");
+    _ = @import("fs/vfs/notify_state.zig");
     _ = @import("fs/procfs/locks.zig");
     _ = @import("core/deadline.zig");
     _ = @import("drivers/system/cmos.zig");
@@ -37,7 +37,7 @@ comptime {
     _ = @import("drivers/bus/pci_resources.zig");
     _ = @import("drivers/bus/pci_config.zig");
     _ = @import("drivers/bus/pci_buses.zig");
-    _ = @import("drivers/irq/layout.zig");
+    _ = @import("drivers/bus/irq_layout.zig");
     _ = @import("drivers/irq/ioapic.zig");
     _ = @import("drivers/irq/its.zig");
     _ = @import("drivers/irq/irq_test.zig");

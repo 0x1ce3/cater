@@ -7,8 +7,8 @@ const std = @import("std");
 const p = @import("cater_abi").posix;
 const n = @import("cater_abi").inotify;
 const spin = @import("../../core/sync/spinlock.zig");
-const io_wait = @import("../../core/sync/io_wait.zig");
-const v = @import("../vfs/vnode.zig");
+const io_wait = @import("../../core/sched/io_wait.zig");
+const v = @import("vnode.zig");
 const state = @import("notify_state.zig");
 
 /// Maximum simultaneously open queues across all file tables.

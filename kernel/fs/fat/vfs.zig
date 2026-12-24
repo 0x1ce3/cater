@@ -3,11 +3,11 @@
 //! only drop references and never issue I/O or acquire a sleepable lock.
 
 const std = @import("std");
-const notify = @import("../events/notify.zig");
+const notify = @import("../vfs/notify.zig");
 const event = @import("cater_abi").inotify;
 const fat = @import("volume.zig");
 const block = @import("../../drivers/block/device.zig");
-const Mutex = @import("../../core/sync/mutex.zig").Mutex;
+const Mutex = @import("../../core/sched/mutex.zig").Mutex;
 const vnode = @import("../vfs/vnode.zig");
 const Vnode = vnode.Vnode;
 const Error = vnode.VfsError;
@@ -180,7 +180,7 @@ const Cache = struct {
 };
 
 const Mount = struct {
-    root_target: @import("../events/notify_state.zig").Target = .{},
+    root_target: @import("../vfs/notify_state.zig").Target = .{},
     root: Node,
     volume: *fat.Volume,
     lock: Mutex = .{},

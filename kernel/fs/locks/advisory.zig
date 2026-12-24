@@ -3,7 +3,7 @@
 //! All wait registration, wakeups and printing happen outside this lock.
 
 const std = @import("std");
-const io_wait = @import("../../core/sync/io_wait.zig");
+const io_wait = @import("../../core/sched/io_wait.zig");
 const IrqSpinLock = @import("../../core/sync/spinlock.zig").IrqSpinLock;
 const state = @import("state.zig");
 

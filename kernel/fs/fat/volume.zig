@@ -17,7 +17,7 @@ const Allocator = mem.Allocator;
 
 /// All aliases resolve to this stable object, including across renames.
 pub const Record = struct {
-    target: @import("../events/notify_state.zig").Target = .{},
+    target: @import("../vfs/notify_state.zig").Target = .{},
     parent: *Directory,
     index: u32 = 0,
     name: []const u8,

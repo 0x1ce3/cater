@@ -131,7 +131,7 @@ fn discoverFinisher(dt: fdt.DeviceTree) void {
 
 fn activateDevices(tree: ?fdt.DeviceTree, irq_probe: ?interrupts.Probe) !void {
     if (tree) |dt| {
-        const domain = if (irq_probe) |probe| probe.domain else @as(@import("irq/layout.zig").Routing, .{});
+        const domain = if (irq_probe) |probe| probe.domain else @as(@import("bus/irq_layout.zig").Routing, .{});
         if (try serial.activate(dt, domain)) |name| {
             log.setSerialSink(serial.writeByte);
             if (@hasDecl(hal.Console, "drain")) hal.Console.drain(serial.writeByte);

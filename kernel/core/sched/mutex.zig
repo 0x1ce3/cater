@@ -7,10 +7,10 @@
 const std = @import("std");
 const hal = @import("../../hal/hal.zig");
 const percpu = @import("../percpu.zig");
-const spinlock = @import("spinlock.zig");
+const spinlock = @import("../sync/spinlock.zig");
 const wait_queue = @import("wait_queue.zig");
-const scheduler = @import("../sched/scheduler.zig");
-const thread_mod = @import("../sched/thread.zig");
+const scheduler = @import("scheduler.zig");
+const thread_mod = @import("thread.zig");
 
 /// Sleepable mutual exclusion lock for thread-context critical sections.
 pub const Mutex = struct {

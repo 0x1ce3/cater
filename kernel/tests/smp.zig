@@ -7,7 +7,7 @@ const log = @import("../core/diagnostics/log.zig");
 const percpu = @import("../core/percpu.zig");
 const time = @import("../core/time.zig");
 const scheduler = @import("../core/sched/scheduler.zig");
-const mutex_mod = @import("../core/sync/mutex.zig");
+const mutex_mod = @import("../core/sched/mutex.zig");
 const mm_frame = @import("../memory/frame.zig");
 const mm_slab = @import("../memory/slab.zig");
 const mm_kernel = @import("../memory/kernel_space.zig");
@@ -119,7 +119,7 @@ fn smpWorkerEntry(worker_idx: usize) void {
 pub fn testPreemptiveThreadsAndMutex() void {
     // Force a notification between observation and park, including a
     // duplicate and an unrelated key. Cancellation must unlink the stack node.
-    const io_wait = @import("../core/sync/io_wait.zig");
+    const io_wait = @import("../core/sched/io_wait.zig");
     const stats = &scheduler.currentThread().io_stats;
     const before = stats.avoided_sleeps;
     var keys: [1]usize = undefined;

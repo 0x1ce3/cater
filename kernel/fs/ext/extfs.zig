@@ -5,11 +5,11 @@
 
 const std = @import("std");
 const block = @import("../../drivers/block/device.zig");
-const Mutex = @import("../../core/sync/mutex.zig").Mutex;
+const Mutex = @import("../../core/sched/mutex.zig").Mutex;
 const ext = @import("lwext4.zig");
 const v = @import("../vfs/vnode.zig");
 const mm = @import("../../memory/vmo.zig");
-const notify = @import("../events/notify.zig");
+const notify = @import("../vfs/notify.zig");
 const events = @import("cater_abi").inotify;
 const times = @import("../vfs/timestamps.zig");
 const Vnode = v.Vnode;
@@ -68,7 +68,7 @@ const Node = struct {
     // Volatile inodes stay cached until final unlink. Their subsecond
     // timestamps never need encoding in the ext2 on-disk fields.
     precise: ?times.Times,
-    target: @import("../events/notify_state.zig").Target = .{},
+    target: @import("../vfs/notify_state.zig").Target = .{},
     orphan: ext.Detached = .{},
 
     const dirs = v.VnodeOps{

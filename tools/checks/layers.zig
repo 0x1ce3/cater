@@ -107,7 +107,7 @@ fn offline(path: Path) bool {
         eq(path, "kernel/drivers/block/device.zig") or under(path, "kernel/fs/fat/") or
         under(path, "kernel/fs/ext/") or eq(path, "kernel/fs/block_journal.zig") or
         eq(path, "kernel/fs/runtime.zig") or eq(path, "kernel/fs/records.zig") or
-        eq(path, "kernel/fs/vfs/timestamps.zig") or eq(path, "kernel/fs/events/notify_state.zig");
+        eq(path, "kernel/fs/vfs/timestamps.zig") or eq(path, "kernel/fs/vfs/notify_state.zig");
 }
 
 // File cycles alone miss A/one -> B/two and B/three -> A/four. Treat

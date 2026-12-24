@@ -3,7 +3,7 @@
 
 const fdt = @import("../bus/fdt.zig");
 const kernel = @import("../../memory/kernel_space.zig");
-const domain = @import("../irq/layout.zig");
+const domain = @import("../bus/irq_layout.zig");
 const SerialDevice = @import("serial.zig").SerialDevice;
 const Ns16550a = @import("ns16550a.zig").Ns16550a;
 const Pl011 = @import("pl011.zig").Pl011;

@@ -4,13 +4,13 @@
 const std = @import("std");
 const native = @import("cater_abi").native;
 const posix = @import("cater_abi").posix;
-const time = @import("../../core/time.zig");
-const io_wait = @import("../../core/sync/io_wait.zig");
-const routes = @import("../route.zig");
-const net = @import("../interface.zig");
-const groups = @import("../ip_group.zig");
-const ip_address = @import("../ip_address.zig");
-const udp6 = @import("udp6.zig");
+const time = @import("../core/time.zig");
+const io_wait = @import("../core/sched/io_wait.zig");
+const routes = @import("route.zig");
+const net = @import("interface.zig");
+const groups = @import("ip_group.zig");
+const ip_address = @import("ip_address.zig");
+const udp6 = @import("udp/udp6.zig");
 const Interface = net.Interface;
 const lockInterface = net.lockInterface;
 const timeout_us = net.timeout_us;
@@ -18,7 +18,7 @@ const timeout_us = net.timeout_us;
 /// One UDP file description. The network mutex guards the lazy binding.
 /// Callers retain the file across waits and across the unlocked copy to user.
 pub fn File(comptime v6: bool) type {
-    const udp = if (v6) udp6 else @import("mod.zig");
+    const udp = if (v6) udp6 else @import("udp/mod.zig");
     const Settings = if (v6) udp6.Settings else groups.Settings;
     return struct {
         const Datagram = @This();

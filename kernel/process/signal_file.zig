@@ -4,7 +4,7 @@
 
 const std = @import("std");
 const abi = @import("cater_abi").posix;
-const io_wait = @import("../core/sync/io_wait.zig");
+const io_wait = @import("../core/sched/io_wait.zig");
 const FileObject = @import("../fs/vfs/file_object.zig").FileObject;
 const vnode = @import("../fs/vfs/vnode.zig");
 const proc = @import("process.zig");

@@ -7,7 +7,7 @@ const layout = @import("pci_layout.zig");
 const addr = @import("../../memory/addr.zig");
 const kernel = @import("../../memory/kernel_space.zig");
 const Access = pci.Access;
-const Message = @import("../irq/layout.zig").Message;
+const Message = @import("irq_layout.zig").Message;
 const Binding = @import("msix.zig").Binding(Access);
 const Mode = @import("cater_abi").native.PciInterrupt.Mode;
 
@@ -51,7 +51,7 @@ pub const Registers = struct {
 
     /// Only enable MMIO after all required capabilities pass bounds checks.
     /// DMA remains disabled until the driver has posted its own queues.
-    pub fn init(ep: pci.Endpoint, messages: *@import("../irq/layout.zig").Messages) !Registers {
+    pub fn init(ep: pci.Endpoint, messages: *@import("irq_layout.zig").Messages) !Registers {
         const id = deviceId(ep) orelse return error.Unsupported;
         const interrupt = id == 1 or id == 4;
         var buf: [256]u8 = undefined;

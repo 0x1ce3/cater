@@ -221,7 +221,7 @@ fn sysIoctl(proc: *Process, raw: u64, request: u32, arg: u64) i64 {
     const file = proc.fd_table.getRetained(fd) catch |e| return mapError(e);
     defer file.release();
     if (request == posix.tty.FIONREAD) {
-        if (@import("../../fs/events/notify.zig").Instance.fromNode(file.vnode)) |queue| {
+        if (@import("../../fs/vfs/notify.zig").Instance.fromNode(file.vnode)) |queue| {
             const available: i32 = @intCast(queue.available());
             mm_usercopy.writeUserValue(i32, proc.image.space, arg, &available) catch |e| return mapError(e);
             return 0;
@@ -515,7 +515,7 @@ noinline fn sysGetdents64(proc: *Process, fd_raw: u64, dirp_va: u64, count: u64)
         mm_usercopy.copyToUser(proc.image.space, dirp_va, kbuf[0..pos]) catch |e| return mapError(e);
         // Publish only records successfully delivered to the caller.
         file.dir_cursor = cursor;
-        @import("../../fs/events/notify.zig").activity(file.vnode, @import("cater_abi").inotify.IN_ACCESS);
+        @import("../../fs/vfs/notify.zig").activity(file.vnode, @import("cater_abi").inotify.IN_ACCESS);
     }
     return @intCast(pos);
 }

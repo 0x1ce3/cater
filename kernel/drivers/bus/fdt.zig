@@ -5,7 +5,7 @@
 //! through bounds-checked Zig types without touching raw C pointers.
 
 const std = @import("std");
-const routing = @import("../irq/layout.zig");
+const routing = @import("irq_layout.zig");
 const addr = @import("../../memory/addr.zig");
 
 // Force linkage of the freestanding C string shim alongside libfdt.

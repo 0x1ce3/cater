@@ -170,7 +170,7 @@ pub fn terminalHandle(v: *Vnode) ?pty.Handle {
     return pty.handle(v);
 }
 
-fn devPoll(v: *Vnode, waiter: ?*@import("../core/sync/io_wait.zig").Waiter) u16 {
+fn devPoll(v: *Vnode, waiter: ?*@import("../core/sched/io_wait.zig").Waiter) u16 {
     if (DevNode.fromVnode(v).dev_kind == .random) return entropy.poll(waiter);
     if (isConsole(v)) return terminal.device().poll(waiter);
     if (isRtc(v)) return 0;

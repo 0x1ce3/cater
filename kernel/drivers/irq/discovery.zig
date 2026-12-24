@@ -5,7 +5,7 @@
 const std = @import("std");
 const fdt = @import("../bus/fdt.zig");
 const percpu = @import("../../core/percpu.zig");
-const layout = @import("layout.zig");
+const layout = @import("../bus/irq_layout.zig");
 const Probe = @import("probe.zig").Probe;
 
 /// Match only enabled CPU-local supervisor targets. Device tree order

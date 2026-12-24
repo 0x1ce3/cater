@@ -71,7 +71,7 @@ The kernel sets an atomic change flag after publication. CPU 0 drains the flag o
 
 ### File notification delivery
 
-A rank-4 [registry](../../kernel/fs/events/notify.zig) serializes watch updates, ring claims and changes to the parent/component pair. A filesystem may hold its mount mutex when publishing a committed directory change. An access or close can read the same pair under the registry lock alone. No queue retains the filesystem target. The last release detaches the queue under the registry lock. A pending wake batch holds numeric keys only. Notifications are sent after dropping the registry lock.
+A rank-4 [registry](../../kernel/fs/vfs/notify.zig) serializes watch updates, ring claims and changes to the parent/component pair. A filesystem may hold its mount mutex when publishing a committed directory change. An access or close can read the same pair under the registry lock alone. No queue retains the filesystem target. The last release detaches the queue under the registry lock. A pending wake batch holds numeric keys only. Notifications are sent after dropping the registry lock.
 
 A read subscribes before inspecting the head. It claims one complete event and copies the encoded bytes outside the registry. Success consumes exactly that record and faults release the claim without advancing the cursor. A producer never coalesces with an in-flight head. A second reader can proceed after the claim is released. Descriptor snapshots copy watch numbers, inode numbers, masks and queue length under the same lock and format them after unlocking.
 
@@ -85,7 +85,7 @@ Resize allocates outside the lock, rechecks the current byte count while locked 
 
 ### I/O waits and deadlines
 
-The [I/O waiter](../../kernel/core/sync/io_wait.zig) links one stack node per call under a rank-4 IRQ lock. Its keys are object addresses used only for equality. A `ppoll` scan registers the descriptor table and at most two keys per entry before sampling state. Closing or replacing a file wakes the table subscribers. Each new scan looks up the current file again. Reusing an address may force an extra scan, but the subscriber never follows a stale pointer.
+The [I/O waiter](../../kernel/core/sched/io_wait.zig) links one stack node per call under a rank-4 IRQ lock. Its keys are object addresses used only for equality. A `ppoll` scan registers the descriptor table and at most two keys per entry before sampling state. Closing or replacing a file wakes the table subscribers. Each new scan looks up the current file again. Reusing an address may force an extra scan, but the subscriber never follows a stale pointer.
 
 1. A provider publishes state before signaling. Registering first ensures an earlier change is visible in the predicate and a later change sets the notification bit. A transport wait registers under the interface mutex and releases it before parking.
 2. A latched event skips the sleep. Otherwise the [scheduler](../../kernel/core/sched/scheduler.zig) takes the home run queue at rank 6 while holding the subscription lock, marks the thread `waiting_io` and links a finite deadline into the sleep list. It releases the outer lock with interrupts still disabled before switching.

@@ -12,8 +12,8 @@ const SignalFile = @import("../../process/signal_file.zig").SignalFile;
 const EventPoll = @import("../../fs/events/poll.zig").EventPoll;
 const time = @import("../../core/time.zig");
 const scheduler = @import("../../core/sched/scheduler.zig");
-const io_wait = @import("../../core/sync/io_wait.zig");
-const notify = @import("../../fs/events/notify.zig");
+const io_wait = @import("../../core/sched/io_wait.zig");
+const notify = @import("../../fs/vfs/notify.zig");
 const logs = @import("../../fs/vfs/log_stream.zig");
 const log = @import("../../core/diagnostics/log.zig");
 const k = @import("cater_abi").kmsg;
@@ -47,7 +47,7 @@ fn watch(proc: *Process, nr: u64, args: [6]u64) !i64 {
         return 0;
     }
     const mask: u32 = @truncate(args[2]);
-    try @import("../../fs/events/notify_state.zig").validate(mask);
+    try @import("../../fs/vfs/notify_state.zig").validate(mask);
     var path_buf: [256]u8 = undefined;
     const path = try copy.copyStringFromUser(proc.image.space, args[1], &path_buf);
     if (path.len == 0) return error.NotFound;

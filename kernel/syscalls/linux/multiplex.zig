@@ -4,7 +4,7 @@
 
 const std = @import("std");
 const p = @import("cater_abi").posix;
-const io_wait = @import("../../core/sync/io_wait.zig");
+const io_wait = @import("../../core/sched/io_wait.zig");
 const time = @import("../../core/time.zig");
 const scheduler = @import("../../core/sched/scheduler.zig");
 const copy = @import("../../memory/usercopy.zig");

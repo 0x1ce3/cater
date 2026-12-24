@@ -21,7 +21,7 @@ const TarChild = struct {
 };
 
 const TarNode = struct {
-    target: @import("events/notify_state.zig").Target = .{},
+    target: @import("vfs/notify_state.zig").Target = .{},
     vnode: Vnode,
     allocator: mem.Allocator,
     /// Zero-copy slice into the Limine Initrd archive for regular files.

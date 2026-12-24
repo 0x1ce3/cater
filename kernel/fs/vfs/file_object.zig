@@ -10,10 +10,10 @@
 //! blocking `VnodeOps.read`/`write` (pipes, console RX).
 
 const std = @import("std");
-const notify = @import("../events/notify.zig");
+const notify = @import("notify.zig");
 const event = @import("cater_abi").inotify;
 const mem = std.mem;
-const Mutex = @import("../../core/sync/mutex.zig").Mutex;
+const Mutex = @import("../../core/sched/mutex.zig").Mutex;
 const ob = @import("../../objects/object.zig");
 const mm_vmo = @import("../../memory/vmo.zig");
 const vnode_mod = @import("vnode.zig");

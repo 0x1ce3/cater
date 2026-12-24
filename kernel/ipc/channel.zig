@@ -12,7 +12,7 @@ const mem = std.mem;
 const ob = @import("../objects/object.zig");
 const handle_mod = @import("../objects/handle.zig");
 const spinlock = @import("../core/sync/spinlock.zig");
-const io_wait = @import("../core/sync/io_wait.zig");
+const io_wait = @import("../core/sched/io_wait.zig");
 
 pub const Handle = handle_mod.Handle;
 pub const HandleTable = handle_mod.HandleTable;

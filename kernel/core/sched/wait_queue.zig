@@ -5,9 +5,9 @@
 //! cross-CPU wakeups (preventing lost wakeups on SMP).
 
 const std = @import("std");
-const spinlock = @import("spinlock.zig");
-const thread_mod = @import("../sched/thread.zig");
-const scheduler = @import("../sched/scheduler.zig");
+const spinlock = @import("../sync/spinlock.zig");
+const thread_mod = @import("thread.zig");
+const scheduler = @import("scheduler.zig");
 
 /// Intrusive FIFO queue of blocked kernel threads.
 pub const WaitQueue = struct {

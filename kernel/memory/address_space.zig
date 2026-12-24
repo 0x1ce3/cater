@@ -19,7 +19,7 @@ const vmo_mod = @import("vmo.zig");
 const kernel_space = @import("kernel_space.zig");
 const hal = @import("../hal/hal.zig");
 const align_util = @import("../lib/align.zig");
-const Mutex = @import("../core/sync/mutex.zig").Mutex;
+const Mutex = @import("../core/sched/mutex.zig").Mutex;
 const percpu = @import("../core/percpu.zig");
 const spinlock = @import("../core/sync/spinlock.zig");
 

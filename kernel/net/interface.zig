@@ -2,15 +2,15 @@
 //! the immutable device array once. Workers serialize packet processing,
 //! routing and port tables with a single sleepable mutex.
 
-const io_wait = @import("../core/sync/io_wait.zig");
+const io_wait = @import("../core/sched/io_wait.zig");
 const std = @import("std");
 const native = @import("cater_abi").native;
 const posix = @import("cater_abi").posix;
 const net = @import("../drivers/net/device.zig");
 const time = @import("../core/time.zig");
-const Mutex = @import("../core/sync/mutex.zig").Mutex;
+const Mutex = @import("../core/sched/mutex.zig").Mutex;
 const IrqSpinLock = @import("../core/sync/spinlock.zig").IrqSpinLock;
-const WaitQueue = @import("../core/sync/wait_queue.zig").WaitQueue;
+const WaitQueue = @import("../core/sched/wait_queue.zig").WaitQueue;
 const Stack = @import("ipv4/mod.zig").Stack;
 const Stack6 = @import("ipv6/mod.zig").Stack;
 const streams = @import("tcp/table.zig");

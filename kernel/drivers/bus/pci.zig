@@ -136,7 +136,7 @@ pub const Host = struct {
         dt: struct {
             map: []const u8,
             mask: []const u8,
-            domain: @import("../irq/layout.zig").Routing,
+            domain: @import("irq_layout.zig").Routing,
         },
         pins: *const layout.InterruptPins,
     },
@@ -148,7 +148,7 @@ pub const Host = struct {
     available: bool = false,
 
     /// Discovers the first enabled generic PCIe host on the QEMU platform.
-    pub fn discover(dt: fdt.DeviceTree, allocator: std.mem.Allocator, domain: @import("../irq/layout.zig").Routing) ?Host {
+    pub fn discover(dt: fdt.DeviceTree, allocator: std.mem.Allocator, domain: @import("irq_layout.zig").Routing) ?Host {
         const node = dt.nextCompatible(null, "pci-host-ecam-generic") orelse return null;
         if (dt.readU32Property(node, "#address-cells") != 3 or dt.readU32Property(node, "#size-cells") != 2 or
             dt.readU32Property(node, "#interrupt-cells") != 1) return null;

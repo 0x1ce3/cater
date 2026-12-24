@@ -10,7 +10,7 @@ const kernel_space = @import("../../memory/kernel_space.zig");
 /// Enumerates enabled, nonempty legacy and modern MMIO devices.
 pub const Iterator = struct {
     tree: fdt.DeviceTree,
-    domain: @import("../irq/layout.zig").Routing,
+    domain: @import("irq_layout.zig").Routing,
     cursor: ?c_int = null,
 
     /// Skips unavailable slots without disturbing other device types.

@@ -67,7 +67,7 @@ test "size limits clip crossing writes, reject later writes and allow shrinking"
 /// Polymorphic operations VTable implemented by each concrete filesystem.
 pub const VnodeOps = struct {
     /// Snapshot readiness without consuming input. Regular files are always ready.
-    poll: ?*const fn (*Vnode, ?*@import("../../core/sync/io_wait.zig").Waiter) u16 = null,
+    poll: ?*const fn (*Vnode, ?*@import("../../core/sched/io_wait.zig").Waiter) u16 = null,
     /// Optional caller identity for persistent poll registrations. This
     /// callback must be lock-free and stable for the duration of a syscall.
     poll_scope: ?*const fn () u64 = null,
@@ -156,7 +156,7 @@ pub const Vnode = struct {
     ref_count: std.atomic.Value(u32) = .init(1),
     // Shared by all vnodes for one watched inode. Unavailable on streams,
     // synthetic snapshots and device handles.
-    notify_target: ?*@import("../events/notify_state.zig").Target = null,
+    notify_target: ?*@import("notify_state.zig").Target = null,
 
     /// Initializes a `Vnode` with `ref_count = 1`.
     pub fn init(kind: NodeKind, mode: u32, ops: *const VnodeOps) Vnode {

@@ -23,7 +23,7 @@ pub const Owner = struct {
 };
 const Lookup = *const fn (*FileObject) ?*Endpoint;
 
-const io_wait = @import("../../core/sync/io_wait.zig");
+const io_wait = @import("../../core/sched/io_wait.zig");
 const time = @import("../../core/time.zig");
 const IrqSpinLock = @import("../../core/sync/spinlock.zig").IrqSpinLock;
 

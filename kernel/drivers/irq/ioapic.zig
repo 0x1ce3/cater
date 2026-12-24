@@ -3,7 +3,7 @@
 //! Local APIC vectors for MSI-X never share an IOAPIC redirection entry.
 
 const std = @import("std");
-const layout = @import("layout.zig");
+const layout = @import("../bus/irq_layout.zig");
 const addr = @import("../../memory/addr.zig");
 
 /// Leave room between the last Q35 input and the first dedicated message.

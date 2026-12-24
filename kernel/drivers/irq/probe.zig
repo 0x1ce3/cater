@@ -4,7 +4,7 @@
 const std = @import("std");
 const fdt = @import("../bus/fdt.zig");
 const percpu = @import("../../core/percpu.zig");
-const layout = @import("layout.zig");
+const layout = @import("../bus/irq_layout.zig");
 const Kind = @import("cater_abi").native.IrqKind;
 
 /// Validated controller resources, indexed by Cater CPU number.

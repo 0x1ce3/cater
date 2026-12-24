@@ -8,8 +8,8 @@ const p = @import("cater_abi").posix;
 const k = @import("cater_abi").kmsg;
 const log = @import("../../core/diagnostics/log.zig");
 const history = @import("../../core/diagnostics/log_history.zig");
-const io_wait = @import("../../core/sync/io_wait.zig");
-const Mutex = @import("../../core/sync/mutex.zig").Mutex;
+const io_wait = @import("../../core/sched/io_wait.zig");
+const Mutex = @import("../../core/sched/mutex.zig").Mutex;
 const slab = @import("../../memory/slab.zig");
 const v = @import("vnode.zig");
 

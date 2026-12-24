@@ -4,7 +4,7 @@
 //! a resizable circular buffer. Subscribe before taking the rank-4 ring lock and
 //! notify after releasing it to avoid both missed wakes and lock inversion.
 
-const io_wait = @import("../../core/sync/io_wait.zig");
+const io_wait = @import("../../core/sched/io_wait.zig");
 const std = @import("std");
 const mem = std.mem;
 const storage = @import("pipe_buffer.zig");

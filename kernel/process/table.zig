@@ -9,7 +9,7 @@ const ob = @import("../objects/object.zig");
 const ob_handle = @import("../objects/handle.zig");
 const Image = @import("image.zig").Image;
 const spinlock = @import("../core/sync/spinlock.zig");
-const wait_queue = @import("../core/sync/wait_queue.zig");
+const wait_queue = @import("../core/sched/wait_queue.zig");
 const scheduler = @import("../core/sched/scheduler.zig");
 const posix_abi = @import("cater_abi").posix;
 const native = @import("cater_abi").native;
@@ -185,7 +185,7 @@ pub const Process = struct {
     limits: resources.Limits = .{},
     child_event: ?i32 = null,
     // The lifecycle lock covers live membership and group transitions.
-    clone_mutex: @import("../core/sync/mutex.zig").Mutex = .{},
+    clone_mutex: @import("../core/sched/mutex.zig").Mutex = .{},
     tasks: std.DoublyLinkedList = .{},
     task_count: usize = 0,
     creating_task: bool = false,

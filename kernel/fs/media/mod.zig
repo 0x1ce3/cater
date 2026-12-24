@@ -4,7 +4,7 @@
 
 const std = @import("std");
 const block = @import("../../drivers/block/device.zig");
-const Mutex = @import("../../core/sync/mutex.zig").Mutex;
+const Mutex = @import("../../core/sched/mutex.zig").Mutex;
 const mm = @import("../../memory/vmo.zig");
 const Reader = @import("reader.zig");
 const vnode = @import("../vfs/vnode.zig");

@@ -3,8 +3,8 @@
 //! during a scan. Only the home run queue arbitrates timeout versus wake.
 
 const std = @import("std");
-const scheduler = @import("../sched/scheduler.zig");
-const IrqSpinLock = @import("spinlock.zig").IrqSpinLock;
+const scheduler = @import("scheduler.zig");
+const IrqSpinLock = @import("../sync/spinlock.zig").IrqSpinLock;
 const time = @import("../time.zig");
 
 var lock = IrqSpinLock.init(.ipc_channel);

@@ -8,7 +8,7 @@
 //! Concurrency invariant: protected by a Rank-3 `IrqSpinLock` (`.object_handle`);
 //! every `FileObject.release()` executes strictly outside the table lock.
 
-const io_wait = @import("../core/sync/io_wait.zig");
+const io_wait = @import("../core/sched/io_wait.zig");
 const std = @import("std");
 const spinlock = @import("../core/sync/spinlock.zig");
 const vfs = @import("../fs/vfs/mod.zig");

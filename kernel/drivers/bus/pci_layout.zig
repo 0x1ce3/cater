@@ -155,7 +155,7 @@ pub fn translate(windows: []const Window, base: u64, size: u64) ?addr.PhysAddr {
     return null;
 }
 
-const Routing = @import("../irq/layout.zig").Routing;
+const Routing = @import("irq_layout.zig").Routing;
 
 /// Resolve one masked INTx pin in a host whose wired interrupt parents
 /// all use the selected domain and declare their parent address width.

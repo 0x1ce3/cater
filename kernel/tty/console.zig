@@ -2,7 +2,7 @@
 //! terminal state. The diagnostic sink runs after the lock is released.
 
 const p = @import("cater_abi").posix;
-const io_wait = @import("../core/sync/io_wait.zig");
+const io_wait = @import("../core/sched/io_wait.zig");
 const log = @import("../core/diagnostics/log.zig");
 const lock = @import("../process/process.zig").lifecycleLock;
 const Terminal = @import("terminal.zig").Terminal;

@@ -9,7 +9,7 @@ const frame = @import("../../memory/frame.zig");
 const kernel = @import("../../memory/kernel_space.zig");
 const PhysAddr = @import("../../memory/addr.zig").PhysAddr;
 const capacity = @import("cater_abi").native.irq_capacity;
-const layout = @import("layout.zig");
+const layout = @import("../bus/irq_layout.zig");
 const fdt = @import("../bus/fdt.zig");
 
 /// LPIs occupy a separate namespace above the GIC's wired sources.

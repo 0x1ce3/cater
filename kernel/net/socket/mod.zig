@@ -2,7 +2,7 @@
 //! transport across dup, fork and blocking I/O. The rank-3 lock guards TCP
 //! publication and UDP options. The interface mutex serializes UDP binding and I/O.
 
-const io_wait = @import("../../core/sync/io_wait.zig");
+const io_wait = @import("../../core/sched/io_wait.zig");
 const std = @import("std");
 const net = @import("../mod.zig");
 const routes = @import("../route.zig");

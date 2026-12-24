@@ -1,17 +1,17 @@
 //! Layer 3 TCP stream I/O. The interface mutex serializes flow state.
 //! Reader and writer reservations survive dropping that mutex for user copies.
 
-const io_wait = @import("../../core/sync/io_wait.zig");
+const io_wait = @import("../core/sched/io_wait.zig");
 const std = @import("std");
 const posix = @import("cater_abi").posix;
-const time = @import("../../core/time.zig");
-const tcp = @import("mod.zig");
-const streams = @import("table.zig");
+const time = @import("../core/time.zig");
+const tcp = @import("tcp/mod.zig");
+const streams = @import("tcp/table.zig");
 const TcpFlow = streams.Flow;
-const ObjectHeader = @import("../../objects/object.zig").ObjectHeader;
-const interfaces = @import("../interface.zig");
+const ObjectHeader = @import("../objects/object.zig").ObjectHeader;
+const interfaces = @import("interface.zig");
 const Interface = interfaces.Interface;
-const net = @import("../../drivers/net/device.zig");
+const net = @import("../drivers/net/device.zig");
 const links = @import("cater_abi").net_link;
 
 /// Default TCP read timeout, also used for bounded transport waits.

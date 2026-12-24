@@ -3,7 +3,7 @@
 //! interrupt producer. All writes complete before the next readback.
 
 const std = @import("std");
-const Message = @import("../irq/layout.zig").Message;
+const Message = @import("irq_layout.zig").Message;
 
 const function_mask: u16 = 1 << 14;
 const enabled: u16 = 1 << 15;
